@@ -1,0 +1,69 @@
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{bail, Context as _};
+use clap::Parser;
+use tokio::net::TcpListener;
+use workspace_core::Core;
+
+/// The Workspace daemon: owns worktrees, agents and terminals on this machine.
+#[derive(Parser)]
+#[command(name = "workspaced", version)]
+struct Args {
+    /// Address to listen on. Use a mesh VPN address (for example your
+    /// Tailscale IP) to reach this machine from other devices.
+    #[arg(long, env = "WORKSPACE_HOST", default_value = "127.0.0.1")]
+    host: IpAddr,
+
+    #[arg(long, env = "WORKSPACE_PORT", default_value_t = 7433)]
+    port: u16,
+
+    /// Token clients must present. Required unless listening on loopback.
+    #[arg(long, env = "WORKSPACE_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+
+    /// Where the daemon keeps its state. Defaults to the platform data dir.
+    #[arg(long, env = "WORKSPACE_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,tower_http=warn".into()),
+        )
+        .init();
+
+    let args = Args::parse();
+    let token = args.token.filter(|t| !t.is_empty());
+    if !args.host.is_loopback() && token.is_none() {
+        bail!(
+            "refusing to listen on {} without a token: anyone who can reach that \
+             address could run commands on this machine. Pass --token or set WORKSPACE_TOKEN.",
+            args.host
+        );
+    }
+
+    let data_dir = match args.data_dir {
+        Some(dir) => dir,
+        None => dirs::data_dir()
+            .context("no platform data directory; pass --data-dir")?
+            .join("workspace"),
+    };
+    let core = Arc::new(Core::new(&data_dir)?);
+
+    let addr = SocketAddr::new(args.host, args.port);
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("could not listen on {addr}"))?;
+    tracing::info!(%addr, data_dir = %data_dir.display(), auth = token.is_some(), "workspaced listening");
+
+    tokio::select! {
+        result = workspace_daemon::serve(core, listener, token) => result?,
+        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+    }
+    Ok(())
+}

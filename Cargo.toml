@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/protocol",
+  "crates/core",
+  "crates/daemon",
+  "crates/relay",
+  "apps/desktop/src-tauri",
+]
+# `cargo test` / `cargo build` at the root skip the Tauri shell (slow, needs a
+# built frontend). Use `-p workspace-desktop` or `make build` for the app.
+default-members = ["crates/protocol", "crates/core", "crates/daemon", "crates/relay"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Every dependency any feature slot is expected to need is declared here AND
+# used by a crate, so Cargo.lock does not change in feature pull requests.
+[workspace.dependencies]
+workspace-protocol = { path = "crates/protocol" }
+workspace-core = { path = "crates/core" }
+workspace-daemon = { path = "crates/daemon" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.23"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "7"
+futures-util = "0.3"
+hostname = "0.4"
+http-body-util = "0.1"
+ignore = "0.4"
+notify = "9"
+portable-pty = "0.9"
+rand = "0.10"
+reqwest = { version = "0.13", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = "0.30"
+toml = "1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+which = "8"

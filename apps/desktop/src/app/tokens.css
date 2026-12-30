@@ -1,0 +1,59 @@
+/* Design tokens. Features style with these variables, never raw colours. */
+:root {
+  color-scheme: dark;
+
+  --bg: #0e0f11;
+  --bg-raised: #15171a;
+  --bg-sunken: #0a0b0c;
+  --bg-hover: #1d2024;
+  --bg-active: #24282d;
+  --border: #25282d;
+  --border-strong: #353a41;
+
+  --text: #e7e9ec;
+  --text-muted: #9097a1;
+  --text-faint: #666d77;
+
+  --accent: #7cc4a4;
+  --accent-contrast: #0b1611;
+  --ok: #6fcf97;
+  --warn: #e2b86b;
+  --danger: #e5786d;
+
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 10px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  --text-s: 12px;
+  --text-m: 13px;
+  --text-l: 15px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-raised: #f6f6f4;
+    --bg-sunken: #efefec;
+    --bg-hover: #ecece8;
+    --bg-active: #e2e2dd;
+    --border: #e1e1dc;
+    --border-strong: #c9c9c2;
+    --text: #1a1c1e;
+    --text-muted: #5b6169;
+    --text-faint: #8a9099;
+    --accent: #2f7d5c;
+    --accent-contrast: #ffffff;
+    --ok: #23804d;
+    --warn: #8f6510;
+    --danger: #b3382c;
+  }
+}
