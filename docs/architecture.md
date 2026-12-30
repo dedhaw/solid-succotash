@@ -89,6 +89,29 @@ on a real timer (a timeout, a reconnect backoff). Mark it:
 Every feature should keep at least one fast test of its main path, so a pull
 request still catches a broken feature.
 
+### Only the tests a change needs
+
+A pull request does not run the whole fast suite. `scripts/affected.sh` looks
+at the files changed and picks:
+
+| You changed | Tests that run |
+|---|---|
+| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests |
+| Shared Rust code (`lib.rs`, events, errors, auth, the route table), any `Cargo.toml`, `Cargo.lock` | Every Rust test |
+| UI source under `apps/desktop/src/` | The UI tests that import the changed files |
+| UI config, dependencies or test setup | Every UI test |
+| CI workflows or `scripts/` | Everything |
+| Docs, `Makefile`, `justfile` | Nothing |
+
+Lint, format and typecheck still cover the whole of whichever side changed.
+A push to `main` runs the whole fast suite, which catches the rare case where
+a change breaks a feature it does not touch. `make test-changed` does the same
+selection locally; `make test` still runs everything fast.
+
+The rules are tested by `scripts/affected.test.sh`, which CI runs first. A new
+feature slot must be added to `FEATURES` in `scripts/affected.sh`; until it
+is, changes to it run every Rust test.
+
 ## Merging to main
 
 `main` is protected. The rules live in `.github/branch-protection.json` and are

@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all protect-main lint fmt fmt-check typecheck check build clean
+.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all test-changed protect-main lint fmt fmt-check typecheck check build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -33,6 +33,9 @@ test-rust: ## Run fast Rust tests
 
 test-web: ## Run fast UI tests
 	npm test
+
+test-changed: ## Run only the fast tests your change needs (compared with origin/main)
+	scripts/affected.sh run
 
 test-slow: ## Run only the slow tests (real timeouts, heavy git work)
 	cargo test -- --ignored
