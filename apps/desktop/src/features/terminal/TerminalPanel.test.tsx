@@ -1,0 +1,259 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useShell } from "../../app/store";
+import type { DaemonEvent } from "../../lib/events";
+import { TerminalPanel } from "./TerminalPanel";
+import type { TerminalInfo } from "./types";
+
+// The real view draws with xterm.js and opens a WebSocket; neither exists in jsdom.
+vi.mock("./TerminalView", () => ({
+  TerminalView: ({ id, active }: { id: string; active: boolean }) => (
+    <div data-testid={`view-${id}`} data-active={active} />
+  ),
+}));
+
+const events = vi.hoisted(() => ({ handlers: new Set<(event: DaemonEvent) => void>() }));
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: (event: DaemonEvent) => void, topic?: string) => {
+    const wrapped = (event: DaemonEvent) => {
+      if (!topic || event.topic === topic) handler(event);
+    };
+    events.handlers.add(wrapped);
+    return () => events.handlers.delete(wrapped);
+  },
+}));
+
+function emit(topic: string, kind: string, payload: unknown) {
+  act(() => {
+    for (const handler of events.handlers) handler({ topic, kind, payload, ts_ms: 1 });
+  });
+}
+
+function terminal(id: string, overrides: Partial<TerminalInfo> = {}): TerminalInfo {
+  return { id, title: id, cwd: `/repos/${id}`, running: true, exit_code: null, ...overrides };
+}
+
+/** A stand-in for the daemon's `/api/terminal` routes. */
+class FakeDaemon {
+  terminals: TerminalInfo[] = [];
+  requests: { method: string; path: string; body: unknown }[] = [];
+  /** When set, the next matching request fails with this response. */
+  failNext: { method: string; status: number; body: unknown } | null = null;
+  offline = false;
+
+  fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const method = init?.method ?? "GET";
+    const path = new URL(String(input)).pathname;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    this.requests.push({ method, path, body });
+    if (this.offline) throw new TypeError("Failed to fetch");
+    if (this.failNext?.method === method) {
+      const { status, body: error } = this.failNext;
+      this.failNext = null;
+      return Response.json(error, { status });
+    }
+    if (path === "/api/terminal" && method === "GET") return Response.json(this.terminals);
+    if (path === "/api/terminal" && method === "POST") {
+      const created = terminal(`t${this.terminals.length + 1}`, {
+        title: "zsh",
+        cwd: body.cwd ?? "/home/me",
+      });
+      this.terminals = [...this.terminals, created];
+      return Response.json(created, { status: 201 });
+    }
+    const id = path.match(/^\/api\/terminal\/([^/]+)$/)?.[1];
+    if (id && method === "DELETE") {
+      if (!this.terminals.some((item) => item.id === id)) {
+        return Response.json({ code: "not_found", message: `terminal ${id}` }, { status: 404 });
+      }
+      this.terminals = this.terminals.filter((item) => item.id !== id);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ code: "not_found", message: "no such route" }, { status: 404 });
+  };
+
+  sent(method: string) {
+    return this.requests.filter((request) => request.method === method);
+  }
+}
+
+let daemon: FakeDaemon;
+
+beforeEach(() => {
+  daemon = new FakeDaemon();
+  events.handlers.clear();
+  vi.stubGlobal("fetch", vi.fn(daemon.fetch));
+  useShell.setState({ activeWorktree: null, activeMain: "terminal", daemonStatus: "connecting" });
+});
+
+function tab(name: RegExp | string) {
+  return screen.getByRole("tab", { name });
+}
+
+describe("TerminalPanel", () => {
+  it("reattaches to the terminals the daemon already has and marks the ones that ended", async () => {
+    daemon.terminals = [
+      terminal("build", { title: "build", running: false, exit_code: 3 }),
+      terminal("killed", { title: "killed", running: false, exit_code: null }),
+      terminal("shell", { title: "zsh", cwd: "/repos/app" }),
+    ];
+    render(<TerminalPanel />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading terminals");
+
+    const tabs = within(await screen.findByRole("tablist", { name: "Terminals" }));
+    expect(tabs.getAllByRole("tab")).toHaveLength(3);
+    expect(tabs.getByRole("tab", { name: /build.*exit 3/ })).toBeInTheDocument();
+    expect(tabs.getByRole("tab", { name: /killed.*ended/ })).toBeInTheDocument();
+    // The newest is shown; the others stay mounted but hidden.
+    expect(tabs.getByRole("tab", { name: /zsh/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("view-shell")).toHaveAttribute("data-active", "true");
+    expect(await screen.findByTestId("view-build")).toHaveAttribute("data-active", "false");
+    expect(screen.getByTestId("view-build").parentElement).not.toBeVisible();
+  });
+
+  it("opens a shell in the active worktree", async () => {
+    useShell.setState({ activeWorktree: "/repos/app-feature" });
+    render(<TerminalPanel />);
+    expect(await screen.findByText("No terminals open.")).toBeInTheDocument();
+    expect(screen.getByText(/starts in \/repos\/app-feature/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
+
+    expect(await screen.findByRole("tab", { name: /zsh/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(daemon.sent("POST")).toEqual([
+      { method: "POST", path: "/api/terminal", body: { cwd: "/repos/app-feature" } },
+    ]);
+    expect(await screen.findByTestId("view-t1")).toHaveAttribute("data-active", "true");
+  });
+
+  it("lets the daemon choose the directory when no worktree is selected", async () => {
+    render(<TerminalPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "New terminal" }));
+    await screen.findByRole("tab", { name: /zsh/ });
+    expect(daemon.sent("POST").map((request) => request.body)).toEqual([{}]);
+  });
+
+  it("says why a terminal could not be opened", async () => {
+    render(<TerminalPanel />);
+    const button = await screen.findByRole("button", { name: "New terminal" });
+    daemon.failNext = {
+      method: "POST",
+      status: 400,
+      body: { code: "invalid", message: "cwd is not a directory: /gone" },
+    };
+    await userEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not open a terminal. cwd is not a directory: /gone",
+    );
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("closes a terminal and shows its neighbour", async () => {
+    daemon.terminals = [terminal("one"), terminal("two"), terminal("three")];
+    render(<TerminalPanel />);
+    await userEvent.click(await screen.findByRole("tab", { name: /two/ }));
+    await screen.findByTestId("view-two");
+    expect(tab(/two/)).toHaveAttribute("aria-selected", "true");
+
+    await userEvent.click(screen.getByRole("button", { name: "Close two" }));
+
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /two/ })).not.toBeInTheDocument());
+    expect(daemon.sent("DELETE").map((request) => request.path)).toEqual(["/api/terminal/two"]);
+    expect(tab(/three/)).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByTestId("view-two")).not.toBeInTheDocument();
+  });
+
+  it("keeps the terminal and explains when closing fails", async () => {
+    daemon.terminals = [terminal("one")];
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /one/ });
+    daemon.failNext = {
+      method: "DELETE",
+      status: 500,
+      body: { code: "internal", message: "something broke" },
+    };
+    await userEvent.click(screen.getByRole("button", { name: "Close one" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not close one. something broke",
+    );
+    expect(tab(/one/)).toBeInTheDocument();
+  });
+
+  it("drops a tab whose terminal was already removed elsewhere", async () => {
+    daemon.terminals = [terminal("one")];
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /one/ });
+    daemon.terminals = [];
+    await userEvent.click(screen.getByRole("button", { name: "Close one" }));
+    expect(await screen.findByText("No terminals open.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("selects the terminal another feature asks for, even one it has not listed yet", async () => {
+    daemon.terminals = [terminal("one"), terminal("two")];
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /two/ });
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id: "one" } }));
+    });
+    expect(tab(/one/)).toHaveAttribute("aria-selected", "true");
+
+    // An agent just started this one; the panel has not heard of it yet.
+    daemon.terminals = [...daemon.terminals, terminal("agent"), terminal("later")];
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("workspace:focus-terminal", { detail: { id: "agent" } }),
+      );
+    });
+    expect(await screen.findByRole("tab", { name: /agent/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("refreshes on terminal events and ignores other topics", async () => {
+    daemon.terminals = [terminal("one")];
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /one/ });
+    const loads = () => daemon.sent("GET").length;
+    const before = loads();
+
+    emit("agents", "finished", { id: "a1" });
+    expect(loads()).toBe(before);
+
+    daemon.terminals = [terminal("one", { running: false, exit_code: 0 }), terminal("two")];
+    emit("terminal", "exited", { id: "one", exit_code: 0 });
+    expect(await screen.findByRole("tab", { name: /one.*exit 0/ })).toBeInTheDocument();
+    expect(tab(/two/)).toBeInTheDocument();
+  });
+
+  it("explains a daemon that cannot be reached and recovers on retry", async () => {
+    daemon.offline = true;
+    render(<TerminalPanel />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load terminals. The daemon did not answer.",
+    );
+
+    daemon.offline = false;
+    daemon.terminals = [terminal("one")];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("tab", { name: /one/ })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("loads again when the daemon comes online", async () => {
+    daemon.offline = true;
+    render(<TerminalPanel />);
+    await screen.findByRole("alert");
+
+    daemon.offline = false;
+    daemon.terminals = [terminal("one")];
+    act(() => useShell.setState({ daemonStatus: "online" }));
+    expect(await screen.findByRole("tab", { name: /one/ })).toBeInTheDocument();
+  });
+});
