@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web lint fmt fmt-check typecheck check build clean
+.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all protect-main lint fmt fmt-check typecheck check build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -11,7 +11,7 @@ setup: ## Install everything needed to build and run
 	@command -v cargo >/dev/null || { echo "Rust is missing. Install it from https://rustup.rs"; exit 1; }
 	@command -v npm >/dev/null || { echo "Node.js is missing. Install it from https://nodejs.org"; exit 1; }
 	rustup component add rustfmt clippy
-	npm install
+	npm ci
 	cargo fetch
 
 run-local: ## Run the desktop app (daemon embedded), with hot reload
@@ -26,17 +26,26 @@ daemon: ## Run the headless daemon on 127.0.0.1:7433 (flags: make daemon ARGS="-
 relay: ## Run the relay server on 127.0.0.1:7434 (flags: make relay ARGS="--addr 127.0.0.1:7600")
 	cargo run -p workspace-relay -- $(ARGS)
 
-test: test-rust test-web test-desktop ## Run every test
+test: test-rust test-web ## Run the fast tests (what pull requests run)
 
-test-rust: ## Run Rust tests (all crates but the desktop shell)
+test-rust: ## Run fast Rust tests
 	cargo test
 
-test-web: ## Run UI tests
+test-web: ## Run fast UI tests
 	npm test
+
+test-slow: ## Run only the slow tests (real timeouts, heavy git work)
+	cargo test -- --ignored
+	npm run test:slow
+
+test-all: ## Run fast and slow tests (what production checks run)
+	cargo test -- --include-ignored
+	npm run test:all
 
 # The Tauri crate is not a default workspace member (it is slow and embeds the
 # built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
-.PHONY: build-web test-desktop lint-rust lint-web ci-guard
+# CI checks it on macOS after a merge, not on pull requests.
+.PHONY: build-web test-desktop check-all ci-guard
 build-web: ## Build the UI into apps/desktop/dist
 	npm run build
 
@@ -44,12 +53,8 @@ test-desktop: build-web ## Lint and test the desktop shell (the Tauri crate)
 	cargo clippy -p workspace-desktop --all-targets -- -D warnings
 	cargo test -p workspace-desktop
 
-lint: lint-rust lint-web ## Lint Rust and TypeScript
-
-lint-rust: ## Lint Rust (all crates but the desktop shell)
+lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
-
-lint-web: ## Lint TypeScript
 	npm run lint
 
 typecheck: ## Typecheck TypeScript
@@ -62,10 +67,12 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check: ci-guard fmt-check lint typecheck test ## Everything CI runs
+check-all: ci-guard fmt-check lint typecheck test-all test-desktop ## Everything CI runs anywhere: slow tests and the desktop shell too
 
-ci-guard: ## Fail if CI runs a command that `make check` does not
+ci-guard: ## Fail if CI runs a cargo or npm command no make check runs
 	@scripts/ci-guard.sh
+
+check: ci-guard fmt-check lint typecheck test build-web ## Everything CI runs on a pull request
 
 build: ## Build the Mac app into target/release/bundle
 	npm run tauri build
@@ -96,6 +103,10 @@ android-dev: ## Run the Android app in the emulator, with hot reload
 	@$(NEED_ANDROID)
 	@[ -d $(ANDROID_PROJECT) ] || { echo "No Android project yet. Run: make android-init"; exit 1; }
 	npm run tauri -- android dev $(ARGS)
+
+protect-main: ## Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
+	gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
+	@echo "main is protected: pull request required, 'All checks passed' must succeed."
 
 clean: ## Delete build output
 	cargo clean

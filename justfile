@@ -10,7 +10,7 @@ setup:
     @command -v cargo >/dev/null || { echo "Rust is missing. Install it from https://rustup.rs"; exit 1; }
     @command -v npm >/dev/null || { echo "Node.js is missing. Install it from https://nodejs.org"; exit 1; }
     rustup component add rustfmt clippy
-    npm install
+    npm ci
     cargo fetch
 
 # Run the desktop app (daemon embedded), with hot reload
@@ -29,19 +29,30 @@ daemon *args:
 relay *args:
     cargo run -p workspace-relay -- {{args}}
 
-# Run every test
-test: test-rust test-web test-desktop
+# Run the fast tests (what pull requests run)
+test: test-rust test-web
 
-# Run Rust tests (all crates but the desktop shell)
+# Run fast Rust tests
 test-rust:
     cargo test
 
-# Run UI tests
+# Run fast UI tests
 test-web:
     npm test
 
+# Run only the slow tests (real timeouts, heavy git work)
+test-slow:
+    cargo test -- --ignored
+    npm run test:slow
+
+# Run fast and slow tests (what production checks run)
+test-all:
+    cargo test -- --include-ignored
+    npm run test:all
+
 # The Tauri crate is not a default workspace member (it is slow and embeds the
 # built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
+# CI checks it on macOS after a merge, not on pull requests.
 
 # Build the UI into apps/desktop/dist
 build-web:
@@ -53,14 +64,8 @@ test-desktop: build-web
     cargo test -p workspace-desktop
 
 # Lint Rust and TypeScript
-lint: lint-rust lint-web
-
-# Lint Rust (all crates but the desktop shell)
-lint-rust:
+lint:
     cargo clippy --all-targets -- -D warnings
-
-# Lint TypeScript
-lint-web:
     npm run lint
 
 # Typecheck TypeScript
@@ -76,12 +81,15 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
-# Everything CI runs
-check: ci-guard fmt-check lint typecheck test
+# Everything CI runs anywhere: slow tests and the desktop shell too
+check-all: ci-guard fmt-check lint typecheck test-all test-desktop
 
-# Fail if CI runs a command that `make check` does not
+# Fail if CI runs a cargo or npm command no make check runs
 ci-guard:
     @scripts/ci-guard.sh
+
+# Everything CI runs on a pull request
+check: ci-guard fmt-check lint typecheck test build-web
 
 # Build the Mac app into target/release/bundle
 build:
@@ -113,6 +121,11 @@ _need-xcode:
 
 _need-android:
     @{ [ -d "${ANDROID_HOME:-}" ] && [ -d "${NDK_HOME:-}" ]; } || { echo "The Android SDK is missing. Install Android Studio with the SDK and NDK, then set ANDROID_HOME and NDK_HOME. See docs/features/mobile.md"; exit 1; }
+
+# Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
+protect-main:
+    gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
+    @echo "main is protected: pull request required, 'All checks passed' must succeed."
 
 # Delete build output
 clean:

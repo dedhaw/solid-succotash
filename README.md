@@ -15,7 +15,7 @@ known gaps, is described in [docs/features/](docs/features/).
 
     make setup       # once
     make run-local   # the desktop app
-    make check       # what CI runs
+    make check       # what CI runs on a pull request
 
 `make run-local` opens the desktop app with a daemon embedded in it and hot
 reload for the UI; nothing else needs to be running.
@@ -25,8 +25,9 @@ To use the UI in a browser instead, run the daemon and the UI side by side:
     make daemon      # the headless daemon on 127.0.0.1:7433
     make dev-web     # the UI at http://localhost:1420
 
-`make check` also builds and tests the desktop shell, which is slow the first
-time. For a quicker loop use `make test-rust` or `make test-web`.
+`make check` leaves out the slow tests and the desktop shell (the Tauri
+crate), as CI does on a pull request. `make check-all` runs those too; use it
+when you change `apps/desktop/src-tauri` or before a release.
 
 Run `make` (or `just`) to list every command.
 
