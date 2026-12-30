@@ -53,7 +53,8 @@ pub struct RepoWorktrees {
 /// Body of `POST /api/worktrees/repos`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddRepo {
-    /// Absolute path of the repository, or of any directory inside it.
+    /// Path of the repository, or of any directory inside it: absolute, or
+    /// starting with `~/` for the home directory of the daemon's user.
     pub path: String,
 }
 
@@ -65,15 +66,17 @@ pub struct CreateWorktree {
     /// Branch to check out in the new worktree.
     pub branch: String,
     /// `true`: create the branch (fails if it exists). `false`: check out an
-    /// existing branch. Omitted: create it only if it does not exist yet.
+    /// existing branch. Omitted: check out the local branch if there is one,
+    /// else track the branch of that name if exactly one remote has it and no
+    /// `base` was given, else create it.
     #[serde(default)]
     pub new_branch: Option<bool>,
     /// What a new branch starts from (branch, tag or commit). Defaults to the
     /// main worktree's HEAD. Ignored for an existing branch.
     #[serde(default)]
     pub base: Option<String>,
-    /// Absolute path for the worktree. Defaults to a sibling of the
-    /// repository: `<parent>/<repo name>-<branch>`.
+    /// Path for the worktree, absolute or starting with `~/`. Defaults to a
+    /// sibling of the repository: `<parent>/<repo name>-<branch>`.
     #[serde(default)]
     pub path: Option<String>,
 }
