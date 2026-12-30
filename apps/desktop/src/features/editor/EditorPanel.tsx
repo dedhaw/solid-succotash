@@ -1,0 +1,341 @@
+import { Eye, EyeOff, FilePlus, RefreshCw, X } from "lucide-react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useShell } from "../../app/store";
+import { createEntry, locate } from "./api";
+import { CodeEditor } from "./CodeEditor";
+import { FileTree } from "./FileTree";
+import { isDirty, type Tab, useEditor } from "./store";
+import "./editor.css";
+
+/** Detail of the `workspace:open-file` window event. */
+interface OpenFileDetail {
+  /** Absolute path on the daemon's machine. */
+  path?: unknown;
+}
+
+function NewFile({ root, onDone }: { root: string; onDone: (created: string | null) => void }) {
+  const [path, setPath] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const wanted = path.trim();
+    if (!wanted || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const entry = await createEntry(root, wanted, "file");
+      onDone(entry.path);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="tree-new" onSubmit={submit}>
+      <label>
+        <span className="sr-only">New file path</span>
+        <input
+          // biome-ignore lint/a11y/noAutofocus: the user just pressed "New file"; typing the name is the next step.
+          autoFocus
+          value={path}
+          placeholder="folder/name.ext"
+          spellCheck={false}
+          onChange={(event) => setPath(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") onDone(null);
+          }}
+        />
+      </label>
+      <button type="submit" className="editor-button" disabled={busy || !path.trim()}>
+        Create
+      </button>
+      {error ? (
+        <p className="tree-note tree-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+function NoticeBar({ tab }: { tab: Tab }) {
+  const { save, close, cancelClose, reload, dismissNotice } = useEditor.getState();
+
+  if (tab.confirmClose) {
+    return (
+      <div className="editor-notice" role="alert">
+        <span>{tab.name} has unsaved changes.</span>
+        <button
+          type="button"
+          className="editor-button primary"
+          onClick={async () => {
+            if (await save(tab.id)) close(tab.id, true);
+            else cancelClose(tab.id);
+          }}
+        >
+          Save and close
+        </button>
+        <button type="button" className="editor-button" onClick={() => close(tab.id, true)}>
+          Discard changes
+        </button>
+        <button type="button" className="editor-button" onClick={() => cancelClose(tab.id)}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  if (tab.notice?.kind === "conflict") {
+    return (
+      <div className="editor-notice warn" role="alert">
+        <span>
+          Not saved: {tab.notice.message}. Reload to see the version on disk (your edits here are
+          dropped), or overwrite it with yours.
+        </span>
+        <button type="button" className="editor-button" onClick={() => reload(tab.id)}>
+          Reload from disk
+        </button>
+        <button type="button" className="editor-button" onClick={() => save(tab.id, true)}>
+          Overwrite
+        </button>
+      </div>
+    );
+  }
+  if (tab.notice) {
+    return (
+      <div className="editor-notice danger" role="alert">
+        <span>{tab.notice.message}</span>
+        <button type="button" className="editor-button" onClick={() => dismissNotice(tab.id)}>
+          Dismiss
+        </button>
+      </div>
+    );
+  }
+  return null;
+}
+
+function Document({ tab }: { tab: Tab }) {
+  const { edit, reload } = useEditor.getState();
+  if (tab.status === "loading") {
+    return (
+      <p className="editor-message" role="status">
+        Opening {tab.name}…
+      </p>
+    );
+  }
+  if (tab.status === "error") {
+    return (
+      <div className="editor-message" role="alert">
+        <strong>{tab.name} can’t be opened here</strong>
+        <span>{tab.error}</span>
+        <button type="button" className="editor-button" onClick={() => reload(tab.id)}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+  return (
+    <CodeEditor
+      // A new revision means the text was replaced from disk.
+      key={tab.revision}
+      path={tab.path}
+      initialValue={tab.content}
+      onChange={(value) => edit(tab.id, value)}
+    />
+  );
+}
+
+export function EditorPanel() {
+  const worktree = useShell((state) => state.activeWorktree);
+  const visible = useShell((state) => state.activeMain === "editor");
+  const tabs = useEditor((state) => state.tabs);
+  const activeId = useEditor((state) => state.activeId);
+  const active = tabs.find((tab) => tab.id === activeId) ?? null;
+
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+
+  // Other features ask for a file with a window event; see docs/features/editor.md.
+  useEffect(() => {
+    const onOpenFile = (event: Event) => {
+      const detail = (event as CustomEvent<OpenFileDetail | null>).detail;
+      if (typeof detail?.path !== "string" || !detail.path.startsWith("/")) return;
+      const { root, path } = locate(detail.path, useShell.getState().activeWorktree);
+      if (path) useEditor.getState().open(root, path);
+    };
+    window.addEventListener("workspace:open-file", onOpenFile);
+    return () => window.removeEventListener("workspace:open-file", onOpenFile);
+  }, []);
+
+  // Cmd/Ctrl+S anywhere in the panel saves the file in front.
+  useEffect(() => {
+    const element = panel.current;
+    if (!element) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "s") {
+        return;
+      }
+      event.preventDefault();
+      const { activeId: id, save } = useEditor.getState();
+      if (id) save(id);
+    };
+    element.addEventListener("keydown", onKeyDown);
+    return () => element.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Agents change files behind the editor's back. Coming back to the panel or
+  // the window refreshes the tree and any open file that has no local edits.
+  const firstRender = useRef(true);
+  useEffect(() => {
+    const catchUp = () => {
+      setRefreshKey((key) => key + 1);
+      const { activeId: id, revalidate } = useEditor.getState();
+      if (id) revalidate(id);
+    };
+    if (firstRender.current) firstRender.current = false;
+    else if (visible) catchUp();
+    window.addEventListener("focus", catchUp);
+    return () => window.removeEventListener("focus", catchUp);
+  }, [visible]);
+
+  useEffect(() => {
+    if (activeId) useEditor.getState().revalidate(activeId);
+  }, [activeId]);
+
+  const { open, activate, close } = useEditor.getState();
+
+  return (
+    <div className="editor" ref={panel}>
+      <aside className="editor-files">
+        <div className="editor-files-bar">
+          <span className="editor-files-title">Files</span>
+          <button
+            type="button"
+            className="icon-button"
+            disabled={!worktree}
+            onClick={() => setCreating((now) => !now)}
+          >
+            <FilePlus size={14} aria-hidden="true" />
+            <span className="sr-only">New file</span>
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-pressed={showIgnored}
+            disabled={!worktree}
+            onClick={() => setShowIgnored((now) => !now)}
+          >
+            {showIgnored ? (
+              <Eye size={14} aria-hidden="true" />
+            ) : (
+              <EyeOff size={14} aria-hidden="true" />
+            )}
+            <span className="sr-only">Show ignored files</span>
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            disabled={!worktree}
+            onClick={() => setRefreshKey((key) => key + 1)}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span className="sr-only">Refresh files</span>
+          </button>
+        </div>
+        {worktree ? (
+          <>
+            {creating ? (
+              <NewFile
+                root={worktree}
+                onDone={(created) => {
+                  setCreating(false);
+                  if (!created) return;
+                  setRefreshKey((key) => key + 1);
+                  open(worktree, created);
+                }}
+              />
+            ) : null}
+            <FileTree
+              root={worktree}
+              showIgnored={showIgnored}
+              refreshKey={refreshKey}
+              activePath={active && active.root === worktree ? active.path : null}
+              onOpen={(path) => open(worktree, path)}
+            />
+          </>
+        ) : (
+          <p className="tree-note">Select a worktree to browse its files.</p>
+        )}
+      </aside>
+
+      <section className="editor-main" aria-label="Editor">
+        {tabs.length > 0 ? (
+          <div className="editor-tabs">
+            <div className="editor-tablist" role="tablist" aria-label="Open files">
+              {tabs.map((tab) => (
+                <div
+                  key={tab.id}
+                  className={tab.id === activeId ? "editor-tab active" : "editor-tab"}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab.id === activeId}
+                    aria-label={isDirty(tab) ? `${tab.name}, unsaved changes` : tab.name}
+                    title={`${tab.root}/${tab.path}`}
+                    onClick={() => activate(tab.id)}
+                  >
+                    {tab.name}
+                    {isDirty(tab) ? (
+                      <span className="editor-dirty" aria-hidden="true">
+                        ●
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button editor-tab-close"
+                    onClick={() => close(tab.id)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                    <span className="sr-only">Close {tab.name}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+            <span className="editor-status" role="status">
+              {active?.saving ? "Saving…" : ""}
+            </span>
+          </div>
+        ) : null}
+
+        {active ? <NoticeBar tab={active} /> : null}
+
+        {tabs.length === 0 ? (
+          <p className="editor-message">
+            {worktree
+              ? "Choose a file on the left to open it."
+              : "No file open. Select a worktree, then choose a file."}
+          </p>
+        ) : null}
+
+        {/* Every open file stays mounted so it keeps its cursor, scroll and undo history. */}
+        {tabs.map((tab) => (
+          <div
+            key={tab.id}
+            className="editor-doc"
+            role="tabpanel"
+            aria-label={tab.path}
+            hidden={tab.id !== activeId}
+          >
+            <Document tab={tab} />
+          </div>
+        ))}
+      </section>
+    </div>
+  );
+}

@@ -1,8 +1,47 @@
-//! File access for the editor: directory listing, read, write.
+//! File access for the editor: directory listing, read, write, and the small
+//! file operations (create, rename, delete).
 //!
-//! Slot for the `fs` feature. Filled in by its feature pull request.
+//! Every operation takes a `root` (the absolute path of a worktree) and a
+//! path relative to it. Nothing here will touch a file that resolves outside
+//! the root: `..`, absolute paths and symlinks that lead out are all refused.
+//! See `paths.rs` for how that is enforced.
 
-use crate::Context;
+mod paths;
+
+#[cfg(test)]
+mod tests;
+
+use std::fs::{self, Metadata};
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use ignore::WalkBuilder;
+use workspace_protocol::fs::{
+    CreateRequest, Entry, EntryKind, FileContent, FileStat, ListQuery, Listing, RenameRequest,
+    WriteRequest,
+};
+
+use crate::{Context, Error, Result};
+
+/// Largest file the editor reads or writes.
+pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// Most entries returned for one directory.
+pub const MAX_ENTRIES: usize = 5000;
+/// How much of a file is inspected to decide whether it is binary.
+const BINARY_SNIFF_BYTES: usize = 8192;
+
+/// Result of a write that named an expected modification time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum WriteOutcome {
+    Saved(FileStat),
+    /// The file on disk is not the one the caller last saw, so nothing was
+    /// written. `modified_ms` is its current time, or `None` if it is gone.
+    Conflict {
+        modified_ms: Option<u64>,
+    },
+}
 
 pub struct Service {
     #[allow(dead_code)]
@@ -13,4 +52,368 @@ impl Service {
     pub fn new(ctx: Context) -> Self {
         Self { ctx }
     }
+
+    /// Lists one directory level: directories first, then files, by name.
+    pub async fn list(&self, query: ListQuery) -> Result<Listing> {
+        blocking(move || list(&query)).await
+    }
+
+    /// Reads a UTF-8 text file. Binary and oversized files are refused.
+    pub async fn read(&self, root: String, path: String) -> Result<FileContent> {
+        blocking(move || read(&root, &path)).await
+    }
+
+    /// Writes a file atomically, creating it if needed.
+    pub async fn write(&self, request: WriteRequest) -> Result<WriteOutcome> {
+        blocking(move || write(&request)).await
+    }
+
+    /// Creates an empty file or a directory, with any missing parents.
+    pub async fn create(&self, request: CreateRequest) -> Result<Entry> {
+        blocking(move || create(&request)).await
+    }
+
+    /// Renames or moves a file or directory inside the root.
+    pub async fn rename(&self, request: RenameRequest) -> Result<Entry> {
+        blocking(move || rename(&request)).await
+    }
+
+    /// Deletes a file, a symlink (not its target) or a directory tree.
+    pub async fn delete(&self, root: String, path: String) -> Result<()> {
+        blocking(move || delete(&root, &path)).await
+    }
+}
+
+/// File system calls block, so they run off the async workers.
+async fn blocking<T, F>(work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(Error::other)?
+}
+
+fn list(query: &ListQuery) -> Result<Listing> {
+    let root = paths::canonical_root(&query.root)?;
+    let rel = paths::clean_relative(&query.path)?;
+    let dir = paths::resolve_existing(&root, &rel)?;
+    if !dir.is_dir() {
+        return Err(Error::Invalid(format!(
+            "{} is not a folder",
+            paths::display(&rel)
+        )));
+    }
+
+    let mut walk = WalkBuilder::new(&dir);
+    walk.max_depth(Some(1))
+        .follow_links(false)
+        // Dotfiles are source too (.github, .env.example); only .git is hidden.
+        .hidden(false)
+        .ignore(false)
+        // The user's global gitignore is not part of the worktree.
+        .git_global(false)
+        .git_ignore(!query.show_ignored)
+        .git_exclude(!query.show_ignored)
+        .parents(!query.show_ignored)
+        .filter_entry(|entry| entry.file_name() != ".git");
+
+    let mut entries = Vec::new();
+    for item in walk.build() {
+        // An unreadable entry should not hide the rest of the folder.
+        let Ok(item) = item else { continue };
+        if item.depth() == 0 {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().into_owned();
+        // Follow links for kind and size; a dangling link shows as a file.
+        let meta = fs::metadata(item.path()).ok();
+        let is_dir = meta.as_ref().is_some_and(Metadata::is_dir);
+        entries.push(Entry {
+            path: paths::to_slash(&rel.join(&name)),
+            kind: if is_dir {
+                EntryKind::Dir
+            } else {
+                EntryKind::File
+            },
+            size: match &meta {
+                Some(meta) if meta.is_file() => meta.len(),
+                _ => 0,
+            },
+            symlink: item.path_is_symlink(),
+            name,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        (a.kind != EntryKind::Dir, a.name.to_lowercase(), &a.name).cmp(&(
+            b.kind != EntryKind::Dir,
+            b.name.to_lowercase(),
+            &b.name,
+        ))
+    });
+    let truncated = entries.len() > MAX_ENTRIES;
+    entries.truncate(MAX_ENTRIES);
+
+    Ok(Listing {
+        path: paths::to_slash(&rel),
+        entries,
+        truncated,
+    })
+}
+
+fn read(root: &str, path: &str) -> Result<FileContent> {
+    let root = paths::canonical_root(root)?;
+    let rel = paths::clean_relative(path)?;
+    let file = paths::resolve_existing(&root, &rel)?;
+    let shown = paths::display(&rel);
+
+    let meta = fs::metadata(&file)?;
+    require_regular_file(&meta, &shown)?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(too_large(&shown, meta.len()));
+    }
+    let bytes = fs::read(&file)?;
+    // It may have grown between the check and the read.
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large(&shown, bytes.len() as u64));
+    }
+    if looks_binary(&bytes) {
+        return Err(Error::Invalid(format!(
+            "{shown} is a binary file and cannot be opened as text"
+        )));
+    }
+    let size = bytes.len() as u64;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        Error::Invalid(format!(
+            "{shown} is not UTF-8 text and cannot be opened in the editor"
+        ))
+    })?;
+
+    Ok(FileContent {
+        path: paths::to_slash(&rel),
+        content,
+        size,
+        modified_ms: modified_ms(&meta),
+    })
+}
+
+fn write(request: &WriteRequest) -> Result<WriteOutcome> {
+    let root = paths::canonical_root(&request.root)?;
+    let rel = paths::clean_relative(&request.path)?;
+    let shown = paths::display(&rel);
+    if request.content.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large(&shown, request.content.len() as u64));
+    }
+    // Follows a symlink that stays inside the root, so saving through a link
+    // updates what it points at instead of replacing the link.
+    let target = paths::resolve_new(&root, &rel)?;
+
+    let existing = match fs::metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(meta) = &existing {
+        require_regular_file(meta, &shown)?;
+    }
+    if let Some(expected) = request.expected_modified_ms {
+        let current = existing.as_ref().map(modified_ms);
+        if current != Some(expected) {
+            return Ok(WriteOutcome::Conflict {
+                modified_ms: current,
+            });
+        }
+    }
+
+    let parent = target
+        .parent()
+        .filter(|parent| parent.is_dir())
+        .ok_or_else(|| Error::NotFound(format!("the folder for {shown} does not exist")))?;
+    write_atomically(
+        parent,
+        &target,
+        request.content.as_bytes(),
+        existing.as_ref(),
+    )?;
+
+    let meta = fs::metadata(&target)?;
+    Ok(WriteOutcome::Saved(FileStat {
+        path: paths::to_slash(&rel),
+        size: meta.len(),
+        modified_ms: modified_ms(&meta),
+    }))
+}
+
+/// Writes to a temporary file beside the target and renames it into place, so
+/// a reader (or a crash) never sees a half-written file. The temporary file
+/// takes the permissions of the file it replaces.
+fn write_atomically(
+    parent: &Path,
+    target: &Path,
+    content: &[u8],
+    existing: Option<&Metadata>,
+) -> Result<()> {
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+
+    let result = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(content)?;
+        if let Some(meta) = existing {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, target)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(result?)
+}
+
+fn create(request: &CreateRequest) -> Result<Entry> {
+    let root = paths::canonical_root(&request.root)?;
+    let rel = paths::clean_relative(&request.path)?;
+    let shown = paths::display(&rel);
+    let name = entry_name(&rel)?;
+    let target = paths::resolve_new(&root, &rel)?;
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(Error::Invalid(format!("{shown} already exists")));
+    }
+
+    match request.kind {
+        EntryKind::Dir => fs::create_dir_all(&target)?,
+        EntryKind::File => {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)?;
+        }
+    }
+    Ok(Entry {
+        name,
+        path: paths::to_slash(&rel),
+        kind: request.kind,
+        size: 0,
+        symlink: false,
+    })
+}
+
+fn rename(request: &RenameRequest) -> Result<Entry> {
+    let root = paths::canonical_root(&request.root)?;
+    let from_rel = paths::clean_relative(&request.from)?;
+    let to_rel = paths::clean_relative(&request.to)?;
+    refuse_git_dir(&from_rel)?;
+    refuse_git_dir(&to_rel)?;
+    let name = entry_name(&to_rel)?;
+
+    let from = paths::resolve_entry(&root, &from_rel)?;
+    let from_meta = fs::symlink_metadata(&from)
+        .map_err(|_| Error::NotFound(format!("{} does not exist", paths::display(&from_rel))))?;
+    let to = paths::resolve_entry(&root, &to_rel)?;
+    if fs::symlink_metadata(&to).is_ok() {
+        return Err(Error::Invalid(format!(
+            "{} already exists",
+            paths::display(&to_rel)
+        )));
+    }
+    fs::rename(&from, &to)?;
+
+    let meta = fs::metadata(&to).ok();
+    let is_dir = meta.as_ref().is_some_and(Metadata::is_dir);
+    Ok(Entry {
+        name,
+        path: paths::to_slash(&to_rel),
+        kind: if is_dir {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        },
+        size: match &meta {
+            Some(meta) if meta.is_file() => meta.len(),
+            _ => 0,
+        },
+        symlink: from_meta.file_type().is_symlink(),
+    })
+}
+
+fn delete(root: &str, path: &str) -> Result<()> {
+    let root = paths::canonical_root(root)?;
+    let rel = paths::clean_relative(path)?;
+    refuse_git_dir(&rel)?;
+    // The last component is not followed: deleting a link removes the link.
+    let target = paths::resolve_entry(&root, &rel)?;
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|_| Error::NotFound(format!("{} does not exist", paths::display(&rel))))?;
+    if meta.is_dir() {
+        fs::remove_dir_all(&target)?;
+    } else {
+        fs::remove_file(&target)?;
+    }
+    Ok(())
+}
+
+fn entry_name(rel: &Path) -> Result<String> {
+    rel.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| Error::Invalid("a file or folder name is required".into()))
+}
+
+/// Renaming or deleting the repository metadata is never what the editor means.
+fn refuse_git_dir(rel: &Path) -> Result<()> {
+    if rel.components().next().map(|c| c.as_os_str()) == Some(".git".as_ref()) {
+        return Err(Error::Invalid(
+            ".git cannot be changed from the editor".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn require_regular_file(meta: &Metadata, shown: &str) -> Result<()> {
+    if meta.is_dir() {
+        return Err(Error::Invalid(format!("{shown} is a folder, not a file")));
+    }
+    // Reading a FIFO or device would block or never end.
+    if !meta.is_file() {
+        return Err(Error::Invalid(format!("{shown} is not a regular file")));
+    }
+    Ok(())
+}
+
+fn too_large(shown: &str, size: u64) -> Error {
+    Error::Invalid(format!(
+        "{shown} is too large to open ({}); the editor handles files up to {}",
+        megabytes(size),
+        megabytes(MAX_FILE_BYTES)
+    ))
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// Text files do not contain NUL bytes; nearly every binary format does early.
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
+}
+
+fn modified_ms(meta: &Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
 }
