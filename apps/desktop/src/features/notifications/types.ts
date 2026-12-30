@@ -18,6 +18,14 @@ export interface Notification {
 /** Payload of the `notify` / `notification` event. */
 export type NotificationEvent = Pick<Notification, "id" | "title" | "body" | "level" | "source">;
 
+/**
+ * Payload of the `notify` / `history` event: the history changed without a new
+ * announcement (marked read, cleared, or an entry recorded quietly).
+ */
+export interface HistoryEvent {
+  unread: number;
+}
+
 /** Body of `GET /api/notify`: newest first. */
 export interface History {
   notifications: Notification[];
