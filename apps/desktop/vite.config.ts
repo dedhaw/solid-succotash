@@ -2,6 +2,12 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { excalidrawAssets } from "./vite-excalidraw-assets";
 
+// Test tiers. Fast tests run everywhere; slow ones (`*.slow.test.ts[x]`) only
+// with `make test-slow` / `make test-all` and in the production checks.
+const tier = process.env.TEST_TIER ?? "fast";
+const slowTests = "src/**/*.slow.test.{ts,tsx}";
+const allTests = "src/**/*.test.{ts,tsx}";
+
 // Tauri expects a fixed port and fails if it is taken.
 const host = process.env.TAURI_DEV_HOST;
 
@@ -17,6 +23,10 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    include: [tier === "slow" ? slowTests : allTests],
+    exclude: ["**/node_modules/**", "**/dist/**", ...(tier === "fast" ? [slowTests] : [])],
+    // Generous, so a loaded CI runner does not turn a slow render into a failure.
+    testTimeout: 15000,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     restoreMocks: true,

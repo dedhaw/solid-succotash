@@ -248,6 +248,7 @@ async fn creating_a_worktree_makes_a_new_branch_in_a_sibling_directory() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn creating_a_worktree_can_use_an_existing_branch_a_base_and_a_chosen_path() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
@@ -280,6 +281,7 @@ async fn creating_a_worktree_can_use_an_existing_branch_a_base_and_a_chosen_path
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn create_reports_bad_input_and_git_failures_as_invalid() {
     let fx = Fixture::new();
     let (_dir, repo) = fx.registered("alpha").await;
@@ -361,6 +363,7 @@ async fn create_reports_bad_input_and_git_failures_as_invalid() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn dirty_detached_and_locked_worktrees_are_reported() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
@@ -404,6 +407,7 @@ async fn dirty_detached_and_locked_worktrees_are_reported() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn a_worktree_whose_directory_was_deleted_is_prunable() {
     let fx = Fixture::new();
     let (_dir, repo) = fx.registered("alpha").await;
@@ -456,6 +460,7 @@ async fn a_bare_repo_lists_as_bare_and_can_have_worktrees() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn removing_a_worktree_deletes_it_and_publishes_a_change() {
     let fx = Fixture::new();
     let (_dir, repo) = fx.registered("alpha").await;
@@ -472,6 +477,7 @@ async fn removing_a_worktree_deletes_it_and_publishes_a_change() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn removing_a_dirty_or_locked_worktree_needs_force() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
