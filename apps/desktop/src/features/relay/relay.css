@@ -1,0 +1,162 @@
+.relay {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 620px;
+  font-size: var(--text-m);
+  color: var(--text);
+}
+
+.relay h2 {
+  margin: 0;
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.relay h3 {
+  margin: 0;
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+
+.relay p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.relay-muted {
+  color: var(--text-muted);
+}
+
+.relay-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 500;
+}
+
+.relay-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.relay-state[data-state="connecting"] .relay-dot {
+  background: var(--warn);
+}
+
+.relay-state[data-state="connected"] .relay-dot {
+  background: var(--ok);
+}
+
+.relay-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.relay-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.relay-field label {
+  font-weight: 500;
+}
+
+.relay-field input {
+  padding: 6px var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+}
+
+.relay-field input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.relay-hint {
+  color: var(--text-faint);
+  font-size: var(--text-s);
+}
+
+.relay-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.relay-button {
+  padding: 6px var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+}
+
+.relay-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.relay-button:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.relay-button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.relay-error {
+  color: var(--danger);
+}
+
+.relay-warning {
+  color: var(--warn);
+}
+
+.relay-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+}
+
+.relay-url {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.relay-url code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.relay-example {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
