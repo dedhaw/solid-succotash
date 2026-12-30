@@ -65,6 +65,33 @@ check: fmt-check lint typecheck test
 build:
     npm run tauri build
 
+# Mobile. The phone app runs no daemon: it connects to one on your Mac or
+# server over your VPN. Setup and known gaps: docs/features/mobile.md.
+
+# Create the iOS project (once per checkout; needs Xcode)
+ios-init *args: _need-xcode
+    npm run tauri -- ios init {{args}}
+
+# Run the iOS app in the simulator, with hot reload (`just ios-dev --host` for a real phone)
+ios-dev *args: _need-xcode
+    @[ -d apps/desktop/src-tauri/gen/apple ] || { echo "No iOS project yet. Run: just ios-init"; exit 1; }
+    npm run tauri -- ios dev {{args}}
+
+# Create the Android project (once per checkout; needs the SDK)
+android-init *args: _need-android
+    npm run tauri -- android init {{args}}
+
+# Run the Android app in the emulator, with hot reload
+android-dev *args: _need-android
+    @[ -d apps/desktop/src-tauri/gen/android ] || { echo "No Android project yet. Run: just android-init"; exit 1; }
+    npm run tauri -- android dev {{args}}
+
+_need-xcode:
+    @xcodebuild -version >/dev/null 2>&1 || { echo "Xcode is missing or not set up. Install Xcode from the App Store, open it once to finish setup, then run: sudo xcode-select -s /Applications/Xcode.app. See docs/features/mobile.md"; exit 1; }
+
+_need-android:
+    @{ [ -d "${ANDROID_HOME:-}" ] && [ -d "${NDK_HOME:-}" ]; } || { echo "The Android SDK is missing. Install Android Studio with the SDK and NDK, then set ANDROID_HOME and NDK_HOME. See docs/features/mobile.md"; exit 1; }
+
 # Delete build output
 clean:
     cargo clean

@@ -13,8 +13,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-workspace-core.workspace = true
-workspace-daemon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -24,3 +22,10 @@ uuid.workspace = true
 # "unstable" exposes child webviews inside a window, used by the browser panel.
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-notification = "2"
+
+# The embedded daemon is desktop-only: on iOS and Android the app connects to a
+# daemon on another machine, so crates such as portable-pty are never built.
+# (`cfg(desktop)` is a Tauri build-script alias and cannot be used here.)
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+workspace-core.workspace = true
+workspace-daemon.workspace = true

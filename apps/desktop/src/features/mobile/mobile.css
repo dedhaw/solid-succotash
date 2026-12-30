@@ -1,0 +1,214 @@
+/* The connect screen and the Connection settings panel. Shell layout for
+   narrow screens is in app/mobile.css. */
+
+.connect-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  overflow-y: auto;
+  padding: calc(var(--space-5) + env(safe-area-inset-top))
+    calc(var(--space-4) + env(safe-area-inset-right))
+    calc(var(--space-5) + env(safe-area-inset-bottom))
+    calc(var(--space-4) + env(safe-area-inset-left));
+  background: var(--bg);
+}
+
+.connect-card {
+  width: 100%;
+  max-width: 420px;
+  margin: auto 0;
+}
+
+.connect-card h1 {
+  margin: 0 0 var(--space-2);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.connect-card p {
+  margin: 0 0 var(--space-3);
+  color: var(--text-muted);
+}
+
+.connect-card .connect-vpn {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.connect-target {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.connect-form {
+  display: flex;
+  flex-direction: column;
+  max-width: 420px;
+}
+
+.connect-form label {
+  margin-bottom: var(--space-1);
+  font-weight: 500;
+}
+
+.connect-form input {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+}
+
+.connect-form .connect-hint,
+.connection .connect-hint {
+  margin: var(--space-1) 0 var(--space-3);
+  color: var(--text-faint);
+  font-size: var(--text-s);
+}
+
+.connect-form .connect-error {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-m);
+  color: var(--danger);
+}
+
+.connect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.connect-actions button {
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+  background: none;
+}
+
+.connect-actions button:hover {
+  background: var(--bg-hover);
+}
+
+.connect-actions .connect-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.connect-actions .connect-primary:hover {
+  background: var(--accent);
+}
+
+.connect-actions button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.connect-form input:focus-visible,
+.connect-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.connect-help {
+  margin-top: var(--space-5);
+  color: var(--text-muted);
+}
+
+.connect-help summary {
+  cursor: pointer;
+  padding: var(--space-2) 0;
+}
+
+.connect-help pre {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  overflow-x: auto;
+  border-radius: var(--radius-m);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+}
+
+.connection {
+  max-width: 520px;
+}
+
+.connection h2 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.connection-intro {
+  margin: 0 0 var(--space-4);
+  color: var(--text-muted);
+}
+
+.connection-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+}
+
+.connection-facts dt {
+  color: var(--text-muted);
+}
+
+.connection-facts dd {
+  margin: 0;
+}
+
+.connection-status-online {
+  color: var(--ok);
+}
+
+.connection-status-offline {
+  color: var(--danger);
+}
+
+.connection-status-connecting {
+  color: var(--warn);
+}
+
+.connection .connect-actions + .connect-hint {
+  margin-top: var(--space-3);
+}
+
+/* Same query as app/mobile.css: comfortable touch targets, and inputs at 16px
+   so iOS does not zoom the page when one is focused. */
+@media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  .connect-form input,
+  .connect-actions button {
+    min-height: 44px;
+  }
+
+  .connect-form input {
+    font-size: 16px;
+  }
+
+  .connect-actions button {
+    flex: 1 1 auto;
+  }
+
+  .connect-help summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
+}

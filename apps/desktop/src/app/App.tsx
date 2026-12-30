@@ -1,5 +1,6 @@
 import { ExternalLink, Settings, X } from "lucide-react";
 import { useEffect } from "react";
+import { DrawerButton, DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { popOut } from "../features/windows";
 import { initDaemon, onDaemonChange, pingDaemon } from "../lib/daemon";
@@ -88,10 +89,13 @@ function Shell() {
   const sidebar = featuresIn("sidebar");
   const main = featuresIn("main");
   const visible = main.some((feature) => feature.id === activeMain) ? activeMain : main[0]?.id;
+  // Narrow screens only: the sidebar becomes a slide-over drawer (see mobile.css).
+  const drawer = useDrawer();
 
   return (
-    <div className="shell">
+    <div className="shell" data-drawer={drawer}>
       <header className="topbar" data-tauri-drag-region>
+        <DrawerButton />
         <span className="brand">Workspace</span>
         <span className="topbar-worktree" title={activeWorktree ?? undefined}>
           {activeWorktree ?? "No worktree selected"}
@@ -103,7 +107,7 @@ function Shell() {
         </button>
       </header>
 
-      <aside className="sidebar">
+      <aside className="sidebar" id="sidebar" inert={drawer === "closed"}>
         {sidebar.map((feature) => (
           <section key={feature.id} className="sidebar-section" aria-label={feature.title}>
             <h2>{feature.title}</h2>
@@ -141,6 +145,7 @@ function Shell() {
         ))}
       </main>
 
+      <DrawerScrim />
       <SettingsView />
       {registry.map((feature) =>
         feature.Background ? <feature.Background key={feature.id} /> : null,

@@ -1,1 +1,205 @@
-/* Narrow-screen and touch overrides for the shell. Slot for the `mobile` feature. */
+/* Narrow-screen and touch overrides for the shell. Slot for the `mobile` feature.
+
+   Two conditions:
+   - "narrow": a phone, or any window under 700px. The desktop app's minimum
+     window width is 720px, so the Mac app never enters this layout. A phone on
+     its side is wider than 700px but short, hence the second clause. The same
+     query is `NARROW_QUERY` in features/mobile/drawer.tsx; keep them in step.
+   - "touch": no hover and a coarse pointer, i.e. a phone or tablet at any
+     width. There are no macOS window buttons to leave room for. */
+
+/* Only the narrow layout has a drawer. */
+.drawer-button,
+.drawer-scrim {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .shell {
+    grid-template-rows: calc(38px + env(safe-area-inset-top)) minmax(0, 1fr);
+  }
+
+  .topbar {
+    padding: env(safe-area-inset-top) max(var(--space-3), env(safe-area-inset-right)) 0
+      max(var(--space-3), env(safe-area-inset-left));
+  }
+
+  .sidebar {
+    padding-left: env(safe-area-inset-left);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .main {
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .settings {
+    top: calc(38px + env(safe-area-inset-top));
+  }
+}
+
+@media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  /* One column: top bar, then the main area. */
+  .shell {
+    grid-template: "topbar" calc(48px + env(safe-area-inset-top)) "main" minmax(0, 1fr) / minmax(
+        0,
+        1fr
+      );
+  }
+
+  .topbar {
+    gap: var(--space-1);
+    padding: env(safe-area-inset-top) max(var(--space-1), env(safe-area-inset-right)) 0
+      max(var(--space-1), env(safe-area-inset-left));
+  }
+
+  .brand {
+    display: none;
+  }
+
+  .topbar-worktree {
+    padding: 0 var(--space-1);
+  }
+
+  .topbar .status {
+    padding-right: var(--space-1);
+  }
+
+  /* Touch targets: at least 44px in both directions. */
+  .icon-button {
+    width: 44px;
+    height: 44px;
+    flex: none;
+  }
+
+  /* iOS zooms the page when a focused field's text is under 16px. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  button,
+  select,
+  [role="button"],
+  input:not([type="checkbox"], [type="radio"], [type="range"]) {
+    min-height: 44px;
+  }
+
+  .drawer-button {
+    display: inline-grid;
+  }
+
+  /* The sidebar slides over the page from the left. */
+  .sidebar {
+    grid-area: auto;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 8;
+    width: min(86vw, 340px);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+    overscroll-behavior: contain;
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 180ms ease,
+      visibility 0s linear 180ms;
+  }
+
+  .shell[data-drawer="open"] .sidebar {
+    transform: none;
+    visibility: visible;
+    transition: transform 180ms ease;
+  }
+
+  .drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 7;
+    padding: 0;
+    border: 0;
+    background: color-mix(in srgb, var(--bg-sunken) 65%, transparent);
+  }
+
+  /* Main tabs move to a bottom bar, within thumb reach. */
+  .main {
+    padding-bottom: 0;
+  }
+
+  .tabs {
+    order: 1;
+    flex: none;
+    height: auto;
+    gap: var(--space-1);
+    padding: var(--space-1) max(var(--space-1), env(safe-area-inset-right))
+      calc(var(--space-1) + env(safe-area-inset-bottom))
+      max(var(--space-1), env(safe-area-inset-left));
+    overflow-x: auto;
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+    background: var(--bg-raised);
+    scrollbar-width: none;
+  }
+
+  .tabs [role="tab"] {
+    flex: 1 0 auto;
+    min-width: 72px;
+    height: 44px;
+  }
+
+  /* Pop-out windows are a desktop idea. */
+  .tabs-spacer,
+  .tabs > .icon-button {
+    display: none;
+  }
+
+  /* Settings takes the whole screen: sections across the top, panel below. */
+  .settings {
+    inset: 0;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-1);
+    /* Leaves room on the right for the close button. */
+    padding: var(--space-1) 52px var(--space-1) var(--space-2);
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    scrollbar-width: none;
+  }
+
+  .settings-title {
+    display: none;
+  }
+
+  .settings-nav button {
+    flex: none;
+    padding: 0 var(--space-3);
+    white-space: nowrap;
+  }
+
+  .settings-body {
+    position: static;
+    padding: var(--space-4) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom));
+  }
+
+  .settings-close {
+    position: fixed;
+    top: calc(var(--space-1) + env(safe-area-inset-top));
+    right: max(var(--space-1), env(safe-area-inset-right));
+    background: var(--bg-raised);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .shell[data-drawer="open"] .sidebar {
+    transition: none;
+  }
+}
