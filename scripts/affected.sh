@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Works out which tests a change needs, and runs only those.
+#
+#   scripts/affected.sh plan [base]   print the plan as key=value lines
+#   scripts/affected.sh rust [base]   run the Rust tests the change needs
+#   scripts/affected.sh web  [base]   run the UI tests the change needs
+#   scripts/affected.sh run  [base]   run both
+#
+# `base` is what to compare against (default: origin/main). The change is
+# everything on this branch since it left `base`, plus uncommitted work.
+#
+# Set AFFECTED_FULL=1 to force the whole fast suite (CI does on pushes to main).
+# `plan` reads file names from stdin instead of git when AFFECTED_STDIN=1,
+# which is how scripts/affected.test.sh checks the rules below.
+#
+# The rules, in short (docs/architecture.md has the table):
+#   - a file inside one feature's slot    -> that feature's tests
+#   - a shared Rust file or Cargo file    -> every Rust test
+#   - a UI source file                    -> UI tests that import it (Vitest's
+#                                            module graph decides)
+#   - UI config or dependencies           -> every UI test
+#   - CI workflows or these scripts       -> everything
+#   - docs and other files                -> nothing
+set -euo pipefail
+
+FEATURES="agents fs models network notify relay terminal worktrees"
+
+is_feature() {
+  case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+changed_files() {
+  local base=$1
+  if [ "${AFFECTED_STDIN:-}" = "1" ]; then
+    cat
+    return
+  fi
+  if ! git rev-parse --verify --quiet "$base" >/dev/null; then
+    echo "affected.sh: cannot find '$base' to compare against; running everything" >&2
+    echo "__everything__"
+    return
+  fi
+  {
+    git diff --name-only "$base"...HEAD
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard
+  } | sort -u
+}
+
+# Sets: RUST (none|features|all), RUST_FEATURES (space separated),
+#       WEB (none|related|all), DESKTOP (true|false)
+make_plan() {
+  local base=$1 file feature
+  RUST=none RUST_FEATURES="" WEB=none DESKTOP=false
+
+  if [ "${AFFECTED_FULL:-}" = "1" ]; then
+    RUST=all WEB=all DESKTOP=true
+    return
+  fi
+
+  add_feature() {
+    if ! is_feature "$1"; then
+      RUST=all
+      return
+    fi
+    [ "$RUST" = all ] && return
+    RUST=features
+    case " $RUST_FEATURES " in *" $1 "*) ;; *) RUST_FEATURES="${RUST_FEATURES:+$RUST_FEATURES }$1" ;; esac
+  }
+  web_at_least_related() { [ "$WEB" = all ] || WEB=related; }
+
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    case "$file" in
+      __everything__ | .github/workflows/* | scripts/*)
+        RUST=all WEB=all DESKTOP=true ;;
+
+      # Rust: shared files first, then one slot per feature.
+      Cargo.toml | Cargo.lock | rust-toolchain | rust-toolchain.toml | .cargo/*)
+        RUST=all DESKTOP=true ;;
+      crates/protocol/src/lib.rs | crates/protocol/src/event.rs)
+        RUST=all ;;
+      crates/protocol/src/*.rs)
+        feature=${file##*/}
+        add_feature "${feature%.rs}" ;;
+      crates/core/src/*/*)
+        feature=${file#crates/core/src/}
+        add_feature "${feature%%/*}" ;;
+      crates/daemon/src/routes/mod.rs | crates/daemon/src/routes/events.rs | crates/daemon/tests/api.rs)
+        RUST=all ;;
+      crates/daemon/src/routes/*.rs | crates/daemon/tests/*.rs)
+        feature=${file##*/}
+        add_feature "${feature%.rs}" ;;
+      crates/relay/*)
+        add_feature relay ;;
+      crates/*)
+        RUST=all ;;
+
+      # The Mac app shell (compiled and tested on macOS only).
+      apps/desktop/src-tauri/*)
+        DESKTOP=true ;;
+
+      # UI: source files let Vitest pick related tests; anything that can
+      # change how every test runs means all of them.
+      apps/desktop/src/test/*)
+        WEB=all ;;
+      apps/desktop/src/*)
+        web_at_least_related ;;
+      apps/desktop/* | package.json | package-lock.json)
+        WEB=all ;;
+
+      # Docs, Makefile, justfile, editor and agent config: no tests.
+      *) ;;
+    esac
+  done < <(changed_files "$base")
+
+  [ "$RUST" = all ] && RUST_FEATURES=""
+  return 0
+}
+
+print_plan() {
+  echo "rust=$RUST"
+  echo "rust_features=$RUST_FEATURES"
+  echo "web=$WEB"
+  echo "desktop=$DESKTOP"
+}
+
+run_rust() {
+  local feature
+  case "$RUST" in
+    none)
+      echo "No Rust changes: skipping Rust tests." ;;
+    all)
+      echo "Shared Rust code changed: running every Rust test."
+      cargo test ;;
+    features)
+      echo "Rust features changed: $RUST_FEATURES"
+      for feature in $RUST_FEATURES; do
+        echo "--- $feature"
+        cargo test -p workspace-protocol --lib -- "$feature::"
+        cargo test -p workspace-core --lib -- "$feature::"
+        cargo test -p workspace-daemon --test "$feature"
+        if [ "$feature" = relay ]; then
+          cargo test -p workspace-relay
+        fi
+      done ;;
+  esac
+}
+
+run_web() {
+  local base=$1
+  case "$WEB" in
+    none)
+      echo "No UI changes: skipping UI tests." ;;
+    all)
+      echo "UI config or dependencies changed: running every UI test."
+      npm test ;;
+    related)
+      echo "UI source changed: running the tests that import the changed files."
+      (cd apps/desktop && npx vitest run --changed "$base" --passWithNoTests) ;;
+  esac
+}
+
+command=${1:-plan}
+base=${2:-origin/main}
+cd "$(git rev-parse --show-toplevel)"
+
+case "$command" in
+  plan) make_plan "$base"; print_plan ;;
+  rust) make_plan "$base"; run_rust ;;
+  web) make_plan "$base"; run_web "$base" ;;
+  run) make_plan "$base"; print_plan; run_rust; run_web "$base" ;;
+  *)
+    echo "usage: scripts/affected.sh [plan|rust|web|run] [base]" >&2
+    exit 2 ;;
+esac
