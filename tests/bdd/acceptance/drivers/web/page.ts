@@ -48,7 +48,8 @@ export async function open(ctx: VerbContext, label: string, path = "/"): Promise
     const outcome = await ctx.dispatch(action);
     if (outcome.status !== "completed") throw new Error(`${label}: the page did not load.`);
     const drawn = await see(ctx, "#root > *", "Workspace draws its window", {
-      timeoutMs: 15_000,
+      // A healthy load draws in well under a second; do not wait long to retry.
+      timeoutMs: attempt === 1 ? 6_000 : 15_000,
       optional: attempt === 1,
     });
     if (drawn) return;
