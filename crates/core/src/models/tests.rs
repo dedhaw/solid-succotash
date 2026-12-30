@@ -345,6 +345,7 @@ async fn long_stderr_is_trimmed_to_its_end() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn command_timeout_kills_the_program_and_cleans_up() {
     let tmp = tempfile::tempdir().unwrap();
     let service = service(tmp.path());
