@@ -1,0 +1,23 @@
+{
+  "address": "1122334455",
+  "clock": 1767052800000,
+  "config": {
+    "settings": {
+      "allowTcpFallbackRelay": true,
+      "portMappingEnabled": true,
+      "primaryPort": 9993,
+      "softwareUpdate": "disable",
+      "softwareUpdateChannel": "release"
+    }
+  },
+  "online": true,
+  "planetWorldId": 149604618,
+  "planetWorldTimestamp": 1738848951118,
+  "publicIdentity": "1122334455:0:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "tcpFallbackActive": false,
+  "version": "1.14.2",
+  "versionBuild": 0,
+  "versionMajor": 1,
+  "versionMinor": 14,
+  "versionRev": 2
+}

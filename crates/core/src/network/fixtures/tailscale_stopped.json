@@ -1,0 +1,70 @@
+{
+  "Version": "1.106.7-t000000000-g000000000",
+  "TUN": true,
+  "BackendState": "Stopped",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": ["100.64.10.1", "fd7a:115c:a1e0::a01"],
+  "Self": {
+    "ID": "nEXAMPLE11CNTRL",
+    "NodeID": 1000000000000001,
+    "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000001",
+    "HostName": "studio-mac",
+    "DNSName": "studio-mac.example-net.ts.net.",
+    "OS": "macOS",
+    "UserID": 1000001,
+    "TailscaleIPs": ["100.64.10.1", "fd7a:115c:a1e0::a01"],
+    "AllowedIPs": ["100.64.10.1/32", "fd7a:115c:a1e0::a01/128"],
+    "Addrs": [],
+    "CurAddr": "",
+    "Relay": "",
+    "PeerRelay": "",
+    "RxBytes": 0,
+    "TxBytes": 0,
+    "Created": "2026-01-01T00:00:00Z",
+    "LastWrite": "0001-01-01T00:00:00Z",
+    "LastSeen": "0001-01-01T00:00:00Z",
+    "LastHandshake": "0001-01-01T00:00:00Z",
+    "Online": false,
+    "ExitNode": false,
+    "ExitNodeOption": false,
+    "Active": false,
+    "PeerAPIURL": null,
+    "TaildropTarget": 0,
+    "NoFileSharingReason": "",
+    "InNetworkMap": true,
+    "InMagicSock": false,
+    "InEngine": false,
+    "KeyExpiry": "2027-01-01T00:00:00Z"
+  },
+  "Health": ["Tailscale is stopped."],
+  "MagicDNSSuffix": "example-net.ts.net",
+  "CurrentTailnet": {
+    "Name": "example-net.ts.net",
+    "StableID": "TEXAMPLE11CNTRL",
+    "MagicDNSSuffix": "example-net.ts.net",
+    "MagicDNSEnabled": true
+  },
+  "CertDomains": null,
+  "ExtraRecords": null,
+  "Peer": {
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000003": {
+      "ID": "nEXAMPLE13CNTRL",
+      "HostName": "build-box",
+      "DNSName": "build-box.example-net.ts.net.",
+      "OS": "linux",
+      "UserID": 1000001,
+      "TailscaleIPs": ["100.64.10.2", "fd7a:115c:a1e0::a02"],
+      "Online": false
+    }
+  },
+  "User": {
+    "1000001": {
+      "ID": 1000001,
+      "LoginName": "person@example.com",
+      "DisplayName": "Example Person",
+      "ProfilePicURL": ""
+    }
+  },
+  "ClientVersion": null
+}
