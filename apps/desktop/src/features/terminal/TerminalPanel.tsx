@@ -21,10 +21,19 @@ function folderName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? "/";
 }
 
-function stateLabel(terminal: TerminalInfo): string | null {
+/**
+ * What a tab says about a process that has ended. Only a command something
+ * started (an agent, a login) that failed is a warning. The user's own shell
+ * just "ended", whatever status its last command left behind: on macOS a
+ * plain `exit` in a fresh shell reports 1.
+ */
+function endState(terminal: TerminalInfo): { label: string; failed: boolean } | null {
   if (terminal.running) return null;
-  return terminal.exit_code === null ? "ended" : `exit ${terminal.exit_code}`;
+  if (terminal.shell || terminal.exit_code === null) return { label: "ended", failed: false };
+  return { label: `exit ${terminal.exit_code}`, failed: terminal.exit_code !== 0 };
 }
+
+const CLOSED_NOTICE = "That terminal was closed.";
 
 export function TerminalPanel() {
   const activeWorktree = useShell((state) => state.activeWorktree);
@@ -35,7 +44,17 @@ export function TerminalPanel() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  /** Says that a terminal another feature asked for no longer exists. */
+  const [notice, setNotice] = useState<string | null>(null);
   const latestRefresh = useRef(0);
+  /** The terminals as last rendered, for handlers that outlive a render. */
+  const known = useRef<TerminalInfo[]>([]);
+  /**
+   * A terminal another feature asked to show that was not in the list: it is
+   * selected, or reported as closed, by the first refresh started after the
+   * request (`after` is the last refresh started before it).
+   */
+  const wanted = useRef<{ id: string; after: number } | null>(null);
 
   const refresh = useCallback(async () => {
     const ticket = ++latestRefresh.current;
@@ -45,6 +64,13 @@ export function TerminalPanel() {
       if (ticket !== latestRefresh.current) return;
       setTerminals(list);
       setLoadError(null);
+      const request = wanted.current;
+      if (request && ticket > request.after) {
+        wanted.current = null;
+        if (list.some((terminal) => terminal.id === request.id)) setSelected(request.id);
+        // Otherwise keep showing what was selected, and say why nothing moved.
+        else setNotice(CLOSED_NOTICE);
+      }
     } catch (error) {
       if (ticket !== latestRefresh.current) return;
       setLoadError(describe(error));
@@ -74,7 +100,15 @@ export function TerminalPanel() {
     const onFocus = (event: Event) => {
       const id = (event as CustomEvent<Partial<FocusTerminalDetail> | null>).detail?.id;
       if (typeof id !== "string") return;
-      setSelected(id);
+      setNotice(null);
+      if (known.current.some((terminal) => terminal.id === id)) {
+        wanted.current = null;
+        setSelected(id);
+        return;
+      }
+      // Not one we know: it was just started, or it has been closed. Ask the
+      // daemon before selecting anything.
+      wanted.current = { id, after: latestRefresh.current };
       refresh();
     };
     window.addEventListener("workspace:focus-terminal", onFocus);
@@ -84,6 +118,7 @@ export function TerminalPanel() {
   const open = async () => {
     setCreating(true);
     setActionError(null);
+    setNotice(null);
     try {
       const created = await createTerminal(activeWorktree ? { cwd: activeWorktree } : {});
       setTerminals((current) => [
@@ -99,6 +134,7 @@ export function TerminalPanel() {
   };
 
   const list = terminals ?? [];
+  known.current = list;
   const current = list.find((terminal) => terminal.id === selected) ?? list[list.length - 1];
 
   const close = async (terminal: TerminalInfo) => {
@@ -118,12 +154,31 @@ export function TerminalPanel() {
     setTerminals((items) => (items ?? []).filter((item) => item.id !== terminal.id));
   };
 
+  const select = (id: string) => {
+    setNotice(null);
+    setSelected(id);
+  };
+
+  // On a narrow screen the tab row scrolls sideways; keep the shown tab in it.
+  const currentId = current?.id;
+  useEffect(() => {
+    if (!currentId) return;
+    // The tab's wrapper, so that its close button comes into view with it.
+    const tab = document.getElementById(`terminal-tab-${currentId}`)?.parentElement;
+    tab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [currentId]);
+
   const newButton = (
     <button type="button" className="terminal-new" onClick={open} disabled={creating}>
       <Plus size={14} aria-hidden="true" />
-      New terminal
+      <span className="terminal-new-label">New terminal</span>
     </button>
   );
+  const closedNotice = notice ? (
+    <p className="terminal-info" role="status">
+      {notice}
+    </p>
+  ) : null;
 
   if (list.length === 0) {
     return (
@@ -139,6 +194,7 @@ export function TerminalPanel() {
           </>
         ) : (
           <>
+            {closedNotice}
             <p>No terminals open.</p>
             <p className="terminal-hint">
               {activeWorktree
@@ -158,7 +214,7 @@ export function TerminalPanel() {
       <div className="terminal-bar">
         <div className="terminal-tabs" role="tablist" aria-label="Terminals">
           {list.map((terminal) => {
-            const state = stateLabel(terminal);
+            const state = endState(terminal);
             const isCurrent = terminal.id === current?.id;
             return (
               <div
@@ -173,11 +229,17 @@ export function TerminalPanel() {
                   aria-selected={isCurrent}
                   aria-controls={`terminal-pane-${terminal.id}`}
                   title={terminal.cwd}
-                  onClick={() => setSelected(terminal.id)}
+                  onClick={() => select(terminal.id)}
                 >
                   <span className="terminal-tab-title">{terminal.title}</span>
                   <span className="terminal-tab-cwd">{folderName(terminal.cwd)}</span>
-                  {state ? <span className="terminal-tab-state">{state}</span> : null}
+                  {state ? (
+                    <span
+                      className={state.failed ? "terminal-tab-state failed" : "terminal-tab-state"}
+                    >
+                      {state.label}
+                    </span>
+                  ) : null}
                 </button>
                 <button
                   type="button"
@@ -193,6 +255,7 @@ export function TerminalPanel() {
         </div>
         {newButton}
       </div>
+      {closedNotice}
       {actionError ? (
         <p className="terminal-error" role="alert">
           {actionError}
@@ -219,6 +282,7 @@ export function TerminalPanel() {
                 id={terminal.id}
                 title={terminal.title}
                 active={terminal.id === current?.id}
+                shell={terminal.shell === true}
                 onDisconnect={refresh}
               />
             </Suspense>

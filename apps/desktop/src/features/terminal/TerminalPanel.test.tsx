@@ -8,8 +8,8 @@ import type { TerminalInfo } from "./types";
 
 // The real view draws with xterm.js and opens a WebSocket; neither exists in jsdom.
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ id, active }: { id: string; active: boolean }) => (
-    <div data-testid={`view-${id}`} data-active={active} />
+  TerminalView: ({ id, active, shell }: { id: string; active: boolean; shell?: boolean }) => (
+    <div data-testid={`view-${id}`} data-active={active} data-shell={shell} />
   ),
 }));
 
@@ -110,6 +110,29 @@ describe("TerminalPanel", () => {
     expect(await screen.findByTestId("view-shell")).toHaveAttribute("data-active", "true");
     expect(await screen.findByTestId("view-build")).toHaveAttribute("data-active", "false");
     expect(screen.getByTestId("view-build").parentElement).not.toBeVisible();
+  });
+
+  it("warns about a command that failed, but not about a shell the user left", async () => {
+    daemon.terminals = [
+      // A plain `exit` in a fresh macOS shell reports status 1.
+      terminal("mine", { title: "zsh", shell: true, running: false, exit_code: 1 }),
+      terminal("agent", { title: "Claude Code", shell: false, running: false, exit_code: 1 }),
+      terminal("login", { title: "Sign in", shell: false, running: false, exit_code: 0 }),
+      terminal("stopped", { title: "Codex", shell: false, running: false, exit_code: null }),
+    ];
+    render(<TerminalPanel />);
+    const state = async (name: RegExp) => {
+      const found = (await screen.findByRole("tab", { name })).querySelector(".terminal-tab-state");
+      return { text: found?.textContent, failed: found?.classList.contains("failed") };
+    };
+
+    expect(await state(/zsh/)).toEqual({ text: "ended", failed: false });
+    expect(await state(/Claude Code/)).toEqual({ text: "exit 1", failed: true });
+    expect(await state(/Sign in/)).toEqual({ text: "exit 0", failed: false });
+    expect(await state(/Codex/)).toEqual({ text: "ended", failed: false });
+    // The view words its own notice the same way.
+    expect(await screen.findByTestId("view-mine")).toHaveAttribute("data-shell", "true");
+    expect(await screen.findByTestId("view-agent")).toHaveAttribute("data-shell", "false");
   });
 
   it("opens a shell in the active worktree", async () => {
@@ -214,6 +237,38 @@ describe("TerminalPanel", () => {
       "aria-selected",
       "true",
     );
+  });
+
+  it("keeps the shown terminal and says so when asked for one that was closed", async () => {
+    daemon.terminals = [terminal("one"), terminal("two"), terminal("three")];
+    render(<TerminalPanel />);
+    await userEvent.click(await screen.findByRole("tab", { name: /one/ }));
+    expect(tab(/one/)).toHaveAttribute("aria-selected", "true");
+
+    // An agent's row still points at a terminal whose tab the user closed.
+    act(() => {
+      window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id: "gone" } }));
+    });
+    expect(await screen.findByText("That terminal was closed.")).toHaveAttribute("role", "status");
+    // Not some unrelated terminal (the last tab) in its place.
+    expect(tab(/one/)).toHaveAttribute("aria-selected", "true");
+    expect(tab(/three/)).toHaveAttribute("aria-selected", "false");
+    expect(await screen.findByTestId("view-one")).toHaveAttribute("data-active", "true");
+
+    // The notice goes away once the user moves on.
+    await userEvent.click(tab(/two/));
+    expect(screen.queryByText("That terminal was closed.")).not.toBeInTheDocument();
+    expect(tab(/two/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("says a requested terminal was closed when there are none left", async () => {
+    render(<TerminalPanel />);
+    await screen.findByText("No terminals open.");
+    act(() => {
+      window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id: "gone" } }));
+    });
+    expect(await screen.findByText("That terminal was closed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New terminal" })).toBeInTheDocument();
   });
 
   it("refreshes on terminal events and ignores other topics", async () => {

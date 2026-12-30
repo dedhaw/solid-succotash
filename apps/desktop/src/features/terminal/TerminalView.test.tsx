@@ -10,6 +10,8 @@ import type { XtermHandle, XtermProps } from "./Xterm";
 const xterm = vi.hoisted(() => ({
   calls: [] as string[],
   props: null as null | Pick<XtermProps, "onInput" | "onResize" | "onLink">,
+  /** What the terminal says its size is; null while it was never laid out. */
+  size: { cols: 100, rows: 30 } as { cols: number; rows: number } | null,
 }));
 
 vi.mock("./Xterm", () => ({
@@ -24,7 +26,7 @@ vi.mock("./Xterm", () => ({
           ),
         reset: () => xterm.calls.push("reset"),
         focus: () => xterm.calls.push("focus"),
-        size: () => ({ cols: 100, rows: 30 }),
+        size: () => xterm.size,
       }),
       [],
     );
@@ -86,6 +88,7 @@ beforeEach(() => {
   FakeSocket.instances = [];
   xterm.calls = [];
   xterm.props = null;
+  xterm.size = { cols: 100, rows: 30 };
   vi.stubGlobal("WebSocket", FakeSocket);
   setDaemon({ url: "http://127.0.0.1:9", token: "tok" });
 });
@@ -123,6 +126,50 @@ describe("TerminalView", () => {
     ]);
   });
 
+  it("sends no size for a terminal that has never been laid out, then its real one", () => {
+    // A tab in the background, mounted but hidden: it has no size of its own.
+    xterm.size = null;
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    // Nothing made up (xterm's 80 x 24 placeholder) is forced on the process,
+    // which another window may be showing at its real size.
+    expect(socket().sent).toEqual([]);
+
+    // The tab is shown: the terminal reports the size it really has.
+    act(() => xterm.props?.onResize(118, 37));
+    expect(socket().sent).toEqual([JSON.stringify({ type: "resize", cols: 118, rows: 37 })]);
+  });
+
+  it("starts the screen over when the daemon says it fell behind", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    socket().output("line 1\r\nline 2\r\n");
+    // Too much was printed for this client to be sent all of it. The daemon
+    // sends the scrollback again rather than leave a hole in the output.
+    socket().message({ type: "reset" });
+    socket().output("line 9\r\nline 10\r\n");
+    expect(xterm.calls).toEqual([
+      "reset",
+      "write:line 1\r\nline 2\r\n",
+      "reset",
+      "write:line 9\r\nline 10\r\n",
+    ]);
+
+    // Still the same connection, still taking input.
+    const typed = new TextEncoder().encode("q");
+    act(() => xterm.props?.onInput(typed));
+    expect(socket().sent.at(-1)).toEqual(typed);
+  });
+
+  it("does not show the exit code of the user's own shell", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} shell />);
+    socket().accept();
+    // A plain `exit` in a fresh macOS shell reports status 1.
+    socket().message({ type: "exit", exit_code: 1 });
+    expect(xterm.calls.at(-1)).toContain("[Shell ended.]");
+    expect(xterm.calls.at(-1)).not.toContain("code 1");
+  });
+
   it("sends what the user types as bytes, until the process has ended", () => {
     render(<TerminalView id="t1" title="zsh" active={false} />);
     socket().accept();
@@ -140,6 +187,7 @@ describe("TerminalView", () => {
     render(<TerminalView id="t1" title="zsh" active={false} />);
     socket().accept();
     socket().message({ type: "something-new" });
+    socket().message(null);
     act(() => socket().onmessage?.({ data: "not json" }));
     expect(xterm.calls).toEqual(["reset"]);
 
