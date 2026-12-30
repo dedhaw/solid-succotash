@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all lint fmt fmt-check typecheck check build clean
+.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all protect-main lint fmt fmt-check typecheck check build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -87,6 +87,10 @@ android-dev: ## Run the Android app in the emulator, with hot reload
 	@$(NEED_ANDROID)
 	@[ -d $(ANDROID_PROJECT) ] || { echo "No Android project yet. Run: make android-init"; exit 1; }
 	npm run tauri -- android dev $(ARGS)
+
+protect-main: ## Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
+	gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
+	@echo "main is protected: pull request required, 'All checks passed' must succeed."
 
 clean: ## Delete build output
 	cargo clean

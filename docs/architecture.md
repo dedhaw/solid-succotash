@@ -91,3 +91,16 @@ on a real timer (a timeout, a reconnect backoff). Mark it:
 
 Every feature should keep at least one fast test of its main path, so a pull
 request still catches a broken feature.
+
+## Merging to main
+
+`main` is protected. The rules live in `.github/branch-protection.json` and are
+applied with `make protect-main`:
+
+- Every change arrives through a pull request. Nobody pushes to `main`
+  directly, admins included.
+- The pull request's `All checks passed` check must succeed first. That check
+  passes only when the Rust and UI jobs in `.github/workflows/ci.yml` pass.
+- No approval is required, and force pushes and deleting `main` are blocked.
+
+Run `make check` before opening a pull request; it is what CI runs.
