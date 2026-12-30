@@ -2,9 +2,20 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 
+// Requests made through the default `fetch` below, i.e. ones no test stubbed.
+let unstubbed: string[] = [];
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  const reached = unstubbed;
+  unstubbed = [];
+  if (reached.length > 0) {
+    throw new Error(
+      `This test made requests without stubbing fetch: ${reached.join(", ")}. ` +
+        'Stub it, e.g. vi.stubGlobal("fetch", vi.fn()).',
+    );
+  }
 });
 
 /**
@@ -36,6 +47,17 @@ class InertWebSocket extends EventTarget {
   }
 }
 
+/**
+ * The same for HTTP: an unstubbed request is refused and fails the test that
+ * made it, so it cannot quietly depend on what is running on the machine.
+ */
+function refuseFetch(input: RequestInfo | URL): Promise<Response> {
+  const url = input instanceof Request ? input.url : String(input);
+  unstubbed.push(url);
+  return Promise.reject(new TypeError(`fetch is not stubbed in this test: ${url}`));
+}
+
 beforeEach(() => {
   vi.stubGlobal("WebSocket", InertWebSocket);
+  vi.stubGlobal("fetch", refuseFetch);
 });
