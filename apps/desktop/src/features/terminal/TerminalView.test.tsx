@@ -1,0 +1,205 @@
+import { act, render, screen } from "@testing-library/react";
+import { type Ref, useImperativeHandle } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useShell } from "../../app/store";
+import { setDaemon } from "../../lib/daemon";
+import { TerminalView } from "./TerminalView";
+import type { XtermHandle, XtermProps } from "./Xterm";
+
+/** What the mocked xterm was told to do, and the callbacks it was given. */
+const xterm = vi.hoisted(() => ({
+  calls: [] as string[],
+  props: null as null | Pick<XtermProps, "onInput" | "onResize" | "onLink">,
+}));
+
+vi.mock("./Xterm", () => ({
+  Xterm: ({ ref, label, onInput, onResize, onLink }: XtermProps) => {
+    xterm.props = { onInput, onResize, onLink };
+    useImperativeHandle(
+      ref as Ref<XtermHandle>,
+      () => ({
+        write: (data) =>
+          xterm.calls.push(
+            `write:${typeof data === "string" ? data : new TextDecoder().decode(data)}`,
+          ),
+        reset: () => xterm.calls.push("reset"),
+        focus: () => xterm.calls.push("focus"),
+        size: () => ({ cols: 100, rows: 30 }),
+      }),
+      [],
+    );
+    return <textarea data-testid="xterm" aria-label={label} readOnly />;
+  },
+}));
+
+class FakeSocket {
+  static OPEN = 1;
+  static instances: FakeSocket[] = [];
+  readyState = 0;
+  binaryType = "blob";
+  sent: (string | Uint8Array)[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((message: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(readonly url: string) {
+    FakeSocket.instances.push(this);
+  }
+
+  send(data: string | Uint8Array) {
+    this.sent.push(data);
+  }
+
+  close() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.onclose?.();
+  }
+
+  // What the daemon does:
+  accept() {
+    this.readyState = FakeSocket.OPEN;
+    act(() => this.onopen?.());
+  }
+
+  output(text: string) {
+    act(() => this.onmessage?.({ data: new TextEncoder().encode(text).buffer }));
+  }
+
+  message(json: unknown) {
+    act(() => this.onmessage?.({ data: JSON.stringify(json) }));
+  }
+
+  drop() {
+    act(() => this.close());
+  }
+}
+
+function socket(index = 0): FakeSocket {
+  const found = FakeSocket.instances[index];
+  if (!found) throw new Error(`no WebSocket #${index} was opened`);
+  return found;
+}
+
+beforeEach(() => {
+  FakeSocket.instances = [];
+  xterm.calls = [];
+  xterm.props = null;
+  vi.stubGlobal("WebSocket", FakeSocket);
+  setDaemon({ url: "http://127.0.0.1:9", token: "tok" });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("TerminalView", () => {
+  it("attaches to its terminal with the token and replays what the daemon sends", () => {
+    render(<TerminalView id="t 1" title="zsh" active={false} />);
+    expect(screen.getByLabelText("Terminal: zsh")).toBeInTheDocument();
+    expect(socket().url).toBe("ws://127.0.0.1:9/api/terminal/t%201/ws?token=tok");
+    expect(socket().binaryType).toBe("arraybuffer");
+
+    socket().accept();
+    socket().output("hello ");
+    socket().output("world");
+    // Reset first: a connection always starts with a full replay.
+    expect(xterm.calls).toEqual(["reset", "write:hello ", "write:world"]);
+  });
+
+  it("tells the daemon its size on connect and whenever it changes", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    // Not connected yet: nothing to send to.
+    act(() => xterm.props?.onResize(80, 24));
+    expect(socket().sent).toEqual([]);
+
+    socket().accept();
+    act(() => xterm.props?.onResize(132, 50));
+    act(() => xterm.props?.onResize(0, 0));
+    expect(socket().sent).toEqual([
+      JSON.stringify({ type: "resize", cols: 100, rows: 30 }),
+      JSON.stringify({ type: "resize", cols: 132, rows: 50 }),
+    ]);
+  });
+
+  it("sends what the user types as bytes, until the process has ended", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    const typed = new TextEncoder().encode("ls\r");
+    act(() => xterm.props?.onInput(typed));
+    expect(socket().sent.slice(1)).toEqual([typed]);
+
+    socket().message({ type: "exit", exit_code: 3 });
+    expect(xterm.calls.at(-1)).toContain("Process exited with code 3.");
+    act(() => xterm.props?.onInput(typed));
+    expect(socket().sent).toHaveLength(2);
+  });
+
+  it("says a killed process ended, and ignores messages it does not understand", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    socket().message({ type: "something-new" });
+    act(() => socket().onmessage?.({ data: "not json" }));
+    expect(xterm.calls).toEqual(["reset"]);
+
+    socket().message({ type: "exit", exit_code: null });
+    expect(xterm.calls.at(-1)).toContain("Process ended.");
+  });
+
+  it("reconnects after the connection drops and asks for the list to be refreshed", () => {
+    vi.useFakeTimers();
+    const onDisconnect = vi.fn();
+    render(<TerminalView id="t1" title="zsh" active={false} onDisconnect={onDisconnect} />);
+    socket().accept();
+    socket().output("before");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    socket().drop();
+    expect(screen.getByRole("status")).toHaveTextContent("Connection lost. Reconnecting…");
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    act(() => vi.advanceTimersByTime(1500));
+    expect(FakeSocket.instances).toHaveLength(2);
+    socket(1).accept();
+    socket(1).output("before");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // The replay replaces what was on screen rather than repeating it.
+    expect(xterm.calls).toEqual(["reset", "write:before", "reset", "write:before"]);
+  });
+
+  it("closes its connection and stops reconnecting when removed", () => {
+    vi.useFakeTimers();
+    const onDisconnect = vi.fn();
+    const view = render(
+      <TerminalView id="t1" title="zsh" active={false} onDisconnect={onDisconnect} />,
+    );
+    socket().accept();
+    view.unmount();
+    expect(socket().readyState).toBe(3);
+    vi.advanceTimersByTime(5000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("focuses the terminal when it becomes the selected one", () => {
+    const view = render(<TerminalView id="t1" title="zsh" active={false} />);
+    expect(xterm.calls).not.toContain("focus");
+    view.rerender(<TerminalView id="t1" title="zsh" active={true} />);
+    expect(xterm.calls).toContain("focus");
+  });
+
+  it("hands links to the browser feature", () => {
+    const opened: unknown[] = [];
+    const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+    window.addEventListener("workspace:open-url", listener);
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    act(() => xterm.props?.onLink?.("http://localhost:3000"));
+    window.removeEventListener("workspace:open-url", listener);
+
+    expect(opened).toEqual([{ url: "http://localhost:3000" }]);
+    expect(useShell.getState().activeMain).toBe("browser");
+    useShell.setState({ activeMain: "terminal" });
+  });
+});
