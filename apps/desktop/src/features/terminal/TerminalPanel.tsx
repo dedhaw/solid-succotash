@@ -121,6 +121,11 @@ export function TerminalPanel() {
     setNotice(null);
     try {
       const created = await createTerminal(activeWorktree ? { cwd: activeWorktree } : {});
+      // A list that was requested before the terminal existed may still be on
+      // its way (other clients' terminals cause refreshes all the time). It
+      // must not take the new tab away again: discard it and ask afresh.
+      latestRefresh.current += 1;
+      refresh();
       setTerminals((current) => [
         ...(current ?? []).filter((terminal) => terminal.id !== created.id),
         created,
@@ -148,6 +153,9 @@ export function TerminalPanel() {
         return;
       }
     }
+    // As in `open`: an older list still on its way would bring the tab back.
+    latestRefresh.current += 1;
+    refresh();
     const index = list.findIndex((item) => item.id === terminal.id);
     const neighbour = list[index + 1] ?? list[index - 1];
     if (current?.id === terminal.id) setSelected(neighbour?.id ?? null);

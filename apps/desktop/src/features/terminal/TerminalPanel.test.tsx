@@ -153,6 +153,38 @@ describe("TerminalPanel", () => {
     expect(await screen.findByTestId("view-t1")).toHaveAttribute("data-active", "true");
   });
 
+  it("keeps a new terminal when an older list arrives after it was opened", async () => {
+    daemon.terminals = [terminal("theirs")];
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /theirs/ });
+
+    // Another client opens a terminal: the panel asks for the list, and the
+    // answer (taken before ours exists) is slow to arrive.
+    const stale = Response.json([terminal("theirs"), terminal("other")]);
+    let deliver: (response: Response) => void = () => {};
+    const answer = daemon.fetch;
+    daemon.fetch = async (input, init) =>
+      (init?.method ?? "GET") === "GET" && deliver.length === 0
+        ? new Promise<Response>((resolve) => {
+            deliver = (response) => resolve(response);
+          })
+        : answer(input, init);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((...args: Parameters<typeof daemon.fetch>) => daemon.fetch(...args)),
+    );
+    emit("terminal", "created", { id: "other" });
+
+    await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    const mine = await screen.findByRole("tab", { name: /zsh/ });
+    await act(async () => deliver(stale));
+
+    // The tab the user just opened, and is about to type into, stays put.
+    expect(mine).toBeInTheDocument();
+    expect(mine).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("view-t2")).toHaveAttribute("data-active", "true");
+  });
+
   it("lets the daemon choose the directory when no worktree is selected", async () => {
     render(<TerminalPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "New terminal" }));
