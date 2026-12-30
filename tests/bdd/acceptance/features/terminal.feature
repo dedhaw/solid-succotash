@@ -14,7 +14,7 @@ Feature: Terminal
     Given Dana has the repository "repo-16" in Workspace
     And Dana has Workspace open and connected to the machine
     And Dana has selected the "main" worktree of "repo-16"
-    When Dana runs "seq 1 20000" in a new terminal
+    When Dana prints the numbers from 1 to "20000" in a new terminal, one per line
     Then Dana finds every line up to "20000" in order when scrolling back through the terminal
 
   Scenario: Dana leaves her shell after a failed command and the tab just says it ended
