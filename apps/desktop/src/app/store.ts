@@ -34,8 +34,6 @@ const STORAGE_KEY = "workspace.shell";
 
 /** What localStorage remembers under `STORAGE_KEY`. */
 interface Saved {
-  /** Key of the daemon the app last talked to. */
-  daemon?: string;
   /** Active worktree by daemon key: a path only means something on its own machine. */
   worktrees: Record<string, string>;
   activeMain?: string;
@@ -60,7 +58,6 @@ function load(): Saved {
   const saved: Saved = { worktrees: {} };
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<Saved> | null;
-    if (typeof parsed?.daemon === "string") saved.daemon = parsed.daemon;
     if (typeof parsed?.activeMain === "string") saved.activeMain = parsed.activeMain;
     for (const [key, path] of Object.entries(parsed?.worktrees ?? {})) {
       if (typeof path === "string" && path) saved.worktrees[key] = path;
@@ -89,16 +86,17 @@ function isMainWindow(): boolean {
 }
 
 const main = isMainWindow();
-const saved = load();
-// The real target is only known once `initDaemon` has run. Until then assume
-// the daemon of the last launch, so a new window starts on the right worktree.
-let daemon = saved.daemon;
+// Key of the daemon this window talks to. Unknown until `initDaemon` has run;
+// the worktree is restored only then. Restoring it earlier would show a path
+// before it is known whose machine it is on, and panels would ask the default
+// daemon address for it.
+let daemon: string | undefined;
 
 export const useShell = create<ShellState>((set) => ({
   daemonStatus: "connecting",
   setDaemonStatus: (daemonStatus) => set({ daemonStatus }),
 
-  activeWorktree: (daemon !== undefined ? saved.worktrees[daemon] : undefined) ?? null,
+  activeWorktree: null,
   setActiveWorktree: (activeWorktree) => {
     set({ activeWorktree });
     const key = daemon ?? daemonKey(getDaemon());
@@ -109,7 +107,7 @@ export const useShell = create<ShellState>((set) => ({
     windowChannel.post({ type: "worktree", daemon: key, path: activeWorktree } as WorktreeMessage);
   },
 
-  activeMain: (main ? saved.activeMain : undefined) ?? "terminal",
+  activeMain: (main ? load().activeMain : undefined) ?? "terminal",
   setActiveMain: (activeMain) => {
     set({ activeMain });
     // A pop-out sets this too (to ask for a panel it does not show); that
@@ -130,23 +128,24 @@ onDaemonChange((target) => {
   const key = daemonKey(target);
   if (key === daemon) return;
   const remembered = load().worktrees[key] ?? null;
-  // With no earlier daemon on record this is not a switch, so keep a
-  // selection made before the target was known.
+  // The first target is not a switch: keep a selection made before it was known.
   const activeWorktree =
     daemon === undefined ? (useShell.getState().activeWorktree ?? remembered) : remembered;
   daemon = key;
   useShell.setState({ activeWorktree });
-  save((next) => {
-    next.daemon = key;
-    if (activeWorktree) next.worktrees[key] = activeWorktree;
-  });
+  if (activeWorktree && activeWorktree !== remembered) {
+    save((next) => {
+      next.worktrees[key] = activeWorktree;
+    });
+  }
 });
 
 windowChannel.subscribe((message) => {
   const sent = message as Partial<WorktreeMessage> | null;
   if (sent?.type !== "worktree" || typeof sent.daemon !== "string") return;
   if (sent.path !== null && typeof sent.path !== "string") return;
-  // A window still pointed at another daemon keeps its own selection.
-  if (daemon !== undefined && sent.daemon !== daemon) return;
+  // Only from windows on the same daemon. Before this window knows its own,
+  // nothing is lost: the sender saved the change, and it is read from there.
+  if (sent.daemon !== daemon) return;
   useShell.setState({ activeWorktree: sent.path });
 });

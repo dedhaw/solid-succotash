@@ -76,8 +76,10 @@ wraps the channel (`post`, `subscribe`), and falls back to localStorage
 `src/app/store.ts` uses both:
 
 - **Remembered** in localStorage under `workspace.shell`:
-  `{ daemon, worktrees: { <daemon key>: path }, activeMain }`. A new window
-  (and the main window after a reload or relaunch) starts from it.
+  `{ worktrees: { <daemon key>: path }, activeMain }`. A new window (and the
+  main window after a reload or relaunch) starts from it. The worktree is
+  restored once `initDaemon` has resolved the daemon, not before: until then
+  it is not known which machine a saved path belongs to.
 - **Per daemon**: a path only means something on its own machine, so the
   worktree is stored by daemon key: the daemon's URL, or `embedded` for the
   embedded daemon, whose port changes every launch. Pointing the app at

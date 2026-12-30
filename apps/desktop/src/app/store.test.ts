@@ -37,8 +37,9 @@ describe("shell state across reloads", () => {
     first.shell.getState().setActiveMain("editor");
 
     const reloaded = await openWindow({ url: A });
-    // Already there before the daemon target is known, so nothing flashes empty.
-    expect(reloaded.seeded).toBe("/repo/feature");
+    // Not before the daemon is known: until then panels would ask the default
+    // address for a path that may belong to another machine.
+    expect(reloaded.seeded).toBeNull();
     expect(reloaded.shell.getState().activeWorktree).toBe("/repo/feature");
     expect(reloaded.shell.getState().activeMain).toBe("editor");
   });
@@ -97,7 +98,7 @@ describe("shell state across windows", () => {
     const main = await openWindow({ url: A });
     main.shell.getState().setActiveWorktree("/repo");
     const popOut = await openWindow({ url: A }, "?view=editor");
-    expect(popOut.seeded).toBe("/repo");
+    expect(popOut.shell.getState().activeWorktree).toBe("/repo");
   });
 
   it("passes a change to every other window, in both directions", async () => {
@@ -120,6 +121,17 @@ describe("shell state across windows", () => {
     const other = await openWindow({ url: B });
     other.shell.getState().setActiveWorktree("/home/b/repo");
     expect(main.shell.getState().activeWorktree).toBe("/home/a/repo");
+  });
+
+  it("keeps a selection made before the daemon was known", async () => {
+    window.history.replaceState(null, "", "/");
+    vi.resetModules();
+    const daemon = await import("../lib/daemon");
+    const { useShell } = await import("./store");
+    useShell.getState().setActiveWorktree("/repo/early");
+    daemon.setDaemon({ url: A });
+    expect(useShell.getState().activeWorktree).toBe("/repo/early");
+    expect((await openWindow({ url: A })).shell.getState().activeWorktree).toBe("/repo/early");
   });
 
   it("ignores messages that are not a worktree change", async () => {
