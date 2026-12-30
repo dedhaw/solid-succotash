@@ -1,0 +1,374 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getDaemon, resetDaemon, setDaemon } from "../../lib/daemon";
+import feature from "./index";
+import { checkMachine, loadMachines, normaliseUrl, saveMachine } from "./machines";
+import type { PeersResponse, SelfInfo } from "./types";
+
+const LOCAL = "http://127.0.0.1:7433";
+const BUILD_BOX = "http://100.64.10.2:7433";
+
+const peers: PeersResponse = {
+  providers: [
+    {
+      id: "tailscale",
+      name: "Tailscale",
+      installed: true,
+      running: true,
+      detail: null,
+      self_name: "studio-mac",
+      self_addresses: ["100.64.10.1"],
+    },
+    {
+      id: "zerotier",
+      name: "ZeroTier",
+      installed: false,
+      running: false,
+      detail: null,
+      self_name: null,
+      self_addresses: [],
+    },
+    {
+      id: "netbird",
+      name: "NetBird",
+      installed: true,
+      running: false,
+      detail: "Daemon status: NeedsLogin",
+      self_name: null,
+      self_addresses: [],
+    },
+  ],
+  peers: [
+    {
+      provider: "tailscale",
+      name: "build-box",
+      dns_name: "build-box.example-net.ts.net",
+      addresses: ["100.64.10.2", "fd7a:115c:a1e0::a02"],
+      online: true,
+      os: "linux",
+      workspace: {
+        address: "100.64.10.2",
+        port: 7433,
+        url: BUILD_BOX,
+        reachable: true,
+        workspace: true,
+        version: "0.1.0",
+      },
+    },
+    {
+      provider: "tailscale",
+      name: "pocket-phone",
+      dns_name: null,
+      addresses: ["100.64.10.4"],
+      online: true,
+      os: "iOS",
+      workspace: {
+        address: "100.64.10.4",
+        port: 7433,
+        url: "http://100.64.10.4:7433",
+        reachable: false,
+        workspace: false,
+        version: null,
+      },
+    },
+    {
+      provider: "tailscale",
+      name: "old-laptop",
+      dns_name: null,
+      addresses: ["100.64.10.3"],
+      online: false,
+      os: "windows",
+      workspace: null,
+    },
+  ],
+};
+
+const selfInfo: SelfInfo = {
+  hostname: "studio-mac",
+  port: 7433,
+  addresses: [
+    {
+      provider: "tailscale",
+      address: "100.64.10.1",
+      url: "http://100.64.10.1:7433",
+      reachable: true,
+    },
+  ],
+};
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+interface Remote {
+  /** What `/health` answers; "down" means the connection fails. */
+  health: "workspaced" | "other" | "down";
+  token?: string;
+}
+
+/**
+ * Stands in for the network: the local daemon's discovery routes plus any
+ * number of remote machines, keyed by base URL.
+ */
+function network(remotes: Record<string, Remote> = {}, discovery: "ok" | "broken" = "ok") {
+  const calls: { url: string; auth: string | undefined }[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+    calls.push({ url, auth });
+    const { origin, pathname } = new URL(url);
+
+    const remote = remotes[origin];
+    if (origin !== LOCAL && (!remote || remote.health === "down")) {
+      throw new TypeError("Failed to fetch");
+    }
+    if (pathname === "/health") {
+      return remote?.health === "other"
+        ? new Response("<html>router admin</html>", { status: 200 })
+        : json({ name: "workspaced", version: "0.1.0" });
+    }
+    if (remote?.token && auth !== `Bearer ${remote.token}`) {
+      return json({ code: "unauthorized", message: "missing or wrong token" }, 401);
+    }
+    if (discovery === "broken") {
+      return json({ code: "not_implemented", message: "not implemented yet: network" }, 501);
+    }
+    if (pathname === "/api/network/peers")
+      return json(remote ? { providers: [], peers: [] } : peers);
+    if (pathname === "/api/network/self")
+      return json(remote ? { ...selfInfo, addresses: [] } : selfInfo);
+    return json({ code: "not_found", message: "no such route" }, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return calls;
+}
+
+const def = Array.isArray(feature) ? feature[0] : feature;
+if (!def) throw new Error("the network feature exports nothing");
+const { Panel } = def;
+
+beforeEach(async () => {
+  vi.stubGlobal("fetch", vi.fn());
+  await resetDaemon();
+});
+
+describe("Machines panel", () => {
+  it("registers as the Machines settings panel", () => {
+    expect(def).toMatchObject({ id: "network", title: "Machines", area: "settings" });
+  });
+
+  it("lists discovered machines by provider and marks the ones running Workspace", async () => {
+    network();
+    render(<Panel />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("Looking for machines");
+    const tailscale = await screen.findByRole("region", { name: /Tailscale/ });
+    const rows = within(tailscale).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("build-box");
+    expect(rows[0]).toHaveTextContent("100.64.10.2 · linux");
+    expect(rows[0]).toHaveTextContent("Runs Workspace");
+    expect(rows[1]).toHaveTextContent("Workspace not found");
+    expect(rows[2]).toHaveTextContent("Offline");
+
+    // Installed but stopped providers explain themselves; missing ones are one quiet line.
+    const netbird = screen.getByRole("region", { name: /NetBird/ });
+    expect(netbird).toHaveTextContent("not connected");
+    expect(netbird).toHaveTextContent("Daemon status: NeedsLogin");
+    expect(screen.getByText("Not installed: ZeroTier.")).toBeInTheDocument();
+
+    // The address to type on another device.
+    expect(await screen.findByText("http://100.64.10.1:7433")).toBeInTheDocument();
+  });
+
+  it("connects to a discovered machine after asking for its token", async () => {
+    const calls = network({ [BUILD_BOX]: { health: "workspaced", token: "s3cret" } });
+    render(<Panel />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Connect to build-box" }));
+    const form = screen.getByRole("form", { name: "Token for build-box" });
+    await user.type(within(form).getByLabelText("Token for build-box"), "s3cret");
+    await user.click(within(form).getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(getDaemon().url).toBe(BUILD_BOX));
+    expect(getDaemon().token).toBe("s3cret");
+    expect(loadMachines()).toEqual([{ name: "build-box", url: BUILD_BOX, token: "s3cret" }]);
+
+    // It was checked before switching: health first, then the token.
+    const remote = calls.filter((call) => call.url.startsWith(BUILD_BOX)).slice(0, 2);
+    expect(remote).toEqual([
+      { url: `${BUILD_BOX}/health`, auth: undefined },
+      { url: `${BUILD_BOX}/api/network/self`, auth: "Bearer s3cret" },
+    ]);
+
+    const current = screen.getByRole("region", { name: "Connected machine" });
+    expect(current).toHaveTextContent("build-box");
+    expect(current).toHaveTextContent(BUILD_BOX);
+    const saved = screen.getByRole("list", { name: "Saved machines" });
+    expect(within(saved).getByText("Connected")).toBeInTheDocument();
+  });
+
+  it("does not switch when the token is wrong", async () => {
+    network({ [BUILD_BOX]: { health: "workspaced", token: "s3cret" } });
+    render(<Panel />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Connect to build-box" }));
+    const form = screen.getByRole("form", { name: "Token for build-box" });
+    await user.type(within(form).getByLabelText("Token for build-box"), "nope");
+    await user.click(within(form).getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("did not accept the token");
+    expect(getDaemon().url).toBe(LOCAL);
+    expect(loadMachines()).toEqual([]);
+  });
+
+  it("connects to a typed address, adding the scheme and default port", async () => {
+    network({ "http://10.9.0.7:7433": { health: "workspaced", token: "wg" } });
+    render(<Panel />);
+    const user = userEvent.setup();
+    const form = screen.getByRole("form", { name: "Connect to an address" });
+
+    await user.type(within(form).getByLabelText("Address"), "10.9.0.7");
+    await user.type(within(form).getByLabelText("Token"), "wg");
+    await user.type(within(form).getByLabelText("Name (optional)"), "Garage server");
+    await user.click(within(form).getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(getDaemon().url).toBe("http://10.9.0.7:7433"));
+    expect(loadMachines()).toEqual([
+      { name: "Garage server", url: "http://10.9.0.7:7433", token: "wg" },
+    ]);
+    expect(within(form).getByLabelText("Address")).toHaveValue("");
+  });
+
+  it("refuses an address that is not Workspace, or that does not answer", async () => {
+    network({ "http://192.168.1.1:7433": { health: "other" } });
+    render(<Panel />);
+    const user = userEvent.setup();
+    const form = screen.getByRole("form", { name: "Connect to an address" });
+    const address = within(form).getByLabelText("Address");
+    const submit = within(form).getByRole("button", { name: "Connect" });
+
+    await user.type(address, "192.168.1.1");
+    await user.click(submit);
+    expect(await within(form).findByRole("alert")).toHaveTextContent("it is not Workspace");
+
+    await user.clear(address);
+    await user.type(address, "http://10.0.0.99:7433");
+    await user.click(submit);
+    await waitFor(() =>
+      expect(within(form).getByRole("alert")).toHaveTextContent("Nothing answered at"),
+    );
+
+    await user.clear(address);
+    await user.type(address, "ftp://files.example");
+    await user.click(submit);
+    await waitFor(() =>
+      expect(within(form).getByRole("alert")).toHaveTextContent("does not look like an address"),
+    );
+
+    expect(getDaemon().url).toBe(LOCAL);
+    expect(loadMachines()).toEqual([]);
+  });
+
+  it("reconnects to and forgets saved machines", async () => {
+    saveMachine({ name: "Build box", url: BUILD_BOX, token: "s3cret" });
+    saveMachine({ name: "Old server", url: "http://10.0.0.5:7433", token: "x" });
+    network({ [BUILD_BOX]: { health: "workspaced", token: "s3cret" } });
+    render(<Panel />);
+    const user = userEvent.setup();
+    const saved = screen.getByRole("list", { name: "Saved machines" });
+    expect(within(saved).getAllByRole("listitem")).toHaveLength(2);
+
+    // A saved machine that is switched off is reported, not connected to.
+    await user.click(within(saved).getByRole("button", { name: "Connect to Old server" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Nothing answered at");
+    expect(getDaemon().url).toBe(LOCAL);
+
+    await user.click(within(saved).getByRole("button", { name: "Forget Old server" }));
+    expect(within(saved).getAllByRole("listitem")).toHaveLength(1);
+    expect(loadMachines().map((machine) => machine.name)).toEqual(["Build box"]);
+
+    await user.click(within(saved).getByRole("button", { name: "Connect to Build box" }));
+    await waitFor(() => expect(getDaemon()).toMatchObject({ url: BUILD_BOX, token: "s3cret" }));
+  });
+
+  it("goes back to this Mac", async () => {
+    network({ [BUILD_BOX]: { health: "workspaced" } });
+    setDaemon({ url: BUILD_BOX, token: "s3cret" });
+    render(<Panel />);
+    const user = userEvent.setup();
+    const current = screen.getByRole("region", { name: "Connected machine" });
+    expect(current).toHaveTextContent(BUILD_BOX);
+
+    await user.click(within(current).getByRole("button", { name: "Back to this Mac" }));
+    await waitFor(() => expect(getDaemon().url).toBe(LOCAL));
+    expect(current).toHaveTextContent(LOCAL);
+    expect(localStorage.getItem("workspace.daemon")).toBeNull();
+  });
+
+  it("still offers manual connect when discovery is unavailable", async () => {
+    network({}, "broken");
+    render(<Panel />);
+    expect(await screen.findByText(/Could not look for machines/)).toHaveTextContent(
+      "not implemented yet: network.",
+    );
+    expect(screen.getByRole("form", { name: "Connect to an address" })).toBeInTheDocument();
+    expect(screen.getByText("Machines you connect to are remembered here.")).toBeInTheDocument();
+  });
+});
+
+describe("Machines panel with an unexpected daemon", () => {
+  it("does not break when the daemon answers with a different shape", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({})),
+    );
+    render(<Panel />);
+    expect(await screen.findByText(/Could not look for machines/)).toHaveTextContent(
+      "unexpected answer",
+    );
+    expect(screen.getByRole("form", { name: "Connect to an address" })).toBeInTheDocument();
+  });
+});
+
+describe("normaliseUrl", () => {
+  it("fills in what people leave out", () => {
+    expect(normaliseUrl(" 100.64.0.2 ")).toBe("http://100.64.0.2:7433");
+    expect(normaliseUrl("build-box:9000")).toBe("http://build-box:9000");
+    expect(normaliseUrl("fd7a:115c:a1e0::a02")).toBe("http://[fd7a:115c:a1e0::a02]:7433");
+    expect(normaliseUrl("https://box.example/")).toBe("https://box.example");
+    expect(normaliseUrl("http://box.example:7433///")).toBe("http://box.example:7433");
+  });
+
+  it("rejects what cannot be a daemon address", () => {
+    for (const bad of ["", "   ", "ftp://box", "http://user:pw@box", "http://", "a b"]) {
+      expect(normaliseUrl(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe("checkMachine", () => {
+  it("asks for a token when the machine needs one and none was given", async () => {
+    network({ [BUILD_BOX]: { health: "workspaced", token: "s3cret" } });
+    expect(await checkMachine(BUILD_BOX, "")).toEqual({
+      ok: false,
+      message: "That machine needs a token. Enter the one workspaced was started with.",
+    });
+    expect(await checkMachine(BUILD_BOX, "s3cret")).toEqual({ ok: true, version: "0.1.0" });
+  });
+});
+
+describe("saved machines", () => {
+  it("ignores damaged storage", () => {
+    localStorage.setItem("workspace.network.machines", "{not json");
+    expect(loadMachines()).toEqual([]);
+    localStorage.setItem(
+      "workspace.network.machines",
+      JSON.stringify([{ name: "ok", url: "http://a:1", token: "" }, { name: 3 }, null]),
+    );
+    expect(loadMachines()).toEqual([{ name: "ok", url: "http://a:1", token: "" }]);
+  });
+});

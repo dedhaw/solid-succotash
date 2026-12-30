@@ -1,0 +1,55 @@
+{
+  "peers": {
+    "total": 2,
+    "connected": 1,
+    "details": [
+      {
+        "fqdn": "spare-pi.example.selfhosted",
+        "netbirdIp": "100.92.10.3",
+        "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "status": "Disconnected",
+        "lastStatusUpdate": "2026-12-01T00:00:00Z",
+        "connectionType": "",
+        "iceCandidateType": { "local": "", "remote": "" },
+        "iceCandidateEndpoint": { "local": "", "remote": "" },
+        "relayAddress": "",
+        "lastWireguardHandshake": "0001-01-01T00:00:00Z",
+        "transferReceived": 0,
+        "transferSent": 0,
+        "latency": 0,
+        "quantumResistance": false,
+        "networks": null
+      },
+      {
+        "fqdn": "build-box.example.selfhosted",
+        "netbirdIp": "100.92.10.2",
+        "publicKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+        "status": "Connected",
+        "lastStatusUpdate": "2026-12-01T00:00:00Z",
+        "connectionType": "P2P",
+        "iceCandidateType": { "local": "host", "remote": "host" },
+        "iceCandidateEndpoint": { "local": "192.0.2.10:51820", "remote": "192.0.2.20:51820" },
+        "relayAddress": "",
+        "lastWireguardHandshake": "2026-12-01T00:00:00Z",
+        "transferReceived": 1024,
+        "transferSent": 2048,
+        "latency": 12000000,
+        "quantumResistance": false,
+        "networks": null
+      }
+    ]
+  },
+  "cliVersion": "0.60.0",
+  "daemonVersion": "0.60.0",
+  "management": { "url": "https://netbird.example.com:443", "connected": true, "error": "" },
+  "signal": { "url": "https://netbird.example.com:443", "connected": true, "error": "" },
+  "relays": { "total": 0, "available": 0, "details": null },
+  "netbirdIp": "100.92.10.1/16",
+  "publicKey": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+  "usesKernelInterface": false,
+  "fqdn": "studio-mac.example.selfhosted",
+  "quantumResistance": false,
+  "quantumResistancePermissive": false,
+  "networks": null,
+  "dnsServers": null
+}

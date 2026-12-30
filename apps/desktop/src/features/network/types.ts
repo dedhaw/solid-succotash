@@ -1,0 +1,61 @@
+/** Mirror of `crates/protocol/src/network.rs`. */
+
+export const DEFAULT_DAEMON_PORT = 7433;
+
+export type ProviderKind = "tailscale" | "zerotier" | "netbird";
+
+export interface ProviderStatus {
+  id: ProviderKind;
+  name: string;
+  installed: boolean;
+  running: boolean;
+  detail: string | null;
+  self_name: string | null;
+  self_addresses: string[];
+}
+
+export interface ProbeResult {
+  address: string;
+  port: number;
+  url: string;
+  reachable: boolean;
+  workspace: boolean;
+  version: string | null;
+}
+
+export interface Peer {
+  provider: ProviderKind;
+  name: string;
+  dns_name: string | null;
+  addresses: string[];
+  online: boolean;
+  os: string | null;
+  workspace: ProbeResult | null;
+}
+
+export interface PeersResponse {
+  providers: ProviderStatus[];
+  peers: Peer[];
+}
+
+export interface ProbeRequest {
+  addresses: string[];
+  port?: number;
+}
+
+export interface ProbeResponse {
+  results: ProbeResult[];
+}
+
+export interface SelfAddress {
+  provider: ProviderKind;
+  address: string;
+  url: string;
+  reachable: boolean;
+}
+
+export interface SelfInfo {
+  hostname: string;
+  port: number;
+  addresses: SelfAddress[];
+}

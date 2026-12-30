@@ -1,0 +1,59 @@
+[
+  {
+    "address": "0102030405",
+    "isBonded": false,
+    "latency": -1,
+    "paths": [],
+    "role": "LEAF",
+    "tunneled": false,
+    "version": "1.12.2",
+    "versionMajor": 1,
+    "versionMinor": 12,
+    "versionRev": 2
+  },
+  {
+    "address": "aabbccddee",
+    "isBonded": false,
+    "latency": 14,
+    "paths": [
+      {
+        "active": true,
+        "address": "192.0.2.44/9993",
+        "expired": false,
+        "lastReceive": 1767052799000,
+        "lastSend": 1767052799500,
+        "localSocket": 105553160000000,
+        "preferred": true,
+        "trustedPathId": 0
+      }
+    ],
+    "role": "LEAF",
+    "tunneled": false,
+    "version": "1.14.2",
+    "versionMajor": 1,
+    "versionMinor": 14,
+    "versionRev": 2
+  },
+  {
+    "address": "f0f0f0f0f0",
+    "isBonded": false,
+    "latency": 40,
+    "paths": [
+      {
+        "active": true,
+        "address": "198.51.100.9/9993",
+        "expired": false,
+        "lastReceive": 1767052799000,
+        "lastSend": 1767052799500,
+        "preferred": true,
+        "trustedPathId": 0
+      }
+    ],
+    "role": "PLANET",
+    "tunneled": false,
+    "version": "-1.-1.-1",
+    "versionMajor": -1,
+    "versionMinor": -1,
+    "versionRev": -1
+  }
+]
