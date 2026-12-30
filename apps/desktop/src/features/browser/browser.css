@@ -1,0 +1,187 @@
+.browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.browser-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2) 0;
+  background: var(--bg-raised);
+}
+
+.browser-tabs ul {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+}
+
+.browser-tabs li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 220px;
+  padding-right: 2px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--radius-m) var(--radius-m) 0 0;
+}
+
+.browser-tabs li:hover {
+  background: var(--bg-hover);
+}
+
+.browser-tabs li.active {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.browser-tab {
+  min-width: 60px;
+  height: 28px;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--text-s);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-tab[aria-current="page"] {
+  color: var(--text);
+}
+
+.browser-tabs li .icon-button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.browser-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.browser-bar .icon-button:disabled {
+  color: var(--text-faint);
+  background: none;
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* A thin line under the toolbar while a page loads. It lives here, not in the
+   view, because the native webview covers the view. */
+.browser-bar[data-loading]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0.7;
+}
+
+.browser-address {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin-left: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+}
+
+.browser-address[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.browser-go {
+  height: 26px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+  font-size: var(--text-s);
+}
+
+.browser-go:hover {
+  background: var(--bg-hover);
+}
+
+.browser-message {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-s);
+}
+
+.browser-message a {
+  color: var(--accent);
+}
+
+.browser-error {
+  color: var(--danger);
+}
+
+.browser-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-sunken);
+}
+
+.browser-view iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  /* Pages assume a light canvas unless they say otherwise. */
+  color-scheme: light;
+  background: Canvas;
+}
+
+.browser-view iframe[hidden] {
+  display: none;
+}
+
+.browser-empty {
+  max-width: 420px;
+  margin: 0;
+  padding: var(--space-5);
+  color: var(--text-muted);
+}
+
+.browser-empty p {
+  margin: 0 0 var(--space-2);
+}
+
+.browser-empty code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.browser-address:focus-visible,
+.browser-tab:focus-visible,
+.browser-go:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
