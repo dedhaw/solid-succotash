@@ -1,9 +1,7 @@
 {
   "name": "workspace",
   "private": true,
-  "workspaces": [
-    "apps/*"
-  ],
+  "workspaces": ["apps/*"],
   "scripts": {
     "dev": "npm run dev -w @workspace/desktop",
     "tauri": "npm run tauri -w @workspace/desktop --",
@@ -18,5 +16,8 @@
   "overrides": {
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@sageox/attest": "^0.5.2"
   }
 }
