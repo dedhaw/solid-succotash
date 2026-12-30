@@ -1,32 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getDaemon, resetDaemon } from "../../lib/daemon";
+import { ACCEPTED, effectivePort, REJECTED } from "../network/address.testing";
 import { checkDaemon, hasChosenDaemon, normaliseAddress } from "./connect";
 import { DAEMON, fakeDaemon } from "./testing";
 
-describe("normaliseAddress", () => {
-  it.each([
-    ["100.64.0.2", "http://100.64.0.2:7433"],
-    ["  100.64.0.2:9000 ", "http://100.64.0.2:9000"],
-    ["my-mac", "http://my-mac:7433"],
-    ["http://my-mac:7433/", "http://my-mac:7433"],
-    ["https://my-mac.tailnet.ts.net", "https://my-mac.tailnet.ts.net"],
-    ["https://relay.example.com/d/abc/", "https://relay.example.com/d/abc"],
-    ["[fd7a:115c:a1e0::1]:7433", "http://[fd7a:115c:a1e0::1]:7433"],
-  ])("accepts %s", (input, expected) => {
-    expect(normaliseAddress(input)).toBe(expected);
+describe("normaliseAddress (connect screen)", () => {
+  // The same table the Machines panel's `normaliseUrl` is held to.
+  it.each(ACCEPTED)("reads %j as %s", (input, url, port) => {
+    expect(normaliseAddress(input)).toBe(url);
+    expect(effectivePort(url)).toBe(port);
+  });
+
+  it.each(REJECTED)("rejects %j", (input) => {
+    expect(normaliseAddress(input)).toBeNull();
   });
 
   it.each([
-    "",
-    "   ",
-    "my mac",
-    "ftp://my-mac",
-    "http://",
-    "http://user:pass@my-mac",
-    "my-mac:7433?token=abc",
-    "my-mac:notaport",
-  ])("rejects %j", (input) => {
-    expect(normaliseAddress(input)).toBeNull();
+    ["my-mac", "http://my-mac:7433"],
+    ["https://my-mac.tailnet.ts.net", "https://my-mac.tailnet.ts.net"],
+    ["https://relay.example.com/d/abc/", "https://relay.example.com/d/abc"],
+  ])("accepts %s", (input, expected) => {
+    expect(normaliseAddress(input)).toBe(expected);
   });
 });
 
@@ -61,6 +55,25 @@ describe("checkDaemon", () => {
     const result = await checkDaemon("100.64.0.9", "secret");
     expect(result).toMatchObject({ ok: false, reason: "unreachable" });
     expect(result.ok ? "" : result.message).toMatch(/VPN/);
+  });
+
+  it("checks a bare IPv6 address, and the port that was typed", async () => {
+    const calls = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(await checkDaemon("fd7a:115c:a1e0::4438:223f", "secret")).toMatchObject({
+      reason: "unreachable",
+    });
+    expect(calls()).toEqual(["http://[fd7a:115c:a1e0::4438:223f]:7433/health"]);
+
+    vi.mocked(fetch).mockClear();
+    await checkDaemon("100.64.0.9:80", "secret");
+    expect(calls()).toEqual(["http://100.64.0.9/health"]);
+  });
+
+  it("does not blame the VPN when the address is this machine", async () => {
+    const result = await checkDaemon("127.0.0.1:7650", "secret");
+    expect(result).toMatchObject({ ok: false, reason: "unreachable" });
+    expect(result.ok ? "" : result.message).not.toMatch(/VPN/);
+    expect(result.ok ? "" : result.message).toMatch(/running on this machine/);
   });
 
   it("reports a wrong token, and a missing one, even though /health passed", async () => {
