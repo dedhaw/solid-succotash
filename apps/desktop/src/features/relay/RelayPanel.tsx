@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import type { ConnectRequest, RelayState, RelayStatus } from "./types";
@@ -46,20 +46,45 @@ export function RelayPanel() {
   const [daemon, setDaemonTarget] = useState(getDaemon);
   const [revealed, setRevealed] = useState(false);
 
+  // Counts status events, so a response can tell that one overtook it.
+  const eventsSeen = useRef(0);
+
+  /**
+   * Shows the status a request returns, unless a status event arrived while
+   * the request was in flight. The event may be the newer of the two (a relay
+   * that refuses the connection does so before `connect` has even answered),
+   * and the daemon sends no further event until something changes again. So
+   * the response is dropped and the status asked for afresh.
+   */
+  const settle = useCallback(async (request: () => Promise<RelayStatus>) => {
+    let ask = request;
+    for (let attempt = 0; ; attempt++) {
+      const seen = eventsSeen.current;
+      const next = await ask();
+      if (eventsSeen.current === seen || attempt === 3) {
+        setStatus(next);
+        return;
+      }
+      ask = () => api<RelayStatus>("/api/relay/status");
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setLoadError(null);
     try {
-      setStatus(await api<RelayStatus>("/api/relay/status"));
+      await settle(() => api<RelayStatus>("/api/relay/status"));
     } catch (error) {
       setLoadError(message(error));
     }
-  }, []);
+  }, [settle]);
 
   useEffect(() => {
     void load();
     // The daemon publishes the full status on every change.
     const unsubscribe = subscribe((event) => {
-      if (event.kind === "status" && isStatus(event.payload)) setStatus(event.payload);
+      if (event.kind !== "status" || !isStatus(event.payload)) return;
+      eventsSeen.current += 1;
+      setStatus(event.payload);
     }, "relay");
     // Changes made while the event stream was down were never delivered.
     const unsubscribeOpen = subscribe((event) => {
@@ -95,7 +120,7 @@ export function RelayPanel() {
     setBusy(true);
     setActionError(null);
     try {
-      setStatus(await api<RelayStatus>("/api/relay/connect", { method: "POST", body }));
+      await settle(() => api<RelayStatus>("/api/relay/connect", { method: "POST", body }));
       // The daemon holds it now; do not keep a copy in the page.
       setSecret("");
       setUrlTouched(false);
@@ -110,7 +135,7 @@ export function RelayPanel() {
     setBusy(true);
     setActionError(null);
     try {
-      setStatus(await api<RelayStatus>("/api/relay/disconnect", { method: "POST" }));
+      await settle(() => api<RelayStatus>("/api/relay/disconnect", { method: "POST" }));
     } catch (error) {
       setActionError(message(error));
     } finally {

@@ -149,6 +149,28 @@ describe("Relay settings panel", () => {
     expect(screen.queryByText("URL for cloud agents")).not.toBeInTheDocument();
   });
 
+  it("keeps the reason a relay could not be reached when it arrives before the answer", async () => {
+    api.mockResolvedValueOnce(status());
+    render(<RelayPanel />);
+    await screen.findByText("Not connected");
+    await userEvent.type(screen.getByLabelText("Relay URL"), "http://127.0.0.1:9");
+
+    // The connection is refused at once: the event with the reason is
+    // delivered while `connect` is still on its way back with an older view.
+    const trying = status({ state: "connecting", relay_url: "http://127.0.0.1:9" });
+    const failing = { ...trying, last_error: "could not reach the relay: connection failed" };
+    let answer: (value: RelayStatus) => void = () => {};
+    api.mockReturnValueOnce(new Promise<RelayStatus>((resolve) => (answer = resolve)));
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    publish({ payload: failing });
+
+    api.mockResolvedValueOnce(failing);
+    await act(async () => answer(trying));
+    expect(api).toHaveBeenLastCalledWith("/api/relay/status");
+    expect(screen.getByText("Connecting…")).toBeInTheDocument();
+    expect(screen.getByText(/could not reach the relay: connection failed/)).toBeInTheDocument();
+  });
+
   it("ignores events that are not a relay status", async () => {
     api.mockResolvedValueOnce(connected);
     render(<RelayPanel />);

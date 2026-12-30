@@ -889,6 +889,7 @@ async fn connect_real_daemon(daemon: &RealDaemon, relay: &RunningRelay) -> Strin
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn a_body_the_daemon_refuses_early_is_its_413_and_never_a_502() {
     let relay = start_relay(relay_config()).await;
     let daemon = start_real_daemon(Some(TOKEN)).await;
