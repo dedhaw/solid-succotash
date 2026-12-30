@@ -78,29 +78,59 @@ interface Scrollback extends Record<string, unknown> {
   missing?: number;
 }
 
+/** The id of the tab in front, or "" when there is none. */
+const FRONT_TAB = `(panel) => ({
+  id: panel.querySelector('.terminal-tab.selected [role="tab"]')?.id ?? "",
+  prompt: (panel.querySelector(".terminal-pane:not([hidden]) .xterm-rows")?.textContent ?? "").trim().length > 0,
+})`;
+
 /**
- * Clicks "New terminal". Scenarios share one daemon, and the first terminal
- * anyone opens turns the empty panel into the tab row, which replaces the
- * button: a click that lands in that instant finds its button gone. A person
- * would click the one now in front of them, so try once more.
+ * Opens a new terminal and waits until it, and not some other terminal, is in
+ * front with its shell started.
+ *
+ * Scenarios share one daemon, so the panel usually shows another scenario's
+ * terminal already: "a terminal with a prompt is on screen" is true before
+ * the new one exists, and keys typed then go to the wrong terminal. So this
+ * waits for the tab in front to change. And the first terminal anyone opens
+ * turns the empty panel into the tab row, which replaces the button: a click
+ * that lands in that instant does nothing. A person would click the button
+ * now in front of them, so this tries once more.
  */
-async function clickNewTerminal(ctx: VerbContext, label: string): Promise<void> {
-  try {
-    await click(ctx, ".terminal-new", label);
-  } catch {
-    await see(ctx, ".terminal-new", "New terminal is on screen");
-    await click(ctx, ".terminal-new", `${label} (second try)`);
+async function openNewTerminal(ctx: VerbContext, label: string): Promise<void> {
+  await showMainTab(ctx, "Terminal");
+  await see(ctx, ".terminal-new", "New terminal is on screen");
+  const before = await read<{ id: string }>(
+    ctx,
+    ".terminal",
+    FRONT_TAB,
+    "Note the terminal in front",
+    {
+      highlight: false,
+    },
+  );
+  const was = before?.id ?? "";
+  const changed = `(value) => value.id !== "" && value.id !== ${JSON.stringify(was)} && value.prompt`;
+  for (const attempt of [label, `${label} (second try)`]) {
+    try {
+      await click(ctx, ".terminal-new", attempt);
+    } catch {
+      // The button was replaced under the click; the next try finds the new one.
+    }
+    const front = await read<{ id: string; prompt: boolean }>(
+      ctx,
+      ".terminal",
+      FRONT_TAB,
+      "Wait for the new terminal to be in front, with a prompt",
+      { done: changed, waitMs: 8_000, highlight: false },
+    );
+    if (front && front.id !== "" && front.id !== was && front.prompt) return;
   }
+  throw new Error(`${label}: no new terminal came to the front.`);
 }
 
-/** Opens a new terminal and runs one command in it, like `terminal.run`. */
+/** Opens a new terminal and runs one command in it. */
 async function runInNewTerminal(ctx: VerbContext, command: string): Promise<void> {
-  await showMainTab(ctx, "Terminal");
-  await clickNewTerminal(ctx, "Open a new terminal");
-  await see(ctx, SCREEN, "The terminal appears");
-  await read(ctx, SCREEN, SCREEN_TEXT, "Wait for the shell prompt", {
-    done: "(value) => value.text.trim().length > 0",
-  });
+  await openNewTerminal(ctx, "Open a new terminal");
   await click(ctx, `${PANE} .xterm-screen`, "Click into the terminal");
   await typeKeys(ctx, command, "Type the command");
   await press(ctx, "Enter", "Press Enter");
@@ -153,6 +183,13 @@ export const verbs = {
     return { ...result, complete };
   },
 
+  /** Opens a terminal and prints the numbers from 1 to `last` in it, one per line. */
+  async printNumbers(ctx: VerbContext, body: { last: string }): Promise<{ ran: boolean }> {
+    if (!/^\d+$/.test(body.last)) throw new Error(`"${body.last}" is not a whole number.`);
+    await runInNewTerminal(ctx, `seq 1 ${body.last}`);
+    return { ran: true };
+  },
+
   /** Opens a terminal, runs a command that fails, then leaves the shell with `exit`. */
   async leaveShellAfterFailure(ctx: VerbContext): Promise<{ left: boolean }> {
     await runInNewTerminal(ctx, "false");
@@ -200,8 +237,7 @@ export const verbs = {
     await runInNewTerminal(ctx, body.command);
     const first = await terminal.shows(ctx, { text: "started" });
     if (!first.shown) return { ready: false };
-    await clickNewTerminal(ctx, "Open a second terminal");
-    // The pane in front changes to the new, still empty, terminal.
+    await openNewTerminal(ctx, "Open a second terminal");
     const second = await read<{ text: string }>(
       ctx,
       SCREEN,
@@ -252,6 +288,7 @@ export const verbsMeta = {
   keptEveryLine: {
     title: "Scroll back through the terminal and check every line",
   },
+  printNumbers: { title: "Print a long run of numbered lines in a new terminal" },
   leaveShellAfterFailure: {
     title: "Leave a terminal's shell after a failed command",
   },
