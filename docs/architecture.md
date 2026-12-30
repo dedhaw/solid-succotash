@@ -32,7 +32,7 @@ without a token. Everything under `/api` requires the token.
 
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `notify` (UI: `notifications`), `models`, `relay`, plus UI/native-only
-`browser`, `windows`, `mobile`.
+`browser`, `windows`, `mobile`, `diagrams`.
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,
 `Cargo.toml`, `package.json`) already wire every slot. A feature should not
