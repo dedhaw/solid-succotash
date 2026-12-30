@@ -69,4 +69,10 @@ A feature that adds an event adds a row here.
 - Rust: unit tests beside the code; daemon route tests in
   `crates/daemon/tests/<feature>.rs`, driving `workspace_daemon::app()`.
 - UI: Vitest + Testing Library, beside the component (`*.test.tsx`).
-- `make check` runs everything CI runs.
+- Desktop shell: unit tests beside the code in `apps/desktop/src-tauri`. Plain
+  `cargo test` skips that crate (it is not a default workspace member); run
+  `make test-desktop`, which builds the UI first.
+- `make check` runs everything CI runs. CI calls make targets and nothing
+  else, and `make ci-guard` (`scripts/ci-guard.sh`) fails if that stops being
+  true. To add a CI step, add a make target, make `check` depend on it, and
+  call it from `.github/workflows/ci.yml`.
