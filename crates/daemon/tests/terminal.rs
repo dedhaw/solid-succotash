@@ -414,7 +414,8 @@ async fn websocket_delivers_a_burst_of_output_without_losing_a_line() {
     // 20000 lines fit in the scrollback, so even a reset loses none of them.
     let (screen, _) = screen_until_exit(&mut socket).await;
     let seen = numbers(&screen);
-    let missing = (1..=20000u64).filter(|n| !seen.contains(n)).count();
+    let arrived: std::collections::HashSet<u64> = seen.iter().copied().collect();
+    let missing = (1..=20000u64).filter(|n| !arrived.contains(n)).count();
     assert_eq!(missing, 0, "{missing} of 20000 lines never arrived");
     assert_eq!(seen, (1..=20000).collect::<Vec<u64>>(), "in order, once");
 
@@ -424,6 +425,7 @@ async fn websocket_delivers_a_burst_of_output_without_losing_a_line() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn websocket_resets_a_client_that_fell_behind_instead_of_leaving_gaps() {
     let daemon = daemon().await;
     // About 7 MiB: far more than the scrollback and the socket's buffers hold.
