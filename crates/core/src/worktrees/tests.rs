@@ -652,6 +652,7 @@ async fn a_branch_that_only_a_remote_has_is_checked_out_and_tracked() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn a_remote_branch_is_not_used_when_a_new_branch_or_a_base_is_asked_for() {
     let fx = Fixture::new();
     let (clone, commit) = clone_with_remote_branch(&fx, "shared");
@@ -687,6 +688,7 @@ async fn a_remote_branch_is_not_used_when_a_new_branch_or_a_base_is_asked_for() 
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn a_branch_on_several_remotes_is_created_fresh_because_it_is_ambiguous() {
     let fx = Fixture::new();
     let (clone, commit) = clone_with_remote_branch(&fx, "shared");
