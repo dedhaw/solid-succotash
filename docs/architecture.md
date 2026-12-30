@@ -44,6 +44,9 @@ unchanged.
 
 - **Starting a process**: `core::Spawner::spawn(SpawnRequest)` returns a
   terminal id. `terminal::Service` implements it; `agents::Service` receives it.
+- **Stopping a process**: `POST /api/terminal/{id}/kill` ends it and keeps the
+  terminal listed with its output (`running: false`, null `exit_code`).
+  `DELETE /api/terminal/{id}` also removes the terminal.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
