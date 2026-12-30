@@ -21,18 +21,18 @@ run-local:
 dev-web:
     npm run dev
 
-# Run the headless daemon on 127.0.0.1:7433
+# Run the headless daemon on 127.0.0.1:7433 (flags: just daemon --port 7500)
 daemon *args:
     cargo run -p workspace-daemon -- {{args}}
 
-# Run the relay server on 127.0.0.1:7434
+# Run the relay server on 127.0.0.1:7434 (flags: just relay --addr 127.0.0.1:7600)
 relay *args:
     cargo run -p workspace-relay -- {{args}}
 
 # Run every test
-test: test-rust test-web
+test: test-rust test-web test-desktop
 
-# Run Rust tests
+# Run Rust tests (all crates but the desktop shell)
 test-rust:
     cargo test
 
@@ -40,9 +40,27 @@ test-rust:
 test-web:
     npm test
 
+# The Tauri crate is not a default workspace member (it is slow and embeds the
+# built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
+
+# Build the UI into apps/desktop/dist
+build-web:
+    npm run build
+
+# Lint and test the desktop shell (the Tauri crate)
+test-desktop: build-web
+    cargo clippy -p workspace-desktop --all-targets -- -D warnings
+    cargo test -p workspace-desktop
+
 # Lint Rust and TypeScript
-lint:
+lint: lint-rust lint-web
+
+# Lint Rust (all crates but the desktop shell)
+lint-rust:
     cargo clippy --all-targets -- -D warnings
+
+# Lint TypeScript
+lint-web:
     npm run lint
 
 # Typecheck TypeScript
@@ -59,7 +77,11 @@ fmt-check:
     cargo fmt --all -- --check
 
 # Everything CI runs
-check: fmt-check lint typecheck test
+check: ci-guard fmt-check lint typecheck test
+
+# Fail if CI runs a command that `make check` does not
+ci-guard:
+    @scripts/ci-guard.sh
 
 # Build the Mac app into target/release/bundle
 build:

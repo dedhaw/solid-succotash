@@ -1,5 +1,7 @@
 # Runs the same checks as `make check`, on every pull request (including
-# stacked ones) and on pushes to main.
+# stacked ones) and on pushes to main. Every step calls a make target, so the
+# commands live in one place (the Makefile); `make ci-guard` fails if a step
+# here runs something `make check` does not.
 name: CI
 
 on:
@@ -33,30 +35,32 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format
-        run: cargo fmt --all -- --check
+        run: make fmt-check
       - name: Lint
-        run: cargo clippy --all-targets -- -D warnings
+        run: make lint-rust
       - name: Test
-        run: cargo test
+        run: make test-rust
 
   web:
     name: UI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: CI and `make check` agree
+        run: make ci-guard
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
           cache: npm
       - run: npm ci
       - name: Lint
-        run: npm run lint
+        run: make lint-web
       - name: Typecheck
-        run: npm run typecheck
+        run: make typecheck
       - name: Test
-        run: npm test
+        run: make test-web
       - name: Build
-        run: npm run build
+        run: make build-web
 
   desktop:
     name: Desktop shell (macOS)
@@ -72,10 +76,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
-      # The Tauri crate embeds the built UI at compile time.
-      - name: Build UI
-        run: npm run build
-      - name: Lint and test the Tauri crate
-        run: |
-          cargo clippy -p workspace-desktop --all-targets -- -D warnings
-          cargo test -p workspace-desktop
+      # The Tauri crate embeds the built UI at compile time, so this target
+      # builds the UI first.
+      - name: Build UI, then lint and test the Tauri crate
+        run: make test-desktop

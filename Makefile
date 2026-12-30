@@ -20,22 +20,36 @@ run-local: ## Run the desktop app (daemon embedded), with hot reload
 dev-web: ## Run only the UI in a browser at http://localhost:1420 (needs `make daemon`)
 	npm run dev
 
-daemon: ## Run the headless daemon on 127.0.0.1:7433
-	cargo run -p workspace-daemon
+daemon: ## Run the headless daemon on 127.0.0.1:7433 (flags: make daemon ARGS="--port 7500")
+	cargo run -p workspace-daemon -- $(ARGS)
 
-relay: ## Run the relay server on 127.0.0.1:7434
-	cargo run -p workspace-relay
+relay: ## Run the relay server on 127.0.0.1:7434 (flags: make relay ARGS="--addr 127.0.0.1:7600")
+	cargo run -p workspace-relay -- $(ARGS)
 
-test: test-rust test-web ## Run every test
+test: test-rust test-web test-desktop ## Run every test
 
-test-rust: ## Run Rust tests
+test-rust: ## Run Rust tests (all crates but the desktop shell)
 	cargo test
 
 test-web: ## Run UI tests
 	npm test
 
-lint: ## Lint Rust and TypeScript
+# The Tauri crate is not a default workspace member (it is slow and embeds the
+# built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
+.PHONY: build-web test-desktop lint-rust lint-web ci-guard
+build-web: ## Build the UI into apps/desktop/dist
+	npm run build
+
+test-desktop: build-web ## Lint and test the desktop shell (the Tauri crate)
+	cargo clippy -p workspace-desktop --all-targets -- -D warnings
+	cargo test -p workspace-desktop
+
+lint: lint-rust lint-web ## Lint Rust and TypeScript
+
+lint-rust: ## Lint Rust (all crates but the desktop shell)
 	cargo clippy --all-targets -- -D warnings
+
+lint-web: ## Lint TypeScript
 	npm run lint
 
 typecheck: ## Typecheck TypeScript
@@ -48,7 +62,10 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check: fmt-check lint typecheck test ## Everything CI runs
+check: ci-guard fmt-check lint typecheck test ## Everything CI runs
+
+ci-guard: ## Fail if CI runs a command that `make check` does not
+	@scripts/ci-guard.sh
 
 build: ## Build the Mac app into target/release/bundle
 	npm run tauri build
