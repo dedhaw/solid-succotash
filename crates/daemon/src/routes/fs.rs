@@ -1,9 +1,127 @@
-//! `/api/fs`. Slot for the `fs` feature, filled in by its pull request.
+//! `/api/fs`: the editor's file access. Documented in `docs/features/editor.md`.
+//!
+//! - `GET    /tree?root=&path=&show_ignored=`: one directory level
+//! - `GET    /file?root=&path=`: read a text file
+//! - `PUT    /file`: write a file (`409 conflict` if it changed on disk)
+//! - `DELETE /file?root=&path=`: delete a file or folder
+//! - `POST   /create`: new empty file or folder
+//! - `POST   /rename`: rename or move
 
-use axum::Router;
+use axum::{
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        DefaultBodyLimit, Query, State,
+    },
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use workspace_core::{
+    fs::{WriteOutcome, MAX_FILE_BYTES},
+    Error,
+};
+use workspace_protocol::fs::{
+    CreateRequest, Entry, FileContent, FileStat, ListQuery, Listing, PathQuery, RenameRequest,
+    WriteRequest,
+};
 
-use crate::AppState;
+use crate::{error::ApiFailure, ApiResult, AppState};
+
+/// JSON escaping can make a file several times larger on the wire, so the
+/// body limit is well above the file cap; core enforces the real limit.
+const MAX_BODY_BYTES: usize = MAX_FILE_BYTES as usize * 6 + 64 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/tree", get(tree))
+        .route("/file", get(read).put(write).delete(delete))
+        .route("/create", post(create))
+        .route("/rename", post(rename))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+}
+
+/// Missing or malformed parameters answer with the same JSON error shape as
+/// everything else, instead of axum's plain-text rejection.
+fn query<T>(extracted: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
+    extracted
+        .map(|Query(value)| value)
+        .map_err(|rejection| ApiFailure::invalid(rejection.body_text()))
+}
+
+fn body<T>(extracted: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
+    extracted
+        .map(|Json(value)| value)
+        .map_err(|rejection| ApiFailure::invalid(rejection.body_text()))
+}
+
+/// The messages from `core::fs` are written to be shown to the user as they
+/// are, so they go out without the generic "invalid request:" prefix.
+fn fail(error: Error) -> ApiFailure {
+    match error {
+        Error::Invalid(message) => ApiFailure::invalid(message),
+        Error::NotFound(message) => ApiFailure::new(StatusCode::NOT_FOUND, "not_found", message),
+        other => other.into(),
+    }
+}
+
+async fn tree(
+    State(core): State<AppState>,
+    extracted: Result<Query<ListQuery>, QueryRejection>,
+) -> ApiResult<Json<Listing>> {
+    let query = query(extracted)?;
+    Ok(Json(core.fs.list(query).await.map_err(fail)?))
+}
+
+async fn read(
+    State(core): State<AppState>,
+    extracted: Result<Query<PathQuery>, QueryRejection>,
+) -> ApiResult<Json<FileContent>> {
+    let query = query(extracted)?;
+    Ok(Json(
+        core.fs.read(query.root, query.path).await.map_err(fail)?,
+    ))
+}
+
+async fn write(
+    State(core): State<AppState>,
+    extracted: Result<Json<WriteRequest>, JsonRejection>,
+) -> ApiResult<Json<FileStat>> {
+    let request = body(extracted)?;
+    let path = request.path.clone();
+    match core.fs.write(request).await.map_err(fail)? {
+        WriteOutcome::Saved(stat) => Ok(Json(stat)),
+        WriteOutcome::Conflict { modified_ms } => Err(ApiFailure::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            match modified_ms {
+                Some(_) => format!("{path} changed on disk since it was opened"),
+                None => format!("{path} was deleted on disk since it was opened"),
+            },
+        )),
+    }
+}
+
+async fn delete(
+    State(core): State<AppState>,
+    extracted: Result<Query<PathQuery>, QueryRejection>,
+) -> ApiResult<StatusCode> {
+    let query = query(extracted)?;
+    core.fs.delete(query.root, query.path).await.map_err(fail)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create(
+    State(core): State<AppState>,
+    extracted: Result<Json<CreateRequest>, JsonRejection>,
+) -> ApiResult<Json<Entry>> {
+    let request = body(extracted)?;
+    Ok(Json(core.fs.create(request).await.map_err(fail)?))
+}
+
+async fn rename(
+    State(core): State<AppState>,
+    extracted: Result<Json<RenameRequest>, JsonRejection>,
+) -> ApiResult<Json<Entry>> {
+    let request = body(extracted)?;
+    Ok(Json(core.fs.rename(request).await.map_err(fail)?))
 }

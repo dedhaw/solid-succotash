@@ -1,0 +1,360 @@
+//! Route tests for `/api/fs`, driving the real router against a temp directory.
+
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use workspace_core::Core;
+
+struct Harness {
+    app: Router,
+    root: std::path::PathBuf,
+    _data: tempfile::TempDir,
+    _tree: tempfile::TempDir,
+}
+
+fn harness() -> Harness {
+    let data = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path().join("worktree");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("README.md"), "# hi\n").unwrap();
+    std::fs::write(tree.path().join("secret.txt"), "secret").unwrap();
+    let core = Arc::new(Core::new(data.path()).unwrap());
+    Harness {
+        app: workspace_daemon::app(core, None),
+        root,
+        _data: data,
+        _tree: tree,
+    }
+}
+
+impl Harness {
+    fn root(&self) -> &str {
+        self.root.to_str().unwrap()
+    }
+
+    /// Sends a request; `query` values are percent-encoded.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut uri = path.to_string();
+        for (index, (key, value)) in query.iter().enumerate() {
+            uri.push(if index == 0 { '?' } else { '&' });
+            uri.push_str(key);
+            uri.push('=');
+            uri.push_str(&encode(value));
+        }
+        let mut request = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(value) => {
+                request = request.header("content-type", "application/json");
+                Body::from(value.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("non-JSON body: {}", String::from_utf8_lossy(&bytes)))
+        };
+        (status, value)
+    }
+
+    async fn get(&self, path: &str, query: &[(&str, &str)]) -> (StatusCode, Value) {
+        self.call(Method::GET, path, query, None).await
+    }
+}
+
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn tree_lists_a_directory_level() {
+    let h = harness();
+    let (status, body) = h.get("/api/fs/tree", &[("root", h.root())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["path"], "");
+    assert_eq!(
+        body["entries"],
+        json!([
+            { "name": "src", "path": "src", "kind": "dir", "size": 0, "symlink": false },
+            { "name": "README.md", "path": "README.md", "kind": "file", "size": 5, "symlink": false },
+        ])
+    );
+
+    let (status, body) = h
+        .get("/api/fs/tree", &[("root", h.root()), ("path", "src")])
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["entries"][0]["path"], "src/main.rs");
+}
+
+#[tokio::test]
+async fn read_then_write_round_trips_and_detects_conflicts() {
+    let h = harness();
+    let (status, file) = h
+        .get(
+            "/api/fs/file",
+            &[("root", h.root()), ("path", "src/main.rs")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(file["content"], "fn main() {}\n");
+    let opened = file["modified_ms"].as_u64().unwrap();
+
+    let (status, stat) = h
+        .call(
+            Method::PUT,
+            "/api/fs/file",
+            &[],
+            Some(json!({
+                "root": h.root(),
+                "path": "src/main.rs",
+                "content": "fn main() { run() }\n",
+                "expected_modified_ms": opened,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stat}");
+    assert_eq!(stat["size"], 20);
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("src/main.rs")).unwrap(),
+        "fn main() { run() }\n"
+    );
+
+    // A second save still presenting a time the file no longer has.
+    let stale = stat["modified_ms"].as_u64().unwrap() + 5000;
+    let (status, error) = h
+        .call(
+            Method::PUT,
+            "/api/fs/file",
+            &[],
+            Some(json!({
+                "root": h.root(),
+                "path": "src/main.rs",
+                "content": "lost",
+                "expected_modified_ms": stale,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "conflict");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("changed on disk"));
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("src/main.rs")).unwrap(),
+        "fn main() { run() }\n"
+    );
+
+    // Without an expectation the write goes through.
+    let (status, _) = h
+        .call(
+            Method::PUT,
+            "/api/fs/file",
+            &[],
+            Some(json!({ "root": h.root(), "path": "src/main.rs", "content": "forced" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("src/main.rs")).unwrap(),
+        "forced"
+    );
+}
+
+/// Query parameters, then the expected status, error code and message fragment.
+type Case<'a> = (Vec<(&'a str, &'a str)>, StatusCode, &'a str, &'a str);
+
+#[tokio::test]
+async fn errors_are_json_with_invalid_or_not_found_codes() {
+    let h = harness();
+    std::fs::write(h.root.join("blob.bin"), [1u8, 0, 2, 0]).unwrap();
+
+    let cases: Vec<Case> = vec![
+        (
+            vec![("root", h.root()), ("path", "../secret.txt")],
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "..",
+        ),
+        (
+            vec![("root", h.root()), ("path", "/etc/hosts")],
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "relative",
+        ),
+        (
+            vec![("root", h.root()), ("path", "blob.bin")],
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "binary file",
+        ),
+        (
+            vec![("root", h.root()), ("path", "nope.txt")],
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "nope.txt",
+        ),
+        (
+            vec![("root", "relative/root"), ("path", "a")],
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "absolute",
+        ),
+        // A missing parameter is still a JSON error.
+        (
+            vec![("path", "README.md")],
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "root",
+        ),
+    ];
+    for (query, status, code, fragment) in cases {
+        let (got, body) = h.get("/api/fs/file", &query).await;
+        assert_eq!(got, status, "{query:?}: {body}");
+        assert_eq!(body["code"], code, "{query:?}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(fragment), "{query:?}: {message}");
+        // Shown to the user as it is, so no generic prefix.
+        assert!(!message.starts_with("invalid request"), "{message}");
+        assert!(!message.starts_with("not found"), "{message}");
+    }
+
+    let (status, body) = h
+        .call(
+            Method::PUT,
+            "/api/fs/file",
+            &[],
+            Some(json!({ "root": h.root(), "path": "../secret.txt", "content": "x" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+    assert_eq!(
+        std::fs::read_to_string(h.root.parent().unwrap().join("secret.txt")).unwrap(),
+        "secret"
+    );
+
+    let (status, body) = h
+        .call(
+            Method::PUT,
+            "/api/fs/file",
+            &[],
+            Some(json!({ "root": h.root() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+}
+
+#[tokio::test]
+async fn write_accepts_a_file_at_the_size_cap() {
+    let h = harness();
+    // Larger than axum's default 2 MB body limit, and full of characters that
+    // JSON has to escape.
+    let content = "\"\n".repeat(workspace_core::fs::MAX_FILE_BYTES as usize / 2);
+    let (status, stat) = h
+        .call(
+            Method::PUT,
+            "/api/fs/file",
+            &[],
+            Some(json!({ "root": h.root(), "path": "big.txt", "content": content })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stat}");
+    assert_eq!(stat["size"], workspace_core::fs::MAX_FILE_BYTES);
+}
+
+#[tokio::test]
+async fn create_rename_and_delete() {
+    let h = harness();
+    let (status, entry) = h
+        .call(
+            Method::POST,
+            "/api/fs/create",
+            &[],
+            Some(json!({ "root": h.root(), "path": "notes/todo.md", "kind": "file" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{entry}");
+    assert_eq!(entry["path"], "notes/todo.md");
+
+    let (status, entry) = h
+        .call(
+            Method::POST,
+            "/api/fs/rename",
+            &[],
+            Some(json!({ "root": h.root(), "from": "notes/todo.md", "to": "notes/done.md" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{entry}");
+    assert!(h.root.join("notes/done.md").is_file());
+
+    let (status, _) = h
+        .call(
+            Method::DELETE,
+            "/api/fs/file",
+            &[("root", h.root()), ("path", "notes")],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!h.root.join("notes").exists());
+
+    let (status, body) = h
+        .call(
+            Method::DELETE,
+            "/api/fs/file",
+            &[("root", h.root()), ("path", "notes")],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
+}
+
+#[tokio::test]
+async fn fs_routes_require_the_token() {
+    let h = harness();
+    let data = tempfile::tempdir().unwrap();
+    let core = Arc::new(Core::new(data.path()).unwrap());
+    let app = workspace_daemon::app(core, Some("secret".into()));
+    let uri = format!("/api/fs/tree?root={}", encode(h.root()));
+    let response = app
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}

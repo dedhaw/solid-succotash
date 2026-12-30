@@ -1,0 +1,286 @@
+.editor {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+/* ---- file tree ---- */
+
+.editor-files {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+
+.editor-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-files-title {
+  flex: 1;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.editor-files-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.editor-files-bar button[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-1) 0;
+}
+
+.tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 24px;
+  padding-right: var(--space-2);
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.tree-row:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tree-row[aria-current="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Files line up with folder names, past the chevron. */
+.tree-file .tree-name {
+  margin-left: 17px;
+}
+
+.tree-note {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  color: var(--text-faint);
+  font-size: var(--text-s);
+}
+
+.tree-error {
+  color: var(--danger);
+}
+
+.tree-new {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.tree-new label {
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-new input {
+  width: 100%;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+}
+
+.tree-new input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.tree-new .tree-note {
+  flex-basis: 100%;
+  padding: 0;
+}
+
+/* ---- open files ---- */
+
+.editor-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.editor-tabs {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-tablist {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.editor-tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 32px;
+  padding-right: var(--space-1);
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.editor-tab.active {
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+.editor-tab [role="tab"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 0;
+  background: none;
+  font-size: var(--text-s);
+}
+
+.editor-tab-close {
+  width: 20px;
+  height: 20px;
+}
+
+.editor-dirty {
+  color: var(--warn);
+  font-size: 9px;
+}
+
+.editor-status {
+  flex: none;
+  padding: 0 var(--space-3);
+  color: var(--text-faint);
+  font-size: var(--text-s);
+}
+
+.editor-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+  font-size: var(--text-s);
+}
+
+.editor-notice span {
+  flex: 1;
+  min-width: 200px;
+}
+
+.editor-notice.warn {
+  box-shadow: inset 2px 0 0 var(--warn);
+}
+
+.editor-notice.danger {
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+
+.editor-button {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  font-size: var(--text-s);
+}
+
+.editor-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.editor-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.editor-button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.editor-doc {
+  flex: 1;
+  min-height: 0;
+}
+
+.editor-doc[hidden] {
+  display: none;
+}
+
+.code-editor {
+  height: 100%;
+}
+
+.editor-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-5);
+  color: var(--text-muted);
+}
+
+.editor-message strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* ---- keyboard focus ---- */
+
+.editor button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
