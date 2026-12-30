@@ -51,6 +51,14 @@ impl From<&Notification> for NotificationEvent {
     }
 }
 
+/// Payload of the `notify` / `history` event: the history changed without a
+/// new announcement (marked read, cleared, or an entry recorded quietly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEvent {
+    /// How many notifications are unread now.
+    pub unread: usize,
+}
+
 /// Body of `GET /api/notify`: newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
@@ -154,6 +162,12 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn the_history_event_carries_the_unread_count() {
+        let value = serde_json::to_value(HistoryEvent { unread: 3 }).unwrap();
+        assert_eq!(value, serde_json::json!({ "unread": 3 }));
     }
 
     #[test]
