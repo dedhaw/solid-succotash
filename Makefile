@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web lint fmt fmt-check typecheck check bdd bdd-report bdd-publish build clean
+.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all protect-main lint fmt fmt-check typecheck check bdd bdd-report bdd-publish build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -11,7 +11,7 @@ setup: ## Install everything needed to build and run
 	@command -v cargo >/dev/null || { echo "Rust is missing. Install it from https://rustup.rs"; exit 1; }
 	@command -v npm >/dev/null || { echo "Node.js is missing. Install it from https://nodejs.org"; exit 1; }
 	rustup component add rustfmt clippy
-	npm install
+	npm ci
 	cargo fetch
 
 run-local: ## Run the desktop app (daemon embedded), with hot reload
@@ -26,13 +26,21 @@ daemon: ## Run the headless daemon on 127.0.0.1:7433
 relay: ## Run the relay server on 127.0.0.1:7434
 	cargo run -p workspace-relay
 
-test: test-rust test-web ## Run every test
+test: test-rust test-web ## Run the fast tests (what pull requests run)
 
-test-rust: ## Run Rust tests
+test-rust: ## Run fast Rust tests
 	cargo test
 
-test-web: ## Run UI tests
+test-web: ## Run fast UI tests
 	npm test
+
+test-slow: ## Run only the slow tests (real timeouts, heavy git work)
+	cargo test -- --ignored
+	npm run test:slow
+
+test-all: ## Run fast and slow tests (what production checks run)
+	cargo test -- --include-ignored
+	npm run test:all
 
 lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
@@ -48,7 +56,7 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check: fmt-check lint typecheck test ## Everything CI runs
+check: fmt-check lint typecheck test ## Everything CI runs on a pull request
 
 # BDD: user journeys in a real browser against a real daemon, one microVM per
 # scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
@@ -91,6 +99,10 @@ android-dev: ## Run the Android app in the emulator, with hot reload
 	@$(NEED_ANDROID)
 	@[ -d $(ANDROID_PROJECT) ] || { echo "No Android project yet. Run: make android-init"; exit 1; }
 	npm run tauri -- android dev $(ARGS)
+
+protect-main: ## Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
+	gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
+	@echo "main is protected: pull request required, 'All checks passed' must succeed."
 
 clean: ## Delete build output
 	cargo clean
