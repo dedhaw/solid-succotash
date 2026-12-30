@@ -50,10 +50,15 @@ Details worth knowing:
   of the prompt, or the provider's name.
 - A session is `finished` when its process exits with code 0, otherwise
   `failed`. `exit_code` is null while running and when the process was killed.
-- **Stopping** an agent is closing its terminal: `DELETE /api/terminal/{terminal_id}`
-  (the terminal feature's route). The session then ends by itself.
+- **Stopping** an agent is ending its terminal's process:
+  `POST /api/terminal/{terminal_id}/kill` (the terminal feature's route). The
+  session then ends by itself, and the terminal stays, so what the agent
+  printed can still be read. `DELETE /api/terminal/{terminal_id}` (closing the
+  tab) stops it too, and discards the output.
   `DELETE /sessions/{id}` only removes an ended session from the list and
   answers `400` for a running one.
+- A session can outlive its terminal: the user may close the terminal's tab.
+  The session stays listed until it is removed.
 - Sessions are kept in memory. They are gone after the daemon restarts.
 
 ## Events
@@ -124,17 +129,27 @@ The sidebar panel (`apps/desktop/src/features/agents/`) shows:
 
 - **New agent**: pick an installed provider, optionally type a prompt, and it
   starts in the active worktree (`useShell().activeWorktree`). Disabled, with
-  the reason shown, when no worktree is selected or no agent CLI is installed.
+  the reason shown, when no worktree is selected, no agent CLI is installed,
+  the providers are still being checked ("Checking installed agents…", which
+  can take a few seconds) or that check failed (the reason, and "Try again").
 - **Sessions** grouped by worktree, the active worktree first, each with its
   provider and state (Running, Finished, Failed (exit N), Stopped). Clicking
   one dispatches `workspace:focus-terminal` with `{ id: terminal_id }` and
-  switches the main area to the terminal. A running session has a Stop button;
-  an ended one can be removed from the list.
+  switches the main area to the terminal. A session whose terminal no longer
+  exists says "Terminal closed" and is not a link; the panel knows from
+  `GET /api/terminal`, which it reads with the sessions, on `terminal` events
+  and again when a session is clicked (closing an ended terminal publishes no
+  event). A running session has a Stop button, which keeps the terminal; an
+  ended one can be removed from the list.
 - **Providers** with install and sign-in state, and a Sign in button that
   starts the login terminal and shows it. Sign-in state is read again when
   that terminal exits.
 
-It reloads sessions on every `agents` event.
+It reloads sessions on every `agents` event, and sessions and providers every
+time the events connection (re)opens (`connection` / `open`), because anything
+that happened while it was down, a daemon restart included, was not announced.
+If Stop finds the agent's terminal already gone (`404`), the list was out of
+date: the panel reloads it instead of showing an error.
 
 ## For tests in other crates
 
