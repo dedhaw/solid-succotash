@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DaemonError } from "../../lib/daemon";
+import { DaemonError, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import feature from "./index";
 import { RelayPanel } from "./RelayPanel";
@@ -20,6 +20,8 @@ vi.mock("../../lib/daemon", async (original) => ({
 vi.mock("../../lib/events", () => ({ subscribe }));
 
 const SECRET = "registration-secret";
+const TOKEN = "3f9c0d5e6a7b4c8d9e0f1a2b3c4d5e6f";
+const DAEMON_URL = "http://127.0.0.1:7433";
 const PUBLIC_URL = "https://relay.example.com/m/0123456789abcdef0123456789abcdef";
 
 function status(overrides: Partial<RelayStatus> = {}): RelayStatus {
@@ -48,12 +50,17 @@ const connected = status({
   connected_at_ms: 1,
 });
 
-/** Delivers a daemon event to the panel's subscription. */
+/** Delivers a daemon event to the panel's subscription for its topic. */
 function publish(event: Partial<DaemonEvent>) {
-  const [handler] = subscribe.mock.calls[subscribe.mock.calls.length - 1] as [
-    (event: DaemonEvent) => void,
-  ];
-  act(() => handler({ topic: "relay", kind: "status", payload: null, ts_ms: 0, ...event }));
+  const full = { topic: "relay", kind: "status", payload: null, ts_ms: 0, ...event };
+  const calls = subscribe.mock.calls as [(event: DaemonEvent) => void, string][];
+  const call = calls.filter(([, topic]) => topic === full.topic).pop();
+  act(() => call?.[0](full));
+}
+
+/** Replaces the clipboard, which jsdom does not provide. */
+function stubClipboard(clipboard: unknown) {
+  Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
 }
 
 beforeEach(() => {
@@ -61,6 +68,9 @@ beforeEach(() => {
   subscribe.mockReset();
   unsubscribe.mockReset();
   subscribe.mockReturnValue(unsubscribe);
+  localStorage.clear();
+  // What a browser tab starts with: a local daemon and no token.
+  setDaemon({ url: DAEMON_URL });
 });
 
 describe("Relay settings panel", () => {
@@ -204,17 +214,126 @@ describe("Relay settings panel", () => {
   it("copies the cloud agent URL", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    stubClipboard({ writeText });
     api.mockResolvedValueOnce(connected);
     render(<RelayPanel />);
 
     await user.click(await screen.findByRole("button", { name: "Copy URL" }));
     expect(writeText).toHaveBeenCalledWith(PUBLIC_URL);
-    expect(await screen.findByText("Copied.")).toBeInTheDocument();
+    expect(await screen.findByText("Copied the URL.")).toBeInTheDocument();
 
     writeText.mockRejectedValueOnce(new Error("denied"));
     await user.click(screen.getByRole("button", { name: "Copy URL" }));
     expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
+  });
+
+  it("keeps the daemon's token masked until asked, then shows the real command", async () => {
+    const user = userEvent.setup();
+    setDaemon({ url: DAEMON_URL, token: TOKEN });
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await screen.findByText("Connected");
+
+    // Both halves a cloud agent needs are offered, the token unreadable.
+    expect(screen.getByText(PUBLIC_URL)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Daemon token" })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(TOKEN);
+    expect(document.body).not.toHaveTextContent("$WORKSPACE_TOKEN");
+    expect(screen.getByText(/api\/agents\/sessions/)).toHaveTextContent("Bearer ••••");
+
+    await user.click(screen.getByRole("button", { name: "Reveal token" }));
+    expect(screen.getByTestId("relay-token")).toHaveTextContent(TOKEN);
+    const example = screen.getByText(/api\/agents\/sessions/);
+    expect(example).toHaveTextContent(`Authorization: Bearer ${TOKEN}"`);
+    expect(example).toHaveTextContent(`${PUBLIC_URL}/api/agents/sessions`);
+    expect(document.body).not.toHaveTextContent("$WORKSPACE_TOKEN");
+
+    await user.click(screen.getByRole("button", { name: "Hide token" }));
+    expect(document.body).not.toHaveTextContent(TOKEN);
+    // A stable token on a daemon the user runs: nothing to warn about.
+    expect(screen.queryByText(/Every time the app restarts/)).not.toBeInTheDocument();
+  });
+
+  it("copies the token and the whole command without putting the token on screen", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    stubClipboard({ writeText });
+    setDaemon({ url: DAEMON_URL, token: TOKEN });
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+
+    await user.click(await screen.findByRole("button", { name: "Copy token" }));
+    expect(writeText).toHaveBeenLastCalledWith(TOKEN);
+    expect(await screen.findByText("Copied the token.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      `curl -H "Authorization: Bearer ${TOKEN}" \\\n  ${PUBLIC_URL}/api/agents/sessions`,
+    );
+    expect(await screen.findByText(/Copied the command/)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(TOKEN);
+  });
+
+  it("shows the token for copying by hand when the clipboard is not available", async () => {
+    const user = userEvent.setup();
+    // What a page served over plain HTTP gets.
+    stubClipboard(undefined);
+    setDaemon({ url: DAEMON_URL, token: TOKEN });
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+
+    await user.click(await screen.findByRole("button", { name: "Copy token" }));
+    expect(await screen.findByText(/Could not copy. The token is now shown/)).toBeInTheDocument();
+    expect(screen.getByTestId("relay-token")).toHaveTextContent(TOKEN);
+  });
+
+  it("warns that the desktop app's own daemon gets a new token on every restart", async () => {
+    setDaemon({ url: DAEMON_URL, token: TOKEN, embedded: true });
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await screen.findByText("Connected");
+
+    const warning = screen.getByText(/Every time the app restarts/);
+    expect(warning).toHaveTextContent("new token");
+    expect(warning).toHaveTextContent("connect again");
+    expect(warning).toHaveTextContent("WORKSPACE_TOKEN");
+    expect(document.body).not.toHaveTextContent(TOKEN);
+  });
+
+  it("names the daemon's variable when the app does not know the token", async () => {
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await screen.findByText("Connected");
+    expect(screen.getByText(/api\/agents\/sessions/)).toHaveTextContent("Bearer $WORKSPACE_TOKEN");
+    expect(screen.queryByRole("button", { name: "Reveal token" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
+  });
+
+  it("hides a revealed token again when the daemon changes", async () => {
+    const user = userEvent.setup();
+    setDaemon({ url: DAEMON_URL, token: TOKEN });
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await user.click(await screen.findByRole("button", { name: "Reveal token" }));
+    expect(screen.getByTestId("relay-token")).toHaveTextContent(TOKEN);
+
+    act(() => setDaemon({ url: DAEMON_URL, token: "another-token" }));
+    expect(screen.getByRole("button", { name: "Reveal token" })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("another-token");
+  });
+
+  it("reloads the status when the event stream comes back", async () => {
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await screen.findByText("Connected");
+
+    // The relay dropped while no events could arrive.
+    api.mockResolvedValueOnce(
+      status({ relay_url: "https://relay.example.com", last_error: "the relay went away" }),
+    );
+    publish({ topic: "connection", kind: "open", payload: {} });
+    expect(await screen.findByText("Not connected")).toBeInTheDocument();
+    expect(screen.getByText("the relay went away")).toBeInTheDocument();
   });
 
   it("disconnects", async () => {
