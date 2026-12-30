@@ -1,0 +1,86 @@
+# Everything, including the slow tests, on Linux and macOS. Runs for a
+# production release: a version tag (v1.2.3), a published GitHub release, or by
+# hand from the Actions tab.
+#
+# There is no deploy step yet. When one is added, put it in this file and give
+# it `needs: [rust, web, desktop]` so nothing ships without these passing.
+name: Production checks
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: production-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Rust, all tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Fast and slow tests
+        run: cargo test -- --include-ignored
+
+  web:
+    name: UI, all tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Fast and slow tests
+        run: npm run test:all
+      - name: Build
+        run: npm run build
+
+  desktop:
+    name: Desktop shell (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build UI
+        run: npm run build
+      - name: Lint and test the Tauri crate
+        run: |
+          cargo clippy -p workspace-desktop --all-targets -- -D warnings
+          cargo test -p workspace-desktop
