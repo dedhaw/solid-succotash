@@ -1,32 +1,28 @@
-import { Placeholder } from "../../app/Placeholder";
 import type { FeatureModule } from "../types";
+import { WindowsPanel } from "./Panel";
+import { mountWidgetChrome } from "./WidgetChrome";
+import "./windows.css";
 
-export interface PopOutOptions {
-  /** A small always-on-top window with no shell chrome. */
-  widget?: boolean;
-}
+export type { PopOutOptions, WindowInfo, WindowKind } from "./api";
+export {
+  closeAllWindows,
+  closeWindow,
+  focusWindow,
+  listWindows,
+  onWindowsChanged,
+  popOut,
+} from "./api";
 
-/**
- * Opens a feature's panel in its own window. The shell's pop-out button calls
- * this. The window should load `index.html?view=<featureId>` (plus `&widget=1`
- * for widgets); `App` already renders that URL as a single panel.
- *
- * Scaffold stub: implemented by the `windows` feature pull request.
- */
-export async function popOut(featureId: string, options: PopOutOptions = {}): Promise<void> {
-  console.warn("popOut is not implemented yet", featureId, options);
-}
-
-function Panel() {
-  return <Placeholder name="Windows" />;
-}
+// Every window loads this module through the registry; in a widget window it
+// adds the widget header. A no-op everywhere else.
+mountWidgetChrome();
 
 const feature: FeatureModule = {
   id: "windows",
   title: "Windows",
   area: "settings",
   order: 30,
-  Panel,
+  Panel: WindowsPanel,
 };
 
 export default feature;
