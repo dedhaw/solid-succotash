@@ -1,9 +1,97 @@
-//! `/api/worktrees`. Slot for the `worktrees` feature, filled in by its pull request.
+//! `/api/worktrees`: registered repositories and their git worktrees.
+//!
+//! | Method | Path | |
+//! |---|---|---|
+//! | `GET` | `/repos` | registered repositories |
+//! | `POST` | `/repos` | register one (`AddRepo`) |
+//! | `DELETE` | `/repos/{id}` | forget one; nothing on disk changes |
+//! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>` |
+//! | `POST` | `/` | create a worktree (`CreateWorktree`) |
+//! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
+//!
+//! Anything git refuses comes back as `400 invalid` with git's explanation.
 
-use axum::Router;
+use axum::{
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        Path, Query, State,
+    },
+    http::StatusCode,
+    routing::{delete, get},
+    Json, Router,
+};
+use serde::Deserialize;
+use workspace_protocol::worktrees::{
+    AddRepo, CreateWorktree, RemoveWorktree, Repo, RepoWorktrees, Worktree,
+};
 
-use crate::AppState;
+use crate::{error::ApiFailure, ApiResult, AppState};
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/", get(list).post(create).delete(remove))
+        .route("/repos", get(repos).post(add_repo))
+        .route("/repos/{id}", delete(remove_repo))
+}
+
+#[derive(Debug, Deserialize)]
+struct ListQuery {
+    repo: Option<String>,
+}
+
+/// A body or query that does not parse is the caller's mistake, reported in
+/// the same JSON shape as every other error.
+fn body<T>(parsed: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
+    parsed
+        .map(|Json(value)| value)
+        .map_err(|rejection| ApiFailure::invalid(rejection.body_text()))
+}
+
+fn query<T>(parsed: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
+    parsed
+        .map(|Query(value)| value)
+        .map_err(|rejection| ApiFailure::invalid(rejection.body_text()))
+}
+
+async fn repos(State(core): State<AppState>) -> Json<Vec<Repo>> {
+    Json(core.worktrees.repos())
+}
+
+async fn add_repo(
+    State(core): State<AppState>,
+    request: Result<Json<AddRepo>, JsonRejection>,
+) -> ApiResult<Json<Repo>> {
+    let request = body(request)?;
+    Ok(Json(core.worktrees.add_repo(&request.path).await?))
+}
+
+async fn remove_repo(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    core.worktrees.remove_repo(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list(
+    State(core): State<AppState>,
+    request: Result<Query<ListQuery>, QueryRejection>,
+) -> ApiResult<Json<Vec<RepoWorktrees>>> {
+    let request = query(request)?;
+    Ok(Json(core.worktrees.list(request.repo.as_deref()).await?))
+}
+
+async fn create(
+    State(core): State<AppState>,
+    request: Result<Json<CreateWorktree>, JsonRejection>,
+) -> ApiResult<Json<Worktree>> {
+    Ok(Json(core.worktrees.create(body(request)?).await?))
+}
+
+async fn remove(
+    State(core): State<AppState>,
+    request: Result<Query<RemoveWorktree>, QueryRejection>,
+) -> ApiResult<StatusCode> {
+    core.worktrees.remove(query(request)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
