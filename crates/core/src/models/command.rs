@@ -1,6 +1,7 @@
 //! The `command` backend: run a program, read the result from its stdout.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -28,17 +29,34 @@ pub(super) fn substitute(arg: &str, input: &Path, language: Option<&str>) -> Str
         .replace("{input}", &input.to_string_lossy())
 }
 
+/// Where `program` is. A bare name is looked up in `search_path`, which is
+/// wider than the daemon's own `PATH` (see [`crate::path::search_path`]);
+/// anything with a directory in it is used as written.
+pub(super) fn resolve(program: &str, search_path: &OsStr) -> Result<PathBuf, ModelError> {
+    if Path::new(program).components().count() > 1 {
+        return Ok(PathBuf::from(program));
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    which::which_in(program, Some(search_path), cwd)
+        .map_err(|_| ModelError::ProgramNotFound(program.to_string()))
+}
+
+/// Runs `program` and returns what it printed. The program is found on
+/// `search_path` and runs with it as its `PATH`, so a wrapper script can call
+/// `ffmpeg` and friends by name too.
 pub(super) async fn run(
     program: &str,
     args: &[String],
     input: &Path,
     language: Option<&str>,
+    search_path: &OsStr,
     timeout: Duration,
     stdout_cap: usize,
 ) -> Result<String, ModelError> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(resolve(program, search_path)?);
     command
         .args(args.iter().map(|arg| substitute(arg, input, language)))
+        .env("PATH", search_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
