@@ -70,3 +70,6 @@ A feature that adds an event adds a row here.
   `crates/daemon/tests/<feature>.rs`, driving `workspace_daemon::app()`.
 - UI: Vitest + Testing Library, beside the component (`*.test.tsx`).
 - `make check` runs everything CI runs.
+- User journeys: `tests/bdd/`, Gherkin scenarios run with `make bdd` in a real
+  browser against a real daemon. Not part of `make check` or CI (it needs a
+  microVM); see `tests/bdd/README.md`.

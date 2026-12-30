@@ -19,3 +19,7 @@ apps/desktop/src-tauri/gen/
 .env
 .env.*
 !.env.example
+
+# Attest: dependencies, run evidence and compiled artifacts are generated, never committed.
+.attest/
+tests/bdd/acceptance/compiled/
