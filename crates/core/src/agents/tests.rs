@@ -1,0 +1,482 @@
+//! Service tests. Nothing here runs a real CLI: processes are started through
+//! `FakeSpawner` and inspected through `FakeRunner`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::sync::broadcast;
+
+use super::testing::{FakeRunner, FakeSpawner};
+use super::*;
+
+struct Fixture {
+    service: Service,
+    spawner: Arc<FakeSpawner>,
+    runner: Arc<FakeRunner>,
+    events: EventBus,
+    /// Data dir and a directory to use as a worktree.
+    tmp: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(runner: FakeRunner) -> Self {
+        Self::build(runner, |_| FakeSpawner::default())
+    }
+
+    fn build(runner: FakeRunner, spawner: impl FnOnce(&EventBus) -> FakeSpawner) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("wt-a")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("wt-b")).unwrap();
+        let ctx = Context {
+            events: EventBus::new(),
+            data_dir: tmp.path().join("data"),
+        };
+        let spawner = Arc::new(spawner(&ctx.events));
+        let runner = Arc::new(runner);
+        Self {
+            events: ctx.events.clone(),
+            service: Service::with_runner(ctx, spawner.clone(), runner.clone()),
+            spawner,
+            runner,
+            tmp,
+        }
+    }
+
+    fn worktree(&self, name: &str) -> String {
+        self.tmp.path().join(name).to_str().unwrap().to_string()
+    }
+
+    fn request(&self, provider: &str) -> StartSession {
+        StartSession {
+            provider: provider.into(),
+            worktree: self.worktree("wt-a"),
+            prompt: None,
+            title: None,
+        }
+    }
+
+    fn write_user_providers(&self, text: &str) {
+        let dir = self.tmp.path().join("data/agents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(providers::USER_PROVIDERS_FILE), text).unwrap();
+    }
+
+    fn exit(&self, terminal_id: &str, exit_code: Option<i32>) {
+        self.events.publish(
+            "terminal",
+            "exited",
+            json!({ "id": terminal_id, "exit_code": exit_code }),
+        );
+    }
+}
+
+fn all_installed() -> FakeRunner {
+    FakeRunner::default()
+        .with("claude", Some("2.1.0 (Claude Code)"), Some(0))
+        .with("codex", Some("codex-cli 0.179.0"), Some(1))
+        .with("opencode", Some("opencode v2.5.1"), Some(0))
+}
+
+/// The next `agents` event of `kind`, or a panic after two seconds.
+async fn next_agents_event(events: &mut broadcast::Receiver<Event>, kind: &str) -> Event {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic == "agents" && event.kind == kind {
+                return event;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no agents/{kind} event within 2s"))
+}
+
+/// Lets the listener task handle everything published so far.
+async fn settle() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+}
+
+#[tokio::test]
+async fn providers_report_install_version_and_sign_in_state() {
+    let fx = Fixture::new(all_installed());
+    let providers = fx.service.providers().await;
+    let by_id = |id: &str| providers.iter().find(|p| p.id == id).unwrap().clone();
+
+    let claude = by_id("claude");
+    assert!(claude.installed && claude.builtin && claude.can_login);
+    assert_eq!(claude.name, "Claude Code");
+    assert_eq!(claude.version.as_deref(), Some("2.1.0 (Claude Code)"));
+    assert_eq!(claude.auth, AuthStatus::SignedIn);
+
+    assert_eq!(by_id("codex").auth, AuthStatus::SignedOut);
+
+    // opencode has no yes/no status command, so its exit code is never asked for.
+    let opencode = by_id("opencode");
+    assert!(opencode.installed);
+    assert_eq!(opencode.auth, AuthStatus::Unknown);
+
+    let gemini = by_id("gemini");
+    assert!(!gemini.installed);
+    assert_eq!(gemini.version, None);
+    assert_eq!(gemini.auth, AuthStatus::Unknown);
+
+    let mut calls = fx.runner.calls();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            "/fake/bin/claude --version",
+            "/fake/bin/claude auth status",
+            "/fake/bin/codex --version",
+            "/fake/bin/codex login status",
+            "/fake/bin/opencode --version",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_status_command_that_cannot_run_means_unknown_not_signed_out() {
+    let fx = Fixture::new(FakeRunner::default().with("claude", None, None));
+    let providers = fx.service.providers().await;
+    let claude = providers.iter().find(|p| p.id == "claude").unwrap();
+    assert!(claude.installed);
+    assert_eq!(claude.version, None);
+    assert_eq!(claude.auth, AuthStatus::Unknown);
+}
+
+#[tokio::test]
+async fn user_defined_providers_are_listed_and_can_start_sessions() {
+    let fx = Fixture::new(FakeRunner::default().with("aider", Some("aider 1.0"), Some(0)));
+    fx.write_user_providers(
+        r#"
+        [[provider]]
+        name = "Aider"
+        program = "aider"
+        args = ["--no-auto-commits"]
+        prompt_flag = "--message"
+        "#,
+    );
+
+    let providers = fx.service.providers().await;
+    let aider = providers.iter().find(|p| p.id == "aider").unwrap();
+    assert!(aider.installed && !aider.builtin && !aider.can_login);
+    assert_eq!(aider.version.as_deref(), Some("aider 1.0"));
+    assert_eq!(aider.auth, AuthStatus::Unknown);
+
+    let mut request = fx.request("aider");
+    request.prompt = Some("tidy up".into());
+    fx.service.start(request).await.unwrap();
+    assert_eq!(
+        fx.spawner.requests()[0].args,
+        ["--no-auto-commits", "--message", "tidy up"]
+    );
+}
+
+#[tokio::test]
+async fn starting_a_session_spawns_the_agent_in_the_worktree_and_announces_it() {
+    let fx = Fixture::new(all_installed());
+    let mut events = fx.events.subscribe();
+    let mut request = fx.request("claude");
+    request.prompt = Some("  Fix the flaky test\nand explain why  ".into());
+
+    let session = fx.service.start(request).await.unwrap();
+
+    assert_eq!(session.provider, "claude");
+    assert_eq!(session.worktree, fx.worktree("wt-a"));
+    assert_eq!(session.terminal_id, "t1");
+    assert_eq!(session.title, "Fix the flaky test");
+    assert_eq!(session.status, SessionStatus::Running);
+    assert_eq!(session.exit_code, None);
+    assert!(session.started_at_ms > 0);
+
+    assert_eq!(
+        fx.spawner.requests(),
+        [SpawnRequest {
+            cwd: PathBuf::from(fx.worktree("wt-a")),
+            program: "/fake/bin/claude".into(),
+            args: vec!["--".into(), "Fix the flaky test\nand explain why".into()],
+            env: vec![("PATH".into(), "/fake/bin".into())],
+            title: Some("Fix the flaky test".into()),
+        }]
+    );
+
+    let started = next_agents_event(&mut events, "started").await;
+    assert_eq!(
+        started.payload,
+        json!({
+            "id": session.id,
+            "provider": "claude",
+            "worktree": fx.worktree("wt-a"),
+            "terminal_id": "t1",
+        })
+    );
+    assert_eq!(fx.service.sessions().await, [session]);
+}
+
+#[tokio::test]
+async fn titles_default_to_the_provider_and_long_prompts_are_shortened() {
+    let fx = Fixture::new(all_installed());
+    let plain = fx.service.start(fx.request("codex")).await.unwrap();
+    assert_eq!(plain.title, "Codex");
+    assert!(fx.spawner.requests()[0].args.is_empty());
+
+    let mut long = fx.request("codex");
+    long.prompt = Some("word ".repeat(40));
+    let long = fx.service.start(long).await.unwrap();
+    assert_eq!(long.title.chars().count(), 60);
+    assert!(long.title.ends_with('…'));
+
+    let mut named = fx.request("codex");
+    named.prompt = Some("do things".into());
+    named.title = Some("  Refactor\tauth ".into());
+    assert_eq!(
+        fx.service.start(named).await.unwrap().title,
+        "Refactor auth"
+    );
+}
+
+#[tokio::test]
+async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.exit("t1", Some(0));
+
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(
+        finished.payload,
+        json!({
+            "id": session.id,
+            "provider": "claude",
+            "worktree": fx.worktree("wt-a"),
+            "exit_code": 0,
+        })
+    );
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].status, SessionStatus::Finished);
+    assert_eq!(sessions[0].exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn a_non_zero_exit_or_a_kill_marks_the_session_failed() {
+    let fx = Fixture::new(all_installed());
+    fx.service.start(fx.request("claude")).await.unwrap();
+    fx.service.start(fx.request("codex")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.exit("t1", Some(2));
+    assert_eq!(
+        next_agents_event(&mut events, "finished").await.payload["exit_code"],
+        2
+    );
+    fx.exit("t2", None);
+    assert_eq!(
+        next_agents_event(&mut events, "finished").await.payload["exit_code"],
+        serde_json::Value::Null
+    );
+
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].status, SessionStatus::Failed);
+    assert_eq!(sessions[0].exit_code, Some(2));
+    assert_eq!(sessions[1].status, SessionStatus::Failed);
+    assert_eq!(sessions[1].exit_code, None);
+}
+
+#[tokio::test]
+async fn several_sessions_run_at_once_and_end_independently() {
+    let fx = Fixture::new(all_installed());
+    let first = fx.service.start(fx.request("claude")).await.unwrap();
+    let mut second = fx.request("codex");
+    second.worktree = fx.worktree("wt-b");
+    let second = fx.service.start(second).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.exit(&second.terminal_id, Some(0));
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["id"], second.id);
+    assert_eq!(finished.payload["worktree"], fx.worktree("wt-b"));
+
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0].id, first.id);
+    assert_eq!(sessions[0].status, SessionStatus::Running);
+    assert_eq!(sessions[1].status, SessionStatus::Finished);
+}
+
+#[tokio::test]
+async fn exits_of_other_terminals_and_repeated_exits_are_ignored() {
+    let fx = Fixture::new(all_installed());
+    fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.exit("some-shell", Some(0));
+    fx.events
+        .publish("terminal", "exited", json!({ "exit_code": 0 }));
+    fx.events
+        .publish("terminal", "created", json!({ "id": "t1" }));
+    settle().await;
+    assert_eq!(
+        fx.service.sessions().await[0].status,
+        SessionStatus::Running
+    );
+
+    fx.exit("t1", Some(0));
+    next_agents_event(&mut events, "finished").await;
+    fx.exit("t1", Some(9));
+    settle().await;
+    assert_eq!(fx.service.sessions().await[0].exit_code, Some(0));
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(
+            event.topic, "agents",
+            "a second finished event was published"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_process_that_exits_before_spawn_returns_is_still_recorded_as_ended() {
+    let fx = Fixture::build(all_installed(), |events| {
+        FakeSpawner::exiting_at_once(events, 127)
+    });
+    let mut events = fx.events.subscribe();
+
+    let session = fx.service.start(fx.request("claude")).await.unwrap();
+
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["id"], session.id);
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].status, SessionStatus::Failed);
+    assert_eq!(sessions[0].exit_code, Some(127));
+}
+
+#[tokio::test]
+async fn invalid_start_requests_are_rejected_before_anything_is_spawned() {
+    let fx = Fixture::new(all_installed());
+    let file = fx.tmp.path().join("a-file");
+    std::fs::write(&file, "x").unwrap();
+
+    let mut unknown = fx.request("nope");
+    unknown.provider = "nope".into();
+    assert!(matches!(
+        fx.service.start(unknown).await,
+        Err(Error::NotFound(_))
+    ));
+
+    let mut cases: Vec<(StartSession, &str)> = Vec::new();
+    let mut relative = fx.request("claude");
+    relative.worktree = "relative/path".into();
+    cases.push((relative, "absolute"));
+    let mut empty = fx.request("claude");
+    empty.worktree = String::new();
+    cases.push((empty, "required"));
+    let mut missing = fx.request("claude");
+    missing.worktree = fx.worktree("does-not-exist");
+    cases.push((missing, "not a directory"));
+    let mut not_dir = fx.request("claude");
+    not_dir.worktree = file.to_str().unwrap().into();
+    cases.push((not_dir, "not a directory"));
+    let mut long_prompt = fx.request("claude");
+    long_prompt.prompt = Some("x".repeat(MAX_PROMPT_BYTES + 1));
+    cases.push((long_prompt, "too long"));
+    let mut nul_prompt = fx.request("claude");
+    nul_prompt.prompt = Some("a\0b".into());
+    cases.push((nul_prompt, "NUL"));
+    let mut long_title = fx.request("claude");
+    long_title.title = Some("t".repeat(MAX_TITLE_CHARS + 1));
+    cases.push((long_title, "title"));
+    cases.push((fx.request("gemini"), "not installed"));
+
+    for (request, expected) in cases {
+        match fx.service.start(request).await {
+            Err(Error::Invalid(message)) => assert!(
+                message.contains(expected),
+                "{message:?} should mention {expected:?}"
+            ),
+            other => panic!("expected Invalid mentioning {expected:?}, got {other:?}"),
+        }
+    }
+    assert!(fx.spawner.requests().is_empty());
+    assert!(fx.service.sessions().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_blank_prompt_starts_the_agent_idle() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("claude");
+    request.prompt = Some("   \n".into());
+    let session = fx.service.start(request).await.unwrap();
+    assert_eq!(session.title, "Claude Code");
+    assert!(fx.spawner.requests()[0].args.is_empty());
+}
+
+#[tokio::test]
+async fn a_spawn_failure_is_returned_and_leaves_no_session_or_event() {
+    let fx = Fixture::build(all_installed(), |_| FakeSpawner::failing());
+    let mut events = fx.events.subscribe();
+    let error = fx.service.start(fx.request("claude")).await.unwrap_err();
+    assert!(error.to_string().contains("no pty available"));
+    assert!(fx.service.sessions().await.is_empty());
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn only_ended_sessions_can_be_forgotten() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    assert!(matches!(
+        fx.service.forget(&session.id).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        fx.service.forget("no-such-session").await,
+        Err(Error::NotFound(_))
+    ));
+
+    fx.exit("t1", Some(0));
+    next_agents_event(&mut events, "finished").await;
+    fx.service.forget(&session.id).await.unwrap();
+    assert!(fx.service.sessions().await.is_empty());
+}
+
+#[tokio::test]
+async fn login_starts_the_providers_own_sign_in_command_in_a_terminal() {
+    let fx = Fixture::new(all_installed());
+    let login = fx.service.login("claude").await.unwrap();
+    assert_eq!(login.terminal_id, "t1");
+
+    let requests = fx.spawner.requests();
+    assert_eq!(requests[0].program, "/fake/bin/claude");
+    assert_eq!(requests[0].args, ["auth", "login"]);
+    assert_eq!(requests[0].title.as_deref(), Some("Sign in to Claude Code"));
+    // A sign-in is not an agent session.
+    assert!(fx.service.sessions().await.is_empty());
+    // Starting sign-in runs nothing on its own: no status or version command.
+    assert!(fx.runner.calls().is_empty());
+}
+
+#[tokio::test]
+async fn login_is_refused_when_impossible() {
+    let fx = Fixture::new(FakeRunner::default().with("aider", None, None));
+    fx.write_user_providers("[[provider]]\nname = \"Aider\"\nprogram = \"aider\"\n");
+
+    assert!(matches!(
+        fx.service.login("nope").await,
+        Err(Error::NotFound(_))
+    ));
+    match fx.service.login("claude").await {
+        Err(Error::Invalid(message)) => assert!(message.contains("not installed")),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    match fx.service.login("aider").await {
+        Err(Error::Invalid(message)) => assert!(message.contains("no sign-in command")),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    assert!(fx.spawner.requests().is_empty());
+}
