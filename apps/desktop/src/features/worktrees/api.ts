@@ -40,11 +40,14 @@ export interface RepoWorktrees {
 export interface CreateWorktree {
   repo: string;
   branch: string;
-  /** true: must create the branch. false: must exist. Omitted: create if missing. */
+  /**
+   * true: must create the branch. false: must exist. Omitted: check out the
+   * local branch, else track the one remote that has it, else create it.
+   */
   new_branch?: boolean;
   /** Start point for a new branch. Defaults to the main worktree's HEAD. */
   base?: string;
-  /** Absolute path. Defaults to `<repo parent>/<repo name>-<branch>`. */
+  /** Absolute or `~/…` path. Defaults to `<repo parent>/<repo name>-<branch>`. */
   path?: string;
 }
 
@@ -52,7 +55,25 @@ export interface CreateWorktree {
 interface AgentSession {
   worktree?: string | null;
   status?: string;
+  terminal_id?: string | null;
 }
+
+/** The part of a terminal (`GET /api/terminal`) this feature reads. */
+interface Terminal {
+  id?: string;
+  cwd?: string;
+  running?: boolean;
+}
+
+/** What is running in the worktrees, as far as the daemon can say. */
+export interface Activity {
+  /** Running agents, counted by the worktree they were started in. */
+  agents: Record<string, number>;
+  /** Working directories of running terminals that are not an agent's own. */
+  terminals: string[];
+}
+
+export const NO_ACTIVITY: Activity = { agents: {}, terminals: [] };
 
 export function listWorktrees(signal?: AbortSignal): Promise<RepoWorktrees[]> {
   return api<RepoWorktrees[]>("/api/worktrees", { signal });
@@ -79,25 +100,53 @@ function withoutTrailingSlash(path: string): string {
 }
 
 /**
- * How many agents are running in each worktree, keyed by worktree path.
- * The agents feature may be missing or failing; that just means no badges.
+ * Running agents and terminals. Either feature may be missing or failing;
+ * that just means no badges and nothing to warn about.
  */
-export async function runningAgents(signal?: AbortSignal): Promise<Record<string, number>> {
-  const counts: Record<string, number> = {};
-  try {
-    const sessions = await api<AgentSession[]>("/api/agents/sessions", { signal });
-    if (!Array.isArray(sessions)) return counts;
-    for (const session of sessions) {
-      if (session?.status !== "running" || typeof session.worktree !== "string") continue;
-      const key = withoutTrailingSlash(session.worktree);
-      counts[key] = (counts[key] ?? 0) + 1;
+export async function activity(signal?: AbortSignal): Promise<Activity> {
+  const list = async <T>(path: string): Promise<T[]> => {
+    try {
+      const items = await api<T[]>(path, { signal });
+      return Array.isArray(items) ? items : [];
+    } catch {
+      return [];
     }
-  } catch {
-    // Treated as "no agents".
+  };
+  const [sessions, terminals] = await Promise.all([
+    list<AgentSession>("/api/agents/sessions"),
+    list<Terminal>("/api/terminal"),
+  ]);
+
+  const agents: Record<string, number> = {};
+  // An agent runs in a terminal of its own, which must not be counted twice.
+  const owned = new Set<string>();
+  for (const session of sessions) {
+    if (session?.status !== "running" || typeof session.worktree !== "string") continue;
+    const key = withoutTrailingSlash(session.worktree);
+    agents[key] = (agents[key] ?? 0) + 1;
+    if (typeof session.terminal_id === "string") owned.add(session.terminal_id);
   }
-  return counts;
+  return {
+    agents,
+    terminals: terminals
+      .filter((terminal) => terminal?.running === true && typeof terminal.cwd === "string")
+      .filter((terminal) => !(typeof terminal.id === "string" && owned.has(terminal.id)))
+      .map((terminal) => withoutTrailingSlash(terminal.cwd as string)),
+  };
+}
+
+/** Whether two paths name the same directory, give or take a trailing slash. */
+export function samePath(a: string, b: string): boolean {
+  return withoutTrailingSlash(a) === withoutTrailingSlash(b);
 }
 
 export function agentsIn(counts: Record<string, number>, path: string): number {
   return counts[withoutTrailingSlash(path)] ?? 0;
+}
+
+/** How many of those terminals were started in `path` or somewhere inside it. */
+export function terminalsIn(terminals: string[], path: string): number {
+  const base = withoutTrailingSlash(path);
+  const inside = base === "/" ? base : `${base}/`;
+  return terminals.filter((cwd) => cwd === base || cwd.startsWith(inside)).length;
 }

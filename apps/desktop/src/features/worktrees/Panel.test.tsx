@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
+import { getDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "./api";
 import feature from "./index";
@@ -481,16 +482,320 @@ describe("Worktrees panel", () => {
     },
   );
 
+  describe("keeping up with changes made elsewhere", () => {
+    /** A daemon whose worktree list the test can change, as git would. */
+    function changing() {
+      const state = { worktrees: [MAIN] };
+      const fake = daemon({ "GET /api/worktrees": () => ({ body: [repo(state.worktrees)] }) });
+      return { state, lists: () => fake.to("GET", "/api/worktrees").length };
+    }
+
+    it.each([
+      ["an agent finishes", () => emit("agents", "finished", { id: "a1" })],
+      ["a terminal's process exits", () => emit("terminal", "exited", { id: "t1" })],
+      ["the event stream reconnects", () => emit("connection", "open")],
+      ["the window gets the focus back", () => window.dispatchEvent(new Event("focus"))],
+      [
+        "the page becomes visible again",
+        () => document.dispatchEvent(new Event("visibilitychange")),
+      ],
+    ] as [string, () => void][])("reloads the list when %s", async (_name, happen) => {
+      const { state, lists } = changing();
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      const before = lists();
+
+      // Meanwhile an agent edited files and `git worktree add` ran in a terminal.
+      state.worktrees = [worktree({ main: true, dirty: true }), FEATURE];
+      act(happen);
+
+      expect(await screen.findByRole("button", { name: "feature" })).toBeInTheDocument();
+      const rows = within(screen.getByRole("list", { name: "Worktrees of app" }));
+      const [main] = rows.getAllByRole("listitem") as [HTMLElement];
+      expect(within(main).getByText("Uncommitted changes")).toBeInTheDocument();
+      expect(lists()).toBe(before + 1);
+    });
+
+    it("has a refresh button that reloads the list", async () => {
+      const { state, lists } = changing();
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      const before = lists();
+
+      state.worktrees = [MAIN, FEATURE];
+      await userEvent.click(screen.getByRole("button", { name: "Refresh worktrees" }));
+
+      expect(await screen.findByRole("button", { name: "feature" })).toBeInTheDocument();
+      expect(lists()).toBe(before + 1);
+    });
+
+    it("does not reload the list for events that leave git alone", async () => {
+      const { lists } = changing();
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      const before = lists();
+
+      act(() => {
+        emit("agents", "started", { id: "a1" });
+        emit("terminal", "created", { id: "t1" });
+        emit("connection", "closed");
+      });
+      await act(async () => {});
+      expect(lists()).toBe(before);
+    });
+
+    it("answers a burst of changes with one more request, not one each", async () => {
+      const waiting: (() => void)[] = [];
+      let worktrees = [MAIN];
+      const fake = daemon({});
+      // Replies are held back until the test lets them go.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string) => {
+          const path = new URL(input).pathname;
+          if (path !== "/api/worktrees") return new Response("[]");
+          fake.calls.push({ method: "GET", path, query: new URLSearchParams(), body: undefined });
+          const body = JSON.stringify([repo(worktrees)]);
+          await new Promise<void>((resolve) => waiting.push(resolve));
+          return new Response(body);
+        }),
+      );
+      const lists = () => fake.to("GET", "/api/worktrees").length;
+      render(<WorktreesPanel />);
+      await waitFor(() => expect(lists()).toBe(1));
+
+      // All of this happens while the first request is still on its way.
+      worktrees = [MAIN, FEATURE];
+      act(() => {
+        emit("agents", "finished", { id: "a1" });
+        emit("agents", "finished", { id: "a2" });
+        emit("terminal", "exited", { id: "t1" });
+        emit("connection", "open");
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(lists()).toBe(1);
+
+      // The reply in flight may predate the changes, so one request follows it.
+      await act(async () => waiting.shift()?.());
+      await waitFor(() => expect(lists()).toBe(2));
+      await act(async () => waiting.shift()?.());
+      expect(await screen.findByRole("button", { name: "feature" })).toBeInTheDocument();
+      await act(async () => {});
+      expect(lists()).toBe(2);
+    });
+
+    it("does not ask a daemon that is known to be offline when the window is focused", async () => {
+      const { lists } = changing();
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      act(() => useShell.setState({ daemonStatus: "offline" }));
+      const before = lists();
+
+      act(() => void window.dispatchEvent(new Event("focus")));
+      await act(async () => {});
+      expect(lists()).toBe(before);
+    });
+  });
+
+  describe("the active worktree", () => {
+    const original = getDaemon();
+    afterEach(() => {
+      setDaemon(original);
+      localStorage.clear();
+    });
+
+    it("is cleared when a reload no longer lists it", async () => {
+      let worktrees = [MAIN, FEATURE];
+      daemon({ "GET /api/worktrees": () => ({ body: [repo(worktrees)] }) });
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+
+      // Removed in another window, or with `git worktree remove` in a terminal.
+      worktrees = [MAIN];
+      act(() => emit("worktrees", "changed", { repo: "/code/app" }));
+
+      await waitFor(() => expect(screen.queryByRole("button", { name: "feature" })).toBeNull());
+      expect(useShell.getState().activeWorktree).toBeNull();
+    });
+
+    it("is cleared when its directory is gone or its repository was removed elsewhere", async () => {
+      let body: RepoWorktrees[] = [repo([MAIN, FEATURE])];
+      daemon({ "GET /api/worktrees": () => ({ body }) });
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+
+      body = [repo([MAIN, { ...FEATURE, prunable: true }])];
+      act(() => emit("worktrees", "changed"));
+      await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
+
+      body = [repo([MAIN])];
+      act(() => emit("worktrees", "changed"));
+      await screen.findByRole("button", { name: "main" });
+      act(() => useShell.setState({ activeWorktree: MAIN.path }));
+      body = [];
+      act(() => emit("worktrees", "changed"));
+      await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
+    });
+
+    it("is kept when it is listed, trailing slash or not", async () => {
+      daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] } });
+      useShell.setState({ activeWorktree: `${FEATURE.path}/`, daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+      expect(useShell.getState().activeWorktree).toBe(`${FEATURE.path}/`);
+    });
+
+    it("is kept while the list has not loaded, and when loading fails", async () => {
+      let reply: Reply = new TypeError("Failed to fetch");
+      daemon({ "GET /api/worktrees": () => reply });
+      // As restored from storage when the app starts.
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+
+      await screen.findByText(/Could not load worktrees/);
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+
+      reply = { body: [repo([MAIN, FEATURE])] };
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("button", { name: "feature" });
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+    });
+
+    it("is kept until the app has settled on a daemon", async () => {
+      // Before that the reply may come from whatever answers on the default port.
+      const fake = daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "connecting" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+
+      // Once connected the list is read again, and now it counts.
+      act(() => useShell.setState({ daemonStatus: "online" }));
+      await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
+      expect(fake.to("GET", "/api/worktrees")).toHaveLength(2);
+    });
+
+    it("is kept when its repository cannot be read just now", async () => {
+      let body: RepoWorktrees[] = [repo([MAIN, FEATURE])];
+      daemon({ "GET /api/worktrees": () => ({ body }) });
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+
+      body = [{ ...repo([]), error: "git did not finish in time" }];
+      act(() => emit("worktrees", "changed"));
+      await screen.findByText(/Could not read this repository/);
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+    });
+
+    it("is cleared when the app switches to another daemon", async () => {
+      daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] } });
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+
+      act(() => setDaemon({ url: "http://other-machine.invalid:7433" }));
+      expect(useShell.getState().activeWorktree).toBeNull();
+      await screen.findByRole("button", { name: "feature" });
+    });
+
+    it("survives the daemon being announced at startup, before any list was shown", async () => {
+      const waiting: (() => void)[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          await new Promise<void>((resolve) => waiting.push(resolve));
+          return new Response(JSON.stringify([repo([MAIN, FEATURE])]));
+        }),
+      );
+      useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "connecting" });
+      render(<WorktreesPanel />);
+
+      // `initDaemon` tells every listener where the embedded daemon is.
+      act(() => setDaemon({ url: "http://127.0.0.1:49152" }));
+      expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+      await act(async () => {
+        for (const resolve of waiting.splice(0)) resolve();
+      });
+    });
+  });
+
+  describe("removing a worktree that is in use", () => {
+    it("says how many agents and terminals are running in it", async () => {
+      daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE, DETACHED])] },
+        "GET /api/agents/sessions": {
+          body: [
+            { id: "a1", worktree: FEATURE.path, status: "running", terminal_id: "t1" },
+            { id: "a2", worktree: FEATURE.path, status: "finished", terminal_id: "t2" },
+          ],
+        },
+        "GET /api/terminal": {
+          body: [
+            // The agent's own terminal is the agent, not a second thing.
+            { id: "t1", cwd: FEATURE.path, running: true },
+            { id: "t2", cwd: FEATURE.path, running: false },
+            { id: "t3", cwd: `${FEATURE.path}/src`, running: true },
+            { id: "t4", cwd: FEATURE.path, running: true },
+            // A sibling whose name merely starts the same way.
+            { id: "t5", cwd: `${FEATURE.path}-2`, running: true },
+            { id: "t6", cwd: MAIN.path, running: true },
+          ],
+        },
+      });
+      render(<WorktreesPanel />);
+      await screen.findByText("1 agent running");
+
+      await userEvent.click(screen.getByRole("button", { name: "Remove worktree feature" }));
+      expect(
+        screen.getByText(
+          "1 agent and 2 terminals are still running in it and will be left without a directory.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      // Nothing runs in the other one, so nothing is said about it.
+      await userEvent.click(screen.getByRole("button", { name: "Remove worktree abcdef0" }));
+      expect(screen.queryByText(/still running in it/)).toBeNull();
+    });
+
+    it("follows terminals as they start and exit", async () => {
+      let terminals = [{ id: "t1", cwd: FEATURE.path, running: true }];
+      daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] },
+        "GET /api/terminal": () => ({ body: terminals }),
+      });
+      render(<WorktreesPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Remove worktree feature" }));
+      expect(await screen.findByText(/^1 terminal is still running in it/)).toBeInTheDocument();
+
+      terminals = [];
+      act(() => emit("terminal", "exited", { id: "t1" }));
+      await waitFor(() => expect(screen.queryByText(/still running in it/)).toBeNull());
+    });
+  });
+
   it("stops listening when it is unmounted", async () => {
-    daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
+    const fake = daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
     const { unmount } = render(<WorktreesPanel />);
     await screen.findByRole("button", { name: "main" });
     expect(handlers.get("worktrees")?.size).toBe(1);
     expect(handlers.get("agents")?.size).toBe(1);
+    expect(handlers.get("terminal")?.size).toBe(1);
+    expect(handlers.get("connection")?.size).toBe(1);
 
     unmount();
-    expect(handlers.get("worktrees")?.size).toBe(0);
-    expect(handlers.get("agents")?.size).toBe(0);
+    for (const topic of ["worktrees", "agents", "terminal", "connection"]) {
+      expect(handlers.get(topic)?.size).toBe(0);
+    }
+    // The window is not listened to any more either.
+    const before = fake.calls.length;
+    window.dispatchEvent(new Event("focus"));
+    expect(fake.calls).toHaveLength(before);
   });
 });
 
