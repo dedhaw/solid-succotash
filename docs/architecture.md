@@ -70,4 +70,35 @@ A feature that adds an event adds a row here.
 - Rust: unit tests beside the code; daemon route tests in
   `crates/daemon/tests/<feature>.rs`, driving `workspace_daemon::app()`.
 - UI: Vitest + Testing Library, beside the component (`*.test.tsx`).
-- `make check` runs everything CI runs.
+- `make check` runs everything CI runs on a pull request.
+
+### Fast and slow tests
+
+Tests come in two tiers so pull requests stay quick.
+
+| Tier | Runs | Command |
+|---|---|---|
+| Fast | every pull request and push to `main` | `make test` |
+| Slow | production checks only (version tags, releases) | `make test-slow`, or `make test-all` for both |
+
+A test is slow if it takes more than about half a second on a laptop or waits
+on a real timer (a timeout, a reconnect backoff). Mark it:
+
+- Rust: add `#[ignore = "slow"]` under `#[test]` / `#[tokio::test]`.
+- UI: name the file `*.slow.test.ts` or `*.slow.test.tsx`.
+
+Every feature should keep at least one fast test of its main path, so a pull
+request still catches a broken feature.
+
+## Merging to main
+
+`main` is protected. The rules live in `.github/branch-protection.json` and are
+applied with `make protect-main`:
+
+- Every change arrives through a pull request. Nobody pushes to `main`
+  directly, admins included.
+- The pull request's `All checks passed` check must succeed first. That check
+  passes only when the Rust and UI jobs in `.github/workflows/ci.yml` pass.
+- No approval is required, and force pushes and deleting `main` are blocked.
+
+Run `make check` before opening a pull request; it is what CI runs.
