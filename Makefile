@@ -53,6 +53,33 @@ check: fmt-check lint typecheck test ## Everything CI runs
 build: ## Build the Mac app into target/release/bundle
 	npm run tauri build
 
+# Mobile. The phone app runs no daemon: it connects to one on your Mac or
+# server over your VPN. Setup and known gaps: docs/features/mobile.md.
+# Pass extra flags with ARGS, e.g. `make ios-dev ARGS="--host"` for a real phone.
+.PHONY: ios-init ios-dev android-init android-dev
+IOS_PROJECT := apps/desktop/src-tauri/gen/apple
+ANDROID_PROJECT := apps/desktop/src-tauri/gen/android
+NEED_XCODE = xcodebuild -version >/dev/null 2>&1 || { echo "Xcode is missing or not set up. Install Xcode from the App Store, open it once to finish setup, then run: sudo xcode-select -s /Applications/Xcode.app. See docs/features/mobile.md"; exit 1; }
+NEED_ANDROID = { [ -d "$${ANDROID_HOME:-}" ] && [ -d "$${NDK_HOME:-}" ]; } || { echo "The Android SDK is missing. Install Android Studio with the SDK and NDK, then set ANDROID_HOME and NDK_HOME. See docs/features/mobile.md"; exit 1; }
+
+ios-init: ## Create the iOS project (once per checkout; needs Xcode)
+	@$(NEED_XCODE)
+	npm run tauri -- ios init $(ARGS)
+
+ios-dev: ## Run the iOS app in the simulator, with hot reload
+	@$(NEED_XCODE)
+	@[ -d $(IOS_PROJECT) ] || { echo "No iOS project yet. Run: make ios-init"; exit 1; }
+	npm run tauri -- ios dev $(ARGS)
+
+android-init: ## Create the Android project (once per checkout; needs the SDK)
+	@$(NEED_ANDROID)
+	npm run tauri -- android init $(ARGS)
+
+android-dev: ## Run the Android app in the emulator, with hot reload
+	@$(NEED_ANDROID)
+	@[ -d $(ANDROID_PROJECT) ] || { echo "No Android project yet. Run: make android-init"; exit 1; }
+	npm run tauri -- android dev $(ARGS)
+
 clean: ## Delete build output
 	cargo clean
 	rm -rf apps/desktop/dist

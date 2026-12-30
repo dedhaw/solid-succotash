@@ -1,0 +1,135 @@
+import { invoke } from "@tauri-apps/api/core";
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useShell } from "../../app/store";
+import { getDaemon, resetDaemon, setDaemon } from "../../lib/daemon";
+import { ConnectScreen } from "./ConnectScreen";
+import { DAEMON, fakeDaemon, insideTauri } from "./testing";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+beforeEach(async () => {
+  vi.stubGlobal("fetch", fakeDaemon());
+  await resetDaemon();
+  useShell.setState({ daemonStatus: "offline" });
+});
+
+async function renderScreen() {
+  render(<ConnectScreen />);
+  return screen.findByRole("dialog");
+}
+
+async function fill(address: string, token: string) {
+  await userEvent.type(screen.getByLabelText("Address"), address);
+  if (token) await userEvent.type(screen.getByLabelText("Token"), token);
+  await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+}
+
+describe("connect screen", () => {
+  it("asks for a machine on first run, with a hint to turn on the VPN", async () => {
+    const dialog = await renderScreen();
+    expect(dialog).toHaveAccessibleName("Connect to your machine");
+    expect(screen.getByText(/Turn on your VPN/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Address")).toHaveValue("");
+    expect(screen.getByLabelText("Token")).toHaveAttribute("type", "password");
+    // Nothing to fall back to, so there is no way to wave it away.
+    expect(screen.queryByRole("button", { name: "Keep waiting" })).not.toBeInTheDocument();
+  });
+
+  it("saves the daemon once it answers and accepts the token", async () => {
+    await renderScreen();
+    await fill("100.64.0.2", "secret");
+    expect(getDaemon()).toMatchObject({ url: DAEMON, token: "secret" });
+    expect(JSON.parse(localStorage.getItem("workspace.daemon") ?? "{}")).toEqual({
+      url: DAEMON,
+      token: "secret",
+    });
+  });
+
+  it("explains an unreachable machine and saves nothing", async () => {
+    await renderScreen();
+    await fill("100.64.0.9", "secret");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Couldn't reach http:\/\/100\.64\.0\.9:7433.*VPN/,
+    );
+    expect(localStorage.getItem("workspace.daemon")).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
+  });
+
+  it("explains a wrong token and saves nothing", async () => {
+    await renderScreen();
+    await fill("100.64.0.2", "wrong");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/rejected that token/);
+    expect(localStorage.getItem("workspace.daemon")).toBeNull();
+  });
+
+  it("asks for an address before checking anything", async () => {
+    await renderScreen();
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Enter the address/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("goes away once the daemon is online", async () => {
+    await renderScreen();
+    act(() => useShell.setState({ daemonStatus: "online" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("names a saved machine that stopped answering, and lets the user keep waiting", async () => {
+    setDaemon({ url: DAEMON, token: "secret" });
+    const dialog = await renderScreen();
+    expect(dialog).toHaveAccessibleName("Can't reach your machine");
+    expect(screen.getByLabelText("Address")).toHaveValue(DAEMON);
+
+    await userEvent.click(screen.getByRole("button", { name: "Keep waiting" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // It comes back the next time the connection drops.
+    act(() => useShell.setState({ daemonStatus: "online" }));
+    act(() => useShell.setState({ daemonStatus: "offline" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("appears when a connection attempt hangs, but not for a quick one", async () => {
+    vi.useFakeTimers();
+    try {
+      useShell.setState({ daemonStatus: "connecting" });
+      render(<ConnectScreen />);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays out of the way when the app has its own daemon (desktop)", async () => {
+    const leaveTauri = insideTauri();
+    try {
+      vi.mocked(invoke).mockResolvedValue({ url: "http://127.0.0.1:50000", token: "t" });
+      render(<ConnectScreen />);
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      expect(invoke).toHaveBeenCalledWith("daemon_info");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      leaveTauri();
+    }
+  });
+
+  it("appears in the mobile app, where asking for the built-in daemon is refused", async () => {
+    const leaveTauri = insideTauri();
+    try {
+      vi.mocked(invoke).mockRejectedValue("this build has no embedded daemon");
+      const dialog = await renderScreen();
+      expect(invoke).toHaveBeenCalledWith("daemon_info");
+      expect(dialog).toHaveAccessibleName("Connect to your machine");
+    } finally {
+      leaveTauri();
+    }
+  });
+});

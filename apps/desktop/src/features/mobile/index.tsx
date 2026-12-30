@@ -1,16 +1,15 @@
-import { Placeholder } from "../../app/Placeholder";
 import type { FeatureModule } from "../types";
-
-function Panel() {
-  return <Placeholder name="Connection" />;
-}
+import { ConnectionPanel } from "./ConnectionPanel";
+import { ConnectScreen } from "./ConnectScreen";
+import "./mobile.css";
 
 const feature: FeatureModule = {
   id: "mobile",
   title: "Connection",
   area: "settings",
   order: 60,
-  Panel,
+  Panel: ConnectionPanel,
+  Background: ConnectScreen,
 };
 
 export default feature;
