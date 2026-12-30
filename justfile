@@ -102,6 +102,11 @@ _need-xcode:
 _need-android:
     @{ [ -d "${ANDROID_HOME:-}" ] && [ -d "${NDK_HOME:-}" ]; } || { echo "The Android SDK is missing. Install Android Studio with the SDK and NDK, then set ANDROID_HOME and NDK_HOME. See docs/features/mobile.md"; exit 1; }
 
+# Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
+protect-main:
+    gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
+    @echo "main is protected: pull request required, 'All checks passed' must succeed."
+
 # Delete build output
 clean:
     cargo clean

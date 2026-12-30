@@ -78,3 +78,24 @@ jobs:
         run: |
           cargo clippy -p workspace-desktop --all-targets -- -D warnings
           cargo test -p workspace-desktop
+
+  # The single check that branch protection on main requires. It passes only
+  # if every job above passed (or was skipped on purpose), so the protection
+  # rule never needs editing when jobs are added or renamed.
+  required:
+    name: All checks passed
+    if: always()
+    needs: [rust, web, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the result of every job
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "At least one job did not pass."; exit 1 ;;
+            esac
+          done
