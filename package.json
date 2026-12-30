@@ -1,0 +1,14 @@
+{
+  "name": "workspace",
+  "private": true,
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @workspace/desktop",
+    "tauri": "npm run tauri -w @workspace/desktop --",
+    "build": "npm run build -w @workspace/desktop",
+    "test": "npm run test -w @workspace/desktop",
+    "typecheck": "npm run typecheck -w @workspace/desktop",
+    "lint": "npm run lint -w @workspace/desktop",
+    "fmt": "npm run fmt -w @workspace/desktop"
+  }
+}

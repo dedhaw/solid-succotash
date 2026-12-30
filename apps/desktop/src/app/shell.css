@@ -1,0 +1,261 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: var(--text-m) / 1.45 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.shell {
+  display: grid;
+  grid-template: "topbar topbar" 38px "sidebar main" minmax(0, 1fr) / 260px minmax(0, 1fr);
+  height: 100%;
+}
+
+.topbar {
+  grid-area: topbar;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  /* Room for the macOS window buttons, which overlay the title bar. */
+  padding: 0 var(--space-3) 0 84px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.brand {
+  font-weight: 600;
+}
+
+.topbar-worktree {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--text-s);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.status-online .status-dot {
+  background: var(--ok);
+}
+
+.status-offline .status-dot {
+  background: var(--danger);
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-muted);
+}
+
+.icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sidebar {
+  grid-area: sidebar;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-raised);
+  border-right: 1px solid var(--border);
+}
+
+.sidebar-section {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-section h2 {
+  margin: 0 0 var(--space-2);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs [role="tab"] {
+  height: 26px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-muted);
+}
+
+.tabs [role="tab"]:hover {
+  background: var(--bg-hover);
+}
+
+.tabs [role="tab"][aria-selected="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.tabs-spacer {
+  flex: 1;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3);
+  color: var(--text-faint);
+}
+
+.placeholder strong {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.settings {
+  position: fixed;
+  inset: 38px 0 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  background: var(--bg);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3);
+  background: var(--bg-raised);
+  border-right: 1px solid var(--border);
+}
+
+.settings-title {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.settings-nav button {
+  padding: 6px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.settings-nav button:hover {
+  background: var(--bg-hover);
+}
+
+.settings-nav button.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.settings-body {
+  position: relative;
+  padding: var(--space-5);
+  overflow: auto;
+}
+
+.settings-close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+}
+
+.single {
+  height: 100%;
+  overflow: auto;
+}
+
+.single.widget {
+  background: var(--bg-raised);
+}
