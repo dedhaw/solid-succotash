@@ -1,6 +1,7 @@
 import { Eye, EyeOff, FilePlus, RefreshCw, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { useShell } from "../../app/store";
+import { type Command, useCommands } from "../../app/commands";
+import { useIsFront, useShell } from "../../app/store";
 import { createEntry, locate } from "./api";
 import { CodeEditor } from "./CodeEditor";
 import { FileTree } from "./FileTree";
@@ -147,9 +148,19 @@ function Document({ tab }: { tab: Tab }) {
   );
 }
 
+/** Brings the Editor tab to the front, past the welcome screen. */
+function showPanel() {
+  const shell = useShell.getState();
+  shell.dismissWelcome();
+  shell.setActiveMain("editor");
+}
+
 export function EditorPanel() {
   const worktree = useShell((state) => state.activeWorktree);
   const visible = useShell((state) => state.activeMain === "editor");
+  // The tab shortcuts are shared with the terminal and the browser: whichever
+  // panel is on screen answers them. The welcome screen covers all three.
+  const front = useIsFront("editor");
   const tabs = useEditor((state) => state.tabs);
   const activeId = useEditor((state) => state.activeId);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
@@ -171,7 +182,10 @@ export function EditorPanel() {
     return () => window.removeEventListener("workspace:open-file", onOpenFile);
   }, []);
 
-  // Cmd/Ctrl+S anywhere in the panel saves the file in front.
+  // Cmd/Ctrl+S anywhere in the panel saves the file in front. The "Save file"
+  // command has the same keys and, where a command layer is mounted, takes the
+  // key press before it gets here, so one press never saves twice. This stays
+  // for windows with no command layer (a widget).
   useEffect(() => {
     const element = panel.current;
     if (!element) return;
@@ -206,7 +220,101 @@ export function EditorPanel() {
     if (activeId) useEditor.getState().revalidate(activeId);
   }, [activeId]);
 
-  const { open, activate, close } = useEditor.getState();
+  const { open, activate, close, save } = useEditor.getState();
+
+  const cycle = (delta: -1 | 1) => {
+    const index = tabs.findIndex((tab) => tab.id === activeId);
+    const next = tabs[(index + delta + tabs.length) % tabs.length];
+    if (next) activate(next.id);
+  };
+
+  const commands: Command[] = [
+    {
+      id: "editor.save",
+      title: "Save file",
+      group: "Editor",
+      shortcut: "Mod+S",
+      keywords: ["write"],
+      enabled: front && active !== null,
+      run: async () => {
+        if (active) await save(active.id);
+      },
+    },
+    {
+      id: "editor.close",
+      title: "Close file",
+      group: "Editor",
+      shortcut: "Mod+W",
+      keywords: ["tab"],
+      enabled: front && active !== null,
+      run: () => {
+        if (active) close(active.id);
+      },
+    },
+    {
+      id: "editor.next",
+      title: "Next open file",
+      group: "Editor",
+      // With Shift held the key arrives as "}", not "]".
+      shortcut: "Mod+Shift+]",
+      keywords: ["tab", "switch"],
+      enabled: front && tabs.length > 1,
+      run: () => cycle(1),
+    },
+    {
+      id: "editor.previous",
+      title: "Previous open file",
+      group: "Editor",
+      shortcut: "Mod+Shift+[",
+      keywords: ["tab", "switch"],
+      enabled: front && tabs.length > 1,
+      run: () => cycle(-1),
+    },
+    {
+      id: "editor.newFile",
+      title: "New file",
+      group: "Editor",
+      keywords: ["create", "add"],
+      enabled: worktree !== null,
+      run: () => {
+        showPanel();
+        setCreating(true);
+      },
+    },
+    {
+      id: "editor.refreshTree",
+      title: "Refresh file tree",
+      group: "Editor",
+      keywords: ["reload", "files"],
+      enabled: worktree !== null,
+      run: () => setRefreshKey((key) => key + 1),
+    },
+    {
+      id: "editor.toggleIgnored",
+      title: "Show or hide ignored files",
+      group: "Editor",
+      keywords: ["toggle", "gitignore", "hidden"],
+      enabled: worktree !== null,
+      run: () => {
+        showPanel();
+        setShowIgnored((now) => !now);
+      },
+    },
+    ...tabs.map(
+      (tab): Command => ({
+        id: `editor.show.${tab.root}/${tab.path}`,
+        // The path, not the name: several open files may share a name.
+        title: `Open file: ${tab.path}`,
+        group: "Editor",
+        keywords: [tab.root, "switch"],
+        run: () => {
+          showPanel();
+          activate(tab.id);
+        },
+      }),
+    ),
+  ];
+  useCommands(commands);
 
   return (
     <div className="editor" ref={panel}>

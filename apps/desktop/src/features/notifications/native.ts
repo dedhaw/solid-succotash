@@ -88,3 +88,23 @@ export async function showNative(content: NativeContent, sound: boolean): Promis
     return false;
   }
 }
+
+/**
+ * With several workspace windows open, each one hears every notification.
+ * Only one of them may raise the system notification, or it would appear (and
+ * sound) once per window. A Web Lock picks that window: the first to ask holds
+ * the lock for as long as it is open, and when it closes the next one gets it.
+ */
+let announces = typeof navigator === "undefined" || !navigator.locks;
+if (!announces) {
+  void navigator.locks.request("workspace.native-notifications", () => {
+    announces = true;
+    // Never settles: the lock is held until this window goes away.
+    return new Promise<never>(() => {});
+  });
+}
+
+/** True in the one window that raises system notifications. */
+export function announcesNatively(): boolean {
+  return announces;
+}

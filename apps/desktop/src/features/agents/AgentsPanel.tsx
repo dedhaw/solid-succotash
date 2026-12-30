@@ -1,7 +1,9 @@
 import { Plus, RefreshCw, Square, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { subscribe } from "../../lib/events";
+import { revealSidebar } from "../mobile/drawer";
 import {
   fetchProviders,
   fetchSessions,
@@ -69,6 +71,13 @@ function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formId = useId();
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  /** Bumped by the command, which opens the form to type in it. */
+  const [focusAsked, setFocusAsked] = useState(0);
+
+  useEffect(() => {
+    if (focusAsked > 0) promptInput.current?.focus();
+  }, [focusAsked]);
 
   const installed = (providers ?? []).filter((provider) => provider.installed);
   // Prefer a provider the user is signed in to; keep an explicit choice.
@@ -81,6 +90,23 @@ function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
   if (!worktree) blocked = "Select a worktree to start an agent in it.";
   else if (providers !== null && installed.length === 0)
     blocked = "No agent CLI is installed on this machine yet.";
+
+  useCommands([
+    {
+      id: "agents.new",
+      title: "New agent",
+      group: "Agents",
+      shortcut: "Mod+Shift+A",
+      keywords: ["start", "run", "claude", "codex"],
+      // The button's own rule.
+      enabled: blocked === null,
+      run: () => {
+        revealSidebar();
+        setOpen(true);
+        setFocusAsked((count) => count + 1);
+      },
+    },
+  ]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -139,6 +165,7 @@ function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
               rows={3}
               value={prompt}
               placeholder="What should it do?"
+              ref={promptInput}
               onChange={(event) => setPrompt(event.target.value)}
             />
           </label>
@@ -258,6 +285,60 @@ export function AgentsPanel() {
   const providerName = (id: string) =>
     providers?.find((provider) => provider.id === id)?.name ?? id;
   const groups = groupByWorktree(sessions ?? [], activeWorktree);
+
+  const commands: Command[] = [
+    {
+      id: "agents.checkProviders",
+      title: "Check providers again",
+      group: "Agents",
+      keywords: ["refresh", "installed", "sign in"],
+      run: () => {
+        loadProviders();
+      },
+    },
+    ...(providers ?? [])
+      // The rule that shows a provider's "Sign in" button.
+      .filter(
+        (provider) => provider.installed && provider.can_login && provider.auth !== "signed_in",
+      )
+      .map(
+        (provider): Command => ({
+          id: `agents.signIn.${provider.id}`,
+          title: `Sign in to ${provider.name}`,
+          group: "Agents",
+          keywords: ["login", "log in"],
+          enabled: signingIn !== provider.id,
+          run: () => signIn(provider),
+        }),
+      ),
+    ...groups.flatMap(([, items]) =>
+      items.flatMap((session): Command[] => [
+        {
+          id: `agents.show.${session.id}`,
+          title: `Show agent's terminal: ${session.title}`,
+          group: "Agents",
+          keywords: [providerName(session.provider), baseName(session.worktree)],
+          run: () => focusTerminal(session.terminal_id),
+        },
+        session.status === "running"
+          ? {
+              id: `agents.stop.${session.id}`,
+              title: `Stop agent: ${session.title}`,
+              group: "Agents",
+              keywords: ["kill", "cancel", providerName(session.provider)],
+              run: () => stop(session),
+            }
+          : {
+              id: `agents.dismiss.${session.id}`,
+              title: `Remove agent from the list: ${session.title}`,
+              group: "Agents",
+              keywords: ["dismiss", "forget", "clear"],
+              run: () => dismiss(session),
+            },
+      ]),
+    ),
+  ];
+  useCommands(commands);
 
   return (
     <div className="agents">

@@ -9,6 +9,7 @@ import {
   sendTest,
   updateSettings,
 } from "./api";
+import { CHANGED_EVENT } from "./Background";
 import { getPermission, type Permission, requestPermission } from "./native";
 import type { History, Settings, SettingsPatch, TerminalRule } from "./types";
 
@@ -71,9 +72,16 @@ export function Panel() {
       if (event.kind === "settings") setSettings(event.payload as Settings);
       else if (event.kind === "notification") loadHistory().catch(() => {});
     }, "notify");
+    // A command changed the history or the permission behind this page's back.
+    const refresh = () => {
+      loadHistory().catch(() => {});
+      getPermission().then(setPermission);
+    };
+    window.addEventListener(CHANGED_EVENT, refresh);
     return () => {
       unwatch();
       unsubscribe();
+      window.removeEventListener(CHANGED_EVENT, refresh);
     };
   }, [load, loadHistory]);
 

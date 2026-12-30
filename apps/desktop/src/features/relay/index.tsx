@@ -1,4 +1,5 @@
 import type { FeatureModule } from "../types";
+import { Background } from "./Background";
 import { RelayPanel } from "./RelayPanel";
 
 const feature: FeatureModule = {
@@ -7,6 +8,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 50,
   Panel: RelayPanel,
+  Background,
 };
 
 export default feature;

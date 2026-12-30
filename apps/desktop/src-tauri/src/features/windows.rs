@@ -1,15 +1,19 @@
-//! Pop-out panel windows and always-on-top widget windows.
+//! Extra windows: more full workspace windows, pop-out panel windows and
+//! always-on-top widget windows. Also the macOS application menu, because its
+//! keyboard shortcuts decide which window keys the UI gets to see.
 //!
-//! Every window loads `index.html?view=<feature>[&widget=1]`, which the UI
-//! renders as that single panel. A window's label encodes what it shows
-//! (`panel:terminal`, `panel:terminal:2`, `widget:agents`), so the list of open
-//! windows needs no state of its own.
+//! A panel or widget window loads `index.html?view=<feature>[&widget=1]`, which
+//! the UI renders as that single panel. A full workspace window loads the whole
+//! shell, like the window the app starts with. A window's label encodes what it
+//! shows (`main`, `main:2`, `panel:terminal`, `panel:terminal:2`,
+//! `widget:agents`), so the list of open windows needs no state of its own.
 //!
 //! Actions (`invoke("windows_cmd", { action, args })`):
 //!
 //! | action | args | returns |
 //! |---|---|---|
 //! | `open` | `{ feature, kind?, widget?, new?, title?, width?, height?, x?, y? }` | `WindowInfo` |
+//! | `open_main` | none | `WindowInfo` |
 //! | `list` | none | `WindowInfo[]` |
 //! | `focus` | `{ label }` | `null` |
 //! | `close` | `{ label }` | `null` |
@@ -23,8 +27,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::utils::config::WindowConfig;
+use tauri::utils::TitleBarStyle;
 
-/// Emitted to every window when a panel or widget window opens or closes.
+/// Emitted to every window when a window opened here opens or closes.
 pub const CHANGED_EVENT: &str = "windows:changed";
 
 const MAX_FEATURE_LEN: usize = 64;
@@ -73,7 +79,7 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowInfo {
     pub label: String,
-    /// Feature id shown in the window; `None` for the main window.
+    /// Feature id shown in the window; `None` for a full workspace window.
     pub feature: Option<String>,
     /// `"main"`, `"panel"` or `"widget"`.
     pub kind: String,
@@ -239,6 +245,96 @@ pub fn next_label<'a>(
     label_for(kind, feature, index)
 }
 
+/// Label of the window the app starts with, from `tauri.conf.json`.
+pub const MAIN_LABEL: &str = "main";
+
+/// How far a new full workspace window sits from the one it was opened from,
+/// in logical pixels: enough to leave the title bar behind it reachable.
+const CASCADE: f64 = 28.0;
+
+/// Label of the `index`-th (1-based) full workspace window: `main`, `main:2`.
+pub fn main_label(index: u32) -> String {
+    if index <= 1 {
+        MAIN_LABEL.to_string()
+    } else {
+        format!("{MAIN_LABEL}:{index}")
+    }
+}
+
+/// The inverse of [`main_label`]. `None` for every other window.
+pub fn parse_main_label(label: &str) -> Option<u32> {
+    if label == MAIN_LABEL {
+        return Some(1);
+    }
+    let index = label.strip_prefix(MAIN_LABEL)?.strip_prefix(':')?;
+    // Only the spelling `main_label` produces: no `main:1`, `main:02`, `main:+2`.
+    let canonical = !index.starts_with('0') && index.chars().all(|c| c.is_ascii_digit());
+    index.parse::<u32>().ok().filter(|n| canonical && *n >= 2)
+}
+
+/// The first unused full workspace window label.
+pub fn next_main_label<'a>(labels: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: Vec<u32> = labels.into_iter().filter_map(parse_main_label).collect();
+    let index = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
+    main_label(index)
+}
+
+/// The window configuration every full workspace window starts from: the
+/// `main` entry of `tauri.conf.json`, so a second window always looks like the
+/// first. The fallback repeats that entry in case it is ever renamed.
+pub fn base_main_config(configured: &[WindowConfig]) -> WindowConfig {
+    configured
+        .iter()
+        .find(|window| window.label == MAIN_LABEL)
+        .cloned()
+        .unwrap_or_else(|| WindowConfig {
+            title: "Workspace".into(),
+            width: 1280.0,
+            height: 820.0,
+            min_width: Some(720.0),
+            min_height: Some(480.0),
+            title_bar_style: TitleBarStyle::Overlay,
+            hidden_title: true,
+            ..WindowConfig::default()
+        })
+}
+
+/// Configuration of another full workspace window: `base` under a new label,
+/// at `position` if there is one (else wherever the system puts it).
+pub fn main_window_config(
+    base: WindowConfig,
+    label: &str,
+    position: Option<(f64, f64)>,
+) -> WindowConfig {
+    let mut config = base;
+    config.label = label.to_string();
+    // The config's own position would put every window exactly on the first.
+    config.x = position.map(|(x, _)| x);
+    config.y = position.map(|(_, y)| y);
+    if position.is_some() {
+        config.center = false;
+    }
+    config.focus = true;
+    config
+}
+
+/// Where a new window of `size` goes when opened from a window at `origin`:
+/// a little down and to the right, unless that would leave the screen.
+pub fn cascade(
+    origin: Option<(f64, f64)>,
+    size: (f64, f64),
+    screens: &[Screen],
+) -> Option<(f64, f64)> {
+    let (x, y) = origin?;
+    let geometry = Geometry {
+        x: x + CASCADE,
+        y: y + CASCADE,
+        width: size.0,
+        height: size.1,
+    };
+    on_screen(&geometry, screens).then_some((geometry.x, geometry.y))
+}
+
 /// App-relative URL a window loads. `App` renders it as one panel.
 pub fn view_path(feature: &str, kind: Kind) -> String {
     match kind {
@@ -350,6 +446,7 @@ pub async fn windows_cmd(
             let request = parse_open(&args)?;
             to_json(native::open(&app, request)?)
         }
+        "open_main" => to_json(native::open_main(&app)?),
         "list" => to_json(native::list(&app)),
         "focus" => {
             native::focus(&app, parse_label_arg(&args)?)?;
@@ -409,9 +506,19 @@ mod native {
             .collect()
     }
 
+    /// Gives the keyboard to a window's page. A new window's keys otherwise go
+    /// to the window itself until the user clicks in the page, so shortcuts
+    /// (and typing) would do nothing in a window that was only just opened.
+    pub fn focus_page(window: &WebviewWindow) {
+        let page: &tauri::Webview = window.as_ref();
+        if let Err(error) = page.set_focus() {
+            tracing::warn!(%error, "could not give a new window's page the keyboard");
+        }
+    }
+
     fn info(label: &str, window: &WebviewWindow) -> Option<WindowInfo> {
-        let (kind, feature) = if label == "main" {
-            ("main".to_string(), None)
+        let (kind, feature) = if parse_main_label(label).is_some() {
+            (MAIN_LABEL.to_string(), None)
         } else {
             let (kind, feature, _) = parse_label(label)?;
             (kind.as_str().to_string(), Some(feature))
@@ -431,7 +538,7 @@ mod native {
             .iter()
             .filter_map(|(label, window)| info(label, window))
             .collect();
-        // Main window first, then by label so the order is stable.
+        // Full workspace windows first, then by label so the order is stable.
         windows.sort_by(|a, b| (a.kind != "main", &a.label).cmp(&(b.kind != "main", &b.label)));
         windows
     }
@@ -448,7 +555,8 @@ mod native {
     }
 
     pub fn close(app: &AppHandle, label: &str) -> Result<(), String> {
-        // Only windows this feature opened: never the main window.
+        // Only panels and widgets: never a full workspace window, which may
+        // be the one holding unsaved work.
         if parse_label(label).is_none() {
             return Err(format!("windows: {label:?} cannot be closed from here"));
         }
@@ -522,8 +630,43 @@ mod native {
                 .skip_taskbar(true);
         }
         let window = builder.build().map_err(fail)?;
+        focus_page(&window);
 
         watch(app, &label, request.kind, &request.feature);
+        let _ = app.emit(CHANGED_EVENT, ());
+        info(&label, &window).ok_or_else(|| format!("windows: no window {label:?}"))
+    }
+
+    /// Opens another full workspace window: the whole shell, configured like
+    /// the window the app starts with. Its webview has its own state, so it
+    /// starts on the welcome screen; the embedded daemon is shared.
+    pub fn open_main(app: &AppHandle) -> Result<WindowInfo, String> {
+        let open = app.webview_windows();
+        let label = next_main_label(open.keys().map(String::as_str));
+        let base = base_main_config(&app.config().app.windows);
+        // Cascade from the window the user is looking at.
+        let origin = open
+            .values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .and_then(|window| {
+                let position = window.outer_position().ok()?;
+                let scale = window.scale_factor().ok().filter(|scale| *scale > 0.0)?;
+                Some((f64::from(position.x) / scale, f64::from(position.y) / scale))
+            });
+        let position = cascade(origin, (base.width, base.height), &screens(app));
+        let config = main_window_config(base, &label, position);
+
+        let window = WebviewWindowBuilder::from_config(app, &config)
+            .map_err(fail)?
+            .build()
+            .map_err(fail)?;
+        focus_page(&window);
+        let handle = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = handle.emit(CHANGED_EVENT, ());
+            }
+        });
         let _ = app.emit(CHANGED_EVENT, ());
         info(&label, &window).ok_or_else(|| format!("windows: no window {label:?}"))
     }
@@ -594,6 +737,168 @@ mod native {
     }
 }
 
+/// Gives the keyboard to the page of the window the app starts with, which
+/// Tauri creates before any of this code runs. Call it from `setup`.
+#[cfg(desktop)]
+pub fn focus_first_page(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        native::focus_page(&window);
+    }
+}
+
+/// Installs the application menu. Only macOS has one: elsewhere a menu would
+/// be a menu bar inside every window, so the builder is returned unchanged.
+pub fn with_app_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(menu::on_event);
+    builder
+}
+
+/// Shortcut of the menu's Close Window. Not Command-W: that key belongs to the
+/// UI, which closes the active tab with it (see [`menu`]).
+pub const CLOSE_WINDOW_SHORTCUT: &str = "CmdOrCtrl+Shift+W";
+/// Shortcut of the menu's New Window, the same as the UI's `windows.new`.
+pub const NEW_WINDOW_SHORTCUT: &str = "CmdOrCtrl+Shift+N";
+
+/// The macOS menu bar. It is Tauri's default menu with two changes, both
+/// because of who gets a Command key first.
+///
+/// Every page in this app is a child webview (Tauri's `unstable` feature), and
+/// a child webview declines key equivalents. So the menu is asked before the
+/// page: a key that has a menu item never reaches the UI's shortcut handler,
+/// and a key that has none arrives there as an ordinary key press.
+///
+/// - Close Window is Shift-Command-W, not Command-W. The default menu claims
+///   Command-W, which would close the whole workspace window and keep the key
+///   from the UI, where it closes the active tab.
+/// - File has New Window (Shift-Command-N). On macOS this item is what answers
+///   the key, in every window and wherever the focus is; the UI's `windows.new`
+///   command answers it on other platforms and in a browser.
+///
+/// The Edit items own Command-Z/X/C/V/A, as before.
+#[cfg(target_os = "macos")]
+mod menu {
+    use tauri::menu::{
+        AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
+        WINDOW_SUBMENU_ID,
+    };
+    use tauri::{AppHandle, Manager};
+
+    use super::*;
+
+    const NEW_WINDOW_ID: &str = "windows:new";
+    const CLOSE_WINDOW_ID: &str = "windows:close";
+
+    pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+        let package = app.package_info();
+        let config = app.config();
+        let about = AboutMetadata {
+            name: Some(package.name.clone()),
+            version: Some(package.version.to_string()),
+            copyright: config.bundle.copyright.clone(),
+            authors: config.bundle.publisher.clone().map(|p| vec![p]),
+            ..Default::default()
+        };
+
+        Menu::with_items(
+            app,
+            &[
+                &Submenu::with_items(
+                    app,
+                    package.name.clone(),
+                    true,
+                    &[
+                        &PredefinedMenuItem::about(app, None, Some(about))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::services(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::hide(app, None)?,
+                        &PredefinedMenuItem::hide_others(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::quit(app, None)?,
+                    ],
+                )?,
+                &Submenu::with_items(
+                    app,
+                    "File",
+                    true,
+                    &[
+                        &MenuItem::with_id(
+                            app,
+                            NEW_WINDOW_ID,
+                            "New Window",
+                            true,
+                            Some(NEW_WINDOW_SHORTCUT),
+                        )?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &MenuItem::with_id(
+                            app,
+                            CLOSE_WINDOW_ID,
+                            "Close Window",
+                            true,
+                            Some(CLOSE_WINDOW_SHORTCUT),
+                        )?,
+                    ],
+                )?,
+                // Copy, paste and undo in every text field depend on these.
+                // They also mean the UI never sees Command-Z/X/C/V/A.
+                &Submenu::with_items(
+                    app,
+                    "Edit",
+                    true,
+                    &[
+                        &PredefinedMenuItem::undo(app, None)?,
+                        &PredefinedMenuItem::redo(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::cut(app, None)?,
+                        &PredefinedMenuItem::copy(app, None)?,
+                        &PredefinedMenuItem::paste(app, None)?,
+                        &PredefinedMenuItem::select_all(app, None)?,
+                    ],
+                )?,
+                &Submenu::with_items(
+                    app,
+                    "View",
+                    true,
+                    &[&PredefinedMenuItem::fullscreen(app, None)?],
+                )?,
+                // These ids tell macOS which menus are Window and Help.
+                &Submenu::with_id_and_items(
+                    app,
+                    WINDOW_SUBMENU_ID,
+                    "Window",
+                    true,
+                    &[
+                        &PredefinedMenuItem::minimize(app, None)?,
+                        &PredefinedMenuItem::maximize(app, None)?,
+                    ],
+                )?,
+                &Submenu::with_id_and_items(app, HELP_SUBMENU_ID, "Help", true, &[])?,
+            ],
+        )
+    }
+
+    pub fn on_event(app: &AppHandle, event: MenuEvent) {
+        if event.id() == NEW_WINDOW_ID {
+            // Off the main thread, which the menu event arrives on and which
+            // creating a window has to wait for.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = native::open_main(&app) {
+                    tracing::warn!(%error, "could not open a new window");
+                }
+            });
+        } else if event.id() == CLOSE_WINDOW_ID {
+            if let Some(window) = app.get_focused_window() {
+                if let Err(error) = window.close() {
+                    tracing::warn!(%error, "could not close the window");
+                }
+            }
+        }
+    }
+}
+
 /// Extra windows are a desktop concept; on mobile every action reports that.
 #[cfg(not(desktop))]
 mod native {
@@ -602,6 +907,9 @@ mod native {
     const UNSUPPORTED: &str = "windows: not available on this platform";
 
     pub fn open(_app: &tauri::AppHandle, _request: OpenRequest) -> Result<WindowInfo, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn open_main(_app: &tauri::AppHandle) -> Result<WindowInfo, String> {
         Err(UNSUPPORTED.to_string())
     }
     pub fn list(_app: &tauri::AppHandle) -> Vec<WindowInfo> {
@@ -673,6 +981,123 @@ mod tests {
         ] {
             assert_eq!(parse_label(label), None, "{label}");
         }
+    }
+
+    #[test]
+    fn main_labels_round_trip() {
+        assert_eq!(main_label(1), "main");
+        assert_eq!(main_label(0), "main");
+        assert_eq!(main_label(2), "main:2");
+        for index in [1, 2, 3, 40] {
+            assert_eq!(parse_main_label(&main_label(index)), Some(index));
+        }
+        for label in [
+            "",
+            "main:",
+            "main:1",
+            "main:0",
+            "main:02",
+            "main:+2",
+            "main:x",
+            "main:2:3",
+            "main2",
+            "mainly",
+            "Main",
+            "panel:main",
+            "widget:agents",
+        ] {
+            assert_eq!(parse_main_label(label), None, "{label}");
+        }
+    }
+
+    #[test]
+    fn workspace_windows_are_never_panels_or_widgets() {
+        // `close` and `close_all` act only on labels `parse_label` accepts, so
+        // this is what keeps them away from full workspace windows.
+        for label in ["main", "main:2", "main:17"] {
+            assert_eq!(parse_label(label), None, "{label}");
+            assert!(parse_main_label(label).is_some(), "{label}");
+        }
+        // A feature cannot be named so that its window passes for one.
+        assert_eq!(parse_main_label(&label_for(Kind::Panel, "main", 1)), None);
+        assert_eq!(parse_main_label(&label_for(Kind::Widget, "main", 2)), None);
+    }
+
+    #[test]
+    fn next_main_label_fills_the_first_gap() {
+        let none: [&str; 0] = [];
+        assert_eq!(next_main_label(none), "main");
+        assert_eq!(next_main_label(["main", "panel:terminal"]), "main:2");
+        assert_eq!(next_main_label(["main", "main:2", "main:4"]), "main:3");
+        // The first window was closed: its label is free again.
+        assert_eq!(next_main_label(["main:2", "widget:agents"]), "main");
+    }
+
+    #[test]
+    fn main_labels_are_valid_tauri_labels() {
+        assert!(main_label(12)
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_')));
+    }
+
+    #[test]
+    fn a_new_workspace_window_copies_the_configured_main_window() {
+        // The real file, so the two cannot drift apart.
+        let conf: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let configured: Vec<WindowConfig> =
+            serde_json::from_value(conf["app"]["windows"].clone()).unwrap();
+        let base = base_main_config(&configured);
+        assert_eq!(base.label, "main");
+
+        let config = main_window_config(base.clone(), "main:2", Some((128.0, 96.0)));
+        assert_eq!(config.label, "main:2");
+        assert_eq!((config.x, config.y), (Some(128.0), Some(96.0)));
+        assert!(!config.center);
+        assert!(config.focus);
+        // Everything that makes it look like the first window is untouched:
+        // the traffic lights overlay the app's own top bar.
+        assert_eq!(config.title_bar_style, TitleBarStyle::Overlay);
+        assert!(config.hidden_title);
+        assert_eq!(config.title, base.title);
+        assert_eq!((config.width, config.height), (base.width, base.height));
+        assert_eq!(
+            (config.min_width, config.min_height),
+            (base.min_width, base.min_height)
+        );
+        // The whole shell: no `?view=`.
+        assert_eq!(config.url, base.url);
+        assert_eq!(config.url.to_string(), "index.html");
+
+        let unplaced = main_window_config(base.clone(), "main:3", None);
+        assert_eq!((unplaced.x, unplaced.y), (None, None));
+        assert_eq!(unplaced.center, base.center);
+
+        // If the config ever loses its `main` entry, the fallback matches it.
+        let fallback = base_main_config(&[]);
+        assert_eq!(fallback.title, base.title);
+        assert_eq!((fallback.width, fallback.height), (base.width, base.height));
+        assert_eq!(
+            (fallback.min_width, fallback.min_height),
+            (base.min_width, base.min_height)
+        );
+        assert_eq!(fallback.title_bar_style, base.title_bar_style);
+        assert_eq!(fallback.hidden_title, base.hidden_title);
+        assert_eq!(fallback.url, base.url);
+    }
+
+    #[test]
+    fn cascade_steps_down_and_right_but_stays_on_screen() {
+        let size = (1280.0, 820.0);
+        assert_eq!(
+            cascade(Some((40.0, 30.0)), size, &[SCREEN]),
+            Some((68.0, 58.0))
+        );
+        // Nothing to cascade from: the system places the window.
+        assert_eq!(cascade(None, size, &[SCREEN]), None);
+        // The title bar would end up below the screen.
+        assert_eq!(cascade(Some((40.0, 880.0)), size, &[SCREEN]), None);
+        assert_eq!(cascade(Some((1500.0, 30.0)), size, &[SCREEN]), None);
+        assert_eq!(cascade(Some((40.0, 30.0)), size, &[]), None);
     }
 
     #[test]

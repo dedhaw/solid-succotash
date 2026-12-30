@@ -9,7 +9,7 @@ export type WindowKind = "main" | "panel" | "widget";
 /** Mirrors `WindowInfo` in `src-tauri/src/features/windows.rs`. */
 export interface WindowInfo {
   label: string;
-  /** Feature id shown in the window; null for the main window. */
+  /** Feature id shown in the window; null for a full workspace window. */
   feature: string | null;
   kind: WindowKind;
   title: string;
@@ -28,7 +28,7 @@ export interface PopOutOptions {
   height?: number;
 }
 
-/** Emitted by the native side whenever a panel or widget window opens or closes. */
+/** Emitted by the native side whenever a window it opened opens or closes. */
 export const WINDOWS_CHANGED = "windows:changed";
 
 const WIDGET_SIZE = { width: 320, height: 220 };
@@ -85,6 +85,22 @@ export async function popOut(featureId: string, options: PopOutOptions = {}): Pr
   opened.focus?.();
 }
 
+/**
+ * Opens another full workspace window: the whole shell, starting on the
+ * welcome screen with no worktree selected. Every window has its own state and
+ * talks to the same daemon. In a browser it opens the app in a new tab.
+ */
+export async function newWorkspaceWindow(): Promise<void> {
+  if (isTauri()) {
+    await command<WindowInfo>("open_main");
+    return;
+  }
+  // The bare app URL: no `?view=`, so the new tab renders the full shell.
+  const opened = window.open(window.location.pathname, "_blank");
+  if (!opened) throw new Error("The browser blocked the new window. Allow pop-ups for this page.");
+  opened.focus?.();
+}
+
 /** Open windows. Empty outside the desktop app, where they cannot be listed. */
 export async function listWindows(): Promise<WindowInfo[]> {
   if (!isTauri()) return [];
@@ -99,7 +115,7 @@ export async function closeWindow(label: string): Promise<void> {
   await command("close", { label });
 }
 
-/** Closes every panel and widget window (never the main window). */
+/** Closes every panel and widget window (never a full workspace window). */
 export async function closeAllWindows(kind?: "panel" | "widget"): Promise<number> {
   const { closed } = await command<{ closed: number }>("close_all", { kind });
   return closed;

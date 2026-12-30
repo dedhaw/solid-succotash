@@ -1,8 +1,10 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
 import { DaemonError } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
+import { Background } from "./Background";
 import feature from "./index";
 import { RelayPanel } from "./RelayPanel";
 import type { RelayStatus } from "./types";
@@ -252,5 +254,60 @@ describe("Relay settings panel", () => {
     await screen.findByText("Not connected");
     unmount();
     expect(unsubscribe).toHaveBeenCalled();
+  });
+});
+
+describe("Relay commands", () => {
+  const ids = () =>
+    listCommands()
+      .filter((command) => command.group === "Relay")
+      .map((command) => command.id);
+
+  it("has a Background on the feature, and nothing to offer while disconnected", async () => {
+    expect(feature).toMatchObject({ Background });
+    api.mockResolvedValue(status());
+    render(<Background />);
+    await act(async () => {});
+    expect(api).toHaveBeenCalledWith("/api/relay/status");
+    expect(ids()).toEqual([]);
+  });
+
+  it("offers nothing when the relay's state cannot be read", async () => {
+    api.mockRejectedValue(new DaemonError(0, "unreachable", "daemon unreachable"));
+    render(<Background />);
+    await act(async () => {});
+    expect(ids()).toEqual([]);
+  });
+
+  it("disconnects and copies the URL once connected", async () => {
+    api.mockResolvedValue(connected);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    render(<Background />);
+    await act(async () => {});
+    expect(ids()).toEqual(["relay.disconnect", "relay.copyUrl"]);
+
+    await act(async () => {
+      runCommand("relay.copyUrl");
+    });
+    expect(writeText).toHaveBeenCalledWith(PUBLIC_URL);
+
+    api.mockResolvedValue(status({ relay_url: "https://relay.example.com", has_secret: true }));
+    await act(async () => {
+      runCommand("relay.disconnect");
+    });
+    expect(api).toHaveBeenCalledWith("/api/relay/disconnect", { method: "POST" });
+    expect(ids()).toEqual([]);
+    vi.unstubAllGlobals();
+  });
+
+  it("follows the daemon's status events: connecting can be stopped, but has no URL yet", async () => {
+    api.mockResolvedValue(status());
+    render(<Background />);
+    await act(async () => {});
+    publish({ payload: status({ state: "connecting", relay_url: "https://relay.example.com" }) });
+    expect(ids()).toEqual(["relay.disconnect"]);
+    publish({ payload: connected });
+    expect(ids()).toEqual(["relay.disconnect", "relay.copyUrl"]);
   });
 });

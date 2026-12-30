@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import type { DaemonEvent } from "../../lib/events";
 import { TerminalPanel } from "./TerminalPanel";
@@ -84,8 +85,25 @@ beforeEach(() => {
   daemon = new FakeDaemon();
   events.handlers.clear();
   vi.stubGlobal("fetch", vi.fn(daemon.fetch));
-  useShell.setState({ activeWorktree: null, activeMain: "terminal", daemonStatus: "connecting" });
+  useShell.setState({
+    activeWorktree: null,
+    welcomeDismissed: false,
+    activeMain: "terminal",
+    daemonStatus: "connecting",
+  });
 });
+
+const commandIds = () => listCommands().map((command) => command.id);
+const command = (id: string) => listCommands().find((candidate) => candidate.id === id);
+
+/** Runs a command the way the palette does, and waits for what it sets off. */
+async function run(id: string) {
+  let found = false;
+  await act(async () => {
+    found = runCommand(id);
+  });
+  expect(found, `command ${id} is not available`).toBe(true);
+}
 
 function tab(name: RegExp | string) {
   return screen.getByRole("tab", { name });
@@ -255,5 +273,110 @@ describe("TerminalPanel", () => {
     daemon.terminals = [terminal("one")];
     act(() => useShell.setState({ daemonStatus: "online" }));
     expect(await screen.findByRole("tab", { name: /one/ })).toBeInTheDocument();
+  });
+});
+
+describe("TerminalPanel commands", () => {
+  it("opens a terminal from any tab and brings the Terminal tab forward", async () => {
+    useShell.setState({ activeMain: "editor" });
+    render(<TerminalPanel />);
+    await screen.findByText("No terminals open.");
+    expect(command("terminal.new")).toMatchObject({
+      title: "New terminal",
+      group: "Terminal",
+      shortcut: "Mod+T",
+    });
+
+    await run("terminal.new");
+    expect(await screen.findByRole("tab", { name: /zsh/ })).toBeInTheDocument();
+    expect(daemon.sent("POST")).toHaveLength(1);
+    expect(useShell.getState()).toMatchObject({ activeMain: "terminal", welcomeDismissed: true });
+  });
+
+  it("closes and steps through terminals only while the Terminal tab is showing", async () => {
+    daemon.terminals = [terminal("one"), terminal("two"), terminal("three")];
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /three/ });
+    const gated = ["terminal.close", "terminal.next", "terminal.previous"];
+
+    // Behind the welcome screen, and behind another tab, they are off.
+    expect(commandIds()).not.toEqual(expect.arrayContaining(gated));
+    act(() => useShell.setState({ welcomeDismissed: true, activeMain: "browser" }));
+    expect(commandIds()).not.toEqual(expect.arrayContaining(gated));
+    act(() => useShell.setState({ activeMain: "terminal" }));
+    expect(commandIds()).toEqual(expect.arrayContaining(gated));
+
+    // Stepping wraps around both ends.
+    await run("terminal.next");
+    expect(tab(/one/)).toHaveAttribute("aria-selected", "true");
+    await run("terminal.previous");
+    expect(tab(/three/)).toHaveAttribute("aria-selected", "true");
+    await run("terminal.previous");
+    expect(tab(/two/)).toHaveAttribute("aria-selected", "true");
+
+    await run("terminal.close");
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /two/ })).not.toBeInTheDocument());
+    expect(daemon.sent("DELETE").map((request) => request.path)).toEqual(["/api/terminal/two"]);
+    expect(tab(/three/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("has nothing to close or step through without terminals to choose from", async () => {
+    useShell.setState({ welcomeDismissed: true });
+    render(<TerminalPanel />);
+    await screen.findByText("No terminals open.");
+    expect(commandIds()).toEqual(["terminal.new"]);
+
+    await run("terminal.new");
+    await screen.findByRole("tab", { name: /zsh/ });
+    expect(commandIds()).toContain("terminal.close");
+    expect(commandIds()).not.toContain("terminal.next");
+  });
+
+  it("offers each open terminal by name and switches to it from another tab", async () => {
+    daemon.terminals = [terminal("build", { cwd: "/repos/app" }), terminal("shell")];
+    useShell.setState({ activeMain: "editor" });
+    render(<TerminalPanel />);
+    await screen.findByRole("tab", { name: /shell/ });
+    expect(command("terminal.show.build")?.title).toBe("Switch to terminal: build (app)");
+
+    await run("terminal.show.build");
+    expect(tab(/build/)).toHaveAttribute("aria-selected", "true");
+    expect(useShell.getState()).toMatchObject({ activeMain: "terminal", welcomeDismissed: true });
+
+    // A closed terminal's command goes with it.
+    await userEvent.click(screen.getByRole("button", { name: "Close build" }));
+    await waitFor(() => expect(commandIds()).not.toContain("terminal.show.build"));
+  });
+
+  it("answers the tab shortcuts, but leaves Control+W to the shell", async () => {
+    daemon.terminals = [terminal("one"), terminal("two")];
+    useShell.setState({ welcomeDismissed: true });
+    render(
+      <>
+        <TerminalPanel />
+        <CommandLayer />
+      </>,
+    );
+    await screen.findByRole("tab", { name: /two/ });
+
+    // What a browser sends for Control+Shift+]: the shifted character.
+    const press = (init: KeyboardEventInit) =>
+      act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { ctrlKey: true, ...init }));
+      });
+    await press({ key: "}", code: "BracketRight", shiftKey: true });
+    expect(tab(/one/)).toHaveAttribute("aria-selected", "true");
+    await press({ key: "{", code: "BracketLeft", shiftKey: true });
+    expect(tab(/two/)).toHaveAttribute("aria-selected", "true");
+
+    expect(command("terminal.close")?.shortcut).toBeUndefined();
+    await press({ key: "w", code: "KeyW" });
+    expect(daemon.sent("DELETE")).toHaveLength(0);
+
+    // On a Mac the key is Command, which no shell uses.
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    act(() => useShell.setState({ daemonStatus: "offline" }));
+    expect(command("terminal.close")?.shortcut).toBe("Mod+W");
+    vi.restoreAllMocks();
   });
 });

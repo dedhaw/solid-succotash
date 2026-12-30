@@ -1,8 +1,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
 import type { DaemonEvent } from "../../lib/events";
-import { Background, ERROR_TOAST_MS, STALE_AFTER_MS, TOAST_MS } from "./Background";
+import { Background, CHANGED_EVENT, ERROR_TOAST_MS, STALE_AFTER_MS, TOAST_MS } from "./Background";
 
 const mocks = vi.hoisted(() => ({
   handlers: [] as { handler: (event: unknown) => void; topic?: string }[],
@@ -297,5 +298,78 @@ describe("system notifications in a browser", () => {
     emit(done);
     await waitFor(() => expect(webShown).toHaveBeenCalledTimes(1));
     expect(webShown.mock.calls[0]?.[1]).toMatchObject({ silent: false });
+  });
+});
+
+describe("notification commands", () => {
+  async function run(id: string) {
+    await act(async () => {
+      expect(runCommand(id)).toBe(true);
+    });
+  }
+
+  it("are there while the settings page is closed, without shortcuts", async () => {
+    render(<Background />);
+    await act(async () => {});
+    const mine = listCommands().filter((command) => command.group === "Notifications");
+    expect(mine.map((command) => command.id)).toEqual([
+      "notifications.markAllRead",
+      "notifications.clear",
+      "notifications.test",
+      "notifications.toggleSound",
+      "notifications.toggleAgents",
+    ]);
+    expect(mine.every((command) => command.shortcut === undefined)).toBe(true);
+  });
+
+  it("marks all read, clears the history and sends a test, telling the open page", async () => {
+    const changed = vi.fn();
+    window.addEventListener(CHANGED_EVENT, changed);
+    render(<Background />);
+
+    await run("notifications.markAllRead");
+    expect(mocks.api).toHaveBeenCalledWith("/api/notify/read", { method: "POST" });
+    await run("notifications.clear");
+    expect(mocks.api).toHaveBeenCalledWith("/api/notify", { method: "DELETE" });
+    await run("notifications.test");
+    expect(mocks.api).toHaveBeenCalledWith("/api/notify/test", { method: "POST" });
+    expect(changed).toHaveBeenCalledTimes(3);
+    window.removeEventListener(CHANGED_EVENT, changed);
+  });
+
+  it("flips a setting from what the daemon holds now", async () => {
+    mocks.api.mockResolvedValue({ agents: false, terminals: "off", sound: true });
+    render(<Background />);
+
+    await run("notifications.toggleSound");
+    expect(mocks.api).toHaveBeenCalledWith("/api/notify/settings", {
+      method: "PATCH",
+      body: { sound: false },
+    });
+    await run("notifications.toggleAgents");
+    expect(mocks.api).toHaveBeenCalledWith("/api/notify/settings", {
+      method: "PATCH",
+      body: { agents: true },
+    });
+  });
+
+  it("shows a failed command as a toast", async () => {
+    render(<Background />);
+    await act(async () => {});
+    mocks.api.mockRejectedValue(new Error("daemon unreachable"));
+
+    await run("notifications.clear");
+    const toast = screen.getByRole("alert");
+    expect(toast).toHaveTextContent("Could not clear notifications");
+    expect(toast).toHaveTextContent("daemon unreachable");
+  });
+
+  it("asks for system permission only while it has not been asked", async () => {
+    const request = stubWebNotification("default");
+    render(<Background />);
+    await act(async () => {});
+
+    await run("notifications.allow");
+    expect(request).toHaveBeenCalled();
   });
 });

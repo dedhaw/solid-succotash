@@ -14,7 +14,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function isStatus(value: unknown): value is RelayStatus {
+export function isStatus(value: unknown): value is RelayStatus {
   return typeof value === "object" && value !== null && "state" in value;
 }
 

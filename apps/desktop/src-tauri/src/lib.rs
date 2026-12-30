@@ -62,12 +62,15 @@ fn start_embedded_daemon(app: &tauri::App) -> Result<DaemonInfo, Box<dyn std::er
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // On macOS this replaces the default menu: see `features::windows::menu`.
+    features::windows::with_app_menu(tauri::Builder::default())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Phones and tablets run no daemon of their own.
             #[cfg(desktop)]
             app.manage(start_embedded_daemon(app)?);
+            #[cfg(desktop)]
+            features::windows::focus_first_page(app.handle());
             #[cfg(mobile)]
             let _ = app;
             Ok(())

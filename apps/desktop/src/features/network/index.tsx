@@ -9,6 +9,7 @@ import {
   setDaemon,
 } from "../../lib/daemon";
 import type { FeatureModule } from "../types";
+import { Background, useRefresh } from "./Background";
 import {
   checkMachine,
   forgetMachine,
@@ -451,8 +452,10 @@ function Panel() {
   const [discovery, setDiscovery] = useState<Discovery>({ state: "loading" });
   const [info, setInfo] = useState<SelfInfo | null>(null);
   const [round, setRound] = useState(0);
+  // The "Refresh machines" command, which cannot reach `round` from outside.
+  const asked = useRefresh((state) => state.round);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `round` re-runs the search on Refresh, `target.url` after switching machine.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `round` and `asked` re-run the search on Refresh, `target.url` after switching machine.
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -482,7 +485,7 @@ function Panel() {
       // The addresses are a hint; the panel works without them.
       .catch(() => {});
     return () => controller.abort();
-  }, [target.url, round]);
+  }, [target.url, round, asked]);
 
   const savedName = saved.find((machine) => machine.url === target.url)?.name;
   const statusLabel = { connecting: "Connecting", online: "Connected", offline: "Not reachable" }[
@@ -563,6 +566,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 10,
   Panel,
+  Background,
 };
 
 export default feature;

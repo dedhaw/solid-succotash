@@ -7,7 +7,84 @@ import { useShell } from "./store";
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
   window.history.replaceState(null, "", "/");
-  useShell.setState({ settings: null, activeMain: "terminal" });
+  useShell.setState({
+    settings: null,
+    activeMain: "terminal",
+    activeWorktree: null,
+    // The shell tests are about the panels; the welcome screen has its own below.
+    welcomeDismissed: true,
+  });
+});
+
+function respondWith(routes: Record<string, unknown>) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const key = `${init?.method ?? "GET"} ${url.pathname}`;
+      return new Response(JSON.stringify(routes[key] ?? {}), { status: 200 });
+    }),
+  );
+}
+
+const repo = { id: "r1", path: "/code/app", name: "app" };
+const worktree = {
+  repo: "r1",
+  path: "/code/app",
+  branch: "main",
+  head: "abc",
+  detached: false,
+  bare: false,
+  locked: false,
+  prunable: false,
+  main: true,
+  dirty: false,
+};
+
+describe("Welcome screen", () => {
+  beforeEach(() => useShell.setState({ welcomeDismissed: false }));
+
+  it("replaces the main tabs while no worktree is selected", () => {
+    render(<App />);
+    expect(screen.getByRole("heading", { name: "Welcome to Workspace" })).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  });
+
+  it("opens a repository by path and lands in its main worktree", async () => {
+    const routes: Record<string, unknown> = {
+      "POST /api/worktrees/repos": repo,
+      "GET /api/worktrees": [],
+      "GET /api/fs/tree": { path: "", entries: [], truncated: false },
+    };
+    respondWith(routes);
+    render(<App />);
+    const open = screen.getByRole("button", { name: "Open repository" });
+    expect(open).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Path of the repository to open"), "/code/app");
+    // Once opened, the daemon lists the repository with its main worktree.
+    routes["GET /api/worktrees"] = [{ repo, worktrees: [worktree], error: null }];
+    await userEvent.click(open);
+    expect(await screen.findByRole("tablist")).toBeInTheDocument();
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+    expect(screen.queryByRole("heading", { name: "Welcome to Workspace" })).not.toBeInTheDocument();
+  });
+
+  it("lists registered repositories and selects one on click", async () => {
+    respondWith({
+      "GET /api/worktrees": [{ repo, worktrees: [worktree], error: null }],
+      "GET /api/fs/tree": { path: "", entries: [], truncated: false },
+    });
+    render(<App />);
+    const main = within(screen.getByRole("main"));
+    await userEvent.click(await main.findByRole("button", { name: /app.*1 worktree/ }));
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+  });
+
+  it("gives way to the panels when the user skips to a terminal", async () => {
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: /Skip to a terminal/ }));
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+  });
 });
 
 describe("App shell", () => {
@@ -15,6 +92,7 @@ describe("App shell", () => {
     render(<App />);
     expect(screen.getByRole("region", { name: "Worktrees" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Agents" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /This machine/ })).toBeInTheDocument();
     const tabs = within(screen.getByRole("tablist"));
     expect(tabs.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
     expect(tabs.getByRole("tab", { name: "Editor" })).toBeInTheDocument();
