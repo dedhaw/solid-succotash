@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Runs the Attest BDD suite (tests/bdd) against a real daemon and the real UI.
+#
+#   scripts/bdd.sh [attest exec arguments...]
+#   scripts/bdd.sh features/terminal.feature
+#   scripts/bdd.sh --scenario "Dana runs a command in a worktree's terminal"
+#
+# Every scenario runs in its own Shuru microVM with a real Chromium. A microVM
+# cannot reach the host's 127.0.0.1, so this script serves both halves of the
+# app on the host's LAN address for the length of the run:
+#
+#   1. builds `workspaced` and starts it with a fresh data dir and a token
+#      generated for this run (the daemon refuses a non-loopback address
+#      without one);
+#   2. creates throwaway fixture git repositories (repo-01 .. repo-NN);
+#   3. builds the UI and serves it with Vite on the same address;
+#   4. compiles the corpus and runs `attest exec`;
+#   5. stops what it started and deletes its temp dir, whatever happened.
+#
+# Environment:
+#   BDD_UI_PORT      UI port (default 1520). Never 1420: that is `make dev-web`.
+#   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
+#   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
+#   BDD_REPOS        how many fixture repositories to create (default 40).
+#   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
+#                    `dev`: the Vite dev server, exactly as `make dev-web`.
+#   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
+#                    empty home: no scenario depends on anyone's dotfiles).
+#   BDD_KEEP=1       keep the temp dir (daemon log, fixture repos) afterwards.
+#   ATTEST_SESSIONS  how many microVMs run at once (Attest's default is 4).
+#
+# Exit code: the one `attest exec` returned (0 passed, 4 a scenario failed,
+# 2 the harness could not run, 3 stale artifacts), or 2 if setup failed.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT"
+
+UI_PORT="${BDD_UI_PORT:-1520}"
+DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
+REPOS="${BDD_REPOS:-40}"
+ATTEST=(npx --no-install attest)
+
+say() { printf 'bdd: %s\n' "$*" >&2; }
+die() { say "$*"; exit 2; }
+
+[ "$UI_PORT" != 1420 ] || die "BDD_UI_PORT=1420 is the dev server's port; choose another."
+[ "$DAEMON_PORT" != 7433 ] || die "BDD_DAEMON_PORT=7433 is the local daemon's port; choose another."
+command -v shuru >/dev/null || die "shuru is missing. Install it: brew install superhq-ai/tap/shuru (see tests/bdd/README.md)"
+[ -x node_modules/.bin/attest ] || die "@sageox/attest is not installed. Run: npm install"
+
+# The address of the interface the default route uses: a machine often has
+# others (VM bridges, VPNs) that a microVM cannot dial.
+lan_address() {
+  local iface
+  if command -v ipconfig >/dev/null 2>&1; then
+    iface="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"
+    [ -n "$iface" ] && ipconfig getifaddr "$iface" 2>/dev/null && return 0
+  elif command -v ip >/dev/null 2>&1; then
+    ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}'
+    return 0
+  fi
+  return 0
+}
+HOST="${BDD_HOST:-$(lan_address)}"
+[ -n "$HOST" ] || die "this machine has no LAN IPv4 address for the microVMs to dial; set BDD_HOST."
+
+port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+port_free "$UI_PORT" || die "port $UI_PORT is in use; set BDD_UI_PORT to a free one."
+port_free "$DAEMON_PORT" || die "port $DAEMON_PORT is in use; set BDD_DAEMON_PORT to a free one."
+
+WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/workspace-bdd.XXXXXX")" && pwd -P)"
+DAEMON_PID=""
+UI_PID=""
+
+cleanup() {
+  local code=$?
+  trap - EXIT INT TERM
+  # Only the two processes this script started, by pid.
+  for pid in "$UI_PID" "$DAEMON_PID"; do
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  done
+  for pid in "$UI_PID" "$DAEMON_PID"; do
+    [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
+  done
+  if [ "${BDD_KEEP:-}" = 1 ]; then
+    say "kept $WORK"
+  else
+    rm -rf "$WORK"
+  fi
+  exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+wait_for() { # url, what, log
+  for _ in $(seq 1 120); do
+    curl -fsS -o /dev/null --max-time 2 "$1" 2>/dev/null && return 0
+    sleep 0.5
+  done
+  say "$2 did not answer at $1. Its log:"
+  tail -n 40 "$3" >&2 || true
+  exit 2
+}
+
+# 1. The daemon.
+say "building workspaced"
+cargo build --quiet -p workspace-daemon
+DAEMON_BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/workspaced"
+[ -x "$DAEMON_BIN" ] || die "no daemon binary at $DAEMON_BIN"
+
+# 2. Fixture repositories. Scenarios claim one each by name; the allocation is
+#    in tests/bdd/CONTRIBUTING.md.
+FIXTURES="$WORK/repos"
+mkdir -p "$FIXTURES"
+for n in $(seq -w 1 "$REPOS"); do
+  repo="$FIXTURES/repo-$n"
+  mkdir -p "$repo/src"
+  printf '# repo-%s\n\nA throwaway repository for one BDD scenario.\n' "$n" >"$repo/README.md"
+  printf 'fn main() {\n    println!("repo-%s");\n}\n' "$n" >"$repo/src/main.rs"
+  printf 'notes for repo-%s\n' "$n" >"$repo/notes.txt"
+  # No extension: a scenario types this name one key at a time, and the
+  # browser executor's key press covers letters, digits and space only.
+  printf 'greetings from repo-%s\n' "$n" >"$repo/greeting"
+  git -C "$repo" init --quiet --initial-branch=main
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name="BDD Fixture" -c user.email="bdd@example.com" \
+    -c commit.gpgsign=false commit --quiet -m "Initial commit"
+done
+
+TOKEN="$(openssl rand -hex 24)"
+# The daemon's terminals run a login shell. Give it an empty home with a fixed
+# prompt, so no scenario depends on anyone's dotfiles and no run report or
+# screenshot carries this machine's host or user name.
+mkdir -p "$WORK/home"
+printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
+say "starting workspaced on $HOST:$DAEMON_PORT"
+# The token goes in through the environment, never the command line, so it
+# does not show up in `ps`.
+HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
+  "$DAEMON_BIN" --host "$HOST" --port "$DAEMON_PORT" --data-dir "$WORK/data" \
+  >"$WORK/daemon.log" 2>&1 &
+DAEMON_PID=$!
+wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
+
+# 3. The UI. By default the same code `make dev-web` serves, built once and
+#    served as static files: a page load is then a few dozen requests. The dev
+#    server sends several hundred unbundled modules per load, and with a few
+#    browsers loading at once one of them gets refused now and then, which
+#    leaves a blank page. BDD_UI_MODE=dev runs against the dev server anyway.
+VITE=(node "$ROOT/node_modules/vite/bin/vite.js")
+say "starting the UI on $HOST:$UI_PORT (${BDD_UI_MODE:-build})"
+if [ "${BDD_UI_MODE:-build}" = dev ]; then
+  (cd apps/desktop && exec "${VITE[@]}" --host 0.0.0.0 --port "$UI_PORT" --strictPort) \
+    >"$WORK/ui.log" 2>&1 &
+else
+  (cd apps/desktop && "${VITE[@]}" build --outDir "$WORK/ui" --emptyOutDir --logLevel error) >&2 \
+    || die "the UI did not build"
+  (cd apps/desktop && exec "${VITE[@]}" preview --host 0.0.0.0 --port "$UI_PORT" --strictPort \
+    --outDir "$WORK/ui") >"$WORK/ui.log" 2>&1 &
+fi
+UI_PID=$!
+wait_for "http://$HOST:$UI_PORT/" "The UI" "$WORK/ui.log"
+
+# 4. Compile and run. tests/bdd/attest.server.ts reads these.
+#    The token reaches the sessions in a staged file, not in a command line.
+export BDD_UI_URL="http://$HOST:$UI_PORT"
+export BDD_DAEMON_URL="http://$HOST:$DAEMON_PORT"
+export BDD_RUN_FACTS="$WORK/bdd-run.json"
+(umask 077 && printf '{"url":"%s","token":"%s","fixtures":"%s"}\n' \
+  "$BDD_DAEMON_URL" "$TOKEN" "$FIXTURES" >"$BDD_RUN_FACTS")
+
+"${ATTEST[@]}" compile --strict --app tests/bdd >&2 || exit 2
+
+# Freeze the run for publishing the moment it ends (`make bdd-publish` sends
+# the newest of these): an export has to come from the run itself.
+EXPORT="tests/bdd/.attest/exports/$(date +%Y%m%dT%H%M%S)-$$"
+
+set +e
+"${ATTEST[@]}" exec --app tests/bdd --no-serve --export "$EXPORT" "$@"
+code=$?
+set -e
+[ "$code" -eq 0 ] || say "not green (exit $code). Read it with: make bdd-report"
+exit "$code"

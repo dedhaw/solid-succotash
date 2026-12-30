@@ -103,6 +103,12 @@ on a real timer (a timeout, a reconnect backoff). Mark it:
 Every feature should keep at least one fast test of its main path, so a pull
 request still catches a broken feature.
 
+### User journeys
+
+`tests/bdd/` holds Gherkin scenarios run with `make bdd` in a real browser
+against a real daemon. They are in neither tier and not in `make check` or CI
+(they need a microVM); see `tests/bdd/README.md`.
+
 ## Merging to main
 
 `main` is protected. The rules live in `.github/branch-protection.json` and are
