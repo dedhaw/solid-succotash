@@ -1,0 +1,256 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonError } from "../../lib/daemon";
+import type { DaemonEvent } from "../../lib/events";
+import feature from "./index";
+import { RelayPanel } from "./RelayPanel";
+import type { RelayStatus } from "./types";
+
+const { api, subscribe, unsubscribe } = vi.hoisted(() => ({
+  api: vi.fn(),
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
+}));
+
+vi.mock("../../lib/daemon", async (original) => ({
+  ...(await original<typeof import("../../lib/daemon")>()),
+  api,
+}));
+vi.mock("../../lib/events", () => ({ subscribe }));
+
+const SECRET = "registration-secret";
+const PUBLIC_URL = "https://relay.example.com/m/0123456789abcdef0123456789abcdef";
+
+function status(overrides: Partial<RelayStatus> = {}): RelayStatus {
+  return {
+    state: "disconnected",
+    relay_url: null,
+    machine_id: null,
+    public_url: null,
+    local_url: null,
+    secret_env: null,
+    has_secret: false,
+    insecure: false,
+    last_error: null,
+    connected_at_ms: null,
+    ...overrides,
+  };
+}
+
+const connected = status({
+  state: "connected",
+  relay_url: "https://relay.example.com",
+  machine_id: "0123456789abcdef0123456789abcdef",
+  public_url: PUBLIC_URL,
+  local_url: "http://127.0.0.1:7433",
+  has_secret: true,
+  connected_at_ms: 1,
+});
+
+/** Delivers a daemon event to the panel's subscription. */
+function publish(event: Partial<DaemonEvent>) {
+  const [handler] = subscribe.mock.calls[subscribe.mock.calls.length - 1] as [
+    (event: DaemonEvent) => void,
+  ];
+  act(() => handler({ topic: "relay", kind: "status", payload: null, ts_ms: 0, ...event }));
+}
+
+beforeEach(() => {
+  api.mockReset();
+  subscribe.mockReset();
+  unsubscribe.mockReset();
+  subscribe.mockReturnValue(unsubscribe);
+});
+
+describe("Relay settings panel", () => {
+  it("is registered as a settings panel titled Relay", () => {
+    expect(feature).toMatchObject({ id: "relay", title: "Relay", area: "settings" });
+  });
+
+  it("shows loading, then the disconnected form", async () => {
+    let resolve: (value: RelayStatus) => void = () => {};
+    api.mockReturnValue(new Promise<RelayStatus>((r) => (resolve = r)));
+    render(<RelayPanel />);
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+
+    await act(async () => resolve(status()));
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+    expect(api).toHaveBeenCalledWith("/api/relay/status");
+    expect(screen.getByLabelText("Relay URL")).toHaveValue("");
+    // Nothing to connect to yet, nothing to disconnect from.
+    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeDisabled();
+    expect(screen.queryByText("URL for cloud agents")).not.toBeInTheDocument();
+  });
+
+  it("explains a failed load and retries", async () => {
+    api.mockRejectedValueOnce(new DaemonError(500, "internal", "daemon is not reachable"));
+    render(<RelayPanel />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the relay status: daemon is not reachable",
+    );
+
+    api.mockResolvedValueOnce(status());
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Not connected")).toBeInTheDocument();
+  });
+
+  it("connects with the URL and secret, then follows live status events", async () => {
+    api.mockResolvedValueOnce(status());
+    render(<RelayPanel />);
+    await screen.findByText("Not connected");
+
+    await userEvent.type(screen.getByLabelText("Relay URL"), "https://relay.example.com");
+    await userEvent.type(screen.getByLabelText("Registration secret"), SECRET);
+    expect(screen.getByLabelText("Registration secret")).toHaveAttribute("type", "password");
+
+    api.mockResolvedValueOnce({ ...connected, state: "connecting", connected_at_ms: null });
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(api).toHaveBeenLastCalledWith("/api/relay/connect", {
+      method: "POST",
+      body: { relay_url: "https://relay.example.com", secret: SECRET },
+    });
+    expect(await screen.findByText("Connecting…")).toBeInTheDocument();
+    // The page drops its copy of the secret once the daemon has it.
+    expect(screen.getByLabelText("Registration secret")).toHaveValue("");
+    expect(screen.queryByText("URL for cloud agents")).not.toBeInTheDocument();
+    expect(subscribe).toHaveBeenCalledWith(expect.any(Function), "relay");
+
+    publish({ payload: connected });
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText(PUBLIC_URL)).toBeInTheDocument();
+    expect(screen.getByText(/api\/agents\/sessions/)).toHaveTextContent(
+      `${PUBLIC_URL}/api/agents/sessions`,
+    );
+    expect(document.body).not.toHaveTextContent(SECRET);
+
+    // A dropped link shows up without the user doing anything.
+    publish({
+      payload: {
+        ...connected,
+        state: "connecting",
+        last_error: "the connection to the relay was lost",
+      },
+    });
+    expect(screen.getByText("Connecting…")).toBeInTheDocument();
+    expect(screen.getByText(/the connection to the relay was lost/)).toBeInTheDocument();
+    expect(screen.queryByText("URL for cloud agents")).not.toBeInTheDocument();
+  });
+
+  it("ignores events that are not a relay status", async () => {
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await screen.findByText("Connected");
+    publish({ kind: "something-else", payload: status() });
+    publish({ payload: null });
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+  });
+
+  it("reuses the saved URL and held secret when the secret is left blank", async () => {
+    api.mockResolvedValueOnce(
+      status({ relay_url: "https://relay.example.com", has_secret: true, public_url: PUBLIC_URL }),
+    );
+    render(<RelayPanel />);
+    expect(await screen.findByLabelText("Relay URL")).toHaveValue("https://relay.example.com");
+    expect(screen.getByText(/Leave this blank to reuse it/)).toBeInTheDocument();
+
+    api.mockResolvedValueOnce(connected);
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(api).toHaveBeenLastCalledWith("/api/relay/connect", {
+      method: "POST",
+      body: { relay_url: "https://relay.example.com" },
+    });
+  });
+
+  it("shows why connecting failed and keeps what was typed", async () => {
+    api.mockResolvedValueOnce(status());
+    render(<RelayPanel />);
+    await screen.findByText("Not connected");
+    await userEvent.type(screen.getByLabelText("Relay URL"), "https://relay.example.com");
+    await userEvent.type(screen.getByLabelText("Registration secret"), SECRET);
+
+    api.mockRejectedValueOnce(
+      new DaemonError(
+        400,
+        "invalid",
+        "the daemon at http://127.0.0.1:7433 answers without a token",
+      ),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("answers without a token");
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+    expect(screen.getByLabelText("Relay URL")).toHaveValue("https://relay.example.com");
+    expect(screen.getByLabelText("Registration secret")).toHaveValue(SECRET);
+    expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
+  });
+
+  it("reports a refused registration from the daemon's status", async () => {
+    api.mockResolvedValueOnce(
+      status({
+        relay_url: "https://relay.example.com",
+        last_error: "the relay rejected the registration secret",
+      }),
+    );
+    render(<RelayPanel />);
+    expect(
+      await screen.findByText("the relay rejected the registration secret"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+  });
+
+  it("copies the cloud agent URL", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+
+    await user.click(await screen.findByRole("button", { name: "Copy URL" }));
+    expect(writeText).toHaveBeenCalledWith(PUBLIC_URL);
+    expect(await screen.findByText("Copied.")).toBeInTheDocument();
+
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    await user.click(screen.getByRole("button", { name: "Copy URL" }));
+    expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
+  });
+
+  it("disconnects", async () => {
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    await screen.findByText("Connected");
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeEnabled();
+
+    api.mockResolvedValueOnce({ ...connected, state: "disconnected", connected_at_ms: null });
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(api).toHaveBeenLastCalledWith("/api/relay/disconnect", { method: "POST" });
+    expect(await screen.findByText("Not connected")).toBeInTheDocument();
+    expect(screen.queryByText("URL for cloud agents")).not.toBeInTheDocument();
+    // The URL stays filled in for next time.
+    expect(screen.getByLabelText("Relay URL")).toHaveValue("https://relay.example.com");
+  });
+
+  it("warns about plain HTTP to another machine and names an env-var secret", async () => {
+    api.mockResolvedValueOnce(
+      status({
+        relay_url: "http://relay.example.com",
+        insecure: true,
+        secret_env: "WORKSPACE_RELAY_SECRET",
+        has_secret: true,
+      }),
+    );
+    render(<RelayPanel />);
+    expect(await screen.findByText(/plain HTTP on another machine/)).toBeInTheDocument();
+    expect(screen.getByText(/WORKSPACE_RELAY_SECRET environment variable/)).toBeInTheDocument();
+  });
+
+  it("stops listening for events when it goes away", async () => {
+    api.mockResolvedValueOnce(status());
+    const { unmount } = render(<RelayPanel />);
+    await screen.findByText("Not connected");
+    unmount();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+});
