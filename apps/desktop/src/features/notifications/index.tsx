@@ -1,9 +1,7 @@
-import { Placeholder } from "../../app/Placeholder";
 import type { FeatureModule } from "../types";
-
-function Panel() {
-  return <Placeholder name="Notifications" />;
-}
+import { Background } from "./Background";
+import { Panel } from "./Panel";
+import "./notifications.css";
 
 const feature: FeatureModule = {
   id: "notifications",
@@ -11,6 +9,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 20,
   Panel,
+  Background,
 };
 
 export default feature;
