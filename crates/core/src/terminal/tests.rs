@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::broadcast;
 use tokio::time::timeout;
 use workspace_protocol::terminal::CreateTerminal;
 use workspace_protocol::Event;
@@ -92,9 +92,10 @@ async fn output_until(attachment: &mut Attachment, done: impl Fn(&str) -> bool) 
                 return;
             }
             match attachment.output.recv().await {
-                Ok(Output::Data(bytes)) => seen.extend_from_slice(&bytes),
-                Ok(Output::Exited(_)) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => std::future::pending().await,
+                Some(Output::Data(bytes)) => seen.extend_from_slice(&bytes),
+                Some(Output::Reset(bytes)) => seen = bytes,
+                Some(Output::Exited(_)) => {}
+                None => std::future::pending().await,
             }
         }
     };
@@ -110,6 +111,7 @@ async fn runs_a_program_and_reports_output_exit_code_and_events() {
     let created = fx.service.create(fx.sh("printf hello")).unwrap();
     assert_eq!(created.title, "sh");
     assert_eq!(created.cwd, fx.cwd());
+    assert!(!created.shell, "a named program is not the user's shell");
 
     let event = fx.event("created", &created.id).await;
     assert_eq!(
@@ -157,6 +159,7 @@ async fn output_arrives_before_the_exit_for_attached_clients() {
         loop {
             match attachment.output.recv().await.unwrap() {
                 Output::Data(bytes) => seen.extend_from_slice(&bytes),
+                Output::Reset(bytes) => seen = bytes,
                 Output::Exited(code) => return code,
             }
         }
@@ -214,6 +217,121 @@ async fn kill_ends_a_process_that_ignores_hang_up() {
 
     fx.service.kill(&created.id).unwrap();
     assert_eq!(fx.exit_code(&created.id).await, None);
+}
+
+/// True while a process with this id exists (running or not yet reaped).
+#[cfg(unix)]
+fn process_exists(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("kill can be run")
+        .success()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_also_ends_what_the_process_started() {
+    let mut fx = fixture();
+    // The shell ignores the hang-up, and so does the child it started (an
+    // ignored signal is inherited). Killing only the shell would leave the
+    // child running with no terminal and nobody to stop it.
+    let created = fx
+        .service
+        .create(fx.sh("trap '' HUP; sleep 600 & echo \"child:$!:\"; wait"))
+        .unwrap();
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    let text = output_until(&mut attachment, |text| text.contains(":\r\n")).await;
+    let pid = text.split(':').nth(1).unwrap().to_owned();
+    assert!(
+        process_exists(&pid),
+        "the child {pid} is running; saw {text:?}"
+    );
+
+    fx.service.remove(&created.id).unwrap();
+    assert_eq!(fx.exit_code(&created.id).await, None);
+    let gone = timeout(PATIENCE, async {
+        while process_exists(&pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if gone.is_err() {
+        // Do not leave it behind when the test fails.
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .status();
+        panic!("the child process {pid} outlived its terminal");
+    }
+}
+
+#[tokio::test]
+async fn a_burst_of_output_reaches_an_attached_client_whole_and_in_order() {
+    let mut fx = fixture();
+    // Held by `read` until the client is attached, so all of it is live.
+    let created = fx.service.create(fx.sh("read go; seq 1 20000")).unwrap();
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    fx.service.write(&created.id, b"\n").unwrap();
+
+    let mut seen = std::mem::take(&mut attachment.scrollback);
+    let mut pieces = 0;
+    timeout(PATIENCE, async {
+        loop {
+            match attachment.output.recv().await.unwrap() {
+                Output::Data(bytes) => seen.extend_from_slice(&bytes),
+                Output::Reset(bytes) => seen = bytes,
+                Output::Exited(_) => return,
+            }
+            pieces += 1;
+        }
+    })
+    .await
+    .expect("the burst ends in time");
+
+    // Compared line by line: under load the pty layer now and then writes a
+    // line ending as "\r\r\n", which no terminal shows differently.
+    let text = String::from_utf8_lossy(&seen);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let expected: Vec<String> = (1..=20000).map(|n| n.to_string()).collect();
+    // The echoed newline that released `read` comes first.
+    assert_eq!(lines.first(), Some(&""));
+    assert!(
+        lines[1..] == expected[..],
+        "{} lines arrived in {pieces} pieces, expected 20000",
+        lines.len() - 1
+    );
+    assert_eq!(fx.exit_code(&created.id).await, Some(0));
+}
+
+#[tokio::test]
+async fn a_client_that_falls_behind_the_scrollback_is_reset_instead_of_given_a_gap() {
+    let mut fx = fixture();
+    let created = fx.service.create(fx.sh("read go; seq 1 80000")).unwrap();
+    let mut slow = fx.service.attach(&created.id).unwrap();
+    fx.service.write(&created.id, b"\n").unwrap();
+    // The client reads nothing while about twice the scrollback is printed.
+    assert_eq!(fx.exit_code(&created.id).await, Some(0));
+
+    let Some(Output::Reset(bytes)) = slow.output.recv().await else {
+        panic!("expected a reset for a client that missed output");
+    };
+    // What it gets is exactly what a client attaching now would get.
+    assert_eq!(bytes.len(), SCROLLBACK_BYTES);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.trim_end().ends_with("\n80000"),
+        "ends with the last line"
+    );
+    assert_eq!(bytes, fx.service.attach(&created.id).unwrap().scrollback);
+    assert_eq!(slow.output.recv().await, Some(Output::Exited(Some(0))));
+
+    // Once the terminal is removed there is nothing more to wait for.
+    fx.service.remove(&created.id).unwrap();
+    assert_eq!(timeout(PATIENCE, slow.output.recv()).await, Ok(None));
 }
 
 #[tokio::test]
@@ -322,6 +440,8 @@ async fn opens_the_default_shell_as_a_login_shell_when_no_program_is_given() {
         })
         .unwrap();
     assert_eq!(created.title, "sh");
+    assert!(created.shell);
+    assert!(fx.service.list()[0].shell);
 
     let mut attachment = fx.service.attach(&created.id).unwrap();
     // `$0` of a login shell starts with a dash.
