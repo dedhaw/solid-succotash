@@ -52,3 +52,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 which = "8"
+
+# Tests and local runs do not need full debug info; line numbers in
+# backtraces are kept. This shortens compile and link time.
+[profile.dev]
+debug = "line-tables-only"

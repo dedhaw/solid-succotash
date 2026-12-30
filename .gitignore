@@ -19,3 +19,6 @@ apps/desktop/src-tauri/gen/
 .env
 .env.*
 !.env.example
+
+# Per-agent git worktrees created by coding tools
+.claude/worktrees/
