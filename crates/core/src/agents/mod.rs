@@ -1,21 +1,397 @@
-//! Agent providers (Claude Code, Codex, Gemini, opencode) and their sessions.
+//! Agent providers (Claude Code, Codex, Gemini, opencode, user-defined) and
+//! the sessions started with them.
 //!
-//! Slot for the `agents` feature. Filled in by its feature pull request.
+//! - **Providers** are data ([`providers::ProviderDef`]): detection, sign-in
+//!   and session start are all "run this binary with these arguments".
+//! - **Sessions** run in daemon-owned terminals started through the injected
+//!   [`Spawner`]. This service only tracks them: it listens for
+//!   `terminal`/`exited` on the event bus and turns that into a session status
+//!   and an `agents`/`finished` event.
+//!
+//! Credentials: this module never reads, stores, logs or returns a provider
+//! credential. Sign-in runs the provider's own login command in a terminal the
+//! user completes it in, and sign-in status is the exit code of the provider's
+//! own status command with its output discarded.
 
+pub mod providers;
+pub mod runner;
+pub mod testing;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{Context, Spawner};
+use futures_util::future::join_all;
+use tokio::sync::{broadcast::error::RecvError, Mutex};
+use tokio::task::JoinHandle;
+use workspace_protocol::agents::{
+    AuthStatus, LoginStarted, Provider, Session, SessionFinished, SessionStarted, SessionStatus,
+    StartSession,
+};
+use workspace_protocol::Event;
+
+use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
+
+pub use providers::{PromptStyle, ProviderDef};
+pub use runner::{CommandRunner, SystemRunner};
+
+/// Longest initial prompt accepted, in bytes. It travels as one command-line
+/// argument, so it has to stay well under the operating system's limit.
+const MAX_PROMPT_BYTES: usize = 16 * 1024;
+const MAX_TITLE_CHARS: usize = 120;
+/// How much of a prompt is used as the default title.
+const TITLE_FROM_PROMPT_CHARS: usize = 60;
+
+struct Shared {
+    events: EventBus,
+    /// In start order. Held across `Spawner::spawn` in [`Service::start`] so
+    /// the exit of a short-lived process is never handled before its session
+    /// is recorded.
+    sessions: Mutex<Vec<Session>>,
+}
 
 pub struct Service {
-    #[allow(dead_code)]
     ctx: Context,
-    #[allow(dead_code)]
     spawner: Arc<dyn Spawner>,
+    runner: Arc<dyn CommandRunner>,
+    shared: Arc<Shared>,
+    listener: JoinHandle<()>,
 }
 
 impl Service {
     /// `spawner` starts agent processes in daemon-owned terminals.
+    ///
+    /// Must be called from inside a Tokio runtime.
     pub fn new(ctx: Context, spawner: Arc<dyn Spawner>) -> Self {
-        Self { ctx, spawner }
+        Self::with_runner(ctx, spawner, Arc::new(SystemRunner::new()))
+    }
+
+    /// Like [`Service::new`] with process execution replaced, for tests.
+    pub fn with_runner(
+        ctx: Context,
+        spawner: Arc<dyn Spawner>,
+        runner: Arc<dyn CommandRunner>,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            events: ctx.events.clone(),
+            sessions: Mutex::new(Vec::new()),
+        });
+        // Subscribe before returning so no exit can be missed.
+        let mut events = ctx.events.subscribe();
+        let listener = tokio::spawn({
+            let shared = shared.clone();
+            async move {
+                loop {
+                    match events.recv().await {
+                        Ok(event) => shared.on_event(&event).await,
+                        Err(RecvError::Lagged(missed)) => {
+                            tracing::warn!(
+                                missed,
+                                "agents fell behind the event bus; a session may stay marked running"
+                            );
+                        }
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+        Self {
+            ctx,
+            spawner,
+            runner,
+            shared,
+            listener,
+        }
+    }
+
+    fn agents_dir(&self) -> PathBuf {
+        self.ctx.data_dir.join("agents")
+    }
+
+    fn definitions(&self) -> Vec<ProviderDef> {
+        providers::load(&self.agents_dir())
+    }
+
+    fn definition(&self, id: &str) -> Result<ProviderDef> {
+        self.definitions()
+            .into_iter()
+            .find(|provider| provider.id == id)
+            .ok_or_else(|| Error::NotFound(format!("agent provider \"{id}\"")))
+    }
+
+    fn installed_program(&self, provider: &ProviderDef) -> Result<String> {
+        let path = self.runner.locate(&provider.program).ok_or_else(|| {
+            Error::Invalid(format!(
+                "{} is not installed on this machine (looked for \"{}\")",
+                provider.name, provider.program
+            ))
+        })?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Every known provider with whether it is installed and signed in.
+    pub async fn providers(&self) -> Vec<Provider> {
+        join_all(
+            self.definitions()
+                .into_iter()
+                .map(|definition| self.inspect(definition)),
+        )
+        .await
+    }
+
+    async fn inspect(&self, definition: ProviderDef) -> Provider {
+        let program = self.runner.locate(&definition.program);
+        let (version, auth) = match &program {
+            Some(program) => {
+                tokio::join!(
+                    self.runner.first_line(program, &definition.version_args),
+                    self.auth_status(program, &definition),
+                )
+            }
+            None => (None, AuthStatus::Unknown),
+        };
+        Provider {
+            installed: program.is_some(),
+            version,
+            auth,
+            can_login: definition.login_args.is_some(),
+            builtin: definition.builtin,
+            id: definition.id,
+            name: definition.name,
+        }
+    }
+
+    async fn auth_status(&self, program: &Path, definition: &ProviderDef) -> AuthStatus {
+        let Some(args) = &definition.status_args else {
+            return AuthStatus::Unknown;
+        };
+        match self.runner.exit_code(program, args).await {
+            Some(0) => AuthStatus::SignedIn,
+            Some(_) => AuthStatus::SignedOut,
+            None => AuthStatus::Unknown,
+        }
+    }
+
+    /// Starts the provider's own sign-in flow in a terminal, where the user
+    /// completes it. Nothing about the result passes through this service.
+    pub async fn login(&self, provider_id: &str) -> Result<LoginStarted> {
+        let provider = self.definition(provider_id)?;
+        let Some(login_args) = provider.login_args.clone() else {
+            return Err(Error::Invalid(format!(
+                "{} has no sign-in command configured",
+                provider.name
+            )));
+        };
+        let program = self.installed_program(&provider)?;
+        let terminal_id = self
+            .spawner
+            .spawn(SpawnRequest {
+                cwd: dirs::home_dir().unwrap_or_else(|| self.ctx.data_dir.clone()),
+                program,
+                args: login_args,
+                env: self.runner.env(),
+                title: Some(format!("Sign in to {}", provider.name)),
+            })
+            .await?;
+        Ok(LoginStarted { terminal_id })
+    }
+
+    /// Starts an agent in a worktree and begins tracking it.
+    pub async fn start(&self, request: StartSession) -> Result<Session> {
+        let provider = self.definition(request.provider.trim())?;
+        let worktree = validate_worktree(&request.worktree).await?;
+        let prompt = validate_prompt(request.prompt)?;
+        let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
+        let program = self.installed_program(&provider)?;
+
+        let mut sessions = self.shared.sessions.lock().await;
+        let terminal_id = self
+            .spawner
+            .spawn(SpawnRequest {
+                cwd: PathBuf::from(&worktree),
+                program,
+                args: provider.session_args(prompt.as_deref()),
+                env: self.runner.env(),
+                title: Some(title.clone()),
+            })
+            .await?;
+        let session = Session {
+            id: uuid::Uuid::new_v4().to_string(),
+            provider: provider.id,
+            worktree,
+            terminal_id,
+            title,
+            status: SessionStatus::Running,
+            exit_code: None,
+            started_at_ms: now_ms(),
+        };
+        sessions.push(session.clone());
+        // Published before the lock is released so `started` always precedes
+        // `finished`, even for a process that exits at once.
+        self.shared.events.publish(
+            "agents",
+            "started",
+            SessionStarted {
+                id: session.id.clone(),
+                provider: session.provider.clone(),
+                worktree: session.worktree.clone(),
+                terminal_id: session.terminal_id.clone(),
+            },
+        );
+        drop(sessions);
+        Ok(session)
+    }
+
+    /// Every tracked session, oldest first.
+    pub async fn sessions(&self) -> Vec<Session> {
+        self.shared.sessions.lock().await.clone()
+    }
+
+    /// Forgets a session that has ended. A running session must be stopped
+    /// first, by closing its terminal (`DELETE /api/terminal/{id}`).
+    pub async fn forget(&self, id: &str) -> Result<()> {
+        let mut sessions = self.shared.sessions.lock().await;
+        let index = sessions
+            .iter()
+            .position(|session| session.id == id)
+            .ok_or_else(|| Error::NotFound(format!("agent session \"{id}\"")))?;
+        if sessions[index].status == SessionStatus::Running {
+            return Err(Error::Invalid(
+                "this agent is still running; stop its terminal first".into(),
+            ));
+        }
+        sessions.remove(index);
+        Ok(())
     }
 }
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
+impl Shared {
+    async fn on_event(&self, event: &Event) {
+        if event.topic != "terminal" || event.kind != "exited" {
+            return;
+        }
+        let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
+            return;
+        };
+        let exit_code = event
+            .payload
+            .get("exit_code")
+            .and_then(|code| code.as_i64())
+            .and_then(|code| i32::try_from(code).ok());
+
+        let finished = {
+            let mut sessions = self.sessions.lock().await;
+            let Some(session) = sessions.iter_mut().find(|session| {
+                session.terminal_id == terminal_id && session.status == SessionStatus::Running
+            }) else {
+                return;
+            };
+            session.exit_code = exit_code;
+            session.status = if exit_code == Some(0) {
+                SessionStatus::Finished
+            } else {
+                SessionStatus::Failed
+            };
+            SessionFinished {
+                id: session.id.clone(),
+                provider: session.provider.clone(),
+                worktree: session.worktree.clone(),
+                exit_code,
+            }
+        };
+        self.events.publish("agents", "finished", finished);
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+async fn validate_worktree(worktree: &str) -> Result<String> {
+    if worktree.is_empty() || worktree.contains('\0') {
+        return Err(Error::Invalid("worktree is required".into()));
+    }
+    let path = Path::new(worktree);
+    if !path.is_absolute() {
+        return Err(Error::Invalid("worktree must be an absolute path".into()));
+    }
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) if metadata.is_dir() => Ok(worktree.to_string()),
+        _ => Err(Error::Invalid(format!(
+            "worktree \"{worktree}\" is not a directory on this machine"
+        ))),
+    }
+}
+
+fn validate_prompt(prompt: Option<String>) -> Result<Option<String>> {
+    let Some(prompt) = prompt else {
+        return Ok(None);
+    };
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Ok(None);
+    }
+    if prompt.contains('\0') {
+        return Err(Error::Invalid("prompt must not contain NUL bytes".into()));
+    }
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return Err(Error::Invalid(format!(
+            "prompt is too long ({} bytes; the limit is {MAX_PROMPT_BYTES}). Start the agent and paste it instead",
+            prompt.len()
+        )));
+    }
+    Ok(Some(prompt.to_string()))
+}
+
+fn validate_title(
+    title: Option<String>,
+    prompt: Option<&str>,
+    provider_name: &str,
+) -> Result<String> {
+    let title = title
+        .as_deref()
+        .map(single_line)
+        .filter(|title| !title.is_empty());
+    if let Some(title) = title {
+        if title.chars().count() > MAX_TITLE_CHARS {
+            return Err(Error::Invalid(format!(
+                "title is too long (the limit is {MAX_TITLE_CHARS} characters)"
+            )));
+        }
+        return Ok(title);
+    }
+    let from_prompt = prompt
+        .and_then(|prompt| prompt.lines().next())
+        .map(single_line)
+        .filter(|line| !line.is_empty());
+    Ok(match from_prompt {
+        Some(line) if line.chars().count() > TITLE_FROM_PROMPT_CHARS => {
+            let mut short: String = line.chars().take(TITLE_FROM_PROMPT_CHARS - 1).collect();
+            short.push('…');
+            short
+        }
+        Some(line) => line,
+        None => provider_name.to_string(),
+    })
+}
+
+/// Trims and replaces control characters, so a title is safe to show in a
+/// terminal tab or a list.
+fn single_line(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

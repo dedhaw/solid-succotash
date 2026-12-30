@@ -1,16 +1,12 @@
-import { Placeholder } from "../../app/Placeholder";
 import type { FeatureModule } from "../types";
-
-function Panel() {
-  return <Placeholder name="Agents" />;
-}
+import { AgentsPanel } from "./AgentsPanel";
 
 const feature: FeatureModule = {
   id: "agents",
   title: "Agents",
   area: "sidebar",
   order: 20,
-  Panel,
+  Panel: AgentsPanel,
 };
 
 export default feature;
