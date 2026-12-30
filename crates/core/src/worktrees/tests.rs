@@ -1,0 +1,597 @@
+//! Service tests against real git repositories in temporary directories.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+use crate::EventBus;
+
+/// Runs git for test setup, ignoring the user's and the system's git config.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    /// Canonical, because git reports canonical paths.
+    root: PathBuf,
+    service: Service,
+    ctx: Context,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let ctx = Context {
+            events: EventBus::new(),
+            data_dir: root.join("data"),
+        };
+        Self {
+            service: Service::new(ctx.clone()),
+            ctx,
+            root,
+            _tmp: tmp,
+        }
+    }
+
+    /// A repository named `name` with one commit on `main`.
+    fn repo(&self, name: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "--quiet", "-m", "first"]);
+        dir
+    }
+
+    async fn registered(&self, name: &str) -> (PathBuf, Repo) {
+        let dir = self.repo(name);
+        let repo = self.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+        (dir, repo)
+    }
+}
+
+fn create(repo: &Repo, branch: &str) -> CreateWorktree {
+    CreateWorktree {
+        repo: repo.id.clone(),
+        branch: branch.into(),
+        new_branch: None,
+        base: None,
+        path: None,
+    }
+}
+
+fn remove(repo: &Repo, path: &str, force: bool) -> RemoveWorktree {
+    RemoveWorktree {
+        repo: repo.id.clone(),
+        path: path.into(),
+        force,
+    }
+}
+
+fn invalid(error: Error) -> String {
+    match error {
+        Error::Invalid(message) => message,
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn adding_a_repo_registers_it_once_and_persists_it() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let mut events = fx.ctx.events.subscribe();
+
+    let repo = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    assert_eq!(repo.path, dir.to_str().unwrap());
+    assert_eq!(repo.name, "alpha");
+
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        (event.topic.as_str(), event.kind.as_str()),
+        ("worktrees", "changed")
+    );
+    assert_eq!(event.payload["repo"], repo.path);
+
+    // Adding it again, with surrounding whitespace, changes nothing.
+    let again = fx
+        .service
+        .add_repo(&format!("  {}  ", dir.display()))
+        .await
+        .unwrap();
+    assert_eq!(again, repo);
+    assert_eq!(fx.service.repos(), vec![repo.clone()]);
+
+    // A new service over the same data directory still knows it.
+    let reloaded = Service::new(fx.ctx.clone());
+    assert_eq!(reloaded.repos(), vec![repo]);
+    assert!(fx.root.join("data/worktrees/repos.json").is_file());
+}
+
+#[tokio::test]
+async fn adding_a_subdirectory_or_a_linked_worktree_registers_the_main_repo() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+    let linked = fx.service.create(create(&repo, "feature")).await.unwrap();
+
+    let from_subdir = fx
+        .service
+        .add_repo(dir.join("src/deep").to_str().unwrap())
+        .await
+        .unwrap();
+    let from_linked = fx.service.add_repo(&linked.path).await.unwrap();
+    assert_eq!(from_subdir, repo);
+    assert_eq!(from_linked, repo);
+    assert_eq!(fx.service.repos().len(), 1);
+}
+
+#[tokio::test]
+async fn adding_something_that_is_not_a_repo_is_refused_with_a_reason() {
+    let fx = Fixture::new();
+    let plain = fx.root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    let message = invalid(
+        fx.service
+            .add_repo(plain.to_str().unwrap())
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("is not a git repository"), "{message}");
+
+    let message = invalid(
+        fx.service
+            .add_repo(fx.root.join("missing").to_str().unwrap())
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("is not a directory"), "{message}");
+
+    let message = invalid(fx.service.add_repo("relative/path").await.unwrap_err());
+    assert!(message.contains("absolute"), "{message}");
+
+    let message = invalid(fx.service.add_repo("   ").await.unwrap_err());
+    assert!(message.contains("empty"), "{message}");
+
+    assert!(fx.service.repos().is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_repo_forgets_it_but_leaves_the_files() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let mut events = fx.ctx.events.subscribe();
+
+    fx.service.remove_repo(&repo.id).unwrap();
+    assert!(fx.service.repos().is_empty());
+    assert!(dir.join("README.md").is_file());
+    assert_eq!(events.try_recv().unwrap().payload["repo"], repo.path);
+    assert!(Service::new(fx.ctx.clone()).repos().is_empty());
+
+    assert!(matches!(
+        fx.service.remove_repo(&repo.id),
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_fresh_repo_lists_its_main_worktree() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+
+    let worktrees = fx.service.worktrees(&repo.id).await.unwrap();
+    assert_eq!(worktrees.len(), 1);
+    let main = &worktrees[0];
+    assert_eq!(main.repo, repo.id);
+    assert_eq!(main.path, dir.to_str().unwrap());
+    assert_eq!(main.branch.as_deref(), Some("main"));
+    assert_eq!(
+        main.head.as_deref(),
+        Some(git(&dir, &["rev-parse", "HEAD"]).as_str())
+    );
+    assert!(main.main);
+    assert!(!main.detached && !main.bare && !main.locked && !main.prunable && !main.dirty);
+}
+
+#[tokio::test]
+async fn creating_a_worktree_makes_a_new_branch_in_a_sibling_directory() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let mut events = fx.ctx.events.subscribe();
+
+    let created = fx
+        .service
+        .create(create(&repo, "feat/login"))
+        .await
+        .unwrap();
+    let expected = fx.root.join("alpha-feat-login");
+    assert_eq!(created.path, expected.to_str().unwrap());
+    assert_eq!(created.branch.as_deref(), Some("feat/login"));
+    assert!(!created.main && !created.dirty);
+    assert!(expected.join("README.md").is_file());
+    assert_eq!(events.try_recv().unwrap().payload["repo"], repo.path);
+
+    let worktrees = fx.service.worktrees(&repo.id).await.unwrap();
+    assert_eq!(worktrees.len(), 2);
+    assert!(worktrees[0].main);
+    assert_eq!(worktrees[0].path, dir.to_str().unwrap());
+    assert_eq!(worktrees[1], created);
+}
+
+#[tokio::test]
+async fn creating_a_worktree_can_use_an_existing_branch_a_base_and_a_chosen_path() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let first = git(&dir, &["rev-parse", "HEAD"]);
+    std::fs::write(dir.join("second.txt"), "2\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "second"]);
+    git(&dir, &["branch", "existing", &first]);
+
+    // An existing branch is checked out, not recreated.
+    let existing = fx.service.create(create(&repo, "existing")).await.unwrap();
+    assert_eq!(existing.branch.as_deref(), Some("existing"));
+    assert_eq!(existing.head.as_deref(), Some(first.as_str()));
+
+    // A new branch from a base, at a path the caller chose.
+    let chosen = fx.root.join("elsewhere/custom");
+    let based = fx
+        .service
+        .create(CreateWorktree {
+            base: Some(first.clone()),
+            path: Some(chosen.to_str().unwrap().into()),
+            new_branch: Some(true),
+            ..create(&repo, "from-first")
+        })
+        .await
+        .unwrap();
+    assert_eq!(based.path, chosen.to_str().unwrap());
+    assert_eq!(based.head.as_deref(), Some(first.as_str()));
+    assert!(!chosen.join("second.txt").exists());
+}
+
+#[tokio::test]
+async fn create_reports_bad_input_and_git_failures_as_invalid() {
+    let fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+
+    for (branch, expected) in [
+        ("", "empty"),
+        ("--orphan", "cannot start with '-'"),
+        ("has space", "not a valid branch name"),
+        ("a..b", "not a valid branch name"),
+    ] {
+        let message = invalid(fx.service.create(create(&repo, branch)).await.unwrap_err());
+        assert!(message.contains(expected), "{branch:?}: {message}");
+    }
+
+    let message = invalid(
+        fx.service
+            .create(CreateWorktree {
+                path: Some("relative".into()),
+                ..create(&repo, "ok")
+            })
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("absolute"), "{message}");
+
+    let message = invalid(
+        fx.service
+            .create(CreateWorktree {
+                base: Some("--detach".into()),
+                ..create(&repo, "ok")
+            })
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("cannot start with '-'"), "{message}");
+
+    // Git's own refusals come back readable: `main` is already checked out,
+    // an explicit new branch that exists, and an unknown base.
+    let message = invalid(fx.service.create(create(&repo, "main")).await.unwrap_err());
+    assert!(
+        message.contains("already") && !message.contains("fatal:"),
+        "{message}"
+    );
+
+    let message = invalid(
+        fx.service
+            .create(CreateWorktree {
+                new_branch: Some(true),
+                ..create(&repo, "main")
+            })
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("already exists"), "{message}");
+
+    let message = invalid(
+        fx.service
+            .create(CreateWorktree {
+                base: Some("no-such-ref".into()),
+                ..create(&repo, "ok")
+            })
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("no-such-ref"), "{message}");
+
+    assert!(matches!(
+        fx.service
+            .create(CreateWorktree {
+                repo: "nope".into(),
+                ..create(&repo, "ok")
+            })
+            .await,
+        Err(Error::NotFound(_))
+    ));
+
+    // Nothing was created along the way.
+    assert_eq!(fx.service.worktrees(&repo.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn dirty_detached_and_locked_worktrees_are_reported() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+
+    let detached = fx.root.join("detached");
+    git(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            detached.to_str().unwrap(),
+        ],
+    );
+    let locked = fx.service.create(create(&repo, "locked")).await.unwrap();
+    git(
+        &dir,
+        &["worktree", "lock", "--reason", "in use", &locked.path],
+    );
+    std::fs::write(dir.join("untracked.txt"), "new\n").unwrap();
+
+    let worktrees = fx.service.worktrees(&repo.id).await.unwrap();
+    assert_eq!(worktrees.len(), 3);
+
+    assert!(worktrees[0].dirty, "an untracked file makes main dirty");
+
+    let found = worktrees
+        .iter()
+        .find(|w| w.path == detached.to_str().unwrap())
+        .unwrap();
+    assert!(found.detached);
+    assert_eq!(found.branch, None);
+    assert_eq!(found.head.as_deref(), Some(head.as_str()));
+    assert!(!found.main && !found.dirty);
+
+    let found = worktrees.iter().find(|w| w.path == locked.path).unwrap();
+    assert!(found.locked);
+    assert!(!found.detached);
+}
+
+#[tokio::test]
+async fn a_worktree_whose_directory_was_deleted_is_prunable() {
+    let fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let created = fx.service.create(create(&repo, "gone")).await.unwrap();
+    std::fs::remove_dir_all(&created.path).unwrap();
+
+    let worktrees = fx.service.worktrees(&repo.id).await.unwrap();
+    let gone = worktrees.iter().find(|w| w.path == created.path).unwrap();
+    assert!(gone.prunable);
+    assert!(!gone.dirty);
+
+    // It can still be removed, which clears git's record of it.
+    fx.service
+        .remove(remove(&repo, &created.path, false))
+        .await
+        .unwrap();
+    assert_eq!(fx.service.worktrees(&repo.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_bare_repo_lists_as_bare_and_can_have_worktrees() {
+    let fx = Fixture::new();
+    let source = fx.repo("source");
+    let bare = fx.root.join("project.git");
+    git(
+        &fx.root,
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            source.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+
+    let repo = fx.service.add_repo(bare.to_str().unwrap()).await.unwrap();
+    assert_eq!(repo.name, "project.git");
+    let worktrees = fx.service.worktrees(&repo.id).await.unwrap();
+    assert_eq!(worktrees.len(), 1);
+    assert!(worktrees[0].bare && worktrees[0].main && !worktrees[0].dirty);
+    assert_eq!(worktrees[0].branch, None);
+
+    let created = fx.service.create(create(&repo, "work")).await.unwrap();
+    assert_eq!(
+        created.path,
+        fx.root.join("project-work").to_str().unwrap(),
+        "the default path drops the .git suffix"
+    );
+    assert!(!created.bare && !created.main);
+}
+
+#[tokio::test]
+async fn removing_a_worktree_deletes_it_and_publishes_a_change() {
+    let fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let created = fx.service.create(create(&repo, "feature")).await.unwrap();
+    let mut events = fx.ctx.events.subscribe();
+
+    fx.service
+        .remove(remove(&repo, &created.path, false))
+        .await
+        .unwrap();
+    assert!(!Path::new(&created.path).exists());
+    assert_eq!(fx.service.worktrees(&repo.id).await.unwrap().len(), 1);
+    assert_eq!(events.try_recv().unwrap().payload["repo"], repo.path);
+}
+
+#[tokio::test]
+async fn removing_a_dirty_or_locked_worktree_needs_force() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+
+    let dirty = fx.service.create(create(&repo, "dirty")).await.unwrap();
+    std::fs::write(Path::new(&dirty.path).join("wip.txt"), "wip\n").unwrap();
+    let mut events = fx.ctx.events.subscribe();
+    let message = invalid(
+        fx.service
+            .remove(remove(&repo, &dirty.path, false))
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("modified or untracked files"), "{message}");
+    assert!(Path::new(&dirty.path).join("wip.txt").is_file());
+    assert!(
+        events.try_recv().is_err(),
+        "a refused removal publishes nothing"
+    );
+    fx.service
+        .remove(remove(&repo, &dirty.path, true))
+        .await
+        .unwrap();
+    assert!(!Path::new(&dirty.path).exists());
+
+    let locked = fx.service.create(create(&repo, "locked")).await.unwrap();
+    git(&dir, &["worktree", "lock", &locked.path]);
+    let message = invalid(
+        fx.service
+            .remove(remove(&repo, &locked.path, false))
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("locked"), "{message}");
+    fx.service
+        .remove(remove(&repo, &locked.path, true))
+        .await
+        .unwrap();
+    assert_eq!(fx.service.worktrees(&repo.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_main_worktree_and_unlisted_paths_are_never_removed() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let other = fx.repo("other");
+
+    let message = invalid(
+        fx.service
+            .remove(remove(&repo, dir.to_str().unwrap(), true))
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("main worktree"), "{message}");
+    assert!(dir.join("README.md").is_file());
+
+    // A real directory, even a real repository, that is not one of this
+    // repository's worktrees.
+    assert!(matches!(
+        fx.service
+            .remove(remove(&repo, other.to_str().unwrap(), true))
+            .await,
+        Err(Error::NotFound(_))
+    ));
+    assert!(other.join("README.md").is_file());
+
+    assert!(matches!(
+        fx.service.remove(remove(&repo, "relative", false)).await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn listing_everything_keeps_going_past_a_repo_that_disappeared() {
+    let fx = Fixture::new();
+    let (_alpha, alpha) = fx.registered("alpha").await;
+    let (beta_dir, beta) = fx.registered("beta").await;
+    std::fs::remove_dir_all(&beta_dir).unwrap();
+
+    let all = fx.service.list(None).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].repo, alpha);
+    assert_eq!(all[0].worktrees.len(), 1);
+    assert_eq!(all[0].error, None);
+    assert_eq!(all[1].repo, beta);
+    assert!(all[1].worktrees.is_empty());
+    assert!(all[1].error.as_deref().is_some_and(|e| !e.is_empty()));
+
+    let one = fx.service.list(Some(&alpha.id)).await.unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].repo, alpha);
+
+    assert!(matches!(
+        fx.service.list(Some("nope")).await,
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        fx.service.worktrees(&beta.id).await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn an_unreadable_store_starts_empty_instead_of_failing() {
+    let fx = Fixture::new();
+    let store = fx.root.join("data/worktrees/repos.json");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(&store, "not json").unwrap();
+    assert!(Service::new(fx.ctx.clone()).repos().is_empty());
+}
+
+#[test]
+fn default_path_is_a_sibling_named_after_repo_and_branch() {
+    assert_eq!(
+        default_path(Path::new("/code/app"), "feat/a b").unwrap(),
+        PathBuf::from("/code/app-feat-a-b")
+    );
+    assert_eq!(
+        default_path(Path::new("/code/app.git"), "v1.2_x").unwrap(),
+        PathBuf::from("/code/app-v1.2_x")
+    );
+    assert!(default_path(Path::new("/"), "x").is_err());
+}

@@ -1,0 +1,136 @@
+# Worktrees
+
+Register git repositories with the daemon, see every worktree of each, create
+and remove worktrees, and pick the one you are working in.
+
+## What the user sees
+
+The **Worktrees** section of the sidebar lists each registered repository with
+its worktrees underneath.
+
+- Type a path into the box at the bottom and press **Add** to register a
+  repository. Any directory inside the repository works, including one of its
+  linked worktrees; the repository is registered once, as its main worktree.
+- Click a worktree to make it the active one (shown in the top bar and used by
+  the other panels). The active worktree is highlighted.
+- **+** beside a repository opens a small form: a branch name, and optionally a
+  path. An existing branch is checked out; a new name creates a branch from the
+  repository's current HEAD. With no path, the worktree is created next to the
+  repository as `<repo>-<branch>`.
+- The bin icon beside a linked worktree removes it after a confirmation. If git
+  refuses (uncommitted changes, or the worktree is locked), its reason is shown
+  and the button becomes **Force remove**. The main worktree cannot be removed.
+- **x** beside a repository removes it from the list. Nothing on disk changes.
+- A dot marks a worktree with uncommitted changes. A numbered badge shows how
+  many agents are running in it.
+
+## Where things live
+
+| Layer | Path |
+|---|---|
+| Wire types | `crates/protocol/src/worktrees.rs` |
+| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`) |
+| HTTP | `crates/daemon/src/routes/worktrees.rs` |
+| UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types) |
+
+Registered repositories are stored in `<data_dir>/worktrees/repos.json`.
+Worktrees themselves are never stored: every listing asks git, so the daemon
+cannot disagree with `git worktree list`.
+
+## HTTP API
+
+All under `/api/worktrees`, token required like the rest of `/api`.
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| `GET` | `/repos` | | `Repo[]` |
+| `POST` | `/repos` | `{ path }` | `Repo` (the existing one if already registered) |
+| `DELETE` | `/repos/{id}` | | `204` |
+| `GET` | `/` | optional `?repo=<id>` | `RepoWorktrees[]` |
+| `POST` | `/` | `CreateWorktree` | `Worktree` |
+| `DELETE` | `/` | `?repo=<id>&path=<abs path>[&force=true]` | `204` |
+
+```ts
+type Repo = { id: string; path: string; name: string };
+
+type Worktree = {
+  repo: string;          // Repo id
+  path: string;          // absolute, on the daemon's machine
+  branch: string | null; // short name; null when detached or bare
+  head: string | null;   // full commit id; null for a bare repository
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  prunable: boolean;     // its directory is gone
+  main: boolean;         // the main worktree; cannot be removed
+  dirty: boolean;        // uncommitted or untracked changes
+};
+
+type RepoWorktrees = { repo: Repo; worktrees: Worktree[]; error: string | null };
+
+type CreateWorktree = {
+  repo: string;
+  branch: string;
+  new_branch?: boolean;  // true: must create. false: must exist. omitted: create if missing
+  base?: string;         // start point of a new branch; default HEAD of the main worktree
+  path?: string;         // absolute; default <repo parent>/<repo name>-<branch>
+};
+```
+
+Notes for callers:
+
+- `GET /` never fails because one repository is broken. A repository that
+  cannot be listed (deleted from disk, for instance) comes back with `error`
+  set and no worktrees.
+- `force=true` overrides both uncommitted changes and a lock.
+- Errors use the usual `{ code, message }` body. Bad input and anything git
+  refuses are `400 invalid`, with git's own explanation as the message (minus
+  the `fatal:` prefix). An unknown repository id, or a path that is not one of
+  the repository's worktrees, is `404 not_found`.
+
+## Events
+
+Published on topic `worktrees`, as listed in `docs/architecture.md`:
+
+| kind | payload | when |
+|---|---|---|
+| `changed` | `{ repo }` (the repository's path) | a repository was added or removed, or a worktree was created or removed, through this API |
+
+Changes made outside the daemon (running `git worktree add` in a terminal) are
+not detected; the panel shows them on its next reload.
+
+## What other features can use
+
+- **The active worktree** is `useShell((s) => s.activeWorktree)`: an absolute
+  path on the daemon's machine, or null. This feature sets it on click, after
+  creating a worktree, and clears it when the active worktree is removed.
+- **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
+  `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
+  `remove(request)` and `repo_root(path)` (the repository containing a path, or
+  an `Invalid` error saying why it is not one).
+- **Agent badges** come from `GET /api/agents/sessions`: sessions whose
+  `status` is `running` are counted by their `worktree` path, and re-read on
+  every `agents` event. If that endpoint is missing or fails, no badges are
+  shown and nothing is reported.
+
+## Safety
+
+- Git is run with an argument array, never through a shell. Branch names and
+  start points that begin with `-` are rejected, and branch names are checked
+  with `git check-ref-format`, so input cannot be read as an option.
+- Removal only accepts a path that git itself lists as a linked worktree of the
+  given repository; it cannot be pointed at an arbitrary directory.
+- Git runs with prompts disabled and a two-minute limit, so a hook waiting for
+  input cannot hold a request open.
+
+## Tests
+
+- `crates/core/src/worktrees/`: parser cases in `porcelain.rs`; `tests.rs`
+  drives the service against real repositories in temp directories (detached,
+  locked, prunable, bare, dirty, forced removal, bad input).
+- `crates/daemon/tests/worktrees.rs`: the routes end to end.
+- `apps/desktop/src/features/worktrees/Panel.test.tsx`: the panel against a
+  fake daemon.
+
+Requires git 2.36 or newer on the daemon's machine (for
+`git worktree list --porcelain -z`).

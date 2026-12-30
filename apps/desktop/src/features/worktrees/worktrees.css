@@ -1,0 +1,267 @@
+/* Worktrees sidebar panel. Colours come from app/tokens.css only. */
+.wt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-m);
+}
+
+.wt p {
+  margin: 0;
+}
+
+.wt-muted,
+.wt-hint {
+  color: var(--text-faint);
+  font-size: var(--text-s);
+}
+
+.wt-error {
+  color: var(--danger);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
+
+.wt-repos,
+.wt-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-repos {
+  gap: var(--space-3);
+}
+
+.wt-list {
+  gap: 1px;
+}
+
+.wt-repo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.wt-repo-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.wt-repo-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.wt-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+.wt-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.wt-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 26px;
+  padding-right: 2px;
+  border-radius: var(--radius-s);
+}
+
+.wt-row:hover {
+  background: var(--bg-hover);
+}
+
+.wt-row.wt-active {
+  background: var(--bg-active);
+}
+
+/* Removing is offered on hover or keyboard focus, to keep the list quiet. */
+.wt-row .wt-icon {
+  opacity: 0;
+}
+
+.wt-row:hover .wt-icon,
+.wt-row:focus-within .wt-icon {
+  opacity: 1;
+}
+
+.wt-select {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-active .wt-select {
+  color: var(--text);
+}
+
+.wt-select:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.wt-flags {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.wt-dirty {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.wt-agents {
+  flex: none;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+.wt-form,
+.wt-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg);
+  font-size: var(--text-s);
+}
+
+.wt-confirm {
+  min-width: 0;
+  margin: 0;
+}
+
+.wt-confirm legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+}
+
+.wt-item .wt-confirm {
+  margin: 2px 0 var(--space-1);
+}
+
+.wt-form label {
+  color: var(--text-muted);
+}
+
+.wt input {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+}
+
+.wt input::placeholder {
+  color: var(--text-faint);
+}
+
+.wt-actions,
+.wt-add-row {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.wt-actions {
+  margin-top: var(--space-1);
+}
+
+.wt-add {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.wt-button {
+  flex: none;
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text);
+  font-size: var(--text-s);
+}
+
+.wt-button:hover {
+  background: var(--bg-hover);
+}
+
+.wt-button:disabled {
+  background: none;
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.wt-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.wt-primary:hover {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+.wt-primary:disabled {
+  border-color: var(--border-strong);
+  background: none;
+  filter: none;
+}
+
+.wt-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.wt-retry {
+  margin-top: var(--space-1);
+}
+
+.wt-select:focus-visible,
+.wt-button:focus-visible,
+.wt input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}

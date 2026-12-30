@@ -1,16 +1,12 @@
-import { Placeholder } from "../../app/Placeholder";
 import type { FeatureModule } from "../types";
-
-function Panel() {
-  return <Placeholder name="Worktrees" />;
-}
+import { WorktreesPanel } from "./Panel";
 
 const feature: FeatureModule = {
   id: "worktrees",
   title: "Worktrees",
   area: "sidebar",
   order: 10,
-  Panel,
+  Panel: WorktreesPanel,
 };
 
 export default feature;

@@ -1,0 +1,411 @@
+//! `/api/worktrees` end to end: real git repositories in a temp directory,
+//! driven through the daemon's router.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use workspace_core::Core;
+use workspace_protocol::worktrees::{Repo, RepoWorktrees, Worktree};
+use workspace_protocol::ApiError;
+
+/// Runs git for test setup, ignoring the user's and the system's git config.
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    core: Arc<Core>,
+    app: Router,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        // Git reports canonical paths (`/private/var/...` on macOS).
+        let root = tmp.path().canonicalize().unwrap();
+        let core = Arc::new(Core::new(root.join("data")).unwrap());
+        Self {
+            app: workspace_daemon::app(core.clone(), None),
+            core,
+            root,
+            _tmp: tmp,
+        }
+    }
+
+    fn repo(&self, name: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "--quiet", "-m", "first"]);
+        dir
+    }
+
+    async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Vec<u8>) {
+        let request = Request::builder().method(method).uri(uri);
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes.to_vec())
+    }
+
+    async fn ok<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> T {
+        let (status, bytes) = self.send(method, uri, body).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{uri}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn fails(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+        status: StatusCode,
+    ) -> ApiError {
+        let (actual, bytes) = self.send(method, uri, body).await;
+        assert_eq!(actual, status, "{uri}: {}", String::from_utf8_lossy(&bytes));
+        serde_json::from_slice(&bytes).expect("errors are JSON ApiError bodies")
+    }
+
+    async fn add_repo(&self, dir: &Path) -> Repo {
+        self.ok(
+            Method::POST,
+            "/api/worktrees/repos",
+            Some(json!({ "path": dir })),
+        )
+        .await
+    }
+}
+
+/// Percent-encodes a query value: paths contain `/` and may contain spaces.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn repos_can_be_added_listed_and_removed() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+
+    let empty: Vec<Repo> = fx.ok(Method::GET, "/api/worktrees/repos", None).await;
+    assert!(empty.is_empty());
+    let none: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert!(none.is_empty());
+
+    let repo = fx.add_repo(&dir).await;
+    assert_eq!(repo.name, "alpha");
+    assert_eq!(repo.path, dir.to_str().unwrap());
+
+    let listed: Vec<Repo> = fx.ok(Method::GET, "/api/worktrees/repos", None).await;
+    assert_eq!(listed, vec![repo.clone()]);
+
+    let (status, body) = fx
+        .send(
+            Method::DELETE,
+            &format!("/api/worktrees/repos/{}", repo.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(body.is_empty());
+    let listed: Vec<Repo> = fx.ok(Method::GET, "/api/worktrees/repos", None).await;
+    assert!(listed.is_empty());
+    assert!(dir.is_dir(), "forgetting a repository deletes nothing");
+
+    let error = fx
+        .fails(
+            Method::DELETE,
+            &format!("/api/worktrees/repos/{}", repo.id),
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    assert_eq!(error.code, "not_found");
+}
+
+#[tokio::test]
+async fn worktrees_are_created_listed_and_removed() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let repo = fx.add_repo(&dir).await;
+    let mut events = fx.core.ctx.events.subscribe();
+
+    let created: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "feat/login" })),
+        )
+        .await;
+    assert_eq!(created.branch.as_deref(), Some("feat/login"));
+    assert_eq!(
+        created.path,
+        fx.root.join("alpha-feat-login").to_str().unwrap()
+    );
+    assert!(!created.main);
+    assert!(Path::new(&created.path).join("README.md").is_file());
+
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        (event.topic.as_str(), event.kind.as_str()),
+        ("worktrees", "changed")
+    );
+    assert_eq!(event.payload, json!({ "repo": repo.path }));
+
+    let all: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].repo, repo);
+    assert_eq!(all[0].error, None);
+    assert_eq!(all[0].worktrees.len(), 2);
+    assert!(all[0].worktrees[0].main);
+    assert_eq!(all[0].worktrees[0].branch.as_deref(), Some("main"));
+    assert_eq!(all[0].worktrees[1], created);
+
+    let one: Vec<RepoWorktrees> = fx
+        .ok(
+            Method::GET,
+            &format!("/api/worktrees?repo={}", repo.id),
+            None,
+        )
+        .await;
+    assert_eq!(one, all);
+
+    let uri = format!(
+        "/api/worktrees?repo={}&path={}",
+        repo.id,
+        encode(&created.path)
+    );
+    let (status, _) = fx.send(Method::DELETE, &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!Path::new(&created.path).exists());
+    assert_eq!(events.try_recv().unwrap().payload["repo"], repo.path);
+
+    let error = fx
+        .fails(Method::DELETE, &uri, None, StatusCode::NOT_FOUND)
+        .await;
+    assert_eq!(error.code, "not_found");
+}
+
+#[tokio::test]
+async fn removing_a_dirty_worktree_is_refused_until_forced() {
+    let fx = Fixture::new();
+    let repo = fx.add_repo(&fx.repo("alpha")).await;
+    let created: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "wip" })),
+        )
+        .await;
+    std::fs::write(Path::new(&created.path).join("notes.txt"), "wip\n").unwrap();
+
+    let listed: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert!(listed[0].worktrees[1].dirty);
+
+    let uri = format!(
+        "/api/worktrees?repo={}&path={}",
+        repo.id,
+        encode(&created.path)
+    );
+    let error = fx
+        .fails(Method::DELETE, &uri, None, StatusCode::BAD_REQUEST)
+        .await;
+    assert_eq!(error.code, "invalid");
+    assert!(
+        error.message.contains("modified or untracked files"),
+        "{}",
+        error.message
+    );
+    assert!(Path::new(&created.path).is_dir());
+
+    let (status, _) = fx
+        .send(Method::DELETE, &format!("{uri}&force=true"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!Path::new(&created.path).exists());
+}
+
+#[tokio::test]
+async fn mistakes_and_git_refusals_are_readable_invalid_errors() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let repo = fx.add_repo(&dir).await;
+    let plain = fx.root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    let bad = StatusCode::BAD_REQUEST;
+
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees/repos",
+            Some(json!({ "path": plain })),
+            bad,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+    assert!(
+        error.message.contains("is not a git repository"),
+        "{}",
+        error.message
+    );
+
+    // A body that does not parse, and one missing a field.
+    let error = fx
+        .fails(Method::POST, "/api/worktrees/repos", Some(json!({})), bad)
+        .await;
+    assert_eq!(error.code, "invalid");
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id })),
+            bad,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+
+    // Git's own refusal: `main` is already checked out in the main worktree.
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "main" })),
+            bad,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+    assert!(error.message.contains("already"), "{}", error.message);
+    assert!(!error.message.contains("fatal:"), "{}", error.message);
+
+    // An option smuggled in as a branch name never reaches git.
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "--force" })),
+            bad,
+        )
+        .await;
+    assert!(error.message.contains("cannot start with '-'"));
+
+    // The main worktree is never removed, even with force.
+    let uri = format!(
+        "/api/worktrees?repo={}&path={}&force=true",
+        repo.id,
+        encode(dir.to_str().unwrap())
+    );
+    let error = fx.fails(Method::DELETE, &uri, None, bad).await;
+    assert!(error.message.contains("main worktree"), "{}", error.message);
+    assert!(dir.join("README.md").is_file());
+
+    // A removal with no path at all.
+    let error = fx
+        .fails(
+            Method::DELETE,
+            &format!("/api/worktrees?repo={}", repo.id),
+            None,
+            bad,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+
+    let error = fx
+        .fails(
+            Method::GET,
+            "/api/worktrees?repo=nope",
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    assert_eq!(error.code, "not_found");
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": "nope", "branch": "x" })),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    assert_eq!(error.code, "not_found");
+}
+
+#[tokio::test]
+async fn worktree_routes_require_the_token() {
+    let fx = Fixture::new();
+    let app = workspace_daemon::app(fx.core.clone(), Some("secret".into()));
+
+    let denied = Request::post("/api/worktrees/repos")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "path": fx.root }).to_string()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(denied).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let allowed = Request::get("/api/worktrees/repos")
+        .header("authorization", "Bearer secret")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(allowed).await.unwrap().status(), StatusCode::OK);
+}
