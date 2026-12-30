@@ -71,6 +71,21 @@ fmt-check:
 # Everything CI runs on a pull request
 check: fmt-check lint typecheck test
 
+# BDD: user journeys in a real browser against a real daemon, one microVM per
+# scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
+
+# Run the BDD scenarios, e.g. `just bdd features/terminal.feature` (needs shuru)
+bdd *args:
+    ./scripts/bdd.sh {{args}}
+
+# Open the report of the last BDD run, or of the run id given
+bdd-report *run:
+    npx --no-install attest report --app tests/bdd {{run}}
+
+# Publish the last BDD run to SageOx
+bdd-publish:
+    ./scripts/bdd-publish.sh
+
 # Build the Mac app into target/release/bundle
 build:
     npm run tauri build
