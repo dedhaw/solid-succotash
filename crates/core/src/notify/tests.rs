@@ -289,6 +289,7 @@ async fn unrelated_events_are_ignored() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn history_is_bounded_and_newest_first() {
     let f = fixture();
     for n in 0..HISTORY_LIMIT + 25 {

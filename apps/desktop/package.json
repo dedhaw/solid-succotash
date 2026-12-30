@@ -8,6 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test": "vitest run",
+    "test:slow": "TEST_TIER=slow vitest run --passWithNoTests",
+    "test:all": "TEST_TIER=all vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "biome check src",

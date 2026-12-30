@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web lint fmt fmt-check typecheck check build clean
+.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all lint fmt fmt-check typecheck check build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -11,7 +11,7 @@ setup: ## Install everything needed to build and run
 	@command -v cargo >/dev/null || { echo "Rust is missing. Install it from https://rustup.rs"; exit 1; }
 	@command -v npm >/dev/null || { echo "Node.js is missing. Install it from https://nodejs.org"; exit 1; }
 	rustup component add rustfmt clippy
-	npm install
+	npm ci
 	cargo fetch
 
 run-local: ## Run the desktop app (daemon embedded), with hot reload
@@ -26,13 +26,21 @@ daemon: ## Run the headless daemon on 127.0.0.1:7433
 relay: ## Run the relay server on 127.0.0.1:7434
 	cargo run -p workspace-relay
 
-test: test-rust test-web ## Run every test
+test: test-rust test-web ## Run the fast tests (what pull requests run)
 
-test-rust: ## Run Rust tests
+test-rust: ## Run fast Rust tests
 	cargo test
 
-test-web: ## Run UI tests
+test-web: ## Run fast UI tests
 	npm test
+
+test-slow: ## Run only the slow tests (real timeouts, heavy git work)
+	cargo test -- --ignored
+	npm run test:slow
+
+test-all: ## Run fast and slow tests (what production checks run)
+	cargo test -- --include-ignored
+	npm run test:all
 
 lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
@@ -48,7 +56,7 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check: fmt-check lint typecheck test ## Everything CI runs
+check: fmt-check lint typecheck test ## Everything CI runs on a pull request
 
 build: ## Build the Mac app into target/release/bundle
 	npm run tauri build
