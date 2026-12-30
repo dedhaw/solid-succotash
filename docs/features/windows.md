@@ -5,7 +5,8 @@ Pop any panel out into its own window, or open it as a small always-on-top
 compact Agents list).
 
 Native + UI only: there is no daemon or core slot. Every window is a separate
-webview with its own JS state, talking to the same daemon.
+webview with its own JS state, talking to the same daemon. The active worktree
+is the one thing kept the same in all of them.
 
 ## For users
 
@@ -17,6 +18,12 @@ webview with its own JS state, talking to the same daemon.
 - A widget has a slim header: drag it by the header, close it with the ×,
   resize it from its edges. It reopens where you left it, at the size you left
   it.
+- Every window works on the worktree selected in the main window, and follows
+  it when you select another one.
+- Clicking something that belongs to another panel (a session in the Agents
+  widget, a link in a popped-out terminal) shows it in the main window and
+  brings that window to the front.
+- The main window is dragged by its top bar, anywhere except the buttons.
 
 ## For other features
 
@@ -37,8 +44,14 @@ Also exported from `features/windows`: `listWindows()`, `focusWindow(label)`,
 A panel does not need to do anything to be pop-out friendly, but note:
 
 - A pop-out window does **not** share JS state with the main window (it has
-  its own `useShell` store). Anything that must be shared goes through the
+  its own `useShell` store). The exception is `activeWorktree`, which
+  `src/app/store.ts` keeps in sync (see below), so a panel just reads
+  `useShell` as usual. Anything else that must be shared goes through the
   daemon.
+- A request for another panel (`workspace:focus-terminal`,
+  `workspace:open-url`, `workspace:open-file`) works from a pop-out without
+  the sender doing anything: see "Requests for another panel". A new request
+  event needs a line in `INTENTS` in `features/windows/intents.ts`.
 - `Background` components are not mounted in pop-out windows.
 - In a widget (`?widget=1`) the panel gets about 320×190 logical pixels by
   default, under a 28px header. A panel that wants a compact widget layout can
@@ -51,6 +64,56 @@ A window loads `index.html?view=<featureId>` (plus `&widget=1`). `App` renders
 that as one panel with no shell. The widget header is not part of `App`:
 `features/windows/WidgetChrome.tsx` mounts it in its own React root when the
 URL says `widget=1`, and `windows.css` pads `.single.widget` to make room.
+
+## State shared between windows
+
+All windows load the same origin (`http://localhost:1420` in dev,
+`tauri://localhost` in a build, one browser origin under `make dev-web`), so
+they share localStorage and a `BroadcastChannel`. `src/app/windowChannel.ts`
+wraps the channel (`post`, `subscribe`), and falls back to localStorage
+`storage` events in a webview that has no `BroadcastChannel`.
+
+`src/app/store.ts` uses both:
+
+- **Remembered** in localStorage under `workspace.shell`:
+  `{ daemon, worktrees: { <daemon key>: path }, activeMain }`. A new window
+  (and the main window after a reload or relaunch) starts from it.
+- **Per daemon**: a path only means something on its own machine, so the
+  worktree is stored by daemon key: the daemon's URL, or `embedded` for the
+  embedded daemon, whose port changes every launch. Pointing the app at
+  another daemon shows that daemon's remembered worktree, or none.
+- **Live**: `setActiveWorktree` posts `{ type: "worktree", daemon, path }`;
+  every other window on the same daemon adopts it.
+- `activeMain` is remembered for the main window only. A pop-out's store has
+  the field too (features set it when they ask for a panel), but never saves
+  it.
+
+## Requests for another panel
+
+Features ask for a panel with a `window` CustomEvent and `setActiveMain`. In a
+`?view=` window the panel that listens is not mounted, so
+`features/windows/intents.ts` (started in every window when the feature module
+loads) bridges them:
+
+1. In a pop-out or widget, a request event whose panel is not the one this
+   window shows is posted as `{ type: "intent", event, detail }`, and the main
+   window is focused (`windows_cmd` `focus` with label `main`; in a browser,
+   `window.opener.focus()`, which browsers may ignore).
+2. The main window switches `activeMain` to the panel and raises the same
+   CustomEvent locally.
+
+`detail` crosses windows by structured clone, so it must be plain data.
+
+## Dragging
+
+The main window has no native title bar (`titleBarStyle: "Overlay"`), and
+widgets have no decorations, so both are dragged through
+`data-tauri-drag-region`. The value matters: a bare attribute only counts when
+the click lands on that very element, `"deep"` counts for everything inside
+it. The top bar and the widget header use `"deep"`. Buttons, links and inputs
+inside a drag region still click; Tauri never starts a drag on them. The
+`.single.widget` container keeps the bare attribute on purpose, so clicks
+inside a widget's panel do not drag the window.
 
 ## Native command
 

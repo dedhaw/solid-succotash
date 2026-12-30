@@ -81,6 +81,18 @@ function SettingsView() {
   );
 }
 
+/**
+ * A path as its parent folder and its last segment. The top bar cuts the
+ * parent short when space is tight and always shows the last segment, which
+ * is the part that tells worktrees apart.
+ */
+function splitPath(path: string): [parent: string, name: string] {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (!trimmed || cut < 0) return ["", trimmed || path];
+  return [trimmed.slice(0, cut + 1), trimmed.slice(cut + 1)];
+}
+
 function Shell() {
   const activeMain = useShell((state) => state.activeMain);
   const setActiveMain = useShell((state) => state.setActiveMain);
@@ -91,14 +103,25 @@ function Shell() {
   const visible = main.some((feature) => feature.id === activeMain) ? activeMain : main[0]?.id;
   // Narrow screens only: the sidebar becomes a slide-over drawer (see mobile.css).
   const drawer = useDrawer();
+  const [parent, name] = splitPath(activeWorktree ?? "");
 
   return (
     <div className="shell" data-drawer={drawer}>
-      <header className="topbar" data-tauri-drag-region>
+      {/* The window has no native title bar, so this bar is how it is dragged.
+          "deep" makes the labels inside drag too; a bare attribute would only
+          count for clicks on the bar's own background. Buttons still click. */}
+      <header className="topbar" data-tauri-drag-region="deep">
         <DrawerButton />
         <span className="brand">Workspace</span>
         <span className="topbar-worktree" title={activeWorktree ?? undefined}>
-          {activeWorktree ?? "No worktree selected"}
+          {activeWorktree ? (
+            <>
+              <span className="topbar-worktree-parent">{parent}</span>
+              <span className="topbar-worktree-name">{name}</span>
+            </>
+          ) : (
+            <span className="topbar-worktree-name">No worktree selected</span>
+          )}
         </span>
         <StatusDot />
         <button type="button" className="icon-button" onClick={() => openSettings()}>
@@ -160,6 +183,9 @@ export function App() {
   const single = findFeature(view);
   if (single) {
     return (
+      // Bare on purpose: only the container's own background drags a widget.
+      // "deep" here would turn every click in the panel into a window drag.
+      // The widget header (features/windows/WidgetChrome.tsx) is the handle.
       <div
         className={widget ? "single widget" : "single"}
         data-tauri-drag-region={widget || undefined}
