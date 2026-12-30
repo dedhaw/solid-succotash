@@ -4,6 +4,7 @@
  */
 import agents from "./agents";
 import browser from "./browser";
+import diagrams from "./diagrams";
 import editor from "./editor";
 import mobile from "./mobile";
 import models from "./models";
@@ -21,6 +22,7 @@ const modules: FeatureModule[] = [
   terminal,
   editor,
   browser,
+  diagrams,
   network,
   notifications,
   windows,
