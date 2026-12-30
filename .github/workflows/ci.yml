@@ -1,5 +1,5 @@
-# Runs the same checks as `make check`, on every pull request (including
-# stacked ones) and on pushes to main.
+# Fast checks, on every pull request (including stacked ones) and on pushes to
+# main. Slow tests and the full platform matrix run in production.yml.
 name: CI
 
 on:
@@ -20,12 +20,8 @@ env:
 
 jobs:
   rust:
-    name: Rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: Rust
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,7 +32,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings
-      - name: Test
+      - name: Fast tests
         run: cargo test
 
   web:
@@ -53,13 +49,16 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
-      - name: Test
+      - name: Fast tests
         run: npm test
       - name: Build
         run: npm run build
 
+  # The Mac app shell is slow to compile and macOS runners are scarce, so this
+  # runs after a merge instead of on every pull request.
   desktop:
     name: Desktop shell (macOS)
+    if: github.event_name == 'push'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,3 +78,24 @@ jobs:
         run: |
           cargo clippy -p workspace-desktop --all-targets -- -D warnings
           cargo test -p workspace-desktop
+
+  # The single check that branch protection on main requires. It passes only
+  # if every job above passed (or was skipped on purpose), so the protection
+  # rule never needs editing when jobs are added or renamed.
+  required:
+    name: All checks passed
+    if: always()
+    needs: [rust, web, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the result of every job
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "At least one job did not pass."; exit 1 ;;
+            esac
+          done
