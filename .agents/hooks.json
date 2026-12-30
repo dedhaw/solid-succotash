@@ -1,0 +1,37 @@
+{
+  "sageox": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "if command -v ox >/dev/null 2>&1; then AGENT_ENV=antigravity ox agent hook PostToolUse 2>/dev/null || echo '{}'; else echo '{}'; fi",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "command": "if command -v ox >/dev/null 2>&1; then AGENT_ENV=antigravity ox agent hook PreInvocation 2>/dev/null || echo '{}'; else echo '{}'; fi",
+        "timeout": 10,
+        "type": "command"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "if command -v ox >/dev/null 2>&1; then AGENT_ENV=antigravity ox agent hook SessionStart 2>/dev/null || echo '{}'; else echo '{}'; fi",
+        "timeout": 15,
+        "type": "command"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "if command -v ox >/dev/null 2>&1; then AGENT_ENV=antigravity ox agent hook Stop 2>/dev/null || echo '{}'; else echo '{}'; fi",
+        "timeout": 10,
+        "type": "command"
+      }
+    ]
+  }
+}

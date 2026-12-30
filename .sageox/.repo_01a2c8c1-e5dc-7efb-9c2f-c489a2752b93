@@ -1,0 +1,20 @@
+{
+  "repo_id": "repo_01a2c8c1-e5dc-7efb-9c2f-c489a2752b93",
+  "type": "git",
+  "init_at": "2026-12-30T21:01:20Z",
+  "init_by_github": "dedhaw",
+  "repo_salt": "ef0817dcbc0e75cf3e2870034193ac1a2bd94b5a",
+  "endpoint": "https://sageox.ai",
+  "fingerprint": {
+    "first_commit": "ef0817dcbc0e75cf3e2870034193ac1a2bd94b5a",
+    "monthly_checkpoints": {
+      "2026-12": "ef0817dcbc0e75cf3e2870034193ac1a2bd94b5a"
+    },
+    "ancestry_samples": [
+      "ef0817dcbc0e75cf3e2870034193ac1a2bd94b5a"
+    ],
+    "remote_hashes": [
+      "sha256:51dd5f85c0e63b5d20014f8aa30c129105d92c40a5732a4bce1aa47ed9b4a764"
+    ]
+  }
+}
