@@ -7,6 +7,8 @@ import {
   attention,
   describeWorktree,
   forgetDaemon,
+  leaveRepo,
+  leaveWorktree,
   resetWorkspace,
   selectSidebarShown,
   selectSolo,
@@ -97,12 +99,13 @@ describe("opening and closing a repository", () => {
     expect(selectTrayVisible(workspace())).toBe(true);
   });
 
-  it("closes back to the welcome screen and deselects the worktree", () => {
+  it("closes back to the welcome screen when it was the only one open", () => {
     workspace().openRepo("r1");
     useShell.getState().dismissWelcome();
     workspace().closeRepo();
     expect(workspace().repo).toBeNull();
     expect(workspace().workspaces).toEqual([]);
+    expect(workspace().openRepos).toEqual([]);
     expect(useShell.getState()).toMatchObject({ activeWorktree: null, welcomeDismissed: false });
   });
 
@@ -141,16 +144,226 @@ describe("opening and closing a repository", () => {
     expect(workspace().panes).toEqual(panes);
   });
 
-  it("falls back to main when the selected worktree is removed, and closes with its repository", () => {
-    workspace().openRepo("r1");
-    workspace().selectWorkspace("/code/app-login");
+  it("goes to main when the selected worktree is removed, and to welcome with its repository", () => {
+    // Opened straight into the worktree: there is no workspace used before it.
+    useShell.getState().setActiveWorktree("/code/app-login");
     workspace().syncDaemon([{ ...APP, worktrees: APP.worktrees.slice(1) }, SITE], null);
     expect(workspace().workspaceId).toBe("/code/app");
     expect(useShell.getState().activeWorktree).toBe("/code/app");
 
+    // No other repository is open: the one that is listed was never opened.
     workspace().syncDaemon([SITE], null);
     expect(workspace().repo).toBeNull();
+    expect(workspace().openRepos).toEqual([]);
     expect(useShell.getState().activeWorktree).toBeNull();
+  });
+});
+
+describe("the open repositories", () => {
+  const CART = worktree("/code/app-cart", "fix/cart");
+  const APP3: RepoWorktrees = { ...APP, worktrees: [...APP.worktrees, CART] };
+  const DOCS: RepoWorktrees = {
+    repo: { id: "r3", path: "/code/docs", name: "docs" },
+    worktrees: [{ ...worktree("/code/docs", "main", true), repo: "r3" }],
+    error: null,
+  };
+  const without = (entry: RepoWorktrees, path: string): RepoWorktrees => ({
+    ...entry,
+    worktrees: entry.worktrees.filter((candidate) => candidate.path !== path),
+  });
+
+  beforeEach(() => workspace().syncDaemon([APP3, SITE, DOCS], null));
+
+  it("are those that were opened or selected, most recently used first", () => {
+    expect(workspace().openRepos).toEqual([]);
+    workspace().openRepo("r1");
+    workspace().openRepo("r2");
+    expect(workspace().openRepos).toEqual(["/code/site", "/code/app"]);
+    // Selected from elsewhere (the bell, a pop-out) counts too.
+    useShell.getState().setActiveWorktree("/code/app-login");
+    expect(workspace().openRepos).toEqual(["/code/app", "/code/site"]);
+    // Listed by the daemon is not open.
+    expect(workspace().repos).toHaveLength(3);
+  });
+
+  it("closing one shows the one used before it, in the workspace last selected there", () => {
+    workspace().openRepo("r3");
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().openRepo("r2");
+    useShell.getState().dismissWelcome();
+
+    workspace().closeRepo();
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+    expect(workspace().openRepos).toEqual(["/code/app", "/code/docs"]);
+
+    workspace().closeRepo();
+    expect(workspace().repo?.id).toBe("r3");
+    expect(workspace().workspaceId).toBe("/code/docs");
+
+    // Only the last one closed leads to the welcome screen.
+    workspace().closeRepo();
+    expect(workspace().repo).toBeNull();
+    expect(useShell.getState()).toMatchObject({ activeWorktree: null, welcomeDismissed: false });
+  });
+
+  it("switching back to one returns to its last workspace, and to its tabs", () => {
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().openTab("term");
+    const panes = workspace().panes;
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().panes).toEqual(panes);
+
+    // Closed, it is forgotten: opened again it starts in main.
+    workspace().closeRepo();
+    expect(workspace().repo?.id).toBe("r2");
+    workspace().openRepo("r1");
+    expect(workspace().workspaceId).toBe("/code/app");
+  });
+
+  it("a removed workspace gives way to the one used before it, not always to main", () => {
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().selectWorkspace("/code/app-cart");
+    workspace().syncDaemon([without(APP3, "/code/app-cart"), SITE, DOCS], null);
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+
+    // The one before that is gone as well by now: main is what is left.
+    workspace().selectWorkspace("/code/app");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().syncDaemon([APP3, SITE, DOCS], null);
+    workspace().selectWorkspace("/code/app-cart");
+    workspace().syncDaemon(
+      [without(without(APP3, "/code/app-cart"), "/code/app-login"), SITE, DOCS],
+      null,
+    );
+    expect(workspace().workspaceId).toBe("/code/app");
+  });
+
+  it("a workspace that is not selected goes without moving the selection", () => {
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-cart");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().syncDaemon([without(APP3, "/code/app-cart"), SITE, DOCS], null);
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    // And it is no longer somewhere to go back to.
+    workspace().syncDaemon([without(without(APP3, "/code/app-cart"), "/code/app-login")], null);
+    expect(workspace().workspaceId).toBe("/code/app");
+  });
+
+  it("when the repository on screen is removed, another open one shows", () => {
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().syncDaemon([SITE, DOCS], null);
+    expect(workspace().repo?.id).toBe("r2");
+    expect(useShell.getState().activeWorktree).toBe("/code/site");
+    expect(workspace().openRepos).toEqual(["/code/site"]);
+  });
+
+  it("when its last workspace disappears, another open one shows", () => {
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    workspace().syncDaemon([{ ...APP3, worktrees: [] }, SITE, DOCS], null);
+    expect(workspace().repo?.id).toBe("r2");
+    expect(workspace().openRepos).toEqual(["/code/site"]);
+  });
+
+  it("a repository the daemon stops listing is no longer open", () => {
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    workspace().syncDaemon([APP3, DOCS], null);
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().openRepos).toEqual(["/code/app"]);
+    workspace().closeRepo();
+    expect(workspace().repo).toBeNull();
+  });
+
+  it("a repository that cannot be read for a moment stays as it is", () => {
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    const unread: RepoWorktrees = { ...APP3, worktrees: [], error: "git: index.lock exists" };
+    workspace().syncDaemon([unread, SITE, DOCS], null);
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().workspaces).toHaveLength(3);
+    expect(workspace().openRepos).toEqual(["/code/app", "/code/site"]);
+
+    // Nor does the other one lose its place while it cannot be read.
+    workspace().syncDaemon([APP3, { ...SITE, worktrees: [], error: "busy" }, DOCS], null);
+    workspace().closeRepo();
+    expect(useShell.getState().activeWorktree).toBe("/code/site");
+    workspace().syncDaemon([APP3, SITE, DOCS], null);
+    expect(workspace().repo).toEqual({ id: "r2", path: "/code/site", name: "site" });
+  });
+
+  it("a worktree nobody lists does not stand in for a repository once the list is known", () => {
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    useShell.getState().setActiveWorktree("/code/gone");
+    expect(workspace().repo).toMatchObject({ provisional: true, path: "/code/gone" });
+    workspace().syncDaemon([APP3, SITE, DOCS], null);
+    expect(workspace().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+
+    // With nothing open, that is the welcome screen.
+    workspace().closeRepo();
+    workspace().closeRepo();
+    useShell.getState().setActiveWorktree("/code/gone");
+    workspace().syncDaemon([APP3, SITE, DOCS], null);
+    expect(workspace().repo).toBeNull();
+    expect(useShell.getState().activeWorktree).toBeNull();
+  });
+
+  it("a list asked for before the worktree was selected cannot say it is gone", () => {
+    workspace().openRepo("r1");
+    useShell.getState().setActiveWorktree("/code/app-new");
+    expect(workspace().repo?.provisional).toBe(true);
+    workspace().syncDaemon([APP3, SITE, DOCS], null, false);
+    expect(useShell.getState().activeWorktree).toBe("/code/app-new");
+    // Nor while a repository that may hold it cannot be read.
+    workspace().syncDaemon([APP3, { ...SITE, worktrees: [], error: "busy" }, DOCS], null);
+    expect(useShell.getState().activeWorktree).toBe("/code/app-new");
+
+    workspace().syncDaemon([APP3, SITE, DOCS], null);
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().workspaceId).toBe("/code/app");
+  });
+
+  it("leaveWorktree: a worktree removed here gives way at once, before the list says so", () => {
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().selectWorkspace("/code/app-cart");
+    // Not the one on screen: only forgotten.
+    leaveWorktree("/code/app-login");
+    expect(workspace().workspaceId).toBe("/code/app-cart");
+    leaveWorktree("/code/app-cart/");
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().workspaceId).toBe("/code/app");
+  });
+
+  it("leaveRepo: a repository removed here gives way to another open one, else to welcome", () => {
+    workspace().openRepo("r2");
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    // Not the one on screen: only closed.
+    leaveRepo("/code/site");
+    expect(workspace().repo?.id).toBe("r1");
+    expect(workspace().openRepos).toEqual(["/code/app"]);
+    workspace().openRepo("r3");
+    workspace().openRepo("r1");
+    leaveRepo("/code/app", ["/code/app", "/code/app-login", "/code/app-cart"]);
+    expect(workspace().repo?.id).toBe("r3");
+    leaveRepo("/code/docs", ["/code/docs"]);
+    expect(workspace().repo).toBeNull();
   });
 });
 

@@ -48,7 +48,8 @@ export function ShellCommands() {
       id: "shell.welcome",
       title: "Close the repository",
       group: "Workspace",
-      keywords: ["home", "start", "welcome", "close worktree"],
+      // Goes to the open repository used before it; the welcome screen when none is left.
+      keywords: ["home", "start", "welcome", "close worktree", "switch"],
       enabled: repo !== null,
       run: () => useWorkspace.getState().closeRepo(),
     },

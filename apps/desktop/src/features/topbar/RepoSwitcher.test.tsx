@@ -224,12 +224,66 @@ describe("repository menu", () => {
     expect(switcher()).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("closes the repository", async () => {
+  it("closes the repository: back to the welcome screen when no other is open", async () => {
     render(<TopBar />);
     openApp();
     await userEvent.click(switcher());
     await userEvent.click(screen.getByRole("menuitem", { name: "Close repository" }));
     expect(useWorkspace.getState().repo).toBeNull();
+    expect(useShell.getState().activeWorktree).toBeNull();
+  });
+
+  it("closes the repository: on to the open one used before it, in its last workspace", async () => {
+    render(<TopBar />);
+    openApp();
+    act(() => {
+      useWorkspace.getState().selectWorkspace("/code/app-login");
+      useWorkspace.getState().openRepo("r2");
+    });
+    expect(switcher()).toHaveTextContent("site");
+    await userEvent.click(switcher());
+    await userEvent.click(screen.getByRole("menuitem", { name: "Close repository" }));
+    expect(useWorkspace.getState().repo?.id).toBe("r1");
+    expect(useWorkspace.getState().workspaceId).toBe("/code/app-login");
+    expect(switcher()).toHaveTextContent("app");
+    expect(useWorkspace.getState().openRepos).toEqual(["/code/app"]);
+  });
+
+  it("marks the repositories that are open besides the one on screen", async () => {
+    render(<TopBar />);
+    openApp();
+    await userEvent.click(switcher());
+    const row = (name: string) =>
+      within(screen.getByRole("menu", { name: "Repositories" })).getByRole("menuitemradio", {
+        name: new RegExp(name),
+      });
+    // Known to the daemon, not open: no mark.
+    expect(row("site")).not.toHaveAttribute("data-open");
+    expect(row("site").querySelector(".tb-open-dot")).toBeNull();
+    expect(row("app")).toHaveAttribute("data-open", "true");
+
+    await userEvent.click(row("site"));
+    await userEvent.click(switcher());
+    expect(row("site")).toHaveAttribute("aria-checked", "true");
+    expect(row("site").querySelector(".tb-open-dot")).toBeNull();
+    expect(row("app")).toHaveAttribute("aria-checked", "false");
+    expect(row("app").querySelector(".tb-open-dot")).toHaveAttribute("title", "Open");
+  });
+
+  it("switches back to a repository in the workspace last used there", async () => {
+    render(<TopBar />);
+    openApp();
+    act(() => {
+      useWorkspace.getState().selectWorkspace("/code/app-login");
+      useWorkspace.getState().openRepo("r2");
+    });
+    await userEvent.click(switcher());
+    await userEvent.click(
+      within(screen.getByRole("menu", { name: "Repositories" })).getByRole("menuitemradio", {
+        name: /app/,
+      }),
+    );
+    expect(useWorkspace.getState().workspaceId).toBe("/code/app-login");
   });
 
   it("opens with the path field focused when Mod+O asks for it", () => {

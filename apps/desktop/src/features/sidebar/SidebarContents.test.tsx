@@ -232,6 +232,73 @@ describe("Workspaces", () => {
     expect(screen.queryByText("feat/login")).not.toBeInTheDocument();
   });
 
+  it("closing the selected workspace shows the one used before it, never the welcome screen", async () => {
+    let gone = false;
+    let answer: (() => void) | null = null;
+    daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "DELETE") {
+        gone = true;
+        return new Response(null, { status: 204 });
+      }
+      return json(listing(...(gone ? [MAIN, LOGIN] : [MAIN, LOGIN, CART])));
+    });
+    open([MAIN, LOGIN, CART]);
+    store().selectWorkspace("/code/app-login");
+    store().selectWorkspace("/code/app-cart");
+    useShell.getState().dismissWelcome();
+    // The list that follows the removal is slow: the switch does not wait for it.
+    const fetched = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (gone && (init?.method ?? "GET") === "GET") {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return (fetched as typeof fetch)(input, init);
+    });
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace fix/cart" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-login"));
+    expect(store().workspaces).toHaveLength(3);
+    expect(store().repo?.id).toBe("r1");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+
+    await act(async () => answer?.());
+    await waitFor(() => expect(store().workspaces).toHaveLength(2));
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(store().repo?.id).toBe("r1");
+  });
+
+  it("closing a workspace that is not selected leaves the selection alone", async () => {
+    let gone = false;
+    daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "DELETE") gone = true;
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      return json(listing(...(gone ? [MAIN, CART] : [MAIN, LOGIN, CART])));
+    });
+    open([MAIN, LOGIN, CART]);
+    store().selectWorkspace("/code/app-cart");
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
+    await waitFor(() => expect(store().workspaces).toHaveLength(2));
+    expect(store().workspaceId).toBe("/code/app-cart");
+  });
+
   it("asks again before forcing when git refuses a worktree with changes", async () => {
     const calls = daemon((url, init) => {
       if (url.pathname !== "/api/worktrees" || init?.method !== "DELETE") return undefined;

@@ -504,6 +504,37 @@ describe("a running chat", () => {
 });
 
 describe("the tab's chat", () => {
+  it("stays bound to its chat while the daemon cannot list chats yet (restored at launch)", async () => {
+    hold({ session: chat({ status: "idle" }), items: [said("u1", "Earlier")] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    let starting = true;
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (starting && path.startsWith("/api/agents/chats")) {
+        throw new DaemonError(503, "internal", "starting");
+      }
+      return route(path, options);
+    });
+    await show();
+    expect(onlyTab().ref).toBe("c1");
+
+    starting = false;
+    emit("open", {}, "connection");
+    expect(await screen.findByText("Earlier")).toBeInTheDocument();
+    expect(onlyTab().ref).toBe("c1");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+
+  it("is an empty chat on a daemon from before chats (404)", async () => {
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (path.startsWith("/api/agents/chats")) throw new DaemonError(404, "not_found", "no route");
+      return route(path, options);
+    });
+    await show();
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    expect(box()).toHaveAttribute("placeholder", "Ask anything");
+  });
+
   it("is empty again, without an error, when the daemon no longer has it", async () => {
     workspace().updateTab(onlyTab().id, { ref: "gone" });
     await show();

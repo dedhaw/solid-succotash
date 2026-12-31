@@ -79,8 +79,9 @@ stylesheet with its component, `mobile.css` last.
 
 | State | Type | Meaning |
 |---|---|---|
-| `repo` | `RepoRef \| null` | The open repository (`id`, `name`, `path`, `provisional?`). `null` = welcome. |
+| `repo` | `RepoRef \| null` | The repository on screen (`id`, `name`, `path`, `provisional?`). `null` = welcome. |
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
+| `openRepos` | `string[]` | Paths of the repositories that are *open* in this window, most recently used first: `repo` and the ones a switch away, each with its tabs and its last workspace. See "Open repositories" below. Remembered. |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
 | `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null. |
 | `workspaceId` | `string \| null` | The selected workspace. |
@@ -92,8 +93,8 @@ stylesheet with its component, `mobile.css` last.
 
 | Action | Does |
 |---|---|
-| `openRepo(repoId)` | Opens a known repository in its main worktree. |
-| `closeRepo()` | Back to welcome. |
+| `openRepo(repoId)` | Opens a known repository: in the workspace last selected there while it has been open, else in its main worktree. |
+| `closeRepo()` | Closes the repository on screen and shows the open repository used before it, in its last workspace. The welcome screen only when no repository is left open. |
 | `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
@@ -109,7 +110,7 @@ stylesheet with its component, `mobile.css` last.
 | `setTrayTab(tab)` | |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
-| `syncDaemon(entries, sessions)` | Called by `useWorkspaceSync`; features do not call it. |
+| `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it. `fresh: false` marks a list that was asked for before the active worktree was selected: it cannot say that worktree is gone. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayVisible`,
 `selectSidebarShown`, `selectWorkspace` (selectors for `useWorkspace(…)`);
@@ -119,7 +120,11 @@ hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `tabWorkspace(state, tab)` (the workspace an agent tab shows: its `ws`, else
 the selected one) and `describeWorktree(path)` (repository and branch of a
 worktree in any listed repository; not reactive). `forgetDaemon()` is called by the sync when the window
-switches daemon; `resetWorkspace()` is for tests.
+switches daemon; `resetWorkspace()` is for tests. `leaveWorktree(path)` and
+`leaveRepo(path, worktrees?)` are for code that has just removed a worktree
+or a repository itself (the sidebar's Close, the Worktrees settings page):
+see below. **Nothing deselects with `setActiveWorktree(null)` because
+something went away**: that is the welcome screen, whatever else is open.
 
 From `model.ts`: types `Tab`, `Pane`, `TabKind`, `Layout`, `LayoutPreset`,
 `SplitTree`, `SplitSide`, `SplitInfo`, `Rect`, `PaneState`; `LAYOUT_IDS`,
@@ -131,8 +136,57 @@ divides, for handles and drop zones), `treePanes(tree)`, `presetTree`,
 pane action.
 
 Persistence (`localStorage["workspace.layout"]`, first workspace window only):
-`sidebarOpen`, and per daemon + repository path: `layout`, `tree`, `panes`,
-`focusedPane`, `trayTab`.
+`sidebarOpen`; per daemon + repository path: `layout`, `tree`, `panes`,
+`focusedPane`, `trayTab`; and per daemon key (`open`): the open repositories,
+`[{ path, recent }]`, most recently used first, `recent` being that
+repository's workspace paths with the last selected first. Unreadable storage
+is the same as none.
+
+### Open repositories, and what closing shows
+
+One repository is on screen (`repo`); several can be *open*. A repository
+becomes open when it is shown: opened from the welcome screen or the
+switcher, or one of its worktrees selected from anywhere (`activeWorktree`).
+It stays open, with its saved tabs and the order its workspaces were used in,
+until it is closed or the daemon stops listing it. The rule everywhere is
+**go to the most recently used workspace that is still there; the welcome
+screen only when no repository is open**:
+
+- **A workspace goes away** (the sidebar's Close workspace, the Worktrees
+  page, `git worktree remove` in a terminal): if it was selected, the
+  workspace selected before it in that repository shows, else the main
+  worktree. Never the welcome screen.
+- **Close repository** (the switcher, the `shell.welcome` command): the
+  repository leaves the open set, and the open repository used before it
+  shows in the workspace last selected there. With none left, the welcome
+  screen; the next launch then starts there too.
+- **The repository on screen is removed from the daemon, or has no worktree
+  left to show**: as Close repository.
+- **Switching to an open repository** (`openRepo`) returns to the workspace
+  last selected there, with its tabs. A repository that was closed starts in
+  its main worktree again.
+- **At launch** `useShell` restores the last worktree, which stands in for
+  its repository (*provisional*) until the daemon's list arrives; the list
+  confirms it and the saved tabs come back. The other open repositories are
+  still open. A remembered worktree the list does not hold does not stay as a
+  dead repository: the same rule picks what shows.
+- **Only the daemon's list drops anything.** A repository the list no longer
+  holds leaves the open set, and a worktree it no longer holds is no longer
+  somewhere to go back to. Nothing is dropped while the list has not arrived
+  (starting, offline), nor for a repository whose worktrees cannot be read
+  just now (`error`), nor on a list that was already on its way when the
+  worktree was selected (`refreshWorktrees` asks again).
+
+The set belongs to the daemon the window talks to (the key `useShell` uses:
+the URL, or `embedded`); another daemon has its own. A further workspace
+window (`windowRole() === "extra"`) starts with none open and saves nothing,
+though closing works the same within it. A pop-out never decides: it follows
+the first window (`leaveWorktree` and `leaveRepo` do nothing there).
+
+Code that removes a worktree or repository itself calls
+`leaveWorktree(path)` / `leaveRepo(repoPath, worktreePaths)` once the daemon
+has agreed, so the switch does not wait for the next list. Both apply the
+rule above when the thing removed is on screen, and otherwise only forget it.
 
 `app/workspace/sync.ts`: `useWorkspaceSync()` (mounted by the shell: loads
 `/api/worktrees` and `/api/agents/sessions`, refetches on the `worktrees`,
@@ -346,9 +400,11 @@ toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
 The centre always holds both the "Workspace" label and the switcher (the
 hidden one `aria-hidden`, the switcher also `inert`), so they cross-slide. The
 switcher keeps the last repository's name while it fades out. Its menu
-(`role="menu"`, "Repositories") lists `repos` with the open one checked, then
-"Open a repository…" (the system folder dialog; where there is none, a path
-field, which Mod+O focuses) and "Close repository". Arrow keys, Home and End
+(`role="menu"`, "Repositories") lists `repos` with the one on screen checked
+and a small dot (`.tb-open-dot`, `data-open` on the row) on the others that
+are open, then "Open a repository…" (the system folder dialog; where there is
+none, a path field, which Mod+O focuses) and "Close repository" (to the open
+repository used before this one, else the welcome screen). Arrow keys, Home and End
 move through it, Escape and Tab close it and hand focus back to the switcher;
 it stays mounted for `MENU_LEAVE_MS` after closing (`.tb-closing`) to animate
 out. `/ branch` (`.tb-branch`, `.tb-on` while the sidebar is closed) is always
@@ -523,7 +579,8 @@ pane (`layout.toggleSplit`), `Mod+,` settings; without keys: `Show Terminal /
 Browser / Diagrams / Agent / Editor` (`shell.show.<feature>`), `Close this
 tab`, `Move this tab to a new pane on the right / below`
 (`layout.split.<side>`), `Layout: …` (`layout.<preset>`), `Open repository:
-<name>`, `Close the repository` (`shell.welcome`).
+<name>`, `Close the repository` (`shell.welcome`: to the open repository used
+before it, the welcome screen when none is left).
 
 ## What moved, and what is a placeholder
 

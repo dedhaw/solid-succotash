@@ -201,8 +201,10 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   terminal.
 - **Reload**: tabs are saved with the layout. A restored tab attaches to its
   terminal again and the daemon replays the scrollback. If the terminal is
-  gone (the daemon restarted), the tab says "Terminal ended" with Restart; it
-  does not start a shell by itself.
+  gone, the tab says "Terminal ended" with Restart; it does not start a shell
+  by itself. That is only said once the daemon has answered with its list of
+  terminals: a tab that mounts while the daemon is still starting (the app
+  was just reopened) keeps trying its terminal and starts nothing.
 - **Terminals without a tab** (started by an agent or another window) are in
   the command palette: "Open terminal: <name> (<folder>)", one per terminal
   the daemon has.

@@ -145,8 +145,15 @@ read at the moment.
 
 - **The active worktree** is `useShell((s) => s.activeWorktree)`: an absolute
   path on the daemon's machine, or null. This feature sets it on click and
-  after creating a worktree, and clears it when that worktree is no longer
-  listed, however it went away.
+  after creating a worktree. When that worktree is no longer listed, however
+  it went away, it hands over with `leaveWorktree(path)` (removing a
+  repository: `leaveRepo`), from `app/workspace/store.ts`: the workspace used
+  before it shows, else another open repository, and the welcome screen only
+  when nothing is open (see "Open repositories" in
+  [../ui-shell.md](../ui-shell.md)). In a pop-out the panel leaves that to the
+  first window. It used to set the active worktree to null, which sent the
+  whole window to the welcome screen with the repository's main worktree
+  still there.
 - **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
   `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
   `remove(request)`, `repo_root(path)` (the repository containing a path, or

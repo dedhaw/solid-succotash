@@ -143,6 +143,13 @@ For `main` and `pop-out` windows, `src/app/store.ts` uses both:
 - **Live**: `setActiveWorktree` posts `{ type: "worktree", daemon, path }`;
   every other `main` or `pop-out` window on the same daemon adopts it. Going
   back to the welcome screen (`showWelcome`) is such a change, to no worktree.
+- **Open repositories** (which repositories are open, and the workspace last
+  used in each) are the main window's alone: remembered per daemon key in
+  `workspace.layout` beside the saved tabs, never written by a pop-out or an
+  `extra` window. Closing a repository or losing a worktree in the main
+  window moves `activeWorktree` to the next open workspace, which pop-outs
+  follow like any other change. See "Open repositories" in
+  [../ui-shell.md](../ui-shell.md).
 - `activeMain` is remembered for the main window only. A pop-out's store has
   the field too (features set it when they ask for a panel), but never saves
   it.

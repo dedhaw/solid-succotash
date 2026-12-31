@@ -2,6 +2,7 @@ import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { leaveRepo, leaveWorktree } from "../../app/workspace/store";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { revealSidebar } from "../mobile/drawer";
@@ -237,9 +238,8 @@ function WorktreeRow({
       // A refusal is shown to the user; confirming again after reading it
       // forces the removal.
       await removeWorktree(worktree.repo, worktree.path, refused);
-      if (useShell.getState().activeWorktree === worktree.path) {
-        useShell.getState().setActiveWorktree(null);
-      }
+      // If it was on screen, the workspace used before it shows.
+      leaveWorktree(worktree.path);
       onChanged();
     } catch (failure) {
       setError(messageOf(failure));
@@ -347,10 +347,11 @@ function RepoSection({
     setBusy(true);
     try {
       await removeRepo(repo.id);
-      const current = useShell.getState().activeWorktree;
-      if (current && worktrees.some((worktree) => worktree.path === current)) {
-        useShell.getState().setActiveWorktree(null);
-      }
+      // If it was on screen, another open repository shows, else the welcome screen.
+      leaveRepo(
+        repo.path,
+        worktrees.map((worktree) => worktree.path),
+      );
       onChanged();
     } catch (failure) {
       setError(messageOf(failure));
@@ -538,15 +539,16 @@ export function WorktreesPanel() {
         const list = Array.isArray(next) ? next : [];
         // A worktree can disappear without this panel doing it (another
         // window, `git worktree remove` in a terminal): nothing may go on
-        // pointing at it. Only a list from the daemon the app has settled on
-        // counts, so a selection restored at startup survives until then.
+        // pointing at it, so the workspace used before it shows. Only a list
+        // from the daemon the app has settled on counts, so a selection
+        // restored at startup survives until then.
         const active = useShell.getState().activeWorktree;
         if (
           active !== null &&
           useShell.getState().daemonStatus === "online" &&
           listed(active, list, shown.current) === "no"
         ) {
-          useShell.getState().setActiveWorktree(null);
+          leaveWorktree(active);
         }
         shown.current = list;
         shownFrom.current = from;

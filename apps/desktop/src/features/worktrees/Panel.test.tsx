@@ -4,6 +4,7 @@ import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { getDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "./api";
@@ -107,6 +108,7 @@ function invalid(message: string): Reply {
 beforeEach(() => {
   handlers.clear();
   useShell.setState({ activeWorktree: null, daemonStatus: "connecting", sidebarHidden: false });
+  resetWorkspace();
 });
 
 const commandIds = () => listCommands().map((command) => command.id);
@@ -369,6 +371,77 @@ describe("Worktrees panel", () => {
       force: "false",
     });
     expect(useShell.getState().activeWorktree).toBeNull();
+  });
+
+  it("removing the worktree on screen shows the workspace used before it, not the welcome screen", async () => {
+    const clean = worktree({ path: "/code/app-clean", branch: "clean" });
+    let worktrees = [MAIN, FEATURE, clean];
+    daemon({
+      "GET /api/worktrees": () => ({ body: [repo(worktrees)] }),
+      "DELETE /api/worktrees": () => {
+        worktrees = [MAIN, FEATURE];
+        return { status: 204 };
+      },
+    });
+    // The window has the repository open, as the shell around this panel does.
+    useWorkspace.getState().syncDaemon([repo(worktrees)], []);
+    useWorkspace.getState().openRepo("r1");
+    useWorkspace.getState().selectWorkspace(FEATURE.path);
+    useWorkspace.getState().selectWorkspace(clean.path);
+    render(<WorktreesPanel />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Remove worktree clean" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "clean" })).toBeNull());
+    expect(useShell.getState().activeWorktree).toBe(FEATURE.path);
+    expect(useWorkspace.getState().repo?.id).toBe("r1");
+  });
+
+  it("removing the repository on screen shows another open one, else the welcome screen", async () => {
+    const SITE: RepoWorktrees = {
+      repo: { id: "r2", path: "/code/site", name: "site" },
+      worktrees: [worktree({ repo: "r2", path: "/code/site", main: true })],
+      error: null,
+    };
+    let repos = [repo([MAIN, FEATURE]), SITE];
+    daemon({
+      "GET /api/worktrees": () => ({ body: repos }),
+      "DELETE /api/worktrees/repos/r1": () => {
+        repos = [SITE];
+        return { status: 204 };
+      },
+      "DELETE /api/worktrees/repos/r2": () => {
+        repos = [];
+        return { status: 204 };
+      },
+    });
+    useWorkspace.getState().syncDaemon(repos, []);
+    useWorkspace.getState().openRepo("r2");
+    useWorkspace.getState().openRepo("r1");
+    useWorkspace.getState().selectWorkspace(FEATURE.path);
+    render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "feature" });
+
+    await run("worktrees.removeRepo.r1");
+    await userEvent.click(
+      within(screen.getByRole("group", { name: /Remove app from this list\?/ })).getByRole(
+        "button",
+        { name: "Remove" },
+      ),
+    );
+    await waitFor(() => expect(useShell.getState().activeWorktree).toBe("/code/site"));
+    expect(useWorkspace.getState().openRepos).toEqual(["/code/site"]);
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "feature" })).toBeNull());
+    await run("worktrees.removeRepo.r2");
+    await userEvent.click(
+      within(screen.getByRole("group", { name: /Remove site from this list\?/ })).getByRole(
+        "button",
+        { name: "Remove" },
+      ),
+    );
+    await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
+    expect(useWorkspace.getState().repo).toBeNull();
   });
 
   it("offers a forced removal only after git refuses, and shows why", async () => {

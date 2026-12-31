@@ -6,7 +6,7 @@ import { App } from "./App";
 import { runCommand, useCommandStore } from "./commands";
 import { useShell } from "./store";
 import { resetWorkspace, useWorkspace } from "./workspace/store";
-import { useRepoPrompt } from "./workspace/sync";
+import { refreshWorktrees, useRepoPrompt } from "./workspace/sync";
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
@@ -280,6 +280,74 @@ describe("App shell", () => {
     expect(useShell.getState().activeWorktree).toBeNull();
     expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "shown");
     expect(screen.getByRole("button", { name: "Open a repository" })).toBeInTheDocument();
+  });
+
+  it("closing a repository shows the open one used before it; the last one, the welcome screen", async () => {
+    const site = { id: "r2", path: "/code/site", name: "site" };
+    respondWith({
+      "GET /api/worktrees": [
+        { repo, worktrees: [worktree, feature], error: null },
+        { repo: site, worktrees: [{ ...worktree, repo: "r2", path: "/code/site" }], error: null },
+      ],
+      "GET /api/fs/tree": { path: "", entries: [], truncated: false },
+    });
+    const { container } = render(<App />);
+    const shell = () => container.querySelector(".shell");
+    await waitFor(() => expect(useWorkspace.getState().repos).toHaveLength(2));
+    act(() => {
+      useWorkspace.getState().selectWorkspace("/code/app-feature");
+      useWorkspace.getState().openRepo("r2");
+    });
+    expect(screen.getByRole("button", { name: "Switch repository" })).toHaveTextContent("site");
+
+    // A command runs in the next microtask.
+    await act(async () => void runCommand("shell.welcome"));
+    expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
+    expect(shell()).toHaveAttribute("data-welcome", "hidden");
+    expect(shell()).toHaveAttribute("data-repo", "open");
+    expect(screen.getByRole("button", { name: "Switch repository" })).toHaveTextContent("app");
+
+    await act(async () => void runCommand("shell.welcome"));
+    expect(useShell.getState().activeWorktree).toBeNull();
+    expect(shell()).toHaveAttribute("data-welcome", "shown");
+  });
+
+  it("a workspace removed outside the app gives way to the one used before it, not to the welcome screen", async () => {
+    const cart = { ...feature, path: "/code/app-cart", branch: "fix/cart" };
+    let worktrees = [worktree, feature, cart];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const { pathname } = new URL(String(input));
+        const body =
+          pathname === "/api/worktrees"
+            ? [{ repo, worktrees, error: null }]
+            : pathname === "/api/fs/tree"
+              ? { path: "", entries: [], truncated: false }
+              : {};
+        return new Response(JSON.stringify(body), { status: 200 });
+      }),
+    );
+    const { container } = render(<App />);
+    await waitFor(() => expect(useWorkspace.getState().workspaces).toHaveLength(3));
+    act(() => {
+      useWorkspace.getState().selectWorkspace("/code/app-feature");
+      useWorkspace.getState().selectWorkspace("/code/app-cart");
+    });
+    // The Worktrees settings page is showing too: it watches the same list.
+    act(() => useShell.getState().openSettings("worktrees"));
+    await screen.findByRole("button", { name: "fix/cart" });
+
+    worktrees = [worktree, feature];
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await act(() => refreshWorktrees());
+    await waitFor(() => expect(useWorkspace.getState().workspaces).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "fix/cart" })).not.toBeInTheDocument(),
+    );
+    expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
+    expect(useWorkspace.getState().repo?.id).toBe("r1");
+    expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "hidden");
   });
 
   it("reports the daemon as connected once the health check passes", async () => {
