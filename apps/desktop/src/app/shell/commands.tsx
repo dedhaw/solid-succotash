@@ -171,7 +171,7 @@ export function ShellCommands() {
         id: `settings.open.${feature.id}`,
         title: `Open ${feature.title} settings`,
         group: "Settings",
-        keywords: ["preferences"],
+        keywords: ["preferences", ...(feature.keywords ?? [])],
         run: () => useShell.getState().openSettings(feature.id),
       }),
     ),

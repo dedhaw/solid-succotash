@@ -652,6 +652,13 @@ tab`, `Move this tab to a new pane on the right / below`
 <name>`, `Close the repository` (`shell.welcome`: to the open repository used
 before it, the welcome screen when none is left).
 
+The shell also makes an "Open <title> settings" command for every settings
+section (`settings.open.<feature id>`); a section's `keywords` in its
+`FeatureDef` are added to that command's. Settings → Keyboard shortcuts
+(`features/shortcuts`, `area: "settings"`) lists every registered command
+with its keys, read live from the command registry: see
+docs/features/commands.md.
+
 ## What moved, and what is a placeholder
 
 - The old sidebar's **Worktrees** panel (add/remove repository, create/remove

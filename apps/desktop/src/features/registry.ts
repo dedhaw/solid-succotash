@@ -11,6 +11,7 @@ import models from "./models";
 import network from "./network";
 import notifications from "./notifications";
 import relay from "./relay";
+import shortcuts from "./shortcuts";
 import terminal from "./terminal";
 import type { FeatureArea, FeatureDef, FeatureModule } from "./types";
 import windows from "./windows";
@@ -29,6 +30,7 @@ const modules: FeatureModule[] = [
   models,
   relay,
   mobile,
+  shortcuts,
 ];
 
 export const features: FeatureDef[] = modules.flat().sort((a, b) => a.order - b.order);

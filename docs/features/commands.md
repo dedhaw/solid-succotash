@@ -109,6 +109,34 @@ The keymap is assigned here, so features do not collide:
 
 A feature that adds a shortcut adds a row here.
 
+### Keyboard shortcuts page
+
+Settings → Keyboard shortcuts (`features/shortcuts`) is the same table for the
+person using the app. It is drawn from the registry, not from this file: it
+re-reads the store's `sources` whenever `version` changes, so a command with a
+`shortcut` appears there, under its `group`, with every key it has, and with
+no change to the page. Things to know:
+
+- It lists commands that are turned off too (`enabled: false`), marked "Not
+  available right now": with Settings over the tabs, "close the active tab"
+  is off, and its key is still taken.
+- Commands registered inside another settings panel are missing: that panel
+  is not mounted while this page is open. Register from a `Background`.
+- A search field filters by title, group and keys (`⇧⌘P`, `mod+shift+p` and
+  `cmd shift p` all match). A checkbox adds the commands that have no key.
+- Keys that are not commands are a short fixed list, "Also", in
+  `features/shortcuts/rows.ts`: Escape, `Shift+Tab` in an agent's text bar
+  and, in the Mac app, the menu bar's own (Close Window, Minimize, full
+  screen, Hide, Quit). One is dropped once a command has the same key. Add to
+  it only a key that is in the code, and name the file beside it.
+- The page has no command of its own. The shell's generated "Open Keyboard
+  shortcuts settings" opens it; the feature's `keywords` (a `FeatureDef`
+  field, for settings sections) make the palette find it as "keybindings",
+  "keymap" or "hotkeys".
+- It has no key: `Mod+/`, the usual one, is "toggle comment" in the editor
+  (CodeMirror's default keymap), and a command shortcut would take it from
+  there.
+
 ### What the Mac app menu keeps
 
 On macOS the app menu sees a Command key before the page does, so a command
