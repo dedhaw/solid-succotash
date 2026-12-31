@@ -1021,3 +1021,103 @@ fn dot_git_is_protected_however_it_is_spelled() {
     }
     assert_eq!(fs::read_to_string(fx.path(".git/HEAD")).unwrap(), "ref");
 }
+
+fn add_file(fx: &Fixture, path: &str, bytes: &[u8], replace: bool) -> Result<AddOutcome> {
+    add(
+        &AddQuery {
+            root: fx.root.clone(),
+            path: path.into(),
+            replace,
+        },
+        bytes,
+    )
+}
+
+#[test]
+fn add_writes_any_bytes_into_a_folder_that_exists() {
+    let fx = fixture();
+    fs::create_dir(fx.path("assets")).unwrap();
+    let AddOutcome::Added(stat) = add_file(&fx, "assets/a.png", b"\x89PNG\0\xff", false).unwrap()
+    else {
+        panic!("not added");
+    };
+    assert_eq!((stat.path.as_str(), stat.size), ("assets/a.png", 6));
+    assert_eq!(fs::read(fx.path("assets/a.png")).unwrap(), b"\x89PNG\0\xff");
+    // An empty file and a dotfile are files too.
+    assert!(matches!(
+        add_file(&fx, ".keep", b"", false),
+        Ok(AddOutcome::Added(_))
+    ));
+    assert!(matches!(
+        add_file(&fx, "missing/a.png", b"x", false),
+        Err(Error::NotFound(_))
+    ));
+    assert!(!fx.path("missing").exists());
+}
+
+#[test]
+fn add_replaces_a_file_only_when_told_to() {
+    let fx = fixture();
+    fx.put("a.txt", "mine");
+    assert_eq!(
+        add_file(&fx, "a.txt", b"new", false).unwrap(),
+        AddOutcome::Exists
+    );
+    assert_eq!(fs::read(fx.path("a.txt")).unwrap(), b"mine");
+    assert!(matches!(
+        add_file(&fx, "a.txt", b"new", true),
+        Ok(AddOutcome::Added(_))
+    ));
+    assert_eq!(fs::read(fx.path("a.txt")).unwrap(), b"new");
+    assert_eq!(fx.list("", true).unwrap(), ["a.txt"]);
+
+    // A folder is never replaced, and nobody is asked to.
+    fx.put("dir/kept.txt", "kept");
+    for replace in [false, true] {
+        assert!(matches!(
+            add_file(&fx, "dir", b"x", replace),
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert_eq!(fs::read(fx.path("dir/kept.txt")).unwrap(), b"kept");
+}
+
+#[test]
+fn add_stays_inside_the_root_and_out_of_dot_git() {
+    let fx = fixture();
+    fs::create_dir(fx.path(".git")).unwrap();
+    for path in ["../x", "/x", "", ".git/config", ".GIT/hooks", ".git"] {
+        assert!(
+            matches!(add_file(&fx, path, b"x", true), Err(Error::Invalid(_))),
+            "{path}"
+        );
+    }
+    let big = vec![0u8; MAX_DROP_BYTES + 1];
+    assert!(matches!(
+        add_file(&fx, "big", &big, false),
+        Err(Error::Invalid(_))
+    ));
+    assert!(!fx.path("big").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn add_does_not_follow_a_link_out_of_the_root() {
+    use std::os::unix::fs::symlink;
+    let fx = fixture();
+    let secret = fx.outside.join("secret.txt");
+    symlink(&fx.outside, fx.path("out")).unwrap();
+    symlink(&secret, fx.path("link.txt")).unwrap();
+    symlink(fx.outside.join("new.txt"), fx.path("broken.txt")).unwrap();
+    assert!(add_file(&fx, "out/new.txt", b"x", true).is_err());
+    // Even a link that leads nowhere has the name.
+    for path in ["link.txt", "broken.txt"] {
+        assert_eq!(
+            add_file(&fx, path, b"x", false).unwrap(),
+            AddOutcome::Exists
+        );
+        assert!(add_file(&fx, path, b"x", true).is_err());
+    }
+    assert_eq!(fs::read(&secret).unwrap(), b"secret");
+    assert!(!fx.outside.join("new.txt").exists());
+}

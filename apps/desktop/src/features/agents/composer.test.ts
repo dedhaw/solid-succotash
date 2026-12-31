@@ -8,6 +8,7 @@ import {
   shellCommand,
   showsThinking,
   turnItems,
+  withSpoken,
 } from "./composer";
 
 const user = (id: string): ChatItem => ({ id, at_ms: 1, type: "user", text: "Fix it" });
@@ -150,5 +151,16 @@ describe("menuRoom", () => {
     expect(menuRoom(300.6)).toBe(284);
     expect(menuRoom(40)).toBe(72);
     expect(menuRoom(0)).toBe(72);
+  });
+});
+
+describe("dictated words in the text bar", () => {
+  it("go in at the caret, apart from the words around them", () => {
+    expect(withSpoken("", 0, 0, "hello")).toEqual({ text: "hello", caret: 5 });
+    expect(withSpoken("fix it", 3, 3, "please")).toEqual({ text: "fix please it", caret: 10 });
+    expect(withSpoken("fix it", 6, 6, "now")).toEqual({ text: "fix it now", caret: 10 });
+  });
+  it("take the place of what is selected", () => {
+    expect(withSpoken("fix this now", 4, 8, "that")).toEqual({ text: "fix that now", caret: 8 });
   });
 });

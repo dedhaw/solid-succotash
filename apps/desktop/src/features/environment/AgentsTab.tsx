@@ -308,6 +308,7 @@ function AgentList() {
             <div
               className={`env-anode${open ? " is-open" : ""}${selected ? " is-sel" : ""}`}
               data-status={row.status}
+              data-unseen={row.unseen || undefined}
             >
               <div className="env-arow">
                 <button
@@ -315,7 +316,7 @@ function AgentList() {
                   className="env-amain"
                   aria-label={
                     STATUS_WORD[row.status]
-                      ? `${called}, ${STATUS_WORD[row.status].toLowerCase()}`
+                      ? `${called}, ${STATUS_WORD[row.status].toLowerCase()}${row.unseen ? ", not looked at yet" : ""}`
                       : called
                   }
                   title={row.title ? `${row.title}, ${row.name}` : undefined}

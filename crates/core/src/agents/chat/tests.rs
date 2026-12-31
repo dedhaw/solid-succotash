@@ -41,6 +41,14 @@ impl Harness {
     /// A service on the data directory `tmp`, with what an earlier one saved
     /// there. `installed` says whether the provider's CLI can be found.
     fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
+        Self::with_runner(tmp, installed, |runner| runner)
+    }
+
+    pub(super) fn with_runner(
+        tmp: Arc<tempfile::TempDir>,
+        installed: bool,
+        change: impl FnOnce(FakeRunner) -> FakeRunner,
+    ) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -56,8 +64,12 @@ impl Harness {
             FakeRunner::default()
         };
         let spawner = Arc::new(FakeSpawner::default());
-        let agents =
-            Service::with_chat_adapters(ctx, spawner.clone(), Arc::new(runner), scripted_claude());
+        let agents = Service::with_chat_adapters(
+            ctx,
+            spawner.clone(),
+            Arc::new(change(runner)),
+            scripted_claude(),
+        );
         Self {
             agents,
             spawner,
@@ -1597,6 +1609,26 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
         }));
+}
+
+/// The rule holds only as long as the CLI's process: each one is told.
+#[tokio::test]
+async fn a_chat_is_told_to_ask_before_it_leaves_the_sandbox_also_after_a_restart() {
+    let h = Harness::new();
+    let session = h.start(Some("would you leave the sandbox")).await;
+    let first = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&first), vec!["I would ask"]);
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    let chat = &again.agents.chat;
+    chat.send(&session.id, "would you leave the sandbox now")
+        .await
+        .unwrap();
+    let second = again
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&second), vec!["I would ask", "I would ask"]);
 }
 
 #[tokio::test]
@@ -4280,3 +4312,9 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
 mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
+
+#[path = "awake_tests.rs"]
+mod awake;
+
+#[path = "seen_tests.rs"]
+mod seen;

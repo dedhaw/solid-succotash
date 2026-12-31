@@ -386,8 +386,9 @@ async fn probe_local_daemon(local_url: &str) -> Result<()> {
         .send()
         .await
         .map_err(|_| {
-            Error::Invalid(format!(
-                "could not reach this daemon at {local_url}; pass local_url if it listens elsewhere"
+            Error::OwnAddress(format!(
+                "the daemon could not reach itself at {local_url}. Give the address it \
+                 listens on, as its own machine sees it (local_url)"
             ))
         })?;
     match response.status().as_u16() {
@@ -396,8 +397,9 @@ async fn probe_local_daemon(local_url: &str) -> Result<()> {
             "the daemon at {local_url} answers without a token, so connecting it to a relay \
              would expose it to anyone who learns its URL. Start the daemon with a token first."
         ))),
-        status => Err(Error::Invalid(format!(
-            "{local_url} does not look like this daemon (it answered {status} to a status check)"
+        status => Err(Error::OwnAddress(format!(
+            "the daemon found something else at {local_url} (it answered {status} to a status \
+             check). Give the address the daemon listens on, as its own machine sees it (local_url)"
         ))),
     }
 }
@@ -580,7 +582,8 @@ mod tests {
             ..Default::default()
         };
         let error = service.connect(request, &local).await.unwrap_err();
-        assert!(error.to_string().contains("could not reach this daemon"));
+        assert!(matches!(error, Error::OwnAddress(_)), "{error}");
+        assert!(error.to_string().contains(&local), "{error}");
         assert_eq!(service.status().state, RelayState::Disconnected);
     }
 
@@ -614,12 +617,9 @@ mod tests {
         };
         let local = answering("404 Not Found").await;
         let error = service.connect(request, &local).await.unwrap_err();
-        assert!(matches!(error, Error::Invalid(_)));
+        assert!(matches!(error, Error::OwnAddress(_)));
         let message = error.to_string();
-        assert!(
-            message.contains("does not look like this daemon (it answered 404"),
-            "{message}"
-        );
+        assert!(message.contains("(it answered 404"), "{message}");
         assert_eq!(service.status().state, RelayState::Disconnected);
     }
 

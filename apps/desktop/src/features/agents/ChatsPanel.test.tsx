@@ -86,7 +86,12 @@ describe("the Chats settings", () => {
   it("says why a change was refused and keeps what holds", async () => {
     render(<ChatsPanel />);
     await sleep();
-    api.mockRejectedValueOnce(new Error("disk is full"));
+    // Only the change: the panel's other requests may still be on their way.
+    const answer = api.getMockImplementation();
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
+      if (options?.method === "PATCH") throw new Error("disk is full");
+      return answer?.(path, options);
+    });
     await userEvent.selectOptions(await sleep(), "1 hour");
     expect((await screen.findByRole("alert")).textContent).toBe("disk is full");
     expect(await shown()).toBe("30 minutes");
@@ -104,6 +109,48 @@ describe("the Chats settings", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("offline");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await shown()).toBe("30 minutes");
+  });
+});
+
+describe("keeping the Mac awake", () => {
+  const box = () => screen.findByRole("checkbox", { name: "Keep the Mac awake while agents work" });
+
+  it("is off until it is ticked, and says what still puts a Mac to sleep", async () => {
+    settings = { ...settings, keep_awake: false, awake_now: false };
+    render(<ChatsPanel />);
+    expect(await box()).not.toBeChecked();
+    expect(screen.getByText(/closing the lid still puts a Mac to sleep/)).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+    await userEvent.click(await box());
+    expect(await box()).toBeChecked();
+    expect(api).toHaveBeenCalledWith("/api/agents/chat-settings", {
+      method: "PATCH",
+      body: { keep_awake: true },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("No agent is working");
+  });
+
+  it("follows the daemon in saying whether it holds now", async () => {
+    settings = { ...settings, keep_awake: true, awake_now: false };
+    render(<ChatsPanel />);
+    await box();
+    act(() => {
+      for (const handler of handlers)
+        handler({
+          topic: "agent_chat",
+          kind: "settings",
+          payload: { ...settings, awake_now: true },
+          ts_ms: 1,
+        });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("being kept awake now");
+  });
+
+  it("is not shown where the daemon cannot do it", async () => {
+    render(<ChatsPanel />);
+    await sleep();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText(/awake/)).toBeNull();
   });
 });
 

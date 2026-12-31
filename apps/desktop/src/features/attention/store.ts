@@ -1,8 +1,10 @@
 /**
  * What needs a person: every unanswered permission request and every
- * unanswered question of every chat session the daemon reports, across all repositories.
+ * unanswered question of every chat session the daemon reports, and every
+ * terminal agent that says it waits, across all repositories.
  *
- * There is one source: the daemon's chat sessions (`watchChats`), kept here by
+ * There is one source: the daemon's chat sessions (`watchChats`) and its
+ * terminal agents (`GET /api/agents/sessions`), kept here by
  * `useAttentionSync`. The bell, its list and the system notification are all
  * worked out from `chats`; nothing here remembers a request by itself, so an
  * answer given anywhere (the chat, the Agents tab, another window) removes it
@@ -11,6 +13,7 @@
 import { create } from "zustand";
 import { homeOf } from "../../app/workspace/store";
 import type { ChatSession, ToolKind } from "../agents/chat";
+import type { Session } from "../agents/types";
 import { showsWhole } from "../agents/whole";
 
 /** One thing waiting for a person. */
@@ -20,8 +23,12 @@ export interface AttentionItem {
   sessionId: string;
   /** Null when the agent waits without a permission request: nothing to allow or deny. */
   requestId: string | null;
+  /** An agent in a terminal: `sessionId` is its session's, and it is answered in its terminal. */
+  terminal?: true;
   /** The agent asks the person to choose: answered in the chat. `target` is the question. */
   question?: true;
+  /** Nothing is asked: the agent finished, or failed, and nobody has looked yet. */
+  finished?: "done" | "failed";
   /** The chat's title: the task. */
   title: string;
   /** Provider id. */
@@ -45,6 +52,8 @@ export interface AttentionItem {
 interface AttentionState {
   /** Every chat session on the daemon, oldest first. */
   chats: ChatSession[];
+  /** Every agent in a terminal, oldest first. */
+  sessions: Session[];
   /** Display names of providers by id, for the ones the daemon told us about. */
   names: Record<string, string>;
   /** The daemon has answered at least once: `chats` is what it said. */
@@ -53,12 +62,16 @@ interface AttentionState {
 
 export const useAttention = create<AttentionState>(() => ({
   chats: [],
+  sessions: [],
   names: {},
   loaded: false,
 }));
 
 /** What is waiting, oldest first. Pure. */
-export function attentionItems(chats: ChatSession[]): AttentionItem[] {
+export function attentionItems(
+  chats: ChatSession[],
+  sessions: readonly Session[] = [],
+): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const chat of chats) {
     const base = {
@@ -103,7 +116,45 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
       });
     }
   }
+  for (const session of sessions) {
+    const { report } = session;
+    if (session.status !== "running" || report?.state !== "needs") continue;
+    items.push({
+      key: `${session.id}:needs:${report.at_ms}`,
+      sessionId: session.id,
+      terminal: true,
+      requestId: null,
+      ...(report.question ? { question: true as const } : {}),
+      title: session.title,
+      provider: session.provider,
+      worktree: session.worktree,
+      home: homeOf(session),
+      kind: null,
+      target: report.message,
+      at: report.at_ms,
+    });
+  }
   return items.sort((a, b) => a.at - b.at);
+}
+
+/** The chats that finished and nobody has looked at since, the one that finished first on top. Pure. */
+export function finishedItems(chats: ChatSession[]): AttentionItem[] {
+  return chats
+    .filter((chat) => chat.unseen && (chat.status === "done" || chat.status === "failed"))
+    .map((chat) => ({
+      key: `${chat.id}:finished:${chat.updated_at_ms}`,
+      sessionId: chat.id,
+      requestId: null,
+      finished: chat.status === "failed" ? ("failed" as const) : ("done" as const),
+      title: chat.title,
+      provider: chat.provider,
+      worktree: chat.worktree,
+      home: homeOf(chat),
+      kind: null,
+      target: null,
+      at: chat.updated_at_ms,
+    }))
+    .sort((a, b) => a.at - b.at);
 }
 
 /** The built-in providers, so a name shows before (or without) asking the daemon. */
@@ -136,7 +187,10 @@ const VERBS: Record<ToolKind, string> = {
 };
 
 /** "wants approval to run" or "asks", to go before the target; "needs you" when there is neither. */
-export function wants(item: Pick<AttentionItem, "kind" | "requestId" | "question">): string {
+export function wants(
+  item: Pick<AttentionItem, "kind" | "requestId" | "question" | "finished">,
+): string {
+  if (item.finished) return item.finished === "failed" ? "failed" : "finished";
   if (item.question) return "asks";
   if (item.requestId === null) return "needs you";
   return `wants approval to ${VERBS[item.kind ?? "other"] ?? "use"}`;
@@ -154,5 +208,5 @@ export function ago(at: number, now: number): string {
 
 /** Tests only. */
 export function resetAttention(): void {
-  useAttention.setState({ chats: [], names: {}, loaded: false });
+  useAttention.setState({ chats: [], sessions: [], names: {}, loaded: false });
 }

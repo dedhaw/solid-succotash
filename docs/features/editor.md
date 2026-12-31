@@ -35,7 +35,9 @@ and a remote one.
   green for added, amber for changed (from `/api/changes/diff`, refetched when
   the file is loaded, saved or picked up from disk; edits not saved yet are
   not marked).
-- A dot on the tab marks unsaved changes. Cmd+S / Ctrl+S saves. Closing a tab
+- A dot on the tab marks unsaved changes. Cmd+S / Ctrl+S saves. On a
+  narrow or touch screen, where there may be no such key, the header has a
+  **Save** button while there is something to save. Closing a tab
   with unsaved changes asks first (**Discard** or Cancel), wherever the close
   came from.
 - Unsaved text survives a reload of the window: it is kept in
@@ -55,7 +57,8 @@ and a remote one.
 - When a tab's worktree is removed, or the app is pointed at another daemon,
   the tab is closed if it has no unsaved changes. If it has, it stays, says
   the file can no longer be saved, and offers **Copy text** or **Discard
-  changes**; nothing more is sent to the daemon for it.
+  changes**; nothing more is sent to the daemon for it. If its workspace went
+  with the worktree, the tab moves to the workspace that shows instead.
 - Saving keeps the file's line endings: `\r\n`, `\n` or `\r`. In a file that
   mixes them, every line that was not edited keeps its own ending and new or
   changed lines get the file's most common one, so a one-line edit is a
@@ -117,7 +120,10 @@ untitled text stay in the code editor. All of it is in `markdown/`.
   header's columns, which are not shown. A table inside a list or a quote is
   shown as text. Leaving a table does not change the file, except that Enter
   or Down adds the line below when there is none. The blank line Markdown needs
-  after a table is written with the first letter typed there.
+  after a table is written with the first letter typed there. CodeMirror gives
+  the parse after a change 20 ms and ends it in the background; tables it has
+  not got to again stay drawn meanwhile, so the cell being typed in keeps the
+  keyboard (`keepUnparsed`; tests make a parse slow with `slowParsing`).
 - **Links** open with Command/Control+click: a web address in a browser tab, a
   file in an editor tab, `#heading` by going there.
 - **Rendered / Source** on the bar switches to the markdown itself, with line
@@ -262,6 +268,7 @@ a `path` relative to it, `/`-separated. Errors are the usual
 | `DELETE /api/fs/file` | query `root`, `path` | `204` |
 | `POST /api/fs/create` | body `{ root, path, kind: "file"\|"dir" }` | the new entry |
 | `POST /api/fs/rename` | body `{ root, from, to }` | the moved entry |
+| `POST /api/fs/add` | query `root`, `path` (the name included), `replace` (default false); the body is the file's raw bytes, up to 25 MB | `{ path, size, modified_ms }` |
 | `POST /api/fs/drop?name=` | raw bytes of a dropped or pasted file | `{ path, name, size }`: where the daemon kept it |
 
 Status codes:
@@ -273,6 +280,9 @@ Status codes:
 - `409 conflict` (write only): `expected_modified_ms` was sent and the file on
   disk has a different modification time, or is gone. Nothing was written.
   Send the write again without `expected_modified_ms` to overwrite.
+- `409 exists` (add only): the name is taken and `replace` was not set. Nothing
+  was written.
+- `413 too_large` (add and drop only): the body is over 25 MB.
 
 Details worth knowing:
 
@@ -293,9 +303,28 @@ Details worth knowing:
   a temporary file beside the target and renames it into place, and keeps the
   permissions of the file it replaces. Saving through a symlink that stays
   inside the root updates the file it points at.
+- **Add** takes any bytes, text or not, an empty file included. The folder must
+  exist. A folder with that name is never replaced (`400 invalid`), nor is
+  anything in `.git`. With `replace` it follows the same rules as a write.
 - **Delete** removes a folder with everything in it. Deleting a symlink removes
   the link, not its target. `.git` cannot be deleted or renamed, and neither
   can the root.
+
+## Adding files
+
+Drop files on a file tree (the Environment tray's Files tab, or the one beside
+an untitled buffer) to copy them into the worktree. `fileDrop.ts` does it for
+both.
+
+- A drop on a folder goes into it, a drop on a file goes beside it, and a drop
+  anywhere else goes to the top folder. The folder is lit while the files are
+  over it; for the top folder the whole tree is outlined.
+- **Nothing is overwritten without asking.** Files whose names are free are
+  added; for the others one question names them, and Cancel leaves them as
+  they are. The daemon is what refuses, so a file that appeared a moment ago
+  is safe as well.
+- Files of any kind, up to 25 MB each. A dropped folder is not taken, and a
+  message says so. One file that fails does not stop the others.
 
 ## Dropped and pasted files
 
@@ -310,7 +339,7 @@ what the terminal and the agent's text bar call for a drop or a paste.
 - A kept file is removed a week later, the next time something is dropped. A
   picture sent to an agent has been copied by then (docs/features/agents.md,
   "Pictures").
-- This is not a way to add a file to a worktree: nothing is written there.
+- This does not add a file to a worktree; for that see "Adding files".
 
 ## Staying inside the root
 
