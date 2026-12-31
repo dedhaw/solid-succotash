@@ -113,6 +113,9 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort level it was started with. Missing: the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The one worktree whose workspace the session belongs to. It is
     /// `worktree` at the start, and becomes a worktree the agent creates to
     /// work in (not one of several made at once). If the home worktree is
@@ -150,6 +153,9 @@ pub struct StartSession {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// One of the model's `effort_levels`. Omit for the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// Response of `POST /api/agents/providers/{id}/login` and `.../logout`: the
@@ -1190,6 +1196,7 @@ mod tests {
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
             model: Some("sonnet".into()),
+            effort: None,
             home: "/repo/wt".into(),
         };
         assert_eq!(

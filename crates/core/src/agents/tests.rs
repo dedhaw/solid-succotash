@@ -88,6 +88,7 @@ impl Fixture {
             prompt: None,
             title: None,
             model: None,
+            effort: None,
         }
     }
 
@@ -1821,6 +1822,42 @@ async fn a_model_that_cannot_go_on_a_command_line_is_refused_and_starts_nothing(
 }
 
 #[tokio::test]
+async fn a_session_is_started_with_the_effort_asked_for_and_again_after_a_restart() {
+    let fx = Fixture::new(listing_runner(Some(0)));
+    let mut request = fx.request("codex");
+    request.model = Some("gpt-6-luna".into());
+    request.effort = Some(" High ".into());
+    let codex = fx.service.start(request.clone()).await.unwrap();
+    assert_eq!(codex.effort.as_deref(), Some("high"));
+    let effort = ["-c", "model_reasoning_effort=high"];
+    assert_eq!(fx.spawner.requests()[0].args[..2], effort);
+
+    // Codex itself takes any word, so one its model does not have is refused here.
+    request.effort = Some("ultra".into());
+    let refused = fx.service.start(request).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(why)) if why.contains("low, high")),
+        "{refused:?}"
+    );
+    // Antigravity's models say their level themselves.
+    let mut request = fx.request("agy");
+    request.effort = Some("high".into());
+    let refused = fx.service.start(request).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(why)) if why.contains("effort")),
+        "{refused:?}"
+    );
+    assert_eq!(fx.spawner.requests().len(), 1);
+
+    let fx = fx.restart(listing_runner(Some(0)));
+    assert_eq!(fx.spawner.respawns()[0].1.args[..2], effort);
+    assert_eq!(
+        fx.service.sessions().await[0].effort.as_deref(),
+        Some("high")
+    );
+}
+
+#[tokio::test]
 async fn sessions_saved_before_there_were_models_come_back_without_one() {
     let fx = Fixture::new(all_installed());
     let worktree = fx.worktree("wt-a");
@@ -2072,6 +2109,7 @@ async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
             prompt: Some("the-prompt".into()),
             title: Some("Echo at work".into()),
             model: None,
+            effort: None,
         })
         .await
         .unwrap();
@@ -2119,7 +2157,7 @@ async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
 const CLAUDE_ANSWER: &str = r#"{"type":"system","subtype":"hook_started"}
 not json
 {"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"account":{"email":"someone@example.com"},"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"sonnet","displayName":"Sonnet 5.5","description":"Most efficient","resolvedModel":"claude-sonnet-5-5"}]}}}"#;
-const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Hidden","visibility":"hide"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast","visibility":"list"}]}"#;
+const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Hidden","visibility":"hide"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#;
 const AGY_MODELS: &str = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n";
 
 /// Every built-in installed and able to list its models; `codex` is signed

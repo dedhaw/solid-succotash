@@ -510,6 +510,16 @@ impl Service {
         let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
         let model = validate_model(request.model)?;
         takes_model(&provider, model.as_deref())?;
+        let effort = models::validate_effort(request.effort)?;
+        if effort.is_some() && provider.effort_args.is_none() {
+            return Err(Error::Invalid(format!(
+                "{} cannot be started with an effort of your choice; leave the effort out",
+                provider.name
+            )));
+        }
+        self.has_effort(&provider.id, model.as_deref(), effort.as_deref())
+            .await?;
+        let provider = provider.with_effort(effort.as_deref());
         let program = self.installed_program(&provider)?;
 
         let mut sessions = self.shared.sessions.lock().await;
@@ -533,6 +543,7 @@ impl Service {
             started_at_ms: now_ms(),
             spawned: Vec::new(),
             model,
+            effort,
             home: worktree.clone(),
             worktree,
         };
@@ -591,14 +602,12 @@ impl Service {
         request: workspace_protocol::agents::StartChat,
     ) -> Result<ChatSession> {
         let effort = models::validate_effort(request.effort.clone())?;
-        if let Some(effort) = &effort {
-            let levels = self
-                .effort_levels(&request.provider, request.model.as_deref())
-                .await;
-            if let Some(levels) = levels {
-                models::check_effort(effort, &levels)?;
-            }
-        }
+        self.has_effort(
+            &request.provider,
+            request.model.as_deref(),
+            effort.as_deref(),
+        )
+        .await?;
         let session = self.chat.start(request).await?;
         self.shared.show(&session.home).await;
         Ok(session)
@@ -630,6 +639,23 @@ impl Service {
             None => None,
         };
         self.chat.set_effort(id, effort, levels.as_deref())
+    }
+
+    /// Refuses an effort level the model does not have, when its CLI lists
+    /// the levels.
+    async fn has_effort(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<()> {
+        let Some(effort) = effort else {
+            return Ok(());
+        };
+        match self.effort_levels(provider, model).await {
+            Some(levels) => models::check_effort(effort, &levels),
+            None => Ok(()),
+        }
     }
 
     /// The effort levels of a provider's model (`None`: its default one), as
@@ -1625,7 +1651,8 @@ fn resume_session(
     spawner: &dyn Spawner,
     runner: &dyn CommandRunner,
 ) -> Result<()> {
-    let provider = find_definition(agents_dir, &session.provider)?;
+    let provider =
+        find_definition(agents_dir, &session.provider)?.with_effort(session.effort.as_deref());
     let program = locate_installed(runner, &provider)?;
     // Where it began, also when its home is another worktree now: a
     // provider's resume arguments (`--continue`, `resume --last`) find the
