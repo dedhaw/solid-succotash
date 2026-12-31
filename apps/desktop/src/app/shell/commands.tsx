@@ -11,7 +11,7 @@ import {
   LAYOUT_LABELS,
   type TabKind,
 } from "../workspace/model";
-import { selectCanReopen, selectTrayHost, useWorkspace } from "../workspace/store";
+import { selectCanReopen, selectTrayHost, selectTrayPlace, useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
 import { useTray } from "./useTray";
 import { useTrayFits } from "./useTrayFits";
@@ -54,7 +54,7 @@ export function ShellCommands() {
   const canReopen = useWorkspace(selectCanReopen);
   // A single pane showing a terminal has no tray, but its agent tab would.
   const trayHost = useWorkspace((state) => selectTrayHost(state) !== undefined);
-  const trayFits = useTrayFits(tray.place ?? "over");
+  const trayFits = useTrayFits();
 
   // `Mod+W`. Outside a Mac that is Control+W, which deletes a word in a shell:
   // written with `Ctrl` there, the key is left to a terminal that has the focus.
@@ -254,6 +254,11 @@ export function ShellCommands() {
           const pane = state.panes[0];
           if (host && pane) state.activateTab(pane.id, host.id);
           state.setTrayTab(page);
+          // Split panes: the page shows in the menu under the top bar's button.
+          if (selectTrayPlace(useWorkspace.getState()) === "menu") {
+            state.setTrayMenuOpen(true);
+            return;
+          }
           // Pushed away, or the window is too small for it to open by itself.
           if (!(state.trayOpen ?? trayFits)) state.setTrayOpen(trayFits ? null : true);
         },

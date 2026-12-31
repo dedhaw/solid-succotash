@@ -417,7 +417,7 @@ describe("workspaces", () => {
 describe("panes, tabs and trays", () => {
   beforeEach(() => workspace().openRepo("r1"));
 
-  it("puts the Environment tray over a lone agent pane and beside split panes", () => {
+  it("puts the Environment tray over a lone agent pane and in a menu for split panes", () => {
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().openTab("term");
     expect(selectSolo(workspace())).toBe(false);
@@ -426,7 +426,14 @@ describe("panes, tabs and trays", () => {
     workspace().openTab("agent");
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().setLayout("cols2");
-    expect(selectTrayPlace(workspace())).toBe("beside");
+    expect(selectTrayPlace(workspace())).toBe("menu");
+    // The menu is closed until asked for, and is not remembered.
+    expect(workspace().trayMenuOpen).toBe(false);
+    workspace().setTrayMenuOpen(true);
+    expect(workspace().trayMenuOpen).toBe(true);
+    expect(
+      JSON.parse(localStorage.getItem("workspace.layout") ?? "{}").trayMenuOpen,
+    ).toBeUndefined();
     expect(selectTrayVisible(workspace())).toBe(true);
     workspace().setTrayTab("changes");
     expect(workspace().trayTab).toBe("changes");

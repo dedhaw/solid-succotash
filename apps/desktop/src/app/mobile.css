@@ -67,12 +67,9 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .env-region {
+  .env-region,
+  .tb-env {
     display: none;
-  }
-
-  .shell[data-tray="beside"] .st-stage {
-    right: 0;
   }
 
   .shell[data-tray="shown"] .st-strip {

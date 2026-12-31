@@ -1,8 +1,10 @@
 /**
- * The 40px top bar: the frame, the sidebar toggle and the daemon status. The
- * rest is the top bar feature's (features/topbar): the repository switcher in
- * the centre, the bell on the right.
+ * The 40px top bar: the frame, the sidebar toggle, the daemon status and, in
+ * a split layout, the Environment button. The rest is the top bar feature's
+ * (features/topbar): the repository switcher in the centre, the bell on the
+ * right.
  */
+import { ChevronDown } from "lucide-react";
 import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
@@ -10,20 +12,48 @@ import { formatShortcut } from "../commands";
 import { SidebarIcon } from "../icons/ws";
 import { useShell } from "../store";
 import { useWorkspace } from "../workspace/store";
+import { ENV_MENU_BUTTON } from "./EnvTray";
 import { useFullscreen } from "./useFullscreen";
+import { useTray } from "./useTray";
 import "./topbar.css";
 
-/** The daemon connection. Says nothing while all is well: a dot, and words only for trouble. */
-function StatusDot() {
+/** The daemon connection. Shows nothing while all is well: a dot and words only for trouble. */
+function Status() {
   const status = useShell((state) => state.daemonStatus);
   const label = { connecting: "Connecting", online: "Connected", offline: "Daemon offline" }[
     status
   ];
+  const online = status === "online";
   return (
     <span className={`status status-${status}`} role="status">
-      <span className="status-dot" aria-hidden="true" />
-      <span className={status === "online" ? "sr-only" : undefined}>{label}</span>
+      {online ? null : <span className="status-dot" aria-hidden="true" />}
+      <span className={online ? "sr-only" : undefined}>{label}</span>
     </span>
+  );
+}
+
+/**
+ * Split panes take the whole stage, so the Environment tray has no place
+ * beside them: this button drops it down as a menu (EnvTray.tsx), under the
+ * bar's right end. A single pane has the tray itself and no button.
+ */
+function EnvironmentButton() {
+  const tray = useTray();
+  if (tray.place !== "menu") return null;
+  return (
+    <button
+      type="button"
+      id={ENV_MENU_BUTTON}
+      className="tb-env"
+      aria-haspopup="true"
+      aria-expanded={tray.open}
+      aria-controls="env-tray"
+      title={`${tray.open ? "Hide" : "Show"} environment (${formatShortcut("Mod+Alt+B")})`}
+      onClick={tray.toggle}
+    >
+      Environment
+      <ChevronDown size={13} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -68,7 +98,8 @@ export function TopBar() {
         <RepoSwitcher />
       </div>
       <div className="tb-right">
-        <StatusDot />
+        <Status />
+        <EnvironmentButton />
         {/* The bell exists only while a repository is open: it fades and slides in. */}
         <div className="tb-repo-only tb-bell-slot" inert={!hasRepo}>
           <Bell />
