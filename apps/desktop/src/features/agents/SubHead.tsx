@@ -1,19 +1,19 @@
 /** Who is on show in place of the chat, and the way back. Stays at the top while it scrolls. */
 import { ChevronLeft } from "lucide-react";
-import type { SubagentItem, WorkflowItem } from "./chat";
+import type { SubagentItem, ToolStatus, WorkflowItem } from "./chat";
 
 export function SubHead({
   item,
   back,
   onBack,
 }: {
-  item: SubagentItem | WorkflowItem;
+  item: SubagentItem | WorkflowItem | { name: string; status: ToolStatus; what: string | null };
   /** The agent whose chat it is. */
   back: string;
   onBack: () => void;
 }) {
   // A workflow says what it is for under the bar.
-  const what = item.type === "subagent" ? item.description : null;
+  const what = "what" in item ? item.what : item.type === "subagent" ? item.description : null;
   return (
     <div className="ag-subhead" data-status={item.status}>
       <button type="button" className="ag-back" aria-label={`Back to ${back}`} onClick={onBack}>

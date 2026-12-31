@@ -44,6 +44,15 @@
   overflow-wrap: anywhere;
 }
 
+.connect-card:focus {
+  outline: none;
+}
+
+.connect-card .connect-pair-target {
+  color: var(--text);
+}
+
+/* Also outside the form: a pairing that failed (PairScreen.tsx). */
 .connect-form {
   display: flex;
   flex-direction: column;
@@ -71,6 +80,7 @@
   font-size: var(--text-s);
 }
 
+.connect-card .connect-error,
 .connect-form .connect-error {
   margin: 0 0 var(--space-3);
   padding: var(--space-2) var(--space-3);
@@ -81,12 +91,17 @@
   overflow-wrap: anywhere;
 }
 
+.connect-scan {
+  margin-bottom: var(--space-3);
+}
+
 .connect-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
+.connect-scan button,
 .connect-actions button {
   min-height: 36px;
   padding: 0 var(--space-4);
@@ -119,6 +134,52 @@
 .connect-actions button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* The camera picture is behind the web view while a code is scanned. */
+:root[data-scanning],
+:root[data-scanning] body {
+  background: transparent;
+}
+
+/* Not `visibility`: a tab in front sets its own back to visible. Scanner.tsx makes it inert. */
+:root[data-scanning] body > :not(.scan-view) {
+  opacity: 0;
+}
+
+.scan-view {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.scan-frame {
+  width: min(70vw, 50vh);
+  aspect-ratio: 1;
+  border: 2px solid #fff;
+  border-radius: var(--radius-m);
+}
+
+/* Readable over whatever the camera sees, in either theme. */
+.scan-view p,
+.scan-view button {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: #000;
+  color: #fff;
+}
+
+.scan-view button {
+  min-width: 120px;
+  min-height: 44px;
 }
 
 .connect-help {
@@ -195,8 +256,13 @@
    so iOS does not zoom the page when one is focused. */
 @media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
   .connect-form input,
+  .connect-scan button,
   .connect-actions button {
     min-height: 44px;
+  }
+
+  .connect-scan button {
+    width: 100%;
   }
 
   .connect-form input {

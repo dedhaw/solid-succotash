@@ -15,10 +15,11 @@ use workspace_protocol::agents::{
     ChatCommandsQuery, ChatItem, ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript,
     ForkChat, LoginStarted, OpenChats, PermissionDetail, Provider, ProviderModels, RefreshMcp,
     RenameChat, RunShell, SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel,
-    SpawnedWorktree, StartChat, StartSession,
+    SetContinueAtReset, SpawnedWorktree, StartChat, StartSession,
 };
 
 use workspace_core::agents::now_ms;
+use workspace_protocol::agents::WorkflowTranscript;
 
 use crate::{error::ApiFailure, ApiResult, AppState};
 
@@ -50,6 +51,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/model", post(set_chat_model))
         .route("/chats/{id}/effort", post(set_chat_effort))
         .route("/chats/{id}/mcp", post(refresh_mcp))
+        .route("/chats/{id}/continue-at-reset", post(continue_at_reset))
         .route("/chats/{id}/title", post(rename_chat))
         .route("/chats/{id}/fork", post(fork_chat))
         .route(
@@ -57,6 +59,10 @@ pub fn router() -> Router<AppState> {
             get(whole_request).post(answer_permission),
         )
         .route("/chats/{id}/questions/{request_id}", post(answer_question))
+        .route(
+            "/chats/{id}/workflows/{item_id}/agents/{index}",
+            get(workflow_agent),
+        )
         .route("/chats/{id}/shell", post(run_shell))
         .route("/chats/{id}/shell/{item_id}/stop", post(stop_shell))
 }
@@ -152,6 +158,14 @@ async fn chat(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ChatTranscript>> {
     Ok(Json(core.agents.chat.transcript(&id)?))
+}
+
+async fn workflow_agent(
+    State(core): State<AppState>,
+    Path((id, item_id, index)): Path<(String, String, u32)>,
+) -> ApiResult<Json<WorkflowTranscript>> {
+    let chat = &core.agents.chat;
+    Ok(Json(chat.workflow_transcript(&id, &item_id, index).await?))
 }
 
 async fn send_message(
@@ -330,6 +344,20 @@ async fn run_shell(
 ) -> ApiResult<(StatusCode, Json<ChatItem>)> {
     let item = core.agents.chat.run_shell(&id, &json(body)?.command)?;
     Ok((StatusCode::CREATED, Json(item)))
+}
+
+/// Whether the chat goes on by itself when a usage limit has reset.
+async fn continue_at_reset(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<SetContinueAtReset>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    let on = json(body)?.on;
+    Ok(Json(core.agents.chat.set_continue_at_reset(
+        &id,
+        on,
+        now_ms(),
+    )?))
 }
 
 async fn stop_shell(

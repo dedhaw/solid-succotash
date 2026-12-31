@@ -5,6 +5,7 @@ import { type Ref, useImperativeHandle, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openFile } from "../features/editor/open";
 import { useDrawerStore } from "../features/mobile/drawer";
+import { PairPrompt } from "../features/mobile/PairScreen";
 import { newTerminalTab } from "../features/terminal/terminals";
 import type { XtermHandle, XtermProps } from "../features/terminal/Xterm";
 import { App } from "./App";
@@ -137,6 +138,13 @@ const covers: Record<string, CoverCase> = {
   "connect screen": {
     open: () => useShell.getState().setDaemonStatus("offline"),
     close: () => useShell.getState().setDaemonStatus("online"),
+  },
+  "pairing link": {
+    open: () => {
+      const target = { url: "http://100.64.0.1:7433", code: "abc" };
+      const prompt = render(<PairPrompt target={target} onClose={() => prompt.unmount()} />);
+    },
+    close: () => userEvent.click(screen.getByRole("button", { name: "Cancel" })),
   },
   opening: {
     open: () => useRepoOpening.setState({ opening: { name: "site" } as never }),
