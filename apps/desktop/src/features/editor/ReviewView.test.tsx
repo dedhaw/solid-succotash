@@ -6,7 +6,7 @@ import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { Changes, FileChange } from "../environment/changes";
-import { resetEnv } from "../environment/data";
+import { QUIET_POLL_MS, resetEnv } from "../environment/data";
 import { parseDiff } from "../environment/diff";
 import type { CodeEditorProps } from "./CodeEditor";
 import { EditorTabLabel, EditorTabView } from "./EditorTab";
@@ -572,6 +572,41 @@ describe("the review tab", () => {
     expect(await screen.findByText("No uncommitted changes in main.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("0 files changed");
     expect(screen.getByRole("button", { name: "Collapse all" })).toBeDisabled();
+  });
+
+  it("says so when a listed file turns out to be binary", async () => {
+    diffs["src/b.ts"] = answer("src/b.ts", "", { binary: true });
+    await review();
+    expect(await section("src/b.ts").findByText("Binary file: no diff to show.")).toBeVisible();
+    expect(section("src/b.ts").queryByRole("table")).toBeNull();
+  });
+
+  it("asks again by itself now and then, but not in a hidden window", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await review();
+      const settle = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+      const asked = listCalls().length;
+      await settle(QUIET_POLL_MS - 1000);
+      expect(listCalls()).toHaveLength(asked);
+      files = [file("src/a.ts")];
+      await settle(1000);
+      expect(listCalls()).toHaveLength(asked + 1);
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("1 file changed");
+
+      const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      await settle(QUIET_POLL_MS);
+      expect(listCalls()).toHaveLength(asked + 1);
+      // Back in the window: at once, not at the next turn.
+      hidden.mockRestore();
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await settle(500);
+      expect(listCalls()).toHaveLength(asked + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("asks for nothing while its tab is hidden", async () => {

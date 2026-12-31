@@ -167,6 +167,79 @@ describe("editor store", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("finds out from a reload that the worktree is gone, and keeps the text", async () => {
+    fetchMock.mockResolvedValue(fileReply("v1", 10));
+    await useEditor.getState().open("/repo", "a.txt");
+    await useEditor.getState().open("/repo", "b.txt");
+    useEditor.getState().edit(id, "my edit");
+    fetchMock.mockResolvedValueOnce(
+      json({ code: "not_found", message: "/repo does not exist" }, 404),
+    );
+    await useEditor.getState().reload(id);
+    expect(useEditor.getState().tabs.map((item) => item.id)).toEqual([id]);
+    // b.txt was in front and is gone: what is left is shown.
+    expect(useEditor.getState().activeId).toBe(id);
+    expect(tab()).toMatchObject({ gone: "worktree", content: "my edit", notice: null });
+  });
+
+  it("drops an answer for a file that was closed while it was read or saved", async () => {
+    let answer: (response: Response) => void = () => {};
+    const held = () =>
+      fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (answer = resolve)));
+    const { open, close, save, revalidate } = useEditor.getState();
+
+    held();
+    const opening = open("/repo", "a.txt");
+    close(id);
+    answer(fileReply("late", 10));
+    await opening;
+    expect(useEditor.getState().tabs).toEqual([]);
+
+    fetchMock.mockResolvedValueOnce(fileReply("v1", 10));
+    await open("/repo", "a.txt");
+    held();
+    const checking = revalidate(id);
+    close(id);
+    answer(fileReply("v2", 20));
+    await checking;
+    expect(useEditor.getState().tabs).toEqual([]);
+
+    fetchMock.mockResolvedValueOnce(fileReply("v1", 10));
+    await open("/repo", "a.txt");
+    useEditor.getState().edit(id, "mine");
+    held();
+    const saving = save(id);
+    close(id, true);
+    answer(json({ path: "a.txt", size: 4, modified_ms: 30 }));
+    expect(await saving).toBe(true);
+    expect(useEditor.getState().tabs).toEqual([]);
+  });
+
+  it("closes a file once its save lands on the daemon the app has since left", async () => {
+    fetchMock.mockResolvedValueOnce(fileReply("v1", 10));
+    await useEditor.getState().open("/repo", "a.txt");
+    useEditor.getState().edit(id, "mine");
+    let finish: (response: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (finish = resolve)));
+    const saving = useEditor.getState().save(id);
+    useEditor.getState().daemonChanged();
+    expect(tab().gone).toBe("daemon");
+    finish(json({ path: "a.txt", size: 4, modified_ms: 20 }));
+    await saving;
+    // Everything is saved, so there is nothing to rescue.
+    expect(useEditor.getState().tabs).toEqual([]);
+  });
+
+  it.each([["{oops"], ["null"], ['{"\\n/repo\\na.txt": {"content": 7}}']])(
+    "opens a file as it is on disk when the stored drafts are damaged: %s",
+    async (stored) => {
+      localStorage.setItem("editor.drafts", stored);
+      fetchMock.mockResolvedValueOnce(fileReply("v1", 10));
+      await useEditor.getState().open("/repo", "a.txt");
+      expect(tab()).toMatchObject({ status: "ready", content: "v1", notice: null });
+    },
+  );
+
   it("does not treat a missing file as a missing root", async () => {
     fetchMock.mockResolvedValueOnce(fileReply("v1", 10));
     await useEditor.getState().open("/repo", "a.txt");

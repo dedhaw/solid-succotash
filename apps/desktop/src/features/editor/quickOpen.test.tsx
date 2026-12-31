@@ -234,6 +234,15 @@ describe("the line mode", () => {
     }
   });
 
+  it("goes back to the file, where the cursor was, when no line was typed", async () => {
+    const { container } = mount();
+    setFrontFile(id);
+    reveal.revealLine(id, { line: 3, column: 2 });
+    await find("")[0]?.run();
+    expect(reveal.cursorOf(id)).toEqual({ line: 3, column: 2, lines: 5 });
+    expect(container.querySelector(".cm-content")).toHaveFocus();
+  });
+
   it("forgets an editor that went away", () => {
     const { unmount } = mount();
     setFrontFile(id);
