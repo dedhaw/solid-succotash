@@ -82,6 +82,10 @@ impl Housekeeper {
             };
             for entry in ended {
                 let mut state = entry.state.lock().unwrap();
+                if state.removed {
+                    // Meanwhile. Word of it now would bring it back in the lists.
+                    continue;
+                }
                 let limits = adapter.limits(&output, state.session.model.as_deref());
                 if !limits.is_empty() {
                     state.apply(Update::Limits(limits));

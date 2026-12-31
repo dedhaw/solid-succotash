@@ -1,14 +1,17 @@
 //! Whole chats, with a script in the place of agy.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::{builtin_adapters, ChatAdapter, ChatCodec, Service};
 use super::{AcpCodec, AntigravityAdapter};
+use crate::agents::runner::{CommandRunner, Limits};
 use crate::agents::testing::FakeRunner;
 use crate::{Context, EventBus};
+use tokio::sync::Notify;
 use workspace_protocol::agents::{
     AnswerPermission, ChatItem, ChatItemBody, ChatMode, ChatStatus, ChatTranscript,
     PermissionDecision, RateLimit, StartChat, ToolStatus,
@@ -34,6 +37,7 @@ while IFS= read -r line; do
       turn=$id
       case "$line" in
         *crash*) exit 3 ;;
+        *forbidden*) answer '{"stopReason":"refusal"}' "$id" ;;
         *wait*) say "{\"sessionUpdate\":\"tool_call\",\"status\":\"in_progress\",$CALL}" ;;
         *ask*)
           say "{\"sessionUpdate\":\"tool_call\",\"status\":\"in_progress\",$CALL}"
@@ -94,23 +98,27 @@ impl ChatAdapter for Scripted {
 
 struct Bench {
     chat: Service,
+    events: EventBus,
     tmp: tempfile::TempDir,
 }
 
 impl Bench {
     fn at(tmp: tempfile::TempDir) -> Self {
+        let runner = FakeRunner::default()
+            .at("agy", "/bin/sh")
+            .printing("agy", super::usage::USAGE);
+        Self::with(tmp, Arc::new(runner))
+    }
+
+    fn with(tmp: tempfile::TempDir, runner: Arc<dyn CommandRunner>) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
         };
         let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
         adapters.insert("agy".into(), Arc::new(Scripted));
-        let runner = Arc::new(
-            FakeRunner::default()
-                .at("agy", "/bin/sh")
-                .printing("agy", super::usage::USAGE),
-        );
         Self {
+            events: ctx.events.clone(),
             chat: Service::new(ctx, runner, adapters),
             tmp,
         }
@@ -122,15 +130,19 @@ impl Bench {
 
     async fn start_in(prompt: &str, mode: Option<ChatMode>) -> (Self, String) {
         let bench = Self::at(tempfile::tempdir().unwrap());
+        let id = bench.begin(prompt, mode).await;
+        (bench, id)
+    }
+
+    async fn begin(&self, prompt: &str, mode: Option<ChatMode>) -> String {
         let request = StartChat {
             provider: "agy".into(),
-            worktree: bench.tmp.path().to_str().unwrap().into(),
+            worktree: self.tmp.path().to_str().unwrap().into(),
             prompt: Some(prompt.into()),
             mode,
             ..StartChat::default()
         };
-        let id = bench.chat.start(request).await.unwrap().id;
-        (bench, id)
+        self.chat.start(request).await.unwrap().id
     }
 
     async fn until(&self, id: &str, done: impl Fn(&ChatTranscript) -> bool) -> ChatTranscript {
@@ -256,4 +268,76 @@ async fn the_accounts_limits_are_there_after_a_turn() {
     let windows: Vec<_> = limits.iter().map(|limit| limit.window.as_str()).collect();
     assert_eq!(windows, ["seven_day", "five_hour"]);
     assert_eq!(limits[1].status, "allowed_warning");
+}
+
+/// Counts how often the command is run, and answers when it is let go.
+#[derive(Default)]
+struct Slow {
+    runs: AtomicUsize,
+    go: Notify,
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for Slow {
+    fn locate(&self, program: &str) -> Option<PathBuf> {
+        (program == "agy").then(|| "/bin/sh".into())
+    }
+    async fn first_line(&self, _: &Path, _: &[String]) -> Option<String> {
+        None
+    }
+    async fn exit_code(&self, _: &Path, _: &[String]) -> Option<i32> {
+        None
+    }
+    async fn stdout(&self, _: &Path, _: &[String], _: &Path, _: Limits) -> Option<Vec<u8>> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        self.go.notified().await;
+        Some(super::usage::USAGE.as_bytes().to_vec())
+    }
+    async fn ask(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &Path,
+        _: &str,
+        _: &(dyn Fn(&str) -> bool + Send + Sync),
+        _: Limits,
+    ) -> Option<String> {
+        None
+    }
+    fn knows_flag(&self, _: &Path, _: &str) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_chat_removed_while_the_limits_are_read_stays_gone() {
+    let runner = Arc::new(Slow::default());
+    let bench = Bench::with(tempfile::tempdir().unwrap(), runner.clone());
+    let mut events = bench.events.subscribe();
+    let id = bench.begin("Go", None).await;
+    while runner.runs.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    bench.chat.remove(&id).await.unwrap();
+    runner.go.notify_one();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut kinds = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        kinds.push(event.kind);
+    }
+    assert_eq!(
+        kinds.last().map(|kind| &**kind),
+        Some("removed"),
+        "{kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_limits_are_not_read_after_a_turn_that_failed() {
+    let runner = Arc::new(Slow::default());
+    let bench = Bench::with(tempfile::tempdir().unwrap(), runner.clone());
+    let id = bench.begin("forbidden", None).await;
+    bench.until(&id, is(ChatStatus::Failed)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(runner.runs.load(Ordering::SeqCst), 0);
 }
