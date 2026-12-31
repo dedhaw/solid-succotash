@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -247,8 +247,15 @@ struct Process {
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// The process the terminal started, when the system gave it an id.
     pid: Option<i32>,
-    input: Mutex<mpsc::Sender<Vec<u8>>>,
+    input: Mutex<mpsc::Sender<Input>>,
     kill: Mutex<mpsc::Sender<()>>,
+}
+
+/// Something for the process to read.
+enum Input {
+    Typed(Vec<u8>),
+    /// The answer to an agent that asks whether its reports are understood.
+    Answer,
 }
 
 /// The parts of a terminal its threads share with the service.
@@ -275,6 +282,10 @@ struct Shared {
     removed: Mutex<bool>,
     /// What runs in the terminal, as last sampled.
     activity: Mutex<Activity>,
+    /// How often the agent in it is passed on and answered.
+    pace: Mutex<status::Pace>,
+    /// An answer to the agent is not written yet.
+    answer_waits: AtomicBool,
 }
 
 /// What a terminal's process is doing, as the sampler last saw it.
@@ -472,6 +483,8 @@ impl Service {
             active_at_ms: AtomicU64::new(0),
             removed: Mutex::new(false),
             activity: Mutex::new(Activity::default()),
+            pace: Mutex::default(),
+            answer_waits: AtomicBool::new(false),
         });
         // Not written back: the files already say all of this, and a command
         // that was cut off stays "running" on disk until something (an agent
@@ -508,7 +521,7 @@ impl Service {
             if let (Some(process), false) = (&terminal.process, bytes.is_empty()) {
                 terminal.shared.touch();
                 // Fails only when the writer thread is gone, i.e. the pty is closed.
-                let _ = lock(&process.input).send(bytes.to_vec());
+                let _ = lock(&process.input).send(Input::Typed(bytes.to_vec()));
             }
             Ok(())
         })
@@ -651,9 +664,11 @@ impl Service {
                 live_cwd: pid.and_then(activity::working_dir),
                 ..Activity::default()
             }),
+            pace: Mutex::default(),
+            answer_waits: AtomicBool::new(false),
         });
 
-        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let (input_tx, input_rx) = mpsc::channel::<Input>();
         let answers = spec.reports.then(|| input_tx.clone());
         let (kill_tx, kill_rx) = mpsc::channel::<()>();
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
@@ -693,9 +708,10 @@ impl Service {
                 let shared = shared.clone();
                 move || read_output(reader, &shared, answers, drained_tx)
             }),
-            std::thread::Builder::new()
-                .name(name("write"))
-                .spawn(move || write_input(writer, input_rx)),
+            std::thread::Builder::new().name(name("write")).spawn({
+                let shared = shared.clone();
+                move || write_input(writer, input_rx, &shared)
+            }),
             std::thread::Builder::new().name(name("wait")).spawn({
                 let shared = shared.clone();
                 move || wait_for_exit(child, &shared, kill_rx, drained_rx)
@@ -994,12 +1010,16 @@ impl Shared {
 
 impl Shared {
     /// Takes in what the agent in the terminal says about itself, and
-    /// announces it when it is news.
-    fn said(&self, said: status::Said, answers: &mpsc::Sender<Vec<u8>>) {
+    /// announces it when it is news, but not more often than [`status::Pace`] allows.
+    fn said(&self, said: status::Said, answers: &mpsc::Sender<Input>) {
         let report = match said {
             status::Said::Asks => {
-                // Fails only when the terminal is gone.
-                let _ = answers.send(status::ANSWER.to_vec());
+                let waits = self.answer_waits.load(Ordering::Relaxed);
+                if lock(&self.pace).answers(Instant::now(), waits) {
+                    self.answer_waits.store(true, Ordering::Relaxed);
+                    // Fails only when the terminal is gone.
+                    let _ = answers.send(Input::Answer);
+                }
                 return;
             }
             status::Said::Nothing => None,
@@ -1028,6 +1048,19 @@ impl Shared {
             }
             state.report = report;
         }
+        if lock(&self.pace).changed(Instant::now()) {
+            self.tell_report();
+        }
+    }
+
+    /// Announces a change of the report that was held back, once it may be.
+    fn tell_held_report(&self) {
+        if lock(&self.pace).due(Instant::now()) {
+            self.tell_report();
+        }
+    }
+
+    fn tell_report(&self) {
         self.events.publish(
             "terminal",
             "status",
@@ -1193,7 +1226,7 @@ fn resolve_title(title: Option<String>, program: Option<&str>, command: &Command
 fn read_output(
     mut reader: Box<dyn Read + Send>,
     shared: &Shared,
-    answers: Option<mpsc::Sender<Vec<u8>>>,
+    answers: Option<mpsc::Sender<Input>>,
     _drained: mpsc::Sender<()>,
 ) {
     let mut status = status::Reader::default();
@@ -1234,20 +1267,28 @@ fn read_output(
 
 /// Writer thread: queued input into the pty, so a process that is not reading
 /// can never block a request handler.
-fn write_input(mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Vec<u8>>) {
-    for bytes in input {
+fn write_input(mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Input>, shared: &Shared) {
+    for input in input {
+        let (bytes, answer) = match &input {
+            Input::Typed(bytes) => (bytes.as_slice(), false),
+            Input::Answer => (status::ANSWER, true),
+        };
         if writer
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| writer.flush())
             .is_err()
         {
             break;
         }
+        if answer {
+            shared.answer_waits.store(false, Ordering::Relaxed);
+        }
     }
 }
 
 /// Waiter thread: owns the process. Notices when it ends, or ends it when
-/// asked to (or when the terminal is dropped), then announces the exit.
+/// asked to (or when the terminal is dropped), then announces the exit. It
+/// wakes often for that, so it also announces what was held back meanwhile.
 fn wait_for_exit(
     mut child: Box<dyn Child + Send + Sync>,
     shared: &Shared,
@@ -1258,7 +1299,7 @@ fn wait_for_exit(
     let exit_code = loop {
         match kill.recv_timeout(EXIT_POLL) {
             Err(RecvTimeoutError::Timeout) => match child.try_wait() {
-                Ok(None) => {}
+                Ok(None) => shared.tell_held_report(),
                 // Ended by a signal from somewhere else: also "killed".
                 Ok(Some(status)) if status.signal().is_some() => break None,
                 Ok(Some(status)) => break Some(status.exit_code() as i32),
@@ -1307,8 +1348,8 @@ fn end_process(child: &mut (dyn Child + Send + Sync)) {
     #[cfg(unix)]
     if let Some(group) = child.process_id().and_then(|pid| i32::try_from(pid).ok()) {
         signal::send_to_group(group, signal::Signal::HangUp);
-        let deadline = std::time::Instant::now() + KILL_GRACE;
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + KILL_GRACE;
+        while Instant::now() < deadline {
             if !matches!(child.try_wait(), Ok(None)) {
                 return;
             }

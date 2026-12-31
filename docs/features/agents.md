@@ -239,8 +239,16 @@ configured for this, in the CLI's own settings or for the session.
 - opencode says everything a second time per conversation, with an `id`; those
   are left out. It says `idle` when a turn ends, never `done`, so a finished
   opencode shows as idle.
-- What it waits for (`message`) is cut to one line of 300 characters, and is
-  neither logged nor put in an event.
+- What it waits for (`message`) is cut to one line of 300 characters without
+  invisible ones (`unseen.rs`), and is neither logged nor put in an event.
+- **Whatever prints in that terminal can report**, a file shown with `cat` too;
+  the daemon cannot tell it from the agent. So a report only changes what is
+  shown, and is kept from becoming a flood (`Pace` in `terminal/status.rs`):
+  the report itself is always the newest, but its changes are announced at most
+  four times a second per terminal, the last one always. The question is
+  answered at most once a second, and not while an answer still waits to be
+  read. The system notification has its own limit: see
+  [notifications.md](notifications.md).
 
 Recorded with Claude Code 2.1.352, Codex, opencode and Antigravity; the
 sequences are in the tests of `crates/core/src/terminal/status.rs`.
