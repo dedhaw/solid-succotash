@@ -1,7 +1,8 @@
 /**
  * The review tab: every uncommitted change of one worktree, or everything its
- * branch changed, on one scrolling page, like the "Files changed" page of a pull request. A list of the files
- * to jump from, then a section per file with its diff. It is an editor tab
+ * branch changed, on one scrolling page, like the "Files changed" page of a
+ * pull request. A list of the files to jump from, then a section per file with
+ * its diff, whose lines can be commented on (`notes.ts`). It is an editor tab
  * whose `ref` is `review:<worktree>` (`open.ts`); the Environment tray's
  * "Review changes" opens it. See docs/features/changes.md.
  */
@@ -23,6 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { CodeIcon } from "../../app/icons/ws";
 import { Loader } from "../../app/ui/Loader";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
@@ -34,6 +36,8 @@ import {
 } from "../environment/changes";
 import type { TabViewProps } from "../tabs";
 import { DiffTable } from "./DiffTable";
+import { NoteBox, NotesBar } from "./NoteBox";
+import { type Note, placeOf, useNotes } from "./notes";
 import { openFile, setReviewAgainst, useReviewAgainst } from "./open";
 import { type DiffEntry, useDiffs, useReviewFeed } from "./reviewData";
 import { useCurrentFile } from "./reviewNav";
@@ -67,6 +71,7 @@ const AGAINST: { value: Against; label: string; title: string }[] = [
 ];
 
 const NONE: FileChange[] = [];
+const NO_NOTES: Note[] = [];
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
 
 /** An untracked folder that is a repository of its own: git lists it, not its files. */
@@ -124,6 +129,7 @@ interface Actions {
 }
 
 interface SectionProps {
+  worktree: string;
   file: FileChange;
   entry: DiffEntry | undefined;
   collapsed: boolean;
@@ -137,6 +143,7 @@ interface SectionProps {
 }
 
 const Section = memo(function Section({
+  worktree,
   file,
   entry,
   collapsed,
@@ -156,6 +163,14 @@ const Section = memo(function Section({
 
   const all = entry?.state === "ready" ? entry.rows : null;
   const rows = useMemo(() => (all && !whole ? all.slice(0, ROW_LIMIT) : all), [all, whole]);
+
+  const notes = useNotes(
+    useShallow((all) => (all[worktree] ?? NO_NOTES).filter((note) => note.path === path)),
+  );
+  // Comments whose lines are not drawn: changed since, or in a diff that is not shown.
+  const adrift = notes.filter((note) => !rows || placeOf(note, rows) < 0);
+  /** The diff is on its way, and may have their lines. */
+  const waiting = !entry && !hasNoDiff(file) && !(isDeferred(file) && !forced);
 
   let body = null;
   if (collapsed) {
@@ -228,7 +243,7 @@ const Section = memo(function Section({
       <>
         {entry.mode ? <p className="rv-note rv-mode">{entry.mode}</p> : null}
         <div className="rv-lines">
-          <DiffTable path={path} rows={rows} wrap={wrap} />
+          <DiffTable worktree={worktree} path={path} rows={rows} wrap={wrap} notes={notes} />
         </div>
         {more > 0 ? (
           <p className="rv-note">
@@ -300,11 +315,26 @@ const Section = memo(function Section({
         ) : null}
       </div>
       <div className="rv-file-body" id={bodyId} hidden={collapsed}>
+        {collapsed || waiting || adrift.length === 0 ? null : (
+          <Adrift worktree={worktree} notes={adrift} />
+        )}
         {body}
       </div>
     </section>
   );
 });
+
+/** Comments with no line to be under, so that none is out of sight. */
+function Adrift({ worktree, notes }: { worktree: string; notes: Note[] }) {
+  return (
+    <div className="rv-adrift">
+      <p>These comments are on lines that are not in the diff shown now.</p>
+      {notes.map((note) => (
+        <NoteBox key={note.id} worktree={worktree} note={note} />
+      ))}
+    </div>
+  );
+}
 
 type Flags = Record<string, true>;
 const NO_FLAGS: Flags = {};
@@ -466,6 +496,17 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     void ask();
   };
 
+  // On files that are no longer in the list.
+  const lost = useNotes(
+    useShallow((all) =>
+      changes
+        ? (all[worktree] ?? NO_NOTES).filter(
+            (note) => !files.some((file) => file.path === note.path),
+          )
+        : NO_NOTES,
+    ),
+  );
+
   const count = files.length;
   const added = changes?.totals?.added ?? files.reduce((sum, file) => sum + file.added, 0);
   const removed = changes?.totals?.removed ?? files.reduce((sum, file) => sum + file.removed, 0);
@@ -510,6 +551,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     page = files.map((file) => (
       <Section
         key={file.path}
+        worktree={worktree}
         file={file}
         entry={diffs[file.path]}
         collapsed={collapsed[file.path] === true}
@@ -652,9 +694,11 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
           </nav>
         ) : null}
         <div className="rv-scroll" ref={scroller} onPointerDown={() => setListOpen(false)}>
+          {lost.length > 0 ? <Adrift worktree={worktree} notes={lost} /> : null}
           {page}
         </div>
       </div>
+      <NotesBar worktree={worktree} />
     </div>
   );
 }
