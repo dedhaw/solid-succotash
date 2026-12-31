@@ -8,6 +8,8 @@
   min-height: 0;
   height: 100%;
   --ag-bar: var(--composer-pane);
+  /* Read by the status pills too (features/statusline). */
+  --ag-ring: var(--surf);
   --ag-chip: #34312c;
   --ag-bubble: #26231f;
   --ag-bar-focus: #2c2925;
@@ -15,6 +17,7 @@
 
 .ag-root[data-solo="true"] {
   --ag-bar: var(--composer);
+  --ag-ring: var(--bg);
   --ag-chip: #24221f;
   --ag-bar-focus: #23211d;
 }

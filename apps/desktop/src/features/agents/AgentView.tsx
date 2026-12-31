@@ -84,15 +84,15 @@ function useTabChat(tab: Tab, worktree: string | null) {
     worktree ? state.fresh[freshKey(tab.id, worktree)] === true : false,
   );
   const dropChat = useAgentData((state) => state.dropChat);
-  const setTabRef = useWorkspace((state) => state.setTabRef);
+  const updateTab = useWorkspace((state) => state.updateTab);
   const [loaded, setLoaded] = useState<ChatTranscript | null>(null);
   const chatId = tab.ref;
 
   useEffect(() => {
     if (chats === null || !worktree) return;
     const next = chatForTab(tab, worktree, chats, takenChats(tab.id), fresh);
-    if (next !== tab.ref) setTabRef(tab.id, next);
-  }, [chats, worktree, tab, fresh, setTabRef]);
+    if (next !== tab.ref) updateTab(tab.id, { ref: next });
+  }, [chats, worktree, tab, fresh, updateTab]);
 
   useEffect(() => {
     if (!chatId) return;
@@ -134,7 +134,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     const rect = paneRects(state.tree)[paneId];
     return !rect || (rect.x < 0.001 && rect.y + rect.h > 0.999);
   });
-  const setTabRef = useWorkspace((state) => state.setTabRef);
+  const updateTab = useWorkspace((state) => state.updateTab);
   const providers = useAgentData((state) => state.providers);
   const picked = useAgentData((state) => state.picked);
   const menuOpen = useAgentData((state) => state.menu === tab.id);
@@ -217,7 +217,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         setPending({ text: value, after: 0 });
         const started = await startChat({ provider: providerId, worktree, prompt: value });
         noteChat(started);
-        setTabRef(tab.id, started.id);
+        updateTab(tab.id, { ref: started.id });
       }
     } catch (cause) {
       setPending(null);
@@ -255,7 +255,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (!session || !worktree) return;
     // A chat keeps its harness: another one means a new, empty chat.
     setFresh(tab.id, worktree, true);
-    setTabRef(tab.id, undefined);
+    updateTab(tab.id, { ref: undefined });
   };
 
   return (
@@ -281,7 +281,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onAnswer={answer}
           />
         ) : provider ? (
-          <TerminalAgent provider={provider} worktree={worktree} visible={visible} />
+          <TerminalAgent
+            provider={provider}
+            worktree={worktree}
+            visible={visible}
+            focused={focused}
+          />
         ) : null}
       </div>
       <div className="ag-foot">

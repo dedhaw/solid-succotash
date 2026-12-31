@@ -179,12 +179,13 @@ interface TabKindDef {
   Icon: ComponentType<{ size?: number }>;
   View: ComponentType<TabViewProps>;   // { tab, paneId, visible, focused }
   Label?: ComponentType<TabLabelProps>; // { tab, active }: replaces icon + title in the tab
+  Extra?: ComponentType<TabLabelProps>; // more controls in the tab, before its close button (a sibling of the tab's own button)
 }
 ```
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | Old Agents panel in a column (`.ag-placeholder`); `Label` shows status dot + provider id. |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, `Extra` = the harness menu button. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
@@ -347,7 +348,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label ⇄ switcher cross-slide; repo-only controls fade/slide in; `/ branch` slides in and out; branch name swap; repository menu opens and closes | Bell shake, badge pop; attention popover |
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast enter and collapse out; modal and scrim in and out | — |
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
-| `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
+| `agent.*` | `ag-` | `features/agents/tab.tsx`, `AgentView.tsx`, `Transcript.tsx`, `HarnessMenu.tsx`, `TerminalAgent.tsx`, `Markdown.tsx`, `agentData.ts`, `agent.css`; pills: `features/statusline` | Rows rise in; verb swap; live dot and ellipsis; thinking dots; approval card collapsing to its summary; chat fading in when the tab moves to another workspace; send ⇄ stop; selector tab folding away with a tab strip; harness menu in and out; foot clearing the sidebar pill | The old chat fading out under the new one (it is replaced at once); an attach button (the chat API takes text only) |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/tab.tsx` | — | All |
@@ -374,8 +375,9 @@ tab`, `Move this tab to a new pane on the right / below`
   doubles with the shell's. The sidebar's Reveal (`lib/native.ts`,
   docs/features/native.md) / Close workspace replaces the removal part;
   creating one is the palette's "New workspace" (the mocks have no button).
-- The old sidebar's **Agents** panel is the placeholder agent tab. Its `New
-  agent` command still calls `revealSidebar()`, which now only opens the tray.
+- The old sidebar's **Agents** panel (terminal agents: start with a prompt,
+  show, stop, remove; providers) is a settings page, Settings → Terminal agents, and
+  still the `?view=agents` pop-out. Its commands exist while it is mounted.
 - The old main tab row (Terminal, Editor, Browser, Diagrams) is gone: each is
   a tab kind. "Open … in a new window / as a widget" remain palette commands.
 - The daemon status is a dot in the top bar; it says "Connecting" / "Daemon
@@ -384,6 +386,6 @@ tab`, `Move this tab to a new pane on the right / below`
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.
-- Placeholders: the agent view, all three Environment bodies, the bell, static (non-sliding) tab highlights, and
+- Placeholders: all three Environment bodies, the bell, static (non-sliding) tab highlights, and
   tab dragging (not built).
 - `tests/bdd` drivers have not been updated to the new shell.

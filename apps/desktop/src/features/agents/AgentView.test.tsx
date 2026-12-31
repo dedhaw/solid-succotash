@@ -31,8 +31,8 @@ vi.mock("../../lib/daemon", async (original) => ({
 }));
 
 // xterm needs a real layout: the terminal is stood in for.
-vi.mock("../terminal/TerminalView", () => ({
-  TerminalView: ({ id }: { id: string }) => <div data-testid="terminal">{id}</div>,
+vi.mock("../terminal/TerminalEmbed", () => ({
+  TerminalEmbed: ({ id }: { id: string }) => <div data-testid="terminal">{id}</div>,
 }));
 
 const pills = vi.hoisted(() => vi.fn());
@@ -353,7 +353,7 @@ describe("a running chat", () => {
 
   beforeEach(() => {
     hold({ session: chat({ status: "needs", seq: 8 }), items });
-    workspace().setTabRef(onlyTab().id, "c1");
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
   });
 
   it("draws messages, compact tool rows and sub-agents", async () => {
@@ -501,7 +501,7 @@ describe("a running chat", () => {
 
 describe("the tab's chat", () => {
   it("is empty again, without an error, when the daemon no longer has it", async () => {
-    workspace().setTabRef(onlyTab().id, "gone");
+    workspace().updateTab(onlyTab().id, { ref: "gone" });
     await show();
 
     await waitFor(() => expect(onlyTab().ref).toBeUndefined());
@@ -687,7 +687,7 @@ describe("the harness", () => {
 describe("the transcript's scroll", () => {
   it("keeps the end in view, unless the reader scrolled up", async () => {
     hold({ session: chat({ status: "working", seq: 1 }), items: [said("i1", "Go")] });
-    workspace().setTabRef(onlyTab().id, "c1");
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
     await show();
     await screen.findByText("Go");
     const scroller = document.querySelector(".ag-scroll") as HTMLElement;

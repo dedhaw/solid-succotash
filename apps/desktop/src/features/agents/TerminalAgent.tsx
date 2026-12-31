@@ -3,17 +3,12 @@
  * opencode, …): its terminal session in this worktree, or a button to start
  * one. There is no text bar: the provider's own prompt is in the terminal.
  */
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { useShell } from "../../app/store";
+import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { useAgentData } from "./agentData";
 import { startLogin, startSession } from "./api";
 import type { Provider, Session } from "./types";
-import "../terminal/terminal.css";
-
-// xterm.js is large: loaded when a terminal is first shown.
-const TerminalView = lazy(() =>
-  import("../terminal/TerminalView").then((module) => ({ default: module.TerminalView })),
-);
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
@@ -40,9 +35,11 @@ export interface TerminalAgentProps {
   worktree: string | null;
   /** The tab is on screen. */
   visible: boolean;
+  /** On screen, in the pane the keyboard acts on. */
+  focused: boolean;
 }
 
-export function TerminalAgent({ provider, worktree, visible }: TerminalAgentProps) {
+export function TerminalAgent({ provider, worktree, visible, focused }: TerminalAgentProps) {
   const sessions = useAgentData((state) => state.sessions);
   const loadSessions = useAgentData((state) => state.loadSessions);
   const [busy, setBusy] = useState(false);
@@ -52,9 +49,13 @@ export function TerminalAgent({ provider, worktree, visible }: TerminalAgentProp
   if (session) {
     return (
       <div className="ag-term">
-        <Suspense fallback={null}>
-          <TerminalView id={session.terminal_id} title={session.title} active={visible} />
-        </Suspense>
+        <TerminalEmbed
+          key={session.terminal_id}
+          id={session.terminal_id}
+          title={session.title}
+          active={focused}
+          visible={visible}
+        />
       </div>
     );
   }

@@ -126,6 +126,7 @@ describe("AccountsPanel", () => {
     const list = Array.isArray(features) ? features : [features];
     expect(list.map((feature) => [feature.id, feature.area])).toEqual([
       ["agents", "main"],
+      ["agent-sessions", "settings"],
       ["accounts", "settings"],
     ]);
     expect(list[1]).toMatchObject({ title: "Agent accounts", Panel: AccountsPanel });
