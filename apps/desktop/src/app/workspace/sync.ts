@@ -13,8 +13,9 @@ import {
   takeAgentTabsAlong,
 } from "../../features/agents/show";
 import { harnessName, knowsHarness, useAttention } from "../../features/attention/store";
-import type { RepoWorktrees } from "../../features/worktrees/api";
+import type { RepoWorktrees, WorktreeCopied } from "../../features/worktrees/api";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
+import { noteSetups } from "../../features/worktrees/setups";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
@@ -44,23 +45,47 @@ let latestOpeners = 0;
 let newestWorktrees: Promise<void> = Promise.resolve();
 
 /**
+ * No list has come from the daemon yet. A new object for each daemon (and
+ * each window), so an answer from the one before is not taken for the first.
+ */
+let firstList = { waiting: true };
+
+function awaitFirstList(): void {
+  firstList = { waiting: true };
+}
+
+/**
  * Asks the daemon for its repositories and worktrees again. Resolves once the
  * store holds an answer at least as new as this request: a request that was
  * overtaken by a later one waits for that one, so what the caller reads next
  * is never older than its own question.
+ *
+ * An answer that was overtaken is dropped, except the very first one: while a
+ * window starts it asks several times over, and it has nothing better to show
+ * than the first list that comes. As with any list that may be out of date,
+ * that one cannot say a worktree is gone.
  */
 export function refreshWorktrees(): Promise<void> {
   const request = ++latestWorktrees;
   const selected = useShell.getState().activeWorktree;
+  const first = firstList;
   const mine = (async () => {
     try {
       const list = await listWorktrees({ dirty: false });
-      if (request !== latestWorktrees) return await newestWorktrees;
+      if (request !== latestWorktrees) {
+        if (first === firstList && first.waiting && Array.isArray(list)) {
+          first.waiting = false;
+          useWorkspace.getState().syncDaemon(list, null, false);
+        }
+        return await newestWorktrees;
+      }
       // Anything that is not a list (an older daemon, a proxy's error page) says nothing.
       if (!Array.isArray(list)) return;
       // A worktree selected while the list was on its way (restored at launch,
       // or just created) may be missing from it without being gone: ask again.
       const fresh = useShell.getState().activeWorktree === selected;
+      noteSetups(list);
+      first.waiting = false;
       useWorkspace.getState().syncDaemon(list, null, fresh);
       if (!fresh) await refreshWorktrees();
     } catch {
@@ -535,6 +560,9 @@ export async function openRepoByPath(path: string): Promise<void> {
   try {
     const repo = await addRepo(path);
     await refreshWorktrees();
+    // Answered on the welcome screen: with a repository open, the switcher
+    // would take the prompt for its own, and open with the keyboard in it.
+    if (!useWorkspace.getState().repo) useRepoPrompt.getState().setOpen(false);
     useWorkspace.getState().openRepo(repo.id);
   } finally {
     // A newer open owns the state now; this one, done or failed, leaves it be.
@@ -591,6 +619,25 @@ export const useRepoPrompt = create<RepoPrompt>((set) => ({
   setOpen: (open) => set({ open }),
 }));
 
+/**
+ * Says when a new worktree did not get all the ignored files it was to get.
+ * When it did there is nothing to say.
+ */
+function sayNotCopied(copied: Partial<WorktreeCopied> | null): void {
+  const name = copied?.path?.split("/").filter(Boolean).pop();
+  if (!copied || !name) return;
+  if (copied.error) {
+    toast(`Could not copy ignored files into ${name}: ${copied.error}`);
+    return;
+  }
+  const first = copied.skipped?.[0];
+  if (!first) return;
+  const more = (copied.skipped_total ?? 1) - 1;
+  toast(
+    `Not copied into ${name}: ${first.path} (${first.reason})${more > 0 ? ` and ${more} more` : ""}`,
+  );
+}
+
 /** Keeps the workspace store in step with the daemon. */
 export function useWorkspaceSync(): void {
   const daemonStatus = useShell((state) => state.daemonStatus);
@@ -606,6 +653,7 @@ export function useWorkspaceSync(): void {
     const stops = [
       subscribe((event: DaemonEvent) => {
         void refreshWorktrees();
+        if (event.kind === "copied") sayNotCopied(event.payload as Partial<WorktreeCopied> | null);
         // The daemon forgets who created a worktree when it is removed.
         if (event.kind === "removed") void refreshOpeners();
       }, "worktrees"),
@@ -624,6 +672,7 @@ export function useWorkspaceSync(): void {
       }, "connection"),
       onDaemonChange(() => {
         forgetDaemon();
+        awaitFirstList();
         void refreshWorktrees();
         void refreshSessions();
         void refreshOpeners();
@@ -631,6 +680,7 @@ export function useWorkspaceSync(): void {
     ];
     return () => {
       latestWorktrees++;
+      awaitFirstList();
       latestSessions++;
       latestOpeners++;
       for (const batch of settling.values()) clearTimeout(batch.timer);

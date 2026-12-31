@@ -1,0 +1,21 @@
+/**
+ * Phones and tablets: a finger, and a keyboard that takes up the screen.
+ */
+
+/** Must match the "touch" media query in `app/mobile.css`. */
+export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
+
+/** True when the only way to point is a finger, so typing needs the on-screen keyboard. */
+export function isTouchOnly(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia(TOUCH_QUERY).matches;
+}
+
+/**
+ * Puts the cursor in a text field the person did not tap: when its tab comes
+ * to the front, after an answer, and so on. Does nothing on a touch screen,
+ * where that would bring up the keyboard over what they came to read. A field
+ * that is already being typed in keeps the keyboard, since nothing changes.
+ */
+export function focusForTyping(field: { focus(options?: FocusOptions): void } | null | undefined) {
+  if (!isTouchOnly()) field?.focus({ preventScroll: true });
+}

@@ -31,13 +31,27 @@ const VERBS: Record<ToolKind, [running: string, done: string]> = {
   other: ["Using", "Used"],
 };
 
-/** "Read lib/auth.ts", "Running npm test": the verb says what the call does and how far it is. */
-export function toolVerb(kind: ToolKind, status: ToolStatus, background = false): string {
+/**
+ * "Read lib/auth.ts", "Running npm test": the verb says what the call does and
+ * how far it is. `tool`: Codex deletes a file with a call of the kind "edit",
+ * and its plan is no tool that it used.
+ */
+export function toolVerb(
+  kind: ToolKind,
+  status: ToolStatus,
+  background = false,
+  tool = "",
+): string {
   if (status === "denied") return "Denied";
   // Cut short by the user or a restart: no failure, so the dot stays plain.
   if (status === "stopped") return "Stopped";
   if (background && status === "running") return "Running in the background:";
-  const [running, done] = VERBS[kind] ?? VERBS.other;
+  const [running, done] =
+    kind === "edit" && tool === "Delete"
+      ? ["Deleting", "Deleted"]
+      : tool === "Plan"
+        ? ["Updating", "Updated"]
+        : (VERBS[kind] ?? VERBS.other);
   // A failed call keeps its verb; its dot says how it went.
   return status === "running" ? running : done;
 }
@@ -163,7 +177,7 @@ const ToolRow = memo(function ToolRow({
         data-status={item.status}
       >
         <span className="ag-dot" />
-        {verb ? <Verb text={toolVerb(item.kind, item.status, item.background)} /> : null}
+        {verb ? <Verb text={toolVerb(item.kind, item.status, item.background, item.tool)} /> : null}
         {file ? (
           <button
             type="button"

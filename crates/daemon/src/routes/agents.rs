@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/chat-cleanup", get(chat_cleanup))
         .route("/open-chats", post(open_chats))
         .route("/chats/{id}/typing", post(typing_in_chat))
+        .route("/chats/{id}/seen", post(chat_seen))
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
         .route("/chats/{id}/messages", post(send_message))
@@ -284,6 +285,11 @@ async fn typing_in_chat(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     core.agents.chat.typing(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn chat_seen(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    core.agents.chat.seen(&id)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -308,8 +308,12 @@ function StageLayer({ stage, live }: { stage: PaneState; live: boolean }) {
   );
 }
 
-/** `shown` is false while the welcome screen covers the stage: nothing in it is visible then. */
-export function Stage({ shown }: { shown: boolean }) {
+/**
+ * `shown` is false while the welcome screen covers the stage: nothing in it is
+ * visible then. `covered`: something is over it that has the keyboard. Its
+ * views are out of reach but go on as if they were in front.
+ */
+export function Stage({ shown, covered = false }: { shown: boolean; covered?: boolean }) {
   const layout = useWorkspace((state) => state.layout);
   const tree = useWorkspace((state) => state.tree);
   const panes = useWorkspace((state) => state.panes);
@@ -336,7 +340,7 @@ export function Stage({ shown }: { shown: boolean }) {
   useEffect(() => abortTabDrag, []);
 
   return (
-    <main className="st-stage" id="stage" inert={!shown} aria-hidden={!shown}>
+    <main className="st-stage" id="stage" inert={!shown || covered} aria-hidden={!shown}>
       {order.current.map((key) => {
         const stage = stages.get(key);
         return stage ? <StageLayer key={key} stage={stage} live={key === live} /> : null;

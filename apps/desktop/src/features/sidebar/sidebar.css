@@ -283,6 +283,18 @@
   background: var(--dim);
 }
 
+/* An agent here finished, and nobody has looked at it yet. While another one
+   works or waits, the dot is that one's and the ring says this. */
+.sb-dot[data-unseen] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 45%, transparent);
+}
+
+.sb-dot[data-status="done"][data-unseen],
+.sb-dot[data-status="idle"][data-unseen] {
+  background: var(--ok);
+  transform: none;
+}
+
 .sb-hint {
   color: var(--text-faint);
   font-size: 11px;
@@ -495,7 +507,7 @@
   box-shadow: 0 1px 0 var(--border-strong);
 }
 
-.sb-name:disabled {
+.sb-name[aria-busy="true"] {
   opacity: 0.6;
 }
 

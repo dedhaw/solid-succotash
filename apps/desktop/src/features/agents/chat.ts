@@ -279,6 +279,8 @@ export interface PermissionItem extends ItemBase {
   tool: string;
   kind: ToolKind;
   target: string | null;
+  /** Ids of the `tool` items it is about, when the provider names them. See `isCallOf`. */
+  calls?: string[];
   status: PermissionStatus;
   /** What the request is for, in the provider's own words. Missing when it gave none. */
   description?: string | null;
@@ -564,6 +566,8 @@ export interface ChatSession {
   rewindable_from?: string;
   /** The chat this one is a copy of. */
   forked_from?: ChatForkedFrom;
+  /** It finished or failed and nobody has looked at it since (`markChatSeen`). Missing otherwise. */
+  unseen?: boolean;
   /** The MCP servers of the running agent. Missing: it has none, or has ended. */
   mcp_servers?: McpServer[];
   /**
@@ -573,6 +577,12 @@ export interface ChatSession {
    * and the next message starts its agent. Missing otherwise.
    */
   asleep?: boolean;
+  /**
+   * True while no turn runs but a sub-agent goes on, which `interruptChat`
+   * ends. `status` is then still what the turn made it, and the chat takes a
+   * message. Missing otherwise.
+   */
+  still_working?: boolean;
 }
 
 /** Where a chat was copied from. The source may be gone since. */
@@ -632,8 +642,7 @@ export interface ChatDeltaEvent {
  * in a terminal with `startSession` from `./api`.
  */
 export function providerSupportsChat(provider: Provider): boolean {
-  // `chat` is missing on a daemon older than chat sessions.
-  return (provider as Provider & { chat?: boolean }).chat === true;
+  return provider.chat === true;
 }
 
 const BASE = "/api/agents/chats";
@@ -809,6 +818,11 @@ export function forkChat(id: string, beforeItem?: string): Promise<ChatSession> 
 /** Ends the agent's process. The session and its transcript stay listed. */
 export function stopChat(id: string): Promise<void> {
   return api<void>(`${chatPath(id)}/stop`, { method: "POST" });
+}
+
+/** A person has looked at how the chat finished: it is not `unseen` any more, in any window. */
+export function markChatSeen(id: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/seen`, { method: "POST" });
 }
 
 /** Stops the session if needed and removes it from the daemon. */

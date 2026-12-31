@@ -1,5 +1,6 @@
-/** Test data for chats that wait for a person. Tests only. */
+/** Test data for agents that wait for a person. Tests only. */
 import type { ChatSession, PendingPermission } from "../agents/chat";
+import type { AgentReport, Session } from "../agents/types";
 
 export function pendingRequest(overrides: Partial<PendingPermission> = {}): PendingPermission {
   return {
@@ -35,4 +36,25 @@ export function chatSession(overrides: Partial<ChatSession> = {}): ChatSession {
 /** A chat with one unanswered request. */
 export function waitingChat(overrides: Partial<ChatSession> = {}): ChatSession {
   return chatSession({ status: "needs", pending: [pendingRequest()], ...overrides });
+}
+
+/** An agent in a terminal that last said this; one that said nothing without `report`. */
+export function terminalAgent(
+  report?: Partial<AgentReport>,
+  overrides: Partial<Session> = {},
+): Session {
+  return {
+    id: "s1",
+    provider: "codex",
+    worktree: "/code/app-login",
+    terminal_id: "t1",
+    title: "Fix the login redirect",
+    status: "running",
+    exit_code: null,
+    started_at_ms: 1,
+    ...(report
+      ? { report: { state: "working", question: false, message: null, at_ms: 1, ...report } }
+      : {}),
+    ...overrides,
+  };
 }
