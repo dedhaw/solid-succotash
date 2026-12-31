@@ -176,6 +176,35 @@ command running (`chat/pull_step.rs`), whether a turn runs or not.
   "waiting on checks" or "merging" in place of "working". A chat that needs
   the person says that instead.
 
+### Monitoring a pull request
+
+`/monitor-pr [number or address]` has the agent wait for a pull request's
+checks, look into the ones that fail, and say when it can be merged. Without a
+number it is the pull request of the branch in the chat's home.
+
+- **The skill.** When it starts, the daemon writes the skill `monitor-pr`
+  (`crates/core/src/agents/skills/monitor-pr/SKILL.md`) into Claude Code's
+  folder, unless the person has a skill or a command of that name
+  ([ADR-025](../adr/025-the-app-installs-a-skill-for-claude-code.md)). To keep a
+  changed copy, delete the line in it that says the app installed it.
+- **The message** goes to the CLI as typed if the CLI has listed such a command
+  (`GET /commands`). Otherwise the agent is sent the skill's text, whatever its
+  provider. The transcript shows what was typed in both cases.
+- **The state.** `pull_step` is `{ kind: "monitoring", number?, checks? }` from
+  that message until its turn ends, also while the agent waits with
+  `gh pr checks --watch` or fixes something. A command it left waiting in the
+  background goes on with it, and so does the turn that this wakes the agent
+  for. While `gh pr merge` runs it is `merging`. It ends with an error, an
+  interrupt, a stop or another message. A turn that goes on after a restart of
+  the daemon still monitors; a wait in the background ended with the old daemon.
+- **The counts.** `checks` is `{ total, pending, failed }`, as `gh pr checks`
+  lists them: a skipped check counts as done, and of one that ran again only the
+  newest run counts. The daemon reads them every 20 seconds with `gh pr view`
+  (`chat/monitor.rs`), only while a chat monitors. They are missing until they
+  are read, when there are no checks, and when `gh` is missing or fails.
+- Asked in other words ("watch my PR"), Claude may run the skill too, but the
+  chat then shows only "Waiting for checks", above.
+
 ### Models
 
 `GET /models` answers one `ProviderModels` per provider that is **installed
@@ -1010,7 +1039,8 @@ leaves those that work. Signing in is `codex mcp login <name>` in a terminal.
 
 A slash command is a message: `POST /messages` (or the `prompt` of
 `POST /chats`) with the text `/name arguments`. The provider's CLI runs it;
-the daemon does nothing special with it. What a command prints is an
+the daemon does nothing special with it, but for `/monitor-pr`
+([Monitoring a pull request](#monitoring-a-pull-request)). What a command prints is an
 `assistant` item, and the turn ends with a `result` as usual.
 
 `GET /commands` says which there are, for a menu. For Claude Code the daemon
@@ -1430,8 +1460,9 @@ chat was last saved:
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
       never_asks?,     // true: the person's own settings have the agent act without asking
       still_working?,  // true while a sub-agent goes on after the turn, and /interrupt ends it
-      pull_step?,      // { kind: "checks" | "merging", number? }: a command of the agent's waits
-                       // for a pull request's checks, or merges one (see "Waiting for checks")
+      pull_step?,      // { kind: "checks" | "merging" | "monitoring", number?, checks? }: a command of the
+                       // agent's waits for a pull request's checks, or merges one (see "Waiting for
+                       // checks"), or the chat was asked to monitor one ("Monitoring a pull request")
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
       mcp_servers?,    // McpServer[]: of the running agent; absent when it has none

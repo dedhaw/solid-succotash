@@ -5,7 +5,9 @@ palette, optionally with a keyboard shortcut. The palette opens with
 Command+Shift+P or Command+K (Control outside macOS).
 
 The system lives in `packages/ui/src/app/commands/`. It is UI-only: no daemon
-route and no native code.
+route and no native code. The `/` commands of an agent's text bar are something
+else: see [agents.md](agents.md), and there "Monitoring a pull request" for
+`/monitor-pr`.
 
 ## Adding a command
 
