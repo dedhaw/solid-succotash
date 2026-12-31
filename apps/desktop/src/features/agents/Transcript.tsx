@@ -18,7 +18,9 @@ import { type Answer, ApprovalRow } from "./Approval";
 import { CopyButton } from "./Copy";
 import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
 import { Markdown } from "./Markdown";
+import type { MessageImage } from "./messageImages";
 import { reducedMotion } from "./motion";
+import { Pictures } from "./Pictures";
 import { type AnswerQuestion, QuestionRow } from "./Question";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
@@ -41,15 +43,17 @@ export function isLong(text: string): boolean {
 }
 
 /**
- * A message the reader sent. A very long one (a pasted log, say) shows its
+ * A message the reader sent, its pictures over its words. A very long one (a pasted log, say) shows its
  * first twelve lines or so, and "Show more". Copy shows when it is pointed at.
  */
 const UserBubble = memo(function UserBubble({
   text,
+  images,
   fresh,
   at = 0,
 }: {
   text: string;
+  images?: readonly MessageImage[] | undefined;
   fresh: boolean;
   /** When it was sent. 0: it is on its way. */
   at?: number;
@@ -58,7 +62,10 @@ const UserBubble = memo(function UserBubble({
   const [open, setOpen] = useState(false);
   return (
     <div className={rowClass("ag-user-box", fresh)} title={whenText(at)}>
-      <div className={long && !open ? "ag-user ag-clamp" : "ag-user"}>{text}</div>
+      {images ? <Pictures images={images} look="said" /> : null}
+      {text === "" ? null : (
+        <div className={long && !open ? "ag-user ag-clamp" : "ag-user"}>{text}</div>
+      )}
       {long ? (
         <button
           type="button"
@@ -69,7 +76,7 @@ const UserBubble = memo(function UserBubble({
           {open ? "Show less" : "Show more"}
         </button>
       ) : null}
-      <CopyButton text={text} what="message" className="ag-user-copy" />
+      {text === "" ? null : <CopyButton text={text} what="message" className="ag-user-copy" />}
     </div>
   );
 });
@@ -148,7 +155,7 @@ const Row = memo(function Row({
 }: RowProps): ReactNode {
   switch (item.type) {
     case "user":
-      return <UserBubble text={item.text} fresh={fresh} at={item.at_ms} />;
+      return <UserBubble text={item.text} images={item.images} fresh={fresh} at={item.at_ms} />;
     case "assistant":
       // Nothing to show until the first words arrive: the thinking dots cover that.
       if (item.text === "") return null;
@@ -224,6 +231,8 @@ export interface TranscriptProps {
   loading?: boolean;
   /** A message on its way to the daemon, shown until the transcript has it. */
   pending: string | null;
+  /** The pictures of that message. */
+  pendingImages?: readonly MessageImage[] | undefined;
   /** The agent works and nothing on screen says so yet. */
   thinking: boolean;
   /** What it is doing meanwhile, when it says so: shown in place of the dots. */
@@ -267,6 +276,7 @@ export function Transcript({
   loaded,
   loading = false,
   pending,
+  pendingImages,
   thinking,
   activity,
   error,
@@ -476,7 +486,7 @@ export function Transcript({
                 root,
               }),
         )}
-        {pending !== null ? <UserBubble text={pending} fresh /> : null}
+        {pending !== null ? <UserBubble text={pending} images={pendingImages} fresh /> : null}
         {error ? (
           <div className="ag-msg ag-error" role="alert">
             {error}

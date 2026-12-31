@@ -57,9 +57,26 @@ interface ItemBase {
   at_ms: number;
 }
 
+/** A picture of a message, as the transcript names it. The file can be gone. */
+export interface ChatImage {
+  /** Absolute path on the daemon's machine (`readImage` in `./files`). */
+  path: string;
+  name: string;
+  media_type: string;
+  /** In pixels. */
+  width: number;
+  height: number;
+}
+
+/** A picture to send: a file the daemon kept, or one in the chat's worktree. */
+export type ChatImageRef = Pick<ChatImage, "path"> & { name?: string };
+
 export interface UserItem extends ItemBase {
   type: "user";
+  /** Empty when the message is pictures alone. */
   text: string;
+  /** Missing when it has none. */
+  images?: ChatImage[];
 }
 
 export interface AssistantItem extends ItemBase {
@@ -461,6 +478,8 @@ export interface StartChat {
   make_worktree?: boolean;
   /** A model id of the provider. Omit for the CLI's own default. */
   model?: string;
+  /** Pictures of the first message; with none of its words, they are the message. */
+  images?: ChatImageRef[];
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -549,10 +568,19 @@ export async function fetchChatCommands(
  * `resumable` the daemon first starts the agent again on the same
  * conversation: a `session` event (`running` true, `working`) comes before
  * the message's own item. Rejects (`invalid`) while a turn is running, and in
- * an ended chat that is not `resumable` ("this chat has ended...").
+ * an ended chat that is not `resumable` ("this chat has ended..."), and for a
+ * picture the agent cannot be sent; `not_found` for one that is gone.
+ * `text` may be empty when there are `images`.
  */
-export function sendChatMessage(id: string, text: string): Promise<UserItem> {
-  return api<UserItem>(`${chatPath(id)}/messages`, { method: "POST", body: { text } });
+export function sendChatMessage(
+  id: string,
+  text: string,
+  images: readonly ChatImageRef[] = [],
+): Promise<UserItem> {
+  return api<UserItem>(`${chatPath(id)}/messages`, {
+    method: "POST",
+    body: images.length > 0 ? { text, images } : { text },
+  });
 }
 
 /** Stops the current turn; the session stays usable. No-op when idle. */

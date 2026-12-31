@@ -1973,6 +1973,8 @@ label.ag-choice:hover {
 .ag-bar {
   position: relative;
   display: flex;
+  /* The pictures of the message have a line of their own over the text. */
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
   min-height: 44px;
