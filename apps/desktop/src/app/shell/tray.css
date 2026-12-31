@@ -1,4 +1,5 @@
-/* The Environment tray's container and tab row. Tab bodies: features/environment/env.css. */
+/* The Environment tray's container, tab row and pages. Tab bodies:
+   features/environment/env.css. Ported from design/prototype/css/env.css. */
 
 /* The region spans down to the window's bottom margin so the tray can cap its
    height; it never takes clicks itself. */
@@ -42,6 +43,8 @@
   transition-delay: 0s;
 }
 
+/* ---------- tabs ---------- */
+/* 10px above a 30px active tab: the row ends 40px down, level with a pane's tab strip. */
 .env-tabs {
   position: relative;
   display: flex;
@@ -76,19 +79,37 @@
   color: var(--text-soft);
 }
 
-/* The active tab joins the panel below with two curved corner pieces. */
 .env-tab[aria-selected="true"] {
   height: 30px;
   margin-bottom: 0;
   padding: 0 12px;
   border-radius: 10px 10px 0 0;
-  background: var(--surf);
+  background: none;
   color: var(--text);
   font-weight: 500;
 }
 
-.env-tab[aria-selected="true"]::before,
-.env-tab[aria-selected="true"]::after {
+/* The active tab's shape: one element that travels between the tabs, joined
+   to the panel below by two curved corner pieces. */
+.env-ind {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 60px;
+  height: 30px;
+  border-radius: 10px 10px 0 0;
+  background: var(--surf);
+  pointer-events: none;
+}
+
+.env-ind.is-live {
+  transition:
+    transform var(--med) var(--ease),
+    width var(--med) var(--ease);
+}
+
+.env-ind::before,
+.env-ind::after {
   content: "";
   position: absolute;
   bottom: 0;
@@ -96,22 +117,128 @@
   height: 9px;
 }
 
-.env-tab[aria-selected="true"]::before {
+.env-ind::before {
   left: -9px;
   background: radial-gradient(circle at 0 0, transparent 9px, var(--surf) 9.5px);
 }
 
-.env-tab[aria-selected="true"]::after {
+.env-ind::after {
   right: -9px;
   background: radial-gradient(circle at 100% 0, transparent 9px, var(--surf) 9.5px);
 }
 
+.env-badge {
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.env-badge[hidden] {
+  display: none;
+}
+
+.env-badge.is-tick {
+  animation: env-tick var(--med) var(--ease);
+}
+
+@keyframes env-tick {
+  40% {
+    transform: scale(1.3);
+    background: var(--border-strong);
+    color: var(--text);
+  }
+}
+
+/* ---------- panel ---------- */
 .env-panel {
+  display: flex;
+  flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
-  padding: 10px 10px 14px;
-  overflow: auto;
   background: var(--surf);
+  overflow: hidden;
+}
+
+/* Between two tabs the panel's height is set by hand and animates. */
+.env-panel.is-sizing {
+  flex: none;
+  transition: height var(--med) var(--ease);
+}
+
+.env-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden auto;
   scrollbar-width: thin;
   scrollbar-color: var(--bg-active) transparent;
+}
+
+.env-pages {
+  position: relative;
+  overflow: hidden;
+}
+
+.env-panel.is-sizing .env-scroll {
+  overflow: hidden;
+}
+
+.env-panel.is-sizing .env-pages {
+  overflow: visible;
+}
+
+/* Every page stays mounted; the one showing is in the flow and sets the
+   height. A page leaves towards the side away from the new tab
+   (--env-shift), and the new one comes in from its own side. */
+.env-page {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 10px 14px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(var(--env-shift, 0px));
+  transition:
+    opacity var(--fast) ease,
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med);
+}
+
+.env-page.is-on {
+  position: relative;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition: none;
+}
+
+.env-page.is-on[data-enter] {
+  animation:
+    env-page-fade var(--med) ease 80ms backwards,
+    env-page-slide var(--med) var(--ease);
+}
+
+@keyframes env-page-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes env-page-slide {
+  from {
+    transform: translateX(var(--env-shift, 0px));
+  }
 }

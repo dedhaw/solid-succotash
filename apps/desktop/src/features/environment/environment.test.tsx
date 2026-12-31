@@ -1,0 +1,551 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { EnvTray } from "../../app/shell/EnvTray";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { setDaemon } from "../../lib/daemon";
+import type { DaemonEvent } from "../../lib/events";
+import type { ChatSession } from "../agents/chat";
+import { diffLines } from "./ChangesTab";
+import type { Changes, FileChange } from "./changes";
+import { agentRows, busyCount, resetEnv } from "./data";
+import { fileLook } from "./FilesTab";
+
+const handlers = new Set<(event: DaemonEvent) => void>();
+
+// The real stream opens a WebSocket; tests never touch the network.
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: (event: DaemonEvent) => void) => {
+    handlers.add(handler);
+    return () => handlers.delete(handler);
+  },
+}));
+
+function emit(topic: string, kind: string, payload: unknown = {}) {
+  act(() => {
+    for (const handler of [...handlers]) handler({ topic, kind, payload, ts_ms: 1 });
+  });
+}
+
+interface Call {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: unknown;
+}
+
+const calls: Call[] = [];
+let routes: Record<string, (call: Call) => unknown> = {};
+
+function file(path: string, more: Partial<FileChange> = {}): FileChange {
+  return { path, old_path: null, status: "modified", added: 1, removed: 0, binary: false, ...more };
+}
+
+function changesOf(files: FileChange[]): Changes {
+  return {
+    worktree: "/code/app",
+    files,
+    totals: {
+      files: files.length,
+      added: files.reduce((sum, each) => sum + each.added, 0),
+      removed: files.reduce((sum, each) => sum + each.removed, 0),
+    },
+    truncated: false,
+  };
+}
+
+function chat(more: Partial<ChatSession> = {}): ChatSession {
+  return {
+    id: "c1",
+    provider: "claude",
+    worktree: "/code/app",
+    title: "",
+    status: "working",
+    running: true,
+    model: null,
+    cost_usd: null,
+    pending: [],
+    subagents: [],
+    started_at_ms: 1,
+    updated_at_ms: 1,
+    seq: 1,
+    ...more,
+  };
+}
+
+const entry = (path: string, kind: "file" | "dir" = "file") => ({
+  name: path.slice(path.lastIndexOf("/") + 1),
+  path,
+  kind,
+  size: 1,
+  symlink: false,
+});
+
+const TREE: Record<string, ReturnType<typeof entry>[]> = {
+  "": [entry("app", "dir"), entry("package.json"), entry("README.md")],
+  app: [entry("app/page.tsx"), entry("app/new.tsx")],
+};
+
+beforeEach(() => {
+  handlers.clear();
+  calls.length = 0;
+  resetWorkspace();
+  resetEnv();
+  setDaemon({ url: "http://host:1", token: "secret" });
+  routes = {
+    "GET /api/fs/tree": (call) => ({
+      path: call.query.path ?? "",
+      entries: TREE[call.query.path ?? ""] ?? [],
+      truncated: false,
+    }),
+    "GET /api/changes": () => changesOf([]),
+    "GET /api/agents/chats": () => [],
+    "GET /api/agents/sessions": () => [],
+    "GET /api/agents/providers": () => [{ id: "claude", name: "Claude Code" }],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const call: Call = {
+        method: init?.method ?? "GET",
+        path: url.pathname,
+        query: Object.fromEntries(url.searchParams),
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+      };
+      calls.push(call);
+      const route = routes[`${call.method} ${call.path}`];
+      if (!route) return new Response(JSON.stringify({ code: "not_found" }), { status: 404 });
+      return new Response(JSON.stringify(route(call) ?? null), { status: 200 });
+    }),
+  );
+  useWorkspace.setState({
+    repo: { id: "r1", name: "app", path: "/code/app" },
+    workspaces: [
+      {
+        id: "/code/app",
+        path: "/code/app",
+        branch: "main",
+        harness: null,
+        status: "idle",
+        main: true,
+      },
+      {
+        id: "/code/app-feature",
+        path: "/code/app-feature",
+        branch: "feat/login",
+        harness: null,
+        status: "idle",
+        main: false,
+      },
+    ],
+    workspaceId: "/code/app",
+  });
+});
+
+const tray = () => within(screen.getByRole("complementary", { name: "Environment" }));
+const page = (id: string) => within(document.getElementById(`env-page-${id}`) as HTMLElement);
+
+describe("Environment tray", () => {
+  it("shows one tab at a time and keeps the others out of reach", async () => {
+    render(<EnvTray shown />);
+    expect(tray().getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+    expect(document.getElementById("env-page-files")).toHaveClass("is-on");
+    expect(document.getElementById("env-page-changes")).toHaveAttribute("inert");
+
+    await userEvent.click(tray().getByRole("tab", { name: "Changes" }));
+    expect(useWorkspace.getState().trayTab).toBe("changes");
+    expect(document.getElementById("env-page-changes")).toHaveClass("is-on");
+    // The new page comes in from its own side, the old one leaves the other way.
+    expect(document.getElementById("env-page-changes")).toHaveAttribute("data-enter");
+    expect(document.getElementById("env-page-changes")?.style.getPropertyValue("--env-shift")).toBe(
+      "10px",
+    );
+    expect(document.getElementById("env-page-files")?.style.getPropertyValue("--env-shift")).toBe(
+      "-10px",
+    );
+    expect(document.getElementById("env-page-files")).toHaveAttribute("inert");
+  });
+
+  it("moves between tabs with the arrow keys", async () => {
+    render(<EnvTray shown />);
+    tray().getByRole("tab", { name: "Files" }).focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(tray().getByRole("tab", { name: "Agents" })).toHaveFocus();
+    expect(useWorkspace.getState().trayTab).toBe("agents");
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(useWorkspace.getState().trayTab).toBe("changes");
+  });
+
+  it("asks for nothing about the worktree's changes while it is off screen", async () => {
+    render(<EnvTray shown={false} />);
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/agents/chats")).toBe(true));
+    expect(calls.some((call) => call.path === "/api/changes")).toBe(false);
+    expect(calls.some((call) => call.path === "/api/fs/tree")).toBe(false);
+    expect(screen.queryByRole("complementary", { name: "Environment" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Files", () => {
+  it("lists the workspace's files and a folder's once it is opened", async () => {
+    render(<EnvTray shown />);
+    const files = page("files");
+    const folder = await files.findByRole("button", { name: "app" });
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    expect(files.getByRole("button", { name: "package.json" })).toBeInTheDocument();
+    expect(calls.filter((call) => call.path === "/api/fs/tree")).toHaveLength(1);
+    expect(calls.find((call) => call.path === "/api/fs/tree")?.query.root).toBe("/code/app");
+
+    await userEvent.click(folder);
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    expect(await files.findByRole("button", { name: "page.tsx" })).toBeInTheDocument();
+    expect(calls.filter((call) => call.path === "/api/fs/tree").at(-1)?.query.path).toBe("app");
+
+    // Closing folds what is there: the rows stay, out of reach.
+    await userEvent.click(folder);
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    expect(folder.parentElement?.querySelector(".env-kids")).toHaveAttribute("inert");
+  });
+
+  it("marks what is uncommitted: files, and the folders that hold them", async () => {
+    routes["GET /api/changes"] = () =>
+      changesOf([file("app/page.tsx"), file("app/new.tsx", { status: "untracked" })]);
+    render(<EnvTray shown />);
+    const files = page("files");
+    const folder = await files.findByRole("button", { name: "app" });
+    await waitFor(() => expect(folder.querySelector(".env-dot")).toHaveClass("is-on"));
+    expect(
+      files.getByRole("button", { name: "README.md" }).querySelector(".env-dot"),
+    ).not.toHaveClass("is-on");
+
+    await userEvent.click(folder);
+    const edited = await files.findByRole("button", { name: "page.tsx, modified" });
+    expect(edited.querySelector(".env-dot")).toHaveClass("is-on");
+    expect(edited.querySelector(".env-dot")).not.toHaveClass("is-new");
+    const added = files.getByRole("button", { name: "new.tsx, untracked" });
+    expect(added.querySelector(".env-dot")).toHaveClass("is-on", "is-new");
+  });
+
+  it("opens a file in an editor tab named by its path, and tells the editor", async () => {
+    const opened: string[] = [];
+    const onOpen = (event: Event) => opened.push((event as CustomEvent).detail.path);
+    window.addEventListener("workspace:open-file", onOpen);
+    render(<EnvTray shown />);
+    const files = page("files");
+    await userEvent.click(await files.findByRole("button", { name: "README.md" }));
+
+    const state = useWorkspace.getState();
+    const tab = state.panes.flatMap((pane) => pane.tabs).find((each) => each.kind === "editor");
+    expect(tab).toMatchObject({ kind: "editor", ref: "README.md" });
+    await waitFor(() => expect(opened).toEqual(["/code/app/README.md"]));
+    expect(files.getByRole("button", { name: "README.md" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+
+    // The same file again jumps to its tab.
+    await userEvent.click(files.getByRole("button", { name: "README.md" }));
+    const editors = useWorkspace
+      .getState()
+      .panes.flatMap((pane) => pane.tabs)
+      .filter((each) => each.kind === "editor");
+    expect(editors).toHaveLength(1);
+    window.removeEventListener("workspace:open-file", onOpen);
+  });
+
+  it("lists the tree again when files appear, and starts closed in another workspace", async () => {
+    render(<EnvTray shown />);
+    const files = page("files");
+    await files.findByRole("button", { name: "README.md" });
+    TREE[""] = [...(TREE[""] ?? []), entry("notes.txt")];
+    routes["GET /api/changes"] = () => changesOf([file("notes.txt", { status: "untracked" })]);
+    emit("worktrees", "changed", { repo: "r1" });
+    expect(await files.findByRole("button", { name: "notes.txt, untracked" })).toBeInTheDocument();
+    TREE[""] = TREE[""].slice(0, 3);
+
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path === "/api/fs/tree").at(-1)?.query.root).toBe(
+        "/code/app-feature",
+      ),
+    );
+  });
+});
+
+describe("Changes", () => {
+  beforeEach(() => {
+    useWorkspace.setState({ trayTab: "changes" });
+    routes["GET /api/changes"] = () =>
+      changesOf([
+        file("app/checkout/page.tsx", { added: 12, removed: 3 }),
+        file("logo.png", { binary: true, added: 0, removed: 0, status: "untracked" }),
+      ]);
+    routes["GET /api/changes/diff"] = (call) => ({
+      path: call.query.path,
+      diff:
+        "diff --git a/app/checkout/page.tsx b/app/checkout/page.tsx\nindex 1..2 100644\n" +
+        "--- a/app/checkout/page.tsx\n+++ b/app/checkout/page.tsx\n@@ -1,3 +1,3 @@ export\n" +
+        " keep\n-old line\n+new line\n",
+      binary: call.query.path === "logo.png",
+      truncated: false,
+    });
+  });
+
+  it("says how much changed, with one row per file", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    expect(await changes.findByText("2 files changed")).toBeInTheDocument();
+    // Once in the total, once on the row.
+    expect(changes.getAllByText("+12")).toHaveLength(2);
+    expect(changes.getAllByText("\u22123")).toHaveLength(2);
+    const row = changes.getByRole("button", { name: /page\.tsx/ });
+    expect(row).toHaveTextContent("app/checkout");
+    expect(changes.getByRole("button", { name: /logo\.png/ })).toHaveTextContent("binary");
+    expect(calls.find((call) => call.path === "/api/changes")?.query.worktree).toBe("/code/app");
+  });
+
+  it("shows a file's diff under its row", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    const row = await changes.findByRole("button", { name: /page\.tsx/ });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    const diff = within(
+      await changes.findByRole("group", { name: "Diff of app/checkout/page.tsx" }),
+    );
+    expect(await diff.findByText("+ new line")).toHaveClass("env-line", "is-add");
+    expect(diff.getByText("- old line")).toHaveClass("is-del");
+    expect(diff.queryByText(/diff --git/)).not.toBeInTheDocument();
+    expect(calls.find((call) => call.path === "/api/changes/diff")?.query).toMatchObject({
+      worktree: "/code/app",
+      path: "app/checkout/page.tsx",
+    });
+  });
+
+  it("opens every diff with Review changes, and closes them again", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    const review = await changes.findByRole("button", { name: "Review changes" });
+    await userEvent.click(review);
+    expect(changes.getByRole("button", { name: /page\.tsx/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(changes.getByRole("button", { name: /logo\.png/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(await changes.findByText("Binary file")).toBeInTheDocument();
+    await userEvent.click(review);
+    expect(changes.getByRole("button", { name: /page\.tsx/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await changes.findByText("2 files changed");
+    routes["GET /api/changes"] = () =>
+      changesOf([file("app/checkout/page.tsx", { added: 20, removed: 3 })]);
+    emit("agent_chat", "session", chat({ status: "done", seq: 9 }));
+    expect(await changes.findByText("1 file changed")).toBeInTheDocument();
+    expect(changes.getAllByText("+20").length).toBeGreaterThan(0);
+    // Still drawn, folded shut, while it leaves; then dropped.
+    const gone = changes.getByText("logo.png").closest(".env-cwrap");
+    expect(gone).toHaveAttribute("inert");
+    await waitFor(() => expect(changes.queryByText("logo.png")).not.toBeInTheDocument());
+  });
+
+  it("says so when nothing changed", async () => {
+    routes["GET /api/changes"] = () => changesOf([]);
+    render(<EnvTray shown />);
+    expect(await page("changes").findByText("No changes")).toBeInTheDocument();
+    expect(
+      page("changes").getByRole("button", { name: "Review changes", hidden: true }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("Agents", () => {
+  beforeEach(() => {
+    useWorkspace.setState({ trayTab: "agents" });
+  });
+
+  it("lists the workspace's agents with their sub-agents, and counts the busy ones", async () => {
+    routes["GET /api/agents/chats"] = () => [
+      chat({
+        subagents: [
+          { item_id: "i1", name: "Explore", description: null, status: "done" },
+          { item_id: "i2", name: "test-runner", description: null, status: "running" },
+        ],
+      }),
+      chat({ id: "c2", worktree: "/code/app-feature" }),
+    ];
+    routes["GET /api/agents/sessions"] = () => [
+      {
+        id: "s1",
+        provider: "codex",
+        worktree: "/code/app",
+        terminal_id: "t1",
+        title: "",
+        status: "finished",
+        exit_code: 0,
+        started_at_ms: 1,
+      },
+    ];
+    render(<EnvTray shown />);
+    const agents = page("agents");
+    expect(await agents.findByRole("button", { name: "Claude Code, working" })).toBeInTheDocument();
+    const subs = within(agents.getByRole("list", { name: "Sub-agents of Claude Code" }));
+    expect(subs.getByText("Explore").closest(".env-sub")).toHaveAttribute("data-status", "done");
+    expect(subs.getByText("test-runner").closest(".env-sub")).toHaveAttribute(
+      "data-status",
+      "working",
+    );
+    // The terminal agent is a plain row; the other workspace's chat is not here.
+    expect(agents.getByRole("button", { name: "codex, done" })).toBeInTheDocument();
+    expect(agents.getAllByRole("button", { name: /Claude Code/ })).toHaveLength(2);
+    expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
+
+    await userEvent.click(agents.getByRole("button", { name: "Sub-agents of Claude Code" }));
+    expect(agents.getByRole("button", { name: "Sub-agents of Claude Code" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("lets a waiting agent be answered in place", async () => {
+    routes["GET /api/agents/chats"] = () => [
+      chat({
+        status: "needs",
+        pending: [
+          {
+            request_id: "r1",
+            item_id: "i9",
+            tool: "Bash",
+            kind: "command",
+            target: "npm test",
+            at_ms: 1,
+          },
+        ],
+      }),
+    ];
+    routes["POST /api/agents/chats/c1/permissions/r1"] = () => null;
+    render(<EnvTray shown />);
+    const agents = page("agents");
+    expect(await agents.findByRole("button", { name: "Claude Code, needs you" })).toHaveTextContent(
+      "Needs you",
+    );
+    expect(agents.getByText("npm test")).toBeInTheDocument();
+    await userEvent.click(agents.getByRole("button", { name: "Allow Claude Code: npm test" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "POST")).toMatchObject({
+        path: "/api/agents/chats/c1/permissions/r1",
+        body: { decision: "allow" },
+      }),
+    );
+
+    // The daemon says it went on working: the request folds away.
+    emit("agent_chat", "session", chat({ status: "working", seq: 5 }));
+    expect(agents.getByRole("button", { name: "Claude Code, working" })).toBeInTheDocument();
+    expect(agents.getByText("npm test").closest(".env-ask")).toHaveAttribute("inert");
+    expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
+  });
+
+  it("denies too", async () => {
+    routes["GET /api/agents/chats"] = () => [
+      chat({
+        status: "needs",
+        pending: [
+          { request_id: "r2", item_id: "i9", tool: "Write", kind: "other", target: null, at_ms: 1 },
+        ],
+      }),
+    ];
+    routes["POST /api/agents/chats/c1/permissions/r2"] = () => null;
+    render(<EnvTray shown />);
+    await userEvent.click(
+      await page("agents").findByRole("button", { name: "Deny Claude Code: Write" }),
+    );
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "POST")?.body).toEqual({ decision: "deny" }),
+    );
+  });
+
+  it("shows the agent's tab on a click", async () => {
+    routes["GET /api/agents/chats"] = () => [chat()];
+    render(<EnvTray shown />);
+    act(() => {
+      useWorkspace.getState().openTab("term");
+    });
+    const before = useWorkspace.getState();
+    const agentTab = before.panes.flatMap((pane) => pane.tabs).find((tab) => tab.kind === "agent");
+    expect(before.panes[0]?.active).not.toBe(agentTab?.id);
+
+    await userEvent.click(await page("agents").findByRole("button", { name: /Claude Code/ }));
+    const after = useWorkspace.getState();
+    expect(after.panes[0]?.active).toBe(agentTab?.id);
+    expect(
+      after.panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "agent"),
+    ).toHaveLength(1);
+  });
+
+  it("says so when the workspace has no agent", async () => {
+    render(<EnvTray shown />);
+    expect(await page("agents").findByText("No agents")).toBeInTheDocument();
+    expect(tray().getByRole("tab", { name: "Agents" })).toBeInTheDocument();
+  });
+});
+
+describe("helpers", () => {
+  it("keeps a diff's hunks and drops git's header", () => {
+    const { lines, more } = diffLines(
+      "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,3 @@\n+one\n+two\n+three\n\\ No newline at end of file\n",
+      2,
+    );
+    expect(lines).toEqual([
+      { sign: "@", text: "-0,0 +1,3" },
+      { sign: "+", text: "one" },
+    ]);
+    expect(more).toBe(2);
+    expect(diffLines("")).toEqual({ lines: [], more: 0 });
+  });
+
+  it("turns chats and terminal sessions into rows", () => {
+    const rows = agentRows(
+      {
+        chats: [
+          chat({ status: "needs", worktree: "/code/app/" }),
+          chat({ id: "x", worktree: "/else" }),
+        ],
+        sessions: [
+          {
+            id: "s1",
+            provider: "codex",
+            worktree: "/code/app",
+            terminal_id: "t",
+            title: "",
+            status: "running",
+            exit_code: null,
+            started_at_ms: 1,
+          },
+        ],
+        providers: { claude: "Claude Code" },
+      },
+      "/code/app",
+    );
+    expect(rows.map((row) => [row.key, row.name, row.status])).toEqual([
+      ["chat:c1", "Claude Code", "needs"],
+      ["term:s1", "codex", "working"],
+    ]);
+    expect(busyCount(rows)).toBe(2);
+  });
+
+  it("picks an icon by the file's extension", () => {
+    expect(fileLook("app/page.tsx")[1]).toBe("var(--info)");
+    expect(fileLook("package.json")[1]).toBe("var(--warn)");
+    expect(fileLook(".gitignore")[1]).toBe("var(--text-muted)");
+  });
+});

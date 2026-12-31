@@ -200,6 +200,11 @@
   white-space: nowrap;
 }
 
+.sb-row > .sb-sub {
+  flex: none;
+  max-width: 110px;
+}
+
 /* A tab kind's own label (its icon and live title) inside a row. */
 .sb-tab {
   display: flex;
