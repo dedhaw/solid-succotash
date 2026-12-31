@@ -1682,6 +1682,34 @@ What a Claude Code chat does and does not do:
 - A signed-out CLI was not tried. It should end the first turn with a failed
   `result` whose `error` says so; sign in with `POST /providers/{id}/login`.
 
+What a Codex chat does and does not do (`chat/codex.rs`,
+[ADR-017](../adr/017-codex-chats-through-app-server.md)), checked with Codex
+0.179.0 and `gpt-5.6-luna` through a daemon:
+
+- **It asks before every command and every change to a file**, whatever the
+  person's own Codex settings say; a rule in them that allows a command still
+  does. What it may do is said for the conversation alone. `config.toml` and
+  the rules in `~/.codex` were the same before and after.
+- **A request shows all that it allows.** A command is shown as it will run,
+  with the shell around it. If there is more to it (another directory, input
+  for a program that runs, more permissions, a second try without the
+  sandbox, or a field this version does not know), `detail` has every field.
+  A change has every file in it: one file as `diff` or `content`; several
+  files, a deleted or a moved one as one patch in `json`.
+- **What cannot be shown whole is refused** and a notice says so: a request
+  for a whole folder, for more permissions in general, a form of an MCP
+  server, a question of Codex's own. A tool of an MCP server is asked about
+  with its input.
+- **There is no "Always allow".** What Codex offers for it is a rule that
+  reaches further than the chat.
+- An allowed command runs in Codex's sandbox: it can write in the worktree
+  and the temporary folders and has no network. When that stops it, Codex asks
+  again to run it without the sandbox.
+- The reason given with a "no" is added to the running turn, since Codex's
+  answer has no place for it.
+- An interrupted turn takes its commands along, also the ones earlier turns
+  left running.
+
 ### Adding a provider
 
 `crates/core/src/agents/chat/` has two traits. `ChatAdapter` gives the
