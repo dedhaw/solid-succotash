@@ -496,6 +496,41 @@ pub enum ChatItemBody {
         answers: BTreeMap<String, Vec<String>>,
         status: QuestionStatus,
     },
+    /// A shell command the person ran from the chat (`!git status`): theirs,
+    /// not a call of the agent. The agent is told of it, and of what it
+    /// printed, with the next user message.
+    Shell {
+        /// The command, without the `!`.
+        command: String,
+        /// Absolute path of the folder it ran in: the chat's `home`.
+        cwd: String,
+        /// True when that is the repository's main worktree because the
+        /// chat's workspace had no worktree of its own yet.
+        #[serde(default, skip_serializing_if = "is_false")]
+        main_worktree: bool,
+        /// `running`, then `done` (exit code 0), `failed`, or `stopped` (by
+        /// the person, or by the app closing).
+        status: ToolStatus,
+        /// Absent while it runs and when it was stopped. 128 and the
+        /// signal's number for a command that a signal ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// What it has printed so far, output and error output in the order
+        /// they came, without escape codes. At most about 8 KiB, cut like a
+        /// tool call's `output`. Absent when there is nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        /// How long it ran, once it is over and that is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+}
+
+/// Body of `POST /api/agents/chats/{id}/shell`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunShell {
+    /// What the person's login shell runs, without the `!`. At most 16 KiB.
+    pub command: String,
 }
 
 /// A picture in a [`ChatItemBody::User`] message: where the daemon keeps its
@@ -920,12 +955,16 @@ pub const DEFAULT_SLEEP_AFTER_SECS: u64 = 30 * 60;
 pub struct ChatSettings {
     /// Seconds an agent sits idle before its process is shut down. 0: never.
     pub sleep_after_secs: u64,
+    /// Chats nobody has used for this many days are deleted, for good. 0:
+    /// never, which is what holds unless a person sets it.
+    pub delete_unused_days: u32,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
         Self {
             sleep_after_secs: DEFAULT_SLEEP_AFTER_SECS,
+            delete_unused_days: 0,
         }
     }
 }
@@ -935,6 +974,38 @@ impl Default for ChatSettings {
 #[serde(default)]
 pub struct ChatSettingsPatch {
     pub sleep_after_secs: Option<u64>,
+    pub delete_unused_days: Option<u32>,
+}
+
+/// Query of `GET /api/agents/chat-cleanup`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCleanupQuery {
+    /// Absent or 0: `unused` is empty.
+    #[serde(default)]
+    pub days: u32,
+}
+
+/// Response of `GET /api/agents/chat-cleanup`: chats that could go, by id.
+/// Asking deletes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCleanup {
+    /// What `delete_unused_days` set to `days` would delete now.
+    pub unused: Vec<String>,
+    /// Chats without a live agent whose worktree is no directory (any more)
+    /// and whose work did not move into another one that is.
+    pub worktree_gone: Vec<String>,
+    /// Chats in which a shell command of the person's (`!npm run dev`) runs
+    /// now, whether their agent is alive or not. Deleting one ends it.
+    #[serde(default)]
+    pub running_commands: Vec<String>,
+}
+
+/// Body of `POST /api/agents/open-chats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenChats {
+    /// Ids of every chat that a tab of this window holds. Unknown ids are
+    /// ignored.
+    pub chats: Vec<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so

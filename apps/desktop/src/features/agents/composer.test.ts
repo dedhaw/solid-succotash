@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem, ToolStatus } from "./chat";
-import { inputHistory, menuRoom, showsThinking, turnItems } from "./composer";
+import {
+  asTyped,
+  inputHistory,
+  lastOfAgent,
+  menuRoom,
+  shellCommand,
+  showsThinking,
+  turnItems,
+} from "./composer";
 
 const user = (id: string): ChatItem => ({ id, at_ms: 1, type: "user", text: "Fix it" });
 const tool = (id: string, status: ToolStatus): ChatItem => ({
@@ -107,6 +115,33 @@ describe("inputHistory", () => {
       "Again",
       "Other",
     ]);
+  });
+});
+
+describe("shell commands", () => {
+  const shell = (id: string): ChatItem => ({
+    id,
+    at_ms: 1,
+    type: "shell",
+    command: "ls",
+    cwd: "/w",
+    status: "done",
+  });
+
+  it("start with a ! and nothing before it", () => {
+    expect(shellCommand("!git status ")).toBe("git status");
+    expect(shellCommand("!")).toBe("");
+    expect(shellCommand(" !git status")).toBeNull();
+    expect(shellCommand("wow!")).toBeNull();
+    expect(asTyped("!wow")).toBe(" !wow");
+    expect(asTyped("wow")).toBe("wow");
+  });
+
+  it("are in the history as they are typed, and hide no text that is arriving", () => {
+    expect(inputHistory([shell("a")], ["!ls"])).toEqual(["!ls"]);
+    expect(lastOfAgent([text("a", "x", true), shell("b"), shell("c")])?.id).toBe("a");
+    expect(lastOfAgent([shell("b")])).toBeUndefined();
+    expect(showsThinking([text("a", "Looking", true), shell("b")], "working")).toBe(false);
   });
 });
 

@@ -59,9 +59,17 @@ pub(super) struct Saved {
     /// make a worktree for the work, or that the work was given one.
     #[serde(default)]
     pub note: Option<String>,
+    /// The shell commands the person ran that the agent is told of with its
+    /// next message.
+    #[serde(default)]
+    pub untold: super::shell::Untold,
     /// What it takes to copy the chat, and to be a copy.
     #[serde(default)]
     pub lineage: Lineage,
+    /// When a person last had the chat open, in milliseconds since the Unix
+    /// epoch. Kept to the hour.
+    #[serde(default)]
+    pub opened_at_ms: u64,
 }
 
 impl Saved {
@@ -85,7 +93,9 @@ impl Saved {
             next_item,
             items,
             note: None,
+            untold: super::shell::Untold::default(),
             lineage: Lineage::default(),
+            opened_at_ms: 0,
         }
     }
 }
@@ -298,19 +308,27 @@ impl Store {
         }
     }
 
-    /// Every chat that can be read, oldest first. One that cannot is logged
-    /// and skipped; its file is left alone.
-    pub fn load_all(&self) -> Vec<Saved> {
+    /// Every chat that can be read, oldest first, and whether that is every
+    /// chat there is. One that cannot be read is logged and skipped; its file
+    /// is left alone.
+    pub fn load_all(&self) -> (Vec<Saved>, bool) {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (Vec::new(), true)
+            }
             Err(error) => {
                 tracing::warn!(%error, "could not read the saved chats");
-                return Vec::new();
+                return (Vec::new(), false);
             }
         };
         let mut chats = Vec::new();
-        for entry in entries.flatten() {
+        let mut complete = true;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
             let path = entry.path();
             if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
                 continue;
@@ -319,17 +337,20 @@ impl Store {
                 Ok(saved) => chats.push(saved),
                 // Only the file's name and what is wrong with its shape: never
                 // its content.
-                Err(error) => tracing::warn!(
-                    file = %path.display(),
-                    %error,
-                    "skipped a saved chat that could not be read"
-                ),
+                Err(error) => {
+                    complete = false;
+                    tracing::warn!(
+                        file = %path.display(),
+                        %error,
+                        "skipped a saved chat that could not be read"
+                    );
+                }
             }
         }
         chats.sort_by(|a, b| {
             (a.session.started_at_ms, &a.session.id).cmp(&(b.session.started_at_ms, &b.session.id))
         });
-        chats
+        (chats, complete)
     }
 }
 

@@ -1227,6 +1227,28 @@ function phantomWorkspace(path: string): Workspace {
   return loneWorkspace(path, false);
 }
 
+/**
+ * Every tab a person would find again: those of the open repository
+ * (`everyTab`), of the drafts kept while another repository is on screen, and
+ * of the other repositories of this daemon as their layouts were saved.
+ */
+export function everyKeptTab(state: Stages): Tab[] {
+  const tabs = everyTab(state);
+  for (const { stage } of stashed.values()) tabs.push(...tabsOf(stage));
+  if (windowRole() !== "main") return tabs;
+  const mine = `${daemonKey(getDaemon())}|`;
+  for (const [key, saved] of Object.entries(load().repos)) {
+    if (!key.startsWith(mine) || !saved || typeof saved !== "object") continue;
+    const stages =
+      saved.stages && typeof saved.stages === "object" ? Object.values(saved.stages) : [saved];
+    for (const stage of stages) {
+      const clean = sanitizePanes(stage);
+      if (clean) tabs.push(...clean.panes.flatMap((pane) => pane.tabs));
+    }
+  }
+  return tabs;
+}
+
 /** Every stage of the open repository: the shown one first, then the parked ones. */
 function stagesOf(state: Stages): { ws: string | null; stage: PaneState }[] {
   return [

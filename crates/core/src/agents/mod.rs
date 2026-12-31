@@ -1680,7 +1680,8 @@ fn locate_installed(runner: &dyn CommandRunner, provider: &ProviderDef) -> Resul
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn now_ms() -> u64 {
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)

@@ -26,9 +26,10 @@ mod fork;
 mod housekeeping;
 mod images;
 mod mcp;
+mod shell;
 mod store;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -39,8 +40,8 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatImageRef,
-    ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession,
-    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
+    ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatSession, ChatStatus,
+    ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
     PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
     QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
@@ -399,6 +400,12 @@ pub trait ChatCodec: Send {
     ) -> Option<String> {
         None
     }
+    /// `line`, a user message made by [`ChatCodec::user_message`], with
+    /// something for the agent to read before the user's words, kept apart
+    /// from them (a slash command stays one). `None`: this provider cannot.
+    fn add_context(&mut self, _line: &str, _context: &str) -> Option<String> {
+        None
+    }
     /// The agent has something under way, or planned, that ends with its
     /// process and that the transcript does not show: it is not shut down
     /// for being idle.
@@ -607,7 +614,9 @@ impl Launcher {
     /// done. `None` as the reason: there is no conversation to go back to.
     fn revivable(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
         let sleeps = state.session.asleep || state.falling_asleep;
-        let fresh = !state.used && state.lineage.start.is_none();
+        // Shell commands of the person's are something to go on with: the
+        // agent is told of them.
+        let fresh = !state.used && state.lineage.start.is_none() && !state.has_commands();
         if (state.session.running || fresh) && !sleeps {
             return Err(None);
         }
@@ -777,6 +786,8 @@ struct State {
     resume_refused: bool,
     /// When a `session` event last told what the agent is doing.
     activity_told: Option<Instant>,
+    /// The commands the person runs from the chat (see [`shell`]).
+    shell: shell::Shell,
     /// What it takes to copy this chat, and to be a copy.
     lineage: Lineage,
     /// The first item of the turn that runs, and where the conversation was
@@ -792,6 +803,8 @@ struct State {
     used: bool,
     /// The chat was removed: nothing starts its agent any more.
     removed: bool,
+    /// When a person last had it open, as it was last written down.
+    opened_ms: u64,
 }
 
 impl Service {
@@ -816,7 +829,16 @@ impl Service {
         ));
         let mut entries = Vec::new();
         let mut resumes = Vec::new();
-        for saved in store.load_all() {
+        let (saved_chats, complete) = store.load_all();
+        let pictures = images::Folder::new(&ctx.data_dir);
+        if complete {
+            // Before any message can bring a new one.
+            let shown = saved_chats
+                .iter()
+                .flat_map(|chat| images::paths(&chat.items));
+            pictures.sweep(shown, std::time::SystemTime::now());
+        }
+        for saved in saved_chats {
             let (entry, resume) = restore(saved, &ctx.events, &store, &commands, &launcher);
             entries.push(entry);
             resumes.extend(resume);
@@ -825,6 +847,9 @@ impl Service {
         let keeper = Arc::new(Housekeeper::new(
             sessions.clone(),
             launcher.clone(),
+            store.clone(),
+            ctx.events.clone(),
+            pictures.clone(),
             launcher.agents_dir.join("chat-settings.json"),
         ));
         match tokio::runtime::Handle::try_current() {
@@ -845,7 +870,7 @@ impl Service {
             }
         }
         Self {
-            images: images::Folder::new(&ctx.data_dir),
+            images: pictures,
             ctx,
             launcher,
             sessions,
@@ -887,6 +912,7 @@ impl Service {
         self.commands.save();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
+            entry.kill_shell();
             entry.ask_to_leave();
         }
     }
@@ -924,6 +950,7 @@ impl Service {
     pub fn transcript(&self, id: &str) -> Result<ChatTranscript> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
+        state.opened(now_ms());
         if !state.session.running {
             // The worktree or the CLI can have gone, or come back, since.
             let was = (state.session.resumable, state.session.asleep);
@@ -1069,12 +1096,14 @@ impl Service {
                 unproven: false,
                 resume_refused: false,
                 activity_told: None,
+                shell: shell::Shell::default(),
                 lineage: Lineage::empty(),
                 turn_from: None,
                 active_ms: now,
                 falling_asleep: false,
                 used: false,
                 removed: false,
+                opened_ms: now,
             }),
         });
 
@@ -1572,43 +1601,10 @@ impl Service {
         let entry = self.entry(id)?;
         // A message that comes meanwhile does not start the agent again.
         entry.state.lock().unwrap().removed = true;
+        entry.close_shell().await;
         entry.stop().await;
-        let removed = {
-            let mut sessions = self.sessions.lock().unwrap();
-            let before = sessions.len();
-            sessions.retain(|other| other.id != id);
-            sessions.len() != before
-        };
-        {
-            // After any write of it that was under way.
-            let _writing = self.store.writing();
-            self.store.delete(id);
-        }
-        if removed {
-            self.ctx
-                .events
-                .publish(TOPIC, "removed", ChatRemoved { id: id.to_string() });
-            self.forget_images(&entry);
-        }
+        self.keeper.forget(&entry);
         Ok(())
-    }
-}
-
-impl Service {
-    /// Removes the pictures of a chat that is not listed any more, less
-    /// those another chat shows too.
-    fn forget_images(&self, gone: &Entry) {
-        let of = |entry: &Entry| -> HashSet<String> {
-            let state = entry.state.lock().unwrap();
-            images::paths(&state.items).map(str::to_string).collect()
-        };
-        let gone = of(gone);
-        if gone.is_empty() {
-            return;
-        }
-        let left = self.sessions.lock().unwrap().clone();
-        let shown = left.iter().flat_map(|entry| of(entry)).collect();
-        self.images.forget(&gone, &shown);
     }
 }
 
@@ -2115,7 +2111,9 @@ impl State {
         );
         saved.resume_refused = self.resume_refused;
         saved.note = self.note.clone();
+        saved.untold = self.shell.untold.clone();
         saved.lineage = self.lineage.clone();
+        saved.opened_at_ms = self.opened_ms;
         saved
     }
 
@@ -2236,6 +2234,15 @@ impl State {
             self.codec.user_message(&text)
         } else {
             self.codec.message_with_images(&text, &data)
+        };
+        // And what the user ran in a shell since their last message.
+        let told = self.shell.untold.context();
+        let line = match told.and_then(|told| self.codec.add_context(&line, &told)) {
+            Some(line) => {
+                self.shell.untold.clear();
+                line
+            }
+            None => line,
         };
         self.write(line);
         self.turn_active = true;
@@ -3139,19 +3146,23 @@ fn restore(
         unproven: false,
         resume_refused: saved.resume_refused,
         activity_told: None,
+        shell: shell::Shell::default(),
         lineage,
         turn_from: None,
         active_ms: now_ms(),
         falling_asleep: false,
         used,
         removed: false,
+        opened_ms: saved.opened_at_ms,
     };
+    state.shell.untold = saved.untold;
     state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, true);
+    state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
             ok: false,
@@ -3511,6 +3522,7 @@ fn detail_size(body: &ChatItemBody) -> usize {
             | PermissionDetail::Json { text, .. } => text.len(),
         },
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
+        ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
         _ => 0,
     }
 }
@@ -3546,6 +3558,7 @@ fn drop_detail(body: &mut ChatItemBody) {
         } => (*output, *diff, *diff_truncated) = (None, None, false),
         ChatItemBody::Permission { detail, .. } => *detail = None,
         ChatItemBody::Subagent { result, .. } => *result = None,
+        ChatItemBody::Shell { output, .. } => *output = None,
         _ => {}
     }
 }

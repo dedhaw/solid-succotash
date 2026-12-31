@@ -4,6 +4,27 @@
  */
 import type { ChatItem, ChatStatus } from "./chat";
 
+/**
+ * The shell command in the text bar: what follows a `!` at its very start
+ * ("" for the `!` alone). Null: the text is a message. A space before the `!`
+ * makes it one that starts with a `!`.
+ */
+export function shellCommand(text: string): string | null {
+  return text.startsWith("!") ? text.slice(1).trim() : null;
+}
+
+/** A message as it is put back in the text bar, where a `!` at its start would make it a command. */
+export function asTyped(message: string): string {
+  return shellCommand(message) === null ? message : ` ${message}`;
+}
+
+/** The last item, but for the shell commands the person ran after it: they are no part of a turn. */
+export function lastOfAgent(items: readonly ChatItem[]): ChatItem | undefined {
+  let at = items.length - 1;
+  while (items[at]?.type === "shell") at -= 1;
+  return items[at];
+}
+
 /** The items of the turn that runs, or ran last: from its `user` message on. */
 export function turnItems(items: readonly ChatItem[]): readonly ChatItem[] {
   for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -20,7 +41,7 @@ export function turnItems(items: readonly ChatItem[]): readonly ChatItem[] {
  */
 export function showsThinking(items: readonly ChatItem[], status: ChatStatus | undefined): boolean {
   if (status !== "working") return false;
-  const last = items[items.length - 1];
+  const last = lastOfAgent(items);
   if (last?.type === "assistant" && last.streaming && last.text !== "") return false;
   return !turnItems(items).some(
     // What runs in the background says nothing about the agent: it has gone on.
@@ -33,12 +54,14 @@ export function showsThinking(items: readonly ChatItem[], status: ChatStatus | u
 
 /**
  * What Up in the text bar goes back through, oldest first: the messages of
- * the transcript, then what was sent from this view and is not in it (a
- * command of the app, a message whose chat was left). The same text twice in
- * a row is there once.
+ * the transcript and the shell commands in it, then what was sent from this
+ * view and is not in it (a command of the app, a message whose chat was
+ * left). Each as it is typed. The same text twice in a row is there once.
  */
 export function inputHistory(items: readonly ChatItem[], sent: readonly string[]): string[] {
-  const said = items.flatMap((item) => (item.type === "user" ? [item.text] : []));
+  const said = items.flatMap((item) =>
+    item.type === "user" ? [asTyped(item.text)] : item.type === "shell" ? [`!${item.command}`] : [],
+  );
   const known = new Set(said);
   const history: string[] = [];
   for (const text of [...said, ...sent.filter((each) => !known.has(each))]) {

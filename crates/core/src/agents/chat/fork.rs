@@ -16,6 +16,7 @@ use workspace_protocol::agents::{
     ChatForkedFrom, ChatItem, ChatItemBody, ChatSession, ChatStatus, NoticeLevel,
 };
 
+use super::shell::untold_in_copy;
 use super::store::Saved;
 use super::{
     adopted_note, make_worktree_note, now_ms, plain_id, restore, revive, same_place, Entry,
@@ -276,6 +277,7 @@ impl State {
             .cloned()
             .collect();
         let left_running = items.iter().any(still_runs);
+        let untold = untold_in_copy(&mut items);
         let session = ChatSession {
             id,
             title,
@@ -326,6 +328,7 @@ impl State {
             items,
         );
         saved.note = (!notes.is_empty()).then(|| notes.join("\n\n"));
+        saved.untold = untold;
         let mut points = self.lineage.points.clone();
         points.split_off(&cut.before);
         saved.lineage = Lineage {

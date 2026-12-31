@@ -1126,7 +1126,7 @@ fn store() -> (tempfile::TempDir, Store, impl Fn(&str) -> Saved) {
 }
 
 fn listed(store: &Store) -> Vec<String> {
-    let chats = store.load_all().into_iter();
+    let chats = store.load_all().0.into_iter();
     chats.map(|saved| saved.session.id).collect()
 }
 
@@ -1154,7 +1154,7 @@ fn a_write_that_fails_leaves_the_chat_as_it_was_saved_before() {
     let mut changed = saved("one");
     changed.session.title = "Changed".into();
     assert!(store.write(&changed).is_err());
-    assert_eq!(store.load_all(), vec![saved("one")]);
+    assert_eq!(store.load_all(), (vec![saved("one")], true));
 
     // Nor does it stand in the way of deleting the chat.
     store.delete("one");
@@ -1163,7 +1163,7 @@ fn a_write_that_fails_leaves_the_chat_as_it_was_saved_before() {
 
     std::fs::remove_dir(&blocked).unwrap();
     store.write(&changed).unwrap();
-    assert_eq!(store.load_all(), vec![changed]);
+    assert_eq!(store.load_all(), (vec![changed], true));
 }
 
 #[test]

@@ -1057,10 +1057,7 @@ fn build_command(
     command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     // An app opened from the Finder has no locale, and without one a shell
     // shows every character outside ASCII as an escape code.
-    if !["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
+    if !has_locale() {
         command.env("LANG", "en_US.UTF-8");
     }
     for (key, value) in env {
@@ -1072,6 +1069,29 @@ fn build_command(
         command.env(key, value);
     }
     Ok(command)
+}
+
+/// The user's login shell: the one a terminal runs.
+pub(crate) fn login_shell() -> PathBuf {
+    CommandBuilder::new_default_prog().get_shell().into()
+}
+
+/// The environment of a command that runs as in a terminal of the user's, but
+/// has none: what [`build_command`] says, with a terminal that can do nothing.
+pub(crate) fn describe_no_terminal(command: &mut std::process::Command) {
+    command.env("TERM", "dumb").env_remove("COLORTERM");
+    for name in FOREIGN_TERMINAL_VARS {
+        command.env_remove(name);
+    }
+    if !has_locale() {
+        command.env("LANG", "en_US.UTF-8");
+    }
+}
+
+fn has_locale() -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 fn resolve_title(title: Option<String>, program: Option<&str>, command: &CommandBuilder) -> String {

@@ -11,11 +11,14 @@ use axum::{
     Json, Router,
 };
 use workspace_protocol::agents::{
-    AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCommand, ChatCommandsQuery, ChatItem,
-    ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript, ForkChat, LoginStarted, Provider,
-    ProviderModels, RefreshMcp, RenameChat, SendChatMessage, Session, SetChatEffort, SetChatMode,
-    SetChatModel, SpawnedWorktree, StartChat, StartSession,
+    AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCleanup, ChatCleanupQuery, ChatCommand,
+    ChatCommandsQuery, ChatItem, ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript,
+    ForkChat, LoginStarted, OpenChats, Provider, ProviderModels, RefreshMcp, RenameChat, RunShell,
+    SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel, SpawnedWorktree, StartChat,
+    StartSession,
 };
+
+use workspace_core::agents::now_ms;
 
 use crate::{error::ApiFailure, ApiResult, AppState};
 
@@ -33,6 +36,8 @@ pub fn router() -> Router<AppState> {
             "/chat-settings",
             get(chat_settings).patch(update_chat_settings),
         )
+        .route("/chat-cleanup", get(chat_cleanup))
+        .route("/open-chats", post(open_chats))
         .route("/chats/{id}/typing", post(typing_in_chat))
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
@@ -51,6 +56,8 @@ pub fn router() -> Router<AppState> {
             post(answer_permission),
         )
         .route("/chats/{id}/questions/{request_id}", post(answer_question))
+        .route("/chats/{id}/shell", post(run_shell))
+        .route("/chats/{id}/shell/{item_id}/stop", post(stop_shell))
 }
 
 /// A JSON body, with a malformed one answered in the usual error shape.
@@ -241,6 +248,23 @@ async fn update_chat_settings(
     Ok(Json(core.agents.chat.update_settings(json(body)?)?))
 }
 
+async fn chat_cleanup(
+    State(core): State<AppState>,
+    request: Result<Query<ChatCleanupQuery>, QueryRejection>,
+) -> ApiResult<Json<ChatCleanup>> {
+    let Query(request) = request.map_err(|rejection| ApiFailure::invalid(rejection.body_text()))?;
+    Ok(Json(core.agents.chat.cleanup(request.days, now_ms())))
+}
+
+/// A window says which chats its tabs hold: those are in use.
+async fn open_chats(
+    State(core): State<AppState>,
+    body: Result<Json<OpenChats>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.chats_open(&json(body)?.chats, now_ms());
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// A person is writing to the chat: its agent is not shut down meanwhile.
 async fn typing_in_chat(
     State(core): State<AppState>,
@@ -281,5 +305,23 @@ async fn answer_question(
     core.agents
         .chat
         .answer_question(&id, &request_id, json(body)?)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Runs a shell command of the person's in the chat's workspace.
+async fn run_shell(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<RunShell>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<ChatItem>)> {
+    let item = core.agents.chat.run_shell(&id, &json(body)?.command)?;
+    Ok((StatusCode::CREATED, Json(item)))
+}
+
+async fn stop_shell(
+    State(core): State<AppState>,
+    Path((id, item_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.stop_shell(&id, &item_id)?;
     Ok(StatusCode::NO_CONTENT)
 }

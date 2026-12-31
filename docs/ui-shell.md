@@ -901,6 +901,14 @@ too, and mounts `useEnvFeed(shown)`.
   agents that belong in it, not those that merely created it; a workspace with
   no worktree yet (a draft) lists only the chats started in it, and the main
   workspace does not list a draft's chat.
+  Each row has an X (`Close <title>, <harness>`, shown on hover, on focus,
+  on the row of the tab in front, and always on a touch screen):
+  `closeAgent(row)` closes the agent's tabs in the workspace on screen, as
+  the tab's own X does (an idle chat then stops, `features/agents/closed.ts`;
+  a stage left empty gets a fresh agent tab). An agent that no tab shows
+  (its tab was closed while it worked) is stopped instead: a chat with
+  `POST /api/agents/chats/{id}/stop` (it stays in `/resume`), a terminal
+  agent by ending its terminal's process (the terminal stays).
 - `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
   listed when first opened, listed again when files appear or go), change dots
   from `changeMarks` (amber; green for a new file; a folder's dot shows while

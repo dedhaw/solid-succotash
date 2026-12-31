@@ -811,6 +811,98 @@ async fn a_chat_can_be_interrupted_stopped_and_removed() {
 }
 
 #[tokio::test]
+async fn a_shell_command_of_the_persons_runs_and_is_stopped_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = json!({ "provider": "claude", "worktree": h.worktree() });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let shell = format!("/api/agents/chats/{id}/shell");
+    let last = async |wanted: &str| {
+        for _ in 0..12_000 {
+            let (_, chat) = h
+                .send("GET", &format!("/api/agents/chats/{id}"), None)
+                .await;
+            let item = chat["items"].as_array().unwrap().last().unwrap().clone();
+            if item["status"] == wanted {
+                return item;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("the command never was {wanted}");
+    };
+
+    let (status, item) = h
+        .send(
+            "POST",
+            &shell,
+            Some(json!({ "command": "echo hi; exit 2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{item}");
+    // Only what there is to say yet.
+    assert_eq!(
+        item,
+        json!({ "id": "i1", "at_ms": item["at_ms"], "type": "shell",
+            "command": "echo hi; exit 2", "cwd": h.worktree(), "status": "running" })
+    );
+    let failed = last("failed").await;
+    assert_eq!(
+        (&failed["exit_code"], &failed["output"]),
+        (&json!(2), &json!("hi"))
+    );
+    assert!(failed["duration_ms"].is_u64());
+
+    let (_, item) = h
+        .send("POST", &shell, Some(json!({ "command": "sleep 1000" })))
+        .await;
+    let (status, error) = h
+        .send("POST", &shell, Some(json!({ "command": "ls" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["message"].as_str().unwrap().contains("still running"));
+    let stop = format!("{shell}/{}/stop", item["id"].as_str().unwrap());
+    let (status, _) = h.send("POST", &stop, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    last("stopped").await;
+
+    for (path, body, wanted) in [
+        (
+            shell.clone(),
+            json!({ "command": " " }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (shell.clone(), json!({}), StatusCode::BAD_REQUEST),
+        (
+            "/api/agents/chats/nope/shell".to_string(),
+            json!({ "command": "ls" }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{shell}/i99/stop"),
+            json!({}),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, error) = h.send("POST", &path, Some(body)).await;
+        assert_eq!(status, wanted, "{path} {error}");
+        assert!(error["message"].is_string());
+    }
+
+    // Like a terminal, only for who has the token.
+    let locked = workspace_daemon::app(h.core.clone(), Some("secret".into()));
+    for path in [&shell, &stop] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"command":"ls"}"#))
+            .unwrap();
+        let response = locked.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn a_chat_is_renamed_over_http() {
     let h = Harness::with_scripted_chat();
     let start = json!({ "provider": "claude", "worktree": h.worktree(), "title": "First" });
@@ -867,6 +959,27 @@ async fn how_idle_agents_are_looked_after_is_set_over_http() {
     assert_eq!(error["code"], "invalid");
     let (_, settings) = h.send("GET", path, None).await;
     assert_eq!(settings["sleep_after_secs"], 0);
+
+    assert_eq!(settings["delete_unused_days"], 0, "never, unless it is set");
+    let patch = json!({ "delete_unused_days": 90 });
+    let (_, settings) = h.send("PATCH", path, Some(patch)).await;
+    assert_eq!(settings["delete_unused_days"], 90);
+    assert_eq!(settings["sleep_after_secs"], 0);
+    let open = json!({ "chats": ["nope"] });
+    let (status, _) = h.send("POST", "/api/agents/open-chats", Some(open)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let cleanup = "/api/agents/chat-cleanup";
+    let (status, found) = h.send("GET", &format!("{cleanup}?days=30"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        found,
+        json!({ "unused": [], "worktree_gone": [], "running_commands": [] })
+    );
+    let (status, _) = h.send("GET", cleanup, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, error) = h.send("GET", &format!("{cleanup}?days=x"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
 
     let start = json!({ "provider": "claude", "worktree": h.worktree() });
     let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;

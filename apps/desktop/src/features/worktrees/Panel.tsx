@@ -1,12 +1,28 @@
 import { Eye, EyeOff, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { leaveRepo, leaveWorktree, samePath, selectWorktree } from "../../app/workspace/store";
+import {
+  leaveRepo,
+  leaveWorktree,
+  samePath,
+  selectWorktree,
+  worksIn,
+} from "../../app/workspace/store";
 import { offerWorktrees } from "../../app/workspace/sync";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { fetchChats } from "../agents/chat";
+import { commandsWarning, countChats, deleteChats } from "../agents/housekeeping";
 import { revealSidebar } from "../mobile/drawer";
 import {
   type Activity,
@@ -249,6 +265,7 @@ function Confirm({
   question,
   warning,
   confirmLabel,
+  children,
   onConfirm,
   onCancel,
   error,
@@ -258,6 +275,8 @@ function Confirm({
   /** Something the user should know before agreeing. */
   warning?: string | null;
   confirmLabel: string;
+  /** A choice that goes with it. */
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
   error: string | null;
@@ -267,6 +286,7 @@ function Confirm({
     <fieldset className="wt-confirm">
       <legend>{question}</legend>
       {warning ? <p className="wt-warning">{warning}</p> : null}
+      {children}
       {error ? (
         <p className="wt-error" role="alert">
           {error}
@@ -344,8 +364,37 @@ function WorktreeRow({
     if (ask?.kind === "remove" && ask.target === worktree.path) setConfirming(true);
   }, [ask, worktree.path]);
 
+  // Its chats are kept unless the person ticks the box, each time anew. The
+  // ones counted are the ones deleted.
+  const [chats, setChats] = useState<string[]>([]);
+  const [withChats, setWithChats] = useState(false);
+  /** What deleting them would end, as a sentence. */
+  const [commands, setCommands] = useState("");
+  useEffect(() => {
+    if (!confirming) return;
+    let shown = true;
+    fetchChats().then(
+      async (all) => {
+        const own = all.filter((chat) => worksIn(chat, worktree.path)).map((chat) => chat.id);
+        const running = own.length > 0 ? await commandsWarning(own) : "";
+        if (!shown) return;
+        setCommands(running);
+        setChats(own);
+      },
+      // Not known: nothing to offer, and none is deleted.
+      () => {},
+    );
+    return () => {
+      shown = false;
+      setChats([]);
+      setWithChats(false);
+      setCommands("");
+    };
+  }, [confirming, worktree.path]);
+
   const remove = async () => {
     setBusy(true);
+    const unwanted = withChats ? chats : [];
     try {
       // A refusal is shown to the user; confirming again after reading it
       // forces the removal.
@@ -353,6 +402,8 @@ function WorktreeRow({
       // If it was on screen, the workspace used before it shows.
       leaveWorktree(worktree.path);
       onChanged();
+      const left = await deleteChats(unwanted);
+      if (left > 0) toast(`Could not delete ${countChats(left)} of ${label}.`);
     } catch (failure) {
       setError(messageOf(failure));
       // Only git saying no is worth forcing; a dropped connection is not.
@@ -470,7 +521,20 @@ function WorktreeRow({
           onCancel={cancel}
           error={error}
           busy={busy}
-        />
+        >
+          {chats.length > 0 ? (
+            <label className="wt-choice">
+              <input
+                type="checkbox"
+                checked={withChats}
+                disabled={busy}
+                onChange={(event) => setWithChats(event.target.checked)}
+              />
+              Also delete its {countChats(chats.length)}, for good
+            </label>
+          ) : null}
+          {withChats && commands ? <p className="wt-warning">{commands}</p> : null}
+        </Confirm>
       ) : null}
     </li>
   );
