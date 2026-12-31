@@ -120,6 +120,13 @@ connection is not touched until all pass:
    one. Any other status counts as accepted: the daemon requires the token for
    every path under `/api`, including ones that do not exist.
 
+**Pairing link** (`PairScreen`). A `workspace://pair` link, from the QR code on
+the computer ([Pair a phone](network.md#pair-a-phone)), opens the app and asks
+"Connect to this machine?" with the address. Nothing is sent before the answer.
+The link reaches the page through `links_cmd`
+(`src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
+once. The scheme is registered in `Info.ios.plist`.
+
 **Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
 the status, and whether a token is set (never the token itself). The kind
 comes from the address, not from how it was picked: "Built into this app",
@@ -275,8 +282,8 @@ Not verified:
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until
   `secrets_cmd` has a Keystore side.
-- **Entering the token.** Typing a long secret on a phone is unpleasant; a QR
-  code shown by the desktop app would fix that.
+- **Scanning inside the app.** The pairing code is read by the iPhone's own
+  Camera app. The connect screen has no scanner.
 - **Features not designed for touch yet.** The editor and the browser panel (a
   native child webview on desktop) each need their own small-screen pass.
 - **Launch screen and store metadata**, and an Android icon.

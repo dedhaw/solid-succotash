@@ -379,7 +379,9 @@ describe("Machines panel", () => {
       expect(within(current).queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument(),
     );
     // Nothing was chosen any more, so there is nothing left to undo.
-    expect(within(current).queryByRole("button")).not.toBeInTheDocument();
+    expect(
+      within(current).queryByRole("button", { name: /Disconnect|Back to/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("a browser tab on the local daemon is told so, and is not sent Back to this Mac", async () => {

@@ -300,6 +300,27 @@ fn the_token_it_makes_is_not_written_to_a_log() {
     assert!(!log.contains(token.trim()), "{log}");
 }
 
+#[test]
+fn a_pairing_code_is_not_written_to_a_log() {
+    let home = tempfile::tempdir().unwrap();
+    let log = std::fs::File::create(home.path().join("log")).unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.env("WORKSPACE_TOKEN", TOKEN);
+        command.env("RUST_LOG", "trace");
+        command.stdout(log.try_clone().unwrap());
+        command.stderr(log.try_clone().unwrap());
+    });
+    let (_, made) = daemon.call("POST", "/api/pair", TOKEN, "");
+    let code = made["code"].as_str().unwrap();
+    let claim = json!({ "code": code }).to_string();
+    let (status, claimed) = daemon.call("POST", "/pair/claim", "", &claim);
+    assert_eq!((status, &claimed["token"]), (200, &json!(TOKEN)));
+    drop(daemon);
+    let log = std::fs::read_to_string(home.path().join("log")).unwrap();
+    assert!(log.contains("/pair/claim"), "requests are logged: {log}");
+    assert!(!log.contains(code) && !log.contains(TOKEN), "{log}");
+}
+
 /// Every directory called `workspace` under `dir`.
 fn data_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

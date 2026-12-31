@@ -24,6 +24,7 @@ import {
 } from "./machines";
 import "./network.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
+import { PairCode } from "./PairCode";
 import type { Peer, PeersResponse, ProviderStatus, SelfInfo } from "./types";
 
 function useDaemonTarget(): DaemonTarget {
@@ -305,6 +306,7 @@ function ThisMachine({ info, embedded }: { info: SelfInfo | null; embedded: bool
           {reachable.map((address) => (
             <li key={address.url}>
               <code>{address.url}</code>
+              <PairCode url={address.url} />
             </li>
           ))}
         </ul>

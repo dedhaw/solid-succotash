@@ -404,6 +404,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/network/peers", &["GET"]),
     ("/api/network/probe", &["POST"]),
     ("/api/network/self", &["GET"]),
+    ("/api/pair", &["GET", "POST", "DELETE"]),
     ("/api/notify", &["GET", "POST", "DELETE"]),
     ("/api/notify/read", &["POST"]),
     ("/api/notify/x/read", &["POST"]),
@@ -652,6 +653,74 @@ async fn wants_the_token(app: &axum::Router, path: &str) {
             assert_eq!(error.code, "unauthorized", "{what}");
         }
     }
+}
+
+/// Sends JSON, with the token when `token` says so, and reads JSON.
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn a_phone_trades_a_code_for_the_token_once() {
+    use serde_json::{json, Value};
+
+    let (core, _tmp) = core();
+    let app = workspace_daemon::app(core, Some("secret".into()));
+    let secret = Some("secret");
+
+    // Nothing is on show: no code works, an empty one neither.
+    for code in ["", "secret"] {
+        let (status, error) =
+            send(&app, "POST", "/pair/claim", None, json!({ "code": code })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(error["code"], "pair_code");
+    }
+
+    let (status, made) = send(&app, "POST", "/api/pair", secret, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!made.to_string().contains("secret"), "{made}");
+    let waiting = send(&app, "GET", "/api/pair", secret, Value::Null).await;
+    assert_eq!(waiting.1, json!({ "waiting": true }));
+
+    // The code opens nothing but the claim.
+    let code = made["code"].as_str().unwrap();
+    let (status, _) = send(&app, "GET", "/api/worktrees", Some(code), Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let claim = json!({ "code": code });
+    let (status, claimed) = send(&app, "POST", "/pair/claim", None, claim.clone()).await;
+    assert_eq!(
+        (status, claimed),
+        (StatusCode::OK, json!({ "token": "secret" }))
+    );
+    let waiting = send(&app, "GET", "/api/pair", secret, Value::Null).await;
+    assert_eq!(waiting.1, json!({ "waiting": false }));
+    let (status, _) = send(&app, "POST", "/pair/claim", None, claim).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "used");
+
+    let (_, made) = send(&app, "POST", "/api/pair", secret, Value::Null).await;
+    let (status, _) = send(&app, "DELETE", "/api/pair", secret, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let claim = json!({ "code": made["code"] });
+    let (status, _) = send(&app, "POST", "/pair/claim", None, claim).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "cancelled");
 }
 
 /// A browser asks before it sends the token, and cannot put it in the asking.

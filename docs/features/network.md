@@ -42,6 +42,31 @@ A machine that is online but where no Workspace daemon answered is marked
 "Workspace not found": the row says to start `workspaced` there, and
 connecting is only a quiet "Try anyway".
 
+## Pair a phone
+
+An iPhone does not need the token typed in. On a computer that is connected to
+the machine, open Settings, Machines and choose **Pair a phone** next to the
+address the phone can reach. A QR code appears.
+
+1. On the phone, install Workspace and turn on the same VPN.
+2. Point the phone's Camera at the code and open the link.
+3. Workspace shows the address and asks. Choose Connect.
+
+Treat the code like the token: whoever scans it first can use the machine. It
+works once and for two minutes. It disappears when it was used, has expired, or
+the page closes, and "Hide the code" makes it useless at once. If the page says
+that the code was used and it was not you, give the daemon a new token.
+
+The button is there only for an address that answers. The daemon built into the
+desktop app listens on this computer only, so to pair with it, start
+`workspaced` on the VPN address first (above). A daemon from before this
+feature says that it is too old.
+
+The code is not the token. The phone trades it for the token
+([ADR-014](../adr/014-a-phone-pairs-with-a-one-time-code.md)). Android has no
+build yet, and a browser on a phone cannot open the link: enter the address and
+token there.
+
 ## Which machine am I on?
 
 **Connected to** names the daemon in use:
@@ -122,7 +147,7 @@ first).
 
 ## API
 
-All routes need the daemon token.
+All routes need the daemon token, except `POST /pair/claim`.
 
 | Route | Returns |
 |---|---|
@@ -130,6 +155,10 @@ All routes need the daemon token.
 | `GET /api/network/peers?probe=true&port=7433` | `{ providers, peers }`. `probe` and `port` are optional. With `probe`, each online peer with an address gets `workspace: ProbeResult`. A peer that carries one of this machine's own addresses (any provider's `self_addresses`) is left out |
 | `POST /api/network/probe` | Body `{ addresses: string[], port?: number }` → `{ results: ProbeResult[] }`, in the order given |
 | `GET /api/network/self` | `{ hostname, port, addresses: [{ provider, address, url, reachable }] }` |
+| `POST /api/pair` | Makes a pairing code, in place of any earlier one → `{ code, expires_in_seconds }` |
+| `GET /api/pair` | `{ waiting }`: whether that code can still be used |
+| `DELETE /api/pair` | Takes the code back |
+| `POST /pair/claim` | No token. Body `{ code }` → `{ token }`, once. 403 `pair_code` when the code is wrong, used or expired |
 
 Types are in `crates/protocol/src/network.rs`, mirrored in
 `apps/desktop/src/features/network/types.ts`.
