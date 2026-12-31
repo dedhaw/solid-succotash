@@ -156,9 +156,9 @@ An editor tab whose `ref` names no file (`UntitledView.tsx`).
   selected worktree. It starts as `untitled.<ext>` with the name selected;
   the extension is the detected language's (`txt` for plain text). Enter
   saves, Escape cancels. The save is `POST /api/fs/create` (which makes any
-  missing folders) and then `PUT /api/fs/file` with the text; the tab's `ref`
-  is then set to the file (`updateTab`), so it is the same tab, now a file's.
-  If the path is already a file, a confirm asks **Replace** or Cancel first;
+  missing folders) and then `PUT /api/fs/file` with the text, again if more
+  was typed meanwhile; the tab's `ref` is then set to the file (`updateTab`),
+  so it is the same tab, now a file's. If the path is already a file, a confirm asks **Replace** or Cancel first;
   if that file is open in another tab, that tab is shown and refreshed, and
   the untitled one closes. A refusal from the daemon is shown under the
   header and the text stays. New text is written with `\n` line endings.
