@@ -2177,43 +2177,45 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
-        {chatMode && session && every ? (
-          <SwarmPanel key={session.id} chatId={session.id} items={every} />
-        ) : null}
-        {chatMode && paused ? (
-          // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
-          <div className="ag-queue-paused" role="group" aria-label="Queue paused">
-            <span className="ag-queue-paused-what" role="status">
-              Queue paused
-            </span>
-            <button
-              type="button"
-              className="ag-queue-act"
-              title="Send the first queued message; the rest follow, one per turn"
-              onClick={resumeQueue}
-            >
-              Send
-            </button>
-            <button
-              type="button"
-              className="ag-queue-act"
-              title="Remove every queued message"
-              onClick={clearQueue}
-            >
-              Clear
-            </button>
-          </div>
-        ) : null}
-        {chatMode && adding > 0 ? (
-          <div className="ag-adding" role="status">
-            {sendAfterAdding === null ? "Adding file…" : "Adding file, then sending…"}
-          </div>
-        ) : null}
-        {chatMode && asPath ? (
-          <div className="ag-adding" role="note">
-            {name} cannot be sent pictures here: it gets the path of the file.
-          </div>
-        ) : null}
+        <div className="ag-notes">
+          {chatMode && session && every ? (
+            <SwarmPanel key={session.id} chatId={session.id} items={every} />
+          ) : null}
+          {chatMode && paused ? (
+            // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
+            <div className="ag-queue-paused" role="group" aria-label="Queue paused">
+              <span className="ag-queue-paused-what" role="status">
+                Queue paused
+              </span>
+              <button
+                type="button"
+                className="ag-queue-act"
+                title="Send the first queued message; the rest follow, one per turn"
+                onClick={resumeQueue}
+              >
+                Send
+              </button>
+              <button
+                type="button"
+                className="ag-queue-act"
+                title="Remove every queued message"
+                onClick={clearQueue}
+              >
+                Clear
+              </button>
+            </div>
+          ) : null}
+          {chatMode && adding > 0 ? (
+            <div className="ag-adding" role="status">
+              {sendAfterAdding === null ? "Adding file…" : "Adding file, then sending…"}
+            </div>
+          ) : null}
+          {chatMode && asPath ? (
+            <div className="ag-adding" role="note">
+              {name} cannot be sent pictures here: it gets the path of the file.
+            </div>
+          ) : null}
+        </div>
         <div className="ag-row">
           <div className="ag-selwrap">
             <button

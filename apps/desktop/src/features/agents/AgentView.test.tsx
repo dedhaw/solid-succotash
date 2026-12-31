@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2689,6 +2690,41 @@ describe("the text bar and its queue", () => {
     await show();
     await screen.findByText("Fix the redirect.");
   };
+
+  it("keeps the agents' panel and the paused queue in one box over the text bar", async () => {
+    const user = userEvent.setup();
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === "/api/agents/chats/c1/messages") throw new DaemonError(400, "invalid", "No");
+      return route(path, options);
+    });
+    await ready();
+    await user.type(box(), "First{Enter}");
+    emit("item", {
+      session_id: "c1",
+      seq: 6,
+      item: {
+        id: "wf",
+        at_ms: 5,
+        type: "workflow",
+        name: "audit",
+        description: null,
+        status: "done",
+        phases: [],
+        agents: [{ index: 1, label: "read:a", status: "done" }],
+      },
+    });
+    ends(7);
+    await vi.waitFor(() => expect(paused()).not.toBeNull());
+
+    const notes = document.querySelector(".ag-notes");
+    expect(notes).toContainElement(screen.getByRole("region", { name: "Agents at work" }));
+    expect(notes).toContainElement(paused());
+    expect(notes).not.toContainElement(box());
+    // jsdom has no layout: in a short window that box is limited and scrolls (#407).
+    const css = readFileSync("src/features/agents/agent.css", "utf8");
+    const short = css.split("@media (max-height: 500px) {")[1];
+    expect(short).toMatch(/\.ag-notes \{\s+max-height: 28vh;\s+overflow: hidden auto;/);
+  });
 
   it("keeps a queued message that cannot be sent: first in the queue again, which waits", async () => {
     const user = userEvent.setup();

@@ -2853,3 +2853,34 @@ label.ag-choice:hover {
     padding-left: 16px;
   }
 }
+
+/* A window hardly higher than the text bar, such as a phone on its side: what
+   stands over the text bar takes a part of the height and scrolls in it, so
+   that the chat, or what is on show in its place, always has room. */
+@media (max-height: 500px) {
+  .ag-notes {
+    max-height: 28vh;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  /* One scroller, not one in the other. */
+  .ag-notes .sw-list {
+    max-height: none;
+  }
+
+  /* What waits for the person stays in sight, with its buttons. */
+  .ag-notes .ag-queue-paused {
+    position: sticky;
+    bottom: 0;
+    background: var(--ag-ring);
+  }
+
+  /* With the agents' panel there is little left, and the way back would cover
+     every row: it scrolls with them. A press on the panel's line goes back too. */
+  .ag-body:has(+ .ag-foot .sw) .ag-subhead {
+    position: static;
+  }
+}

@@ -2331,6 +2331,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     head, and the next message takes it away.
   - A click on a line shows that sub-agent or workflow; a second click goes back.
   - A narrow pane leaves out the tokens, then the tools.
+- **A short window** (500px or less, such as a phone on its side): what stands
+  over the text bar, the panel and the lines about the queue, is in one box
+  (`.ag-notes`) that takes at most 28% of the height and scrolls. The paused
+  queue's line stays at its bottom. A new line over the text bar goes in that
+  box, so that the chat or the workflow's agents always have room. While the
+  panel is there, the heading with the way back scrolls away with the rest; a
+  click on the panel's line goes back too.
 - **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
   phases in order, also those not started or not reached, each with its agents.
   A click on an agent shows its task, its model, and its answer or error, as
@@ -2339,6 +2346,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **An agent's transcript** (`WorkflowTranscript.tsx`) lies over the workflow's
   view, which is as it was on the way back. It is asked for when it opens and
   again when the agent's entry in the item changes, at most every 1.5 seconds.
+  Nothing changes after its end, so it is then asked for once more, 3 seconds
+  after an answer that failed, found no file, or may have come before the last
+  lines were written.
   It rests on
   [files the CLI does not promise](#the-transcript-of-an-agent-in-a-workflow):
   when there is nothing to read it says why, over the previews.

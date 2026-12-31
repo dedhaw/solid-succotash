@@ -88,9 +88,46 @@ describe("an agent's transcript", () => {
     rerender(view(agent({ status: "done", tool_uses: 11 })));
     await pass(1500);
     expect(screen.getByRole("log")).toHaveTextContent("three");
+    // Its last lines may have come after that answer: once more, and no more.
     const calls = api.mock.calls.length;
+    api.mockResolvedValue(said("and the last line"));
     await pass(60_000);
-    expect(api).toHaveBeenCalledTimes(calls);
+    expect(api).toHaveBeenCalledTimes(calls + 1);
+    expect(screen.getByRole("log")).toHaveTextContent("and the last line");
+  });
+
+  it.each([
+    ["failed", () => Promise.reject(new Error("no connection"))],
+    ["found no file", () => Promise.resolve({ items: [], missing: "no_file" as const })],
+  ])("is asked for once more when an agent that is over %s", async (_, first) => {
+    api.mockImplementationOnce(first).mockResolvedValue(said("there it is"));
+    open(agent({ status: "done" }));
+    await pass(0);
+    expect(api).toHaveBeenCalledTimes(1);
+    await pass(3000);
+    expect(screen.getByRole("log")).toHaveTextContent("there it is");
+    await pass(60_000);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("is asked for once when it was over long before", async () => {
+    api.mockResolvedValue(said("all of it"));
+    open(agent({ status: "done" }));
+    await pass(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after one more, and asks nothing once it is closed", async () => {
+    api.mockRejectedValue(new Error("no connection"));
+    const { unmount } = open(agent({ status: "failed" }));
+    await pass(60_000);
+    expect(api).toHaveBeenCalledTimes(2);
+    unmount();
+    open(agent({ status: "failed" }));
+    await pass(0);
+    fireEvent.click(screen.getByRole("button", { name: "Back to audit" }));
+    await pass(60_000);
+    expect(api).toHaveBeenCalledTimes(3);
   });
 
   it("says why there is none, and keeps the previews", async () => {
