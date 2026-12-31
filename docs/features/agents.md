@@ -1321,7 +1321,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is sent as any queue is, once the tab's chat is known and has loaded.
 - **Another agent tab**: `newAgentTab(paneId?)` (`show.ts`) opens a new tab
   pinned to the selected workspace (`ws`) in the focused pane, which starts as
-  an empty chat. It is the sidebar's Agents `+`, the tab strip's `+` → Agent,
+  an empty chat. It is "New agent" at the top of the Environment tray's Agents
+  tab (on a narrow screen, which has no tray, the sidebar's Agents `+`), the tab strip's `+` → Agent,
   and the command `agents.newTab` ("New agent tab", `Mod+N` and `Ctrl+N`;
   registered in `Background.tsx`, so it works with the sidebar hidden; a
   focused terminal keeps `Ctrl+N`). It is off with no repository open.
@@ -1468,7 +1469,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   with Enter. Without a chat there is nothing to rename, and a line says so.
   The title shows on the tab after the harness (`.ag-tab-chat`; `chatTitle`
   leaves out a title that is empty or only repeats the harness's name), in
-  the sidebar's Agents rows, and in the Environment tray's Agents tab. In a
+  the Environment tray's Agents tab (where a name typed for the tab wins), and
+  in the Agents rows of a narrow screen's sidebar. In a
   narrow tab strip the title is the first to give way; pointing at the label
   says harness and title in full.
 - **Retry**: when the last turn of the chat failed, was stopped, or lost
@@ -1713,8 +1715,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   on such a tab leaves the agent running and makes the tab an empty one.
 - **A tab opened for one workspace** (`ws`) keeps showing it when another
   workspace is selected. Its label then names its workspace's branch after
-  the harness (`.ag-tab-ws`), in the tab strip and in the sidebar's Agents
-  rows; in its own workspace, and on a tab that follows the selection, there
+  the harness (`.ag-tab-ws`), in the tab strip and in the Agents rows
+  of a narrow screen's sidebar; in its own workspace, and on a tab that follows the selection, there
   is no branch.
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, its model and

@@ -1,11 +1,12 @@
 /**
  * Renaming a tab in place: which tab's name is being typed, where (its tab in
- * the strip, or its row in the sidebar), and the field both draw. The name
+ * the strip, or its row in the sidebar), and the field both draw. A lone agent
+ * tab has neither, so its strip shows for as long as its name is typed. The name
  * itself is `tab.name`, set with `renameTab` (docs/ui-shell.md).
  */
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
-import { revealSidebar } from "../../features/mobile/drawer";
+import { NARROW_QUERY, revealSidebar } from "../../features/mobile/drawer";
 import { findTab, type Tab, tabTitle } from "../workspace/model";
 import { everyTab, selectSolo, useWorkspace } from "../workspace/store";
 
@@ -34,31 +35,35 @@ export function canRename(): boolean {
   return !selectSolo(state) || state.repo !== null;
 }
 
+const isNarrow = () => window.matchMedia?.(NARROW_QUERY).matches ?? false;
+
 /**
  * Starts typing a name for a tab of the stage on screen. Without `place` it is
  * the tab strip, or the sidebar row when the tab's pane is alone and so has no
- * strip (the sidebar, or on a narrow screen its drawer, is opened for it).
- * False when there is nowhere to type.
+ * strip (the sidebar, or on a narrow screen its drawer, is opened for it). A
+ * wide window's sidebar does not list agents: a lone one is renamed in its
+ * strip, which comes out for it (Stage.tsx, `useNamingInStrip`). False when
+ * there is nowhere to type.
  */
 export function startRename(tabId: string, place?: RenamePlace): boolean {
   const state = useWorkspace.getState();
-  if (!findTab(state, (tab) => tab.id === tabId)) return false;
+  const tab = findTab(state, (candidate) => candidate.id === tabId)?.tab;
+  if (!tab) return false;
   let where = place;
   if (!where) {
     if (!selectSolo(state)) where = "strip";
-    else if (state.repo !== null) where = "sidebar";
-    else return false;
+    else if (state.repo === null) return false;
+    else where = tab.kind === "agent" && !isNarrow() ? "strip" : "sidebar";
   }
   if (where === "sidebar") {
     if (state.repo === null) return false;
     revealSidebar();
   }
-  const tab = findTab(state, (candidate) => candidate.id === tabId)?.tab;
   useRenaming.setState({
     tabId,
     place: where,
     draft: null,
-    initial: tab ? (tabTitle(tab) ?? "") : "",
+    initial: tabTitle(tab) ?? "",
   });
   return true;
 }
@@ -95,9 +100,16 @@ useWorkspace.subscribe((state, previous) => {
   if (tabId === null) return;
   if (state.panes === previous.panes && state.workspaceId === previous.workspaceId) return;
   const shown = findTab(state, (tab) => tab.id === tabId) !== undefined;
-  if (shown && !(place === "strip" && selectSolo(state))) return;
+  // A strip that was out only for the name (a lone agent) is not lost by this change.
+  const lostStrip = place === "strip" && selectSolo(state) && !selectSolo(previous);
+  if (shown && !lostStrip) return;
   endRename(true);
 });
+
+/** True while a name is being typed in a tab strip: a lone pane shows its strip for it. */
+export function useNamingInStrip(): boolean {
+  return useRenaming((state) => state.tabId !== null && state.place === "strip");
+}
 
 /** True while this tab's name is being typed in `place`. */
 export function useIsRenaming(tabId: string, place: RenamePlace): boolean {

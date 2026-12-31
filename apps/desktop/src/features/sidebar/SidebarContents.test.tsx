@@ -15,6 +15,7 @@ import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
+import { NARROW_QUERY } from "../mobile/drawer";
 import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
@@ -102,6 +103,18 @@ afterEach(() => {
 
 const rows = (name: string) =>
   within(screen.getByRole("region", { name })).queryAllByRole("listitem");
+
+afterEach(() => vi.unstubAllGlobals());
+
+/** A narrow screen: no Environment tray, so the sidebar's drawer lists the agents. */
+function narrowScreen() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === NARROW_QUERY,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+}
 
 describe("subtitle", () => {
   const workspace = (over: Partial<Workspace>): Workspace => ({
@@ -846,7 +859,9 @@ describe("A workspace with no worktree yet", () => {
   });
 });
 
-describe("Agents", () => {
+describe("Agents (on a narrow screen)", () => {
+  beforeEach(narrowScreen);
+
   const rowButtons = () =>
     rows("Agents").map((row) => (row as HTMLElement).querySelector("button.sb-row") as HTMLElement);
 
@@ -917,6 +932,19 @@ describe("Agents", () => {
   });
 });
 
+it("lists no agents in a wide window: they are in the Environment tray", () => {
+  open();
+  render(<SidebarContents />);
+  expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual([
+    "Workspaces",
+    "Terminals",
+    "Browsers",
+    "Editors",
+    "Drawings",
+  ]);
+  expect(screen.queryByRole("button", { name: "New agent" })).toBeNull();
+});
+
 describe("Terminals and Browsers", () => {
   it("list the open tabs, light the one in front, and focus a tab on click", async () => {
     open();
@@ -981,6 +1009,7 @@ describe("The open tabs belong to the selected workspace", () => {
       .find((tab) => tab.kind === kind);
 
   it("lists only what is open in the selected workspace, and finds it again on the way back", async () => {
+    narrowScreen();
     open();
     render(<SidebarContents />);
     act(() => store().openTab("term", { fresh: true }));
@@ -1090,6 +1119,7 @@ describe("The open tabs belong to the selected workspace", () => {
   });
 
   it("a typed name wins over an agent's harness name, and leaving the field keeps it", async () => {
+    narrowScreen();
     open();
     render(<SidebarContents />);
     await userEvent.dblClick(rowOf("Agents") as HTMLElement);
@@ -1101,6 +1131,7 @@ describe("The open tabs belong to the selected workspace", () => {
   });
 
   it("a renamed agent keeps its status dot, and its field offers the harness name", async () => {
+    narrowScreen();
     open();
     render(<SidebarContents />);
     act(() => store().renameTab(firstTab("agent")?.id ?? "", "reviewer"));

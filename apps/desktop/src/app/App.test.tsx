@@ -237,6 +237,20 @@ describe("App shell", () => {
     expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
   });
 
+  it("brings the tab strip out to rename a lone agent, and puts it away again", async () => {
+    windowWidth(true);
+    render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+    await act(async () => runCommand("shell.renameTab"));
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "reviewer{Enter}");
+    expect(useWorkspace.getState().panes[0]?.tabs[0]?.name).toBe("reviewer");
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+  });
+
   it("shows no dot for a daemon that is connected, and says so when it is not", async () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: "Switch repository" });
