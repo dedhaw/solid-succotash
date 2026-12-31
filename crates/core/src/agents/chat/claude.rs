@@ -22,6 +22,14 @@
 //!   doing both). It has to run in the same directory: Claude Code keeps its
 //!   conversations per directory.
 //!
+//! - What the harness says to the person comes as `system` lines:
+//!   `informational` (`content`, `level`) for a hook's `systemMessage`
+//!   ("Stop says: ...") and for a prompt a hook blocked, and `hook_response`
+//!   for a `SessionStart` hook, whose `output` is what the hook printed: a
+//!   JSON object first, then perhaps context for the agent. Only the
+//!   object's `systemMessage` is for the person. `compact_boundary` marks a
+//!   compacted conversation. (Checked against Claude Code 2.1.396.)
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 
@@ -29,13 +37,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use workspace_protocol::agents::{ChatMode, PermissionDecision, ToolKind, ToolStatus};
+use workspace_protocol::agents::{ChatMode, NoticeLevel, PermissionDecision, ToolKind, ToolStatus};
 
 use super::{ChatAdapter, ChatCodec, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
 const MAX_ERROR_CHARS: usize = 2000;
+/// Longest notice kept, in characters.
+const MAX_NOTICE_CHARS: usize = 2000;
 
 pub struct ClaudeAdapter;
 
@@ -117,6 +127,8 @@ pub struct ClaudeCodec {
     mode_requests: u64,
     /// The mode the CLI last said it is in.
     mode: Option<ChatMode>,
+    /// What hooks said to the person through `hook_response` lines.
+    hook_messages: Vec<String>,
 }
 
 impl ClaudeCodec {
@@ -138,6 +150,7 @@ impl ClaudeCodec {
             session: None,
             mode_requests: 0,
             mode: None,
+            hook_messages: Vec::new(),
         }
     }
 
@@ -383,6 +396,47 @@ impl ClaudeCodec {
                 self.note_mode(message, updates);
             }
             Some("status") => self.note_mode(message, updates),
+            Some("informational") => {
+                let level = match message["level"].as_str() {
+                    Some("warning" | "error") => NoticeLevel::Warning,
+                    _ => NoticeLevel::Info,
+                };
+                if let Some(text) = message["content"].as_str().and_then(notice_text) {
+                    // "SessionStart says: ..." for what a start hook already said.
+                    let repeats = self
+                        .hook_messages
+                        .iter()
+                        .any(|said| text.ends_with(said.as_str()));
+                    if !repeats {
+                        updates.push(Update::Notice {
+                            text,
+                            level,
+                            once: false,
+                        });
+                    }
+                }
+            }
+            Some("hook_response") => {
+                let said = message["output"]
+                    .as_str()
+                    .and_then(hook_system_message)
+                    .and_then(|text| notice_text(&text));
+                if let Some(text) = said {
+                    if self.hook_messages.len() < MAX_HOOK_MESSAGES {
+                        self.hook_messages.push(text.clone());
+                    }
+                    updates.push(Update::Notice {
+                        text,
+                        level: NoticeLevel::Info,
+                        once: true,
+                    });
+                }
+            }
+            Some("compact_boundary") => updates.push(Update::Notice {
+                text: "The conversation was compacted to make room.".to_string(),
+                level: NoticeLevel::Info,
+                once: false,
+            }),
             Some("task_notification") => {
                 let Some(id) = message["tool_use_id"].as_str() else {
                     return;
@@ -576,6 +630,33 @@ fn adds_worktree(command: &str) -> bool {
     words.windows(2).enumerate().any(|(index, pair)| {
         pair == ["worktree", "add"] && words[..index].iter().any(|word| is_git(word))
     })
+}
+
+/// How many hook messages are remembered, to tell a repeat.
+const MAX_HOOK_MESSAGES: usize = 16;
+
+/// A notice as kept: trimmed and bounded. `None` for nothing to say.
+fn notice_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(MAX_NOTICE_CHARS).collect())
+}
+
+/// The `systemMessage` of what a hook printed. A hook answers with a JSON
+/// object; whatever follows it (context for the agent) is not for the person
+/// and is not read.
+fn hook_system_message(output: &str) -> Option<String> {
+    let output = output.trim_start();
+    if !output.starts_with('{') {
+        return None;
+    }
+    let first = serde_json::Deserializer::from_str(output)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    first["systemMessage"].as_str().map(str::to_string)
 }
 
 fn bounded_target(text: &str) -> String {
@@ -1047,6 +1128,100 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn notice(text: &str, level: NoticeLevel, once: bool) -> Update {
+        Update::Notice {
+            text: text.to_string(),
+            level,
+            once,
+        }
+    }
+
+    #[test]
+    fn what_the_harness_tells_the_person_becomes_a_notice() {
+        let mut codec = codec();
+        let said = json!({ "type": "system", "subtype": "informational",
+            "content": "Stop says: All tests pass.\n", "level": "notice" });
+        assert_eq!(
+            decode(&mut codec, said),
+            vec![notice(
+                "Stop says: All tests pass.",
+                NoticeLevel::Info,
+                false
+            )]
+        );
+        // A prompt that a hook blocked.
+        let blocked = json!({ "type": "system", "subtype": "informational",
+            "content": "UserPromptSubmit operation blocked by hook:\nNot today",
+            "level": "warning", "prevent_continuation": true });
+        assert_eq!(
+            decode(&mut codec, blocked),
+            vec![notice(
+                "UserPromptSubmit operation blocked by hook:\nNot today",
+                NoticeLevel::Warning,
+                false
+            )]
+        );
+        let compacted = json!({ "type": "system", "subtype": "compact_boundary",
+            "compact_metadata": { "trigger": "auto" } });
+        assert!(matches!(
+            decode(&mut codec, compacted)[..],
+            [Update::Notice { once: false, .. }]
+        ));
+        // Nothing to say, or not text: no notice.
+        for content in [json!(""), json!("  \n"), json!(null), json!({ "a": 1 })] {
+            let line = json!({ "type": "system", "subtype": "informational", "content": content });
+            assert_eq!(decode(&mut codec, line), vec![]);
+        }
+        let long = json!({ "type": "system", "subtype": "informational",
+            "content": "x".repeat(MAX_NOTICE_CHARS * 2) });
+        let Update::Notice { text, .. } = &decode(&mut codec, long)[0] else {
+            panic!("a long notice is still a notice");
+        };
+        assert_eq!(text.chars().count(), MAX_NOTICE_CHARS);
+    }
+
+    #[test]
+    fn only_a_start_hooks_message_for_the_person_is_read() {
+        let mut codec = codec();
+        let hook = |output: &str| {
+            json!({ "type": "system", "subtype": "hook_response", "hook_event": "SessionStart",
+                "output": output, "stdout": output, "stderr": "", "exit_code": 0 })
+        };
+        // The JSON object first, then context for the agent, as SageOx prints it.
+        let line = hook("{\"systemMessage\":\"Recorded.\\nShared with your team.\"}\n<prime>\nsecret context\n</prime>");
+        assert_eq!(
+            decode(&mut codec, line),
+            vec![notice(
+                "Recorded.\nShared with your team.",
+                NoticeLevel::Info,
+                true
+            )]
+        );
+        // The same message again through the CLI's own line is not a second notice.
+        let echo = json!({ "type": "system", "subtype": "informational",
+            "content": "SessionStart says: Recorded.\nShared with your team.", "level": "notice" });
+        assert_eq!(decode(&mut codec, echo), vec![]);
+
+        // Context only, plain text, other fields, broken JSON: nothing is shown.
+        for output in [
+            "{\"hookSpecificOutput\":{\"additionalContext\":\"secret\"}}",
+            "plain text for the agent",
+            "{\"systemMessage\":7}",
+            "{\"systemMessage\":\"cut off",
+            "[\"systemMessage\"]",
+            "",
+        ] {
+            assert_eq!(decode(&mut codec, hook(output)), vec![], "{output}");
+        }
+        assert_eq!(
+            decode(
+                &mut codec,
+                json!({ "type": "system", "subtype": "hook_started" })
+            ),
+            vec![]
+        );
     }
 
     #[test]
