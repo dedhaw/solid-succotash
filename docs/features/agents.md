@@ -1556,6 +1556,11 @@ What a Claude Code chat does and does not do:
   to `default` or to `plan`, a rule that denies, and any kind not named here
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
   suggestions.
+- **A line has a limit.** What the CLI prints is read line by line, for every
+  provider. A line of more than 64 MB is skipped and the chat says so once; the
+  next line is read as usual. Without a limit, one line that never ended took
+  all the memory of the daemon. Real lines can be long: they hold the pictures
+  and documents that tools return.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a
