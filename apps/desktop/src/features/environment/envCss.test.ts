@@ -6,6 +6,7 @@ const shrink = (name: string) =>
 
 it("lets what is beside an agent's name give way before the name does", () => {
   expect(shrink("env-aname")).toBe(1);
-  expect(shrink("env-aharness")).toBeGreaterThanOrEqual(1000);
-  expect(shrink("env-awt")).toBeGreaterThanOrEqual(1000);
+  // Less, and the name is short of a fraction of a pixel, which costs it letters.
+  expect(shrink("env-aharness")).toBeGreaterThanOrEqual(1e7);
+  expect(shrink("env-awt")).toBeGreaterThanOrEqual(1e7);
 });
