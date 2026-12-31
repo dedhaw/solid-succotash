@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/events", get(events::stream))
         .nest("/worktrees", worktrees::router())
+        .nest("/workspaces", worktrees::workspaces())
         .nest("/terminal", terminal::router())
         .nest("/agents", agents::router())
         .nest("/fs", fs::router())

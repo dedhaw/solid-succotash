@@ -12,6 +12,17 @@
 //! | `POST` | `/show` | make a worktree one of the user's workspaces (`ShowWorktree`) |
 //! | `POST` | `/hide` | stop showing it as a workspace (`ShowWorktree`) |
 //!
+//! [`workspaces`] is mounted at `/api/workspaces`: the groups of worktrees
+//! clients show as one workspace each (`RepoWorktrees::workspaces`).
+//!
+//! | Method | Path | |
+//! |---|---|---|
+//! | `POST` | `/move` | move a shown linked worktree into another workspace, or with `workspace: null` into one of its own (`MoveWorktree`); answers the `WorkspaceGroup` it is in now |
+//! | `PATCH` | `/{id}` | name a workspace, or with `name: null` go back to its branch (`RenameWorkspace`); answers the `WorkspaceGroup` |
+//!
+//! Moving the main worktree, or anything into the main workspace, is
+//! `400 invalid`; an unknown workspace is `404 not_found`.
+//!
 //! Anything git refuses comes back as `400 invalid` with git's explanation.
 //! `/pulls` does not fail when pull requests cannot be looked up: that
 //! repository's `unavailable` says why.
@@ -22,12 +33,13 @@ use axum::{
         Path, Query, State,
     },
     http::StatusCode,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
 use workspace_protocol::worktrees::{
-    AddRepo, CreateWorktree, RemoveWorktree, Repo, RepoPulls, RepoWorktrees, ShowWorktree, Worktree,
+    AddRepo, CreateWorktree, MoveWorktree, RemoveWorktree, RenameWorkspace, Repo, RepoPulls,
+    RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -40,6 +52,13 @@ pub fn router() -> Router<AppState> {
         .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
         .route("/repos/{id}", delete(remove_repo))
+}
+
+/// Mounted at `/api/workspaces`.
+pub fn workspaces() -> Router<AppState> {
+    Router::new()
+        .route("/move", post(move_worktree))
+        .route("/{id}", patch(rename_workspace))
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,4 +155,19 @@ async fn hide(
     request: Result<Json<ShowWorktree>, JsonRejection>,
 ) -> ApiResult<Json<Worktree>> {
     Ok(Json(core.worktrees.hide(&body(request)?.path).await?))
+}
+
+async fn move_worktree(
+    State(core): State<AppState>,
+    request: Result<Json<MoveWorktree>, JsonRejection>,
+) -> ApiResult<Json<WorkspaceGroup>> {
+    Ok(Json(core.worktrees.move_worktree(body(request)?).await?))
+}
+
+async fn rename_workspace(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    request: Result<Json<RenameWorkspace>, JsonRejection>,
+) -> ApiResult<Json<WorkspaceGroup>> {
+    Ok(Json(core.worktrees.rename_workspace(&id, body(request)?)?))
 }

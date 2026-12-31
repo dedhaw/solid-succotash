@@ -88,12 +88,53 @@ With no `shown.json` (a daemon from before this flag), only main worktrees
 are shown. Linked worktrees that were workspaces before can be shown again
 from the Worktrees page.
 
+## Workspaces: groups of worktrees
+
+The daemon groups the shown worktrees of a repository into workspaces
+(`RepoWorktrees.workspaces`, `WorkspaceGroup`): one unit of work that clients
+show as one row with one stage, holding one or more worktrees. Every shown
+worktree is in exactly one, named by its `workspace` field; a worktree that
+is not shown has none (the field is absent).
+
+- The main worktree is always alone in the main workspace, `main:<repo id>`.
+  It cannot move, and nothing joins it. Every other workspace id is
+  `ws_<unique>`, and opaque.
+- `POST /api/worktrees` without `workspace` makes a workspace of its own for
+  the new worktree; with `workspace` the worktree joins that one (unknown id:
+  `404 not_found`; main or another repository's: `400 invalid`, before git is
+  asked).
+- A worktree an agent of the app made joins the workspace of the agent's home
+  as it was when the worktree was put down to it. An agent at home in the main
+  worktree starts a new workspace with its first worktree, and its later ones
+  join that one (per agent: `terminal:<session id>` or `chat:<chat id>`). A
+  chat started with `make_worktree` moves its home to its first worktree, so
+  its later worktrees join through its home. `agents`/`worktree_spawned`
+  carries the `workspace` it joined.
+- `POST /api/workspaces/move` moves a shown linked worktree into another
+  workspace of its repository, or with `workspace: null` into a new one of its
+  own (one already alone stays where it is).
+- `PATCH /api/workspaces/{id}` names a workspace; `name: null` (or blanks)
+  takes the name away, and clients show the branch of its first worktree.
+- A worktree that is removed or hidden leaves its workspace, and a workspace
+  left empty is deleted. As with `shown`, membership is about the worktree,
+  not the path: another worktree made later at the same path joins nothing by
+  inheritance.
+- A shown worktree in no workspace (shown before there were workspaces, or by
+  an older daemon) gets one of its own the next time it is listed.
+- Every change publishes `worktrees`/`changed` `{ repo }`.
+
+The record is `<data_dir>/worktrees/workspaces.json` (`groups.rs`): each
+group's id, repository id, name, members (path and identity, in the order
+they joined), `created_ms`, and the agents at home in main whose worktrees it
+collects; and the names of main workspaces. Removing a repository drops its
+groups.
+
 ## Where things live
 
 | Layer | Path |
 |---|---|
 | Wire types | `crates/protocol/src/worktrees.rs` |
-| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `pulls.rs` asks `gh`) |
+| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `groups.rs` which workspace each is in; `pulls.rs` asks `gh`) |
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
 | UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
 
@@ -131,6 +172,13 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `POST` | `/hide` | `{ path }` | `Worktree`, with `shown: false` |
 | `GET` | `/pulls` | optional `?repo=<id>`, `&fresh=true` | `RepoPulls[]` |
 
+And under `/api/workspaces`:
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| `POST` | `/move` | `{ repo, path, workspace: string \| null }` | `WorkspaceGroup` it is in now |
+| `PATCH` | `/{id}` | `{ name: string \| null }` | `WorkspaceGroup` |
+
 ```ts
 type Repo = { id: string; path: string; name: string };
 
@@ -146,9 +194,22 @@ type Worktree = {
   main: boolean;         // the main worktree; cannot be removed
   dirty: boolean;        // uncommitted or untracked changes
   shown: boolean;        // one of the user's workspaces (see above)
+  workspace?: string;    // id of its WorkspaceGroup; absent when shown is false
 };
 
-type RepoWorktrees = { repo: Repo; worktrees: Worktree[]; error: string | null };
+type WorkspaceGroup = {
+  id: string;            // "main:<repo id>" or "ws_<unique>"
+  name: string | null;   // null: show the first worktree's branch
+  worktrees: string[];   // paths, in the order they joined
+  created_ms: number;    // 0 for main
+};
+
+type RepoWorktrees = {
+  repo: Repo;
+  worktrees: Worktree[];
+  error: string | null;
+  workspaces?: WorkspaceGroup[]; // main first, then by created_ms; absent from an older daemon
+};
 
 type CreateWorktree = {
   repo: string;
@@ -156,6 +217,7 @@ type CreateWorktree = {
   new_branch?: boolean;  // true: must create. false: must exist. omitted: see below
   base?: string;         // start point of a new branch; default HEAD of the main worktree
   path?: string;         // absolute or ~/…; default <repo parent>/<repo name>-<branch>
+  workspace?: string;    // WorkspaceGroup id to join; default a new one of its own
 };
 
 type PullRequest = {
@@ -336,7 +398,7 @@ Published on topic `worktrees`, as listed in `docs/architecture.md`:
 |---|---|---|
 | `created` | `{ repo, repo_id, path, branch, origin, shown, worktrees }` | a worktree appeared. `origin` is `app` when it was made through this API, else `external`. `branch` is null when detached; `worktrees` is every worktree path of the repository afterwards |
 | `removed` | `{ repo, repo_id, path }` | a worktree went away |
-| `changed` | `{ repo }` (the repository's path) | after every `created` and `removed`; a repository was added or removed; a branch was switched, a worktree locked, moved or shown or hidden; a repository's path changed form |
+| `changed` | `{ repo }` (the repository's path) | after every `created` and `removed`; a repository was added or removed; a branch was switched, a worktree locked, moved or shown or hidden; a workspace changed (a worktree joined, moved or left, a workspace was named); a repository's path changed form |
 | `listed` | `{ repo, repo_id, worktrees }` | the daemon's first look at a repository: when it starts, and when the repository is registered. Every worktree path, the main one first, shown or not |
 
 `created` and `removed` are published for changes made outside the daemon
@@ -421,7 +483,9 @@ read at the moment.
   still there.
 - **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
   `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
-  `remove(request)`, `show(path)`, `hide(path)`, `pulls(repo, fresh)` (the
+  `remove(request)`, `show(path)`, `hide(path)`, `move_worktree(request)`,
+  `rename_workspace(id, request)`, `show_joining(path, home, agent)` (what
+  the agents service calls for a worktree an agent made), `pulls(repo, fresh)` (the
   `RepoPulls` of one repository or of all, see "Pull requests"),
   `repo_root(path)` (the repository containing a path, or
   an `Invalid` error saying why it is not one) and `worktree_root(path)` (the

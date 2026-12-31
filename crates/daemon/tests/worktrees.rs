@@ -780,3 +780,154 @@ async fn worktrees_made_outside_the_app_are_listed_but_not_shown_until_asked() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn workspaces_group_worktrees_and_can_be_moved_between_and_renamed() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let repo = fx.add_repo(&dir).await;
+    let a: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "a" })),
+        )
+        .await;
+    let workspace = a
+        .workspace
+        .clone()
+        .expect("a shown worktree has a workspace");
+    assert!(workspace.starts_with("ws_"), "{workspace}");
+    let b: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "b", "workspace": workspace })),
+        )
+        .await;
+    assert_eq!(b.workspace.as_deref(), Some(workspace.as_str()));
+
+    // On the wire: main first, then the others; each shown worktree names
+    // its workspace.
+    let (status, bytes) = fx.send(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed: Value = serde_json::from_slice(&bytes).unwrap();
+    let main = format!("main:{}", repo.id);
+    assert_eq!(
+        listed[0]["workspaces"],
+        json!([
+            { "id": main, "name": null, "worktrees": [dir], "created_ms": 0 },
+            {
+                "id": workspace,
+                "name": null,
+                "worktrees": [a.path, b.path],
+                "created_ms": listed[0]["workspaces"][1]["created_ms"],
+            },
+        ])
+    );
+    assert!(listed[0]["workspaces"][1]["created_ms"].as_u64().unwrap() > 0);
+    assert_eq!(listed[0]["worktrees"][0]["workspace"], json!(main));
+    assert_eq!(listed[0]["worktrees"][1]["workspace"], json!(workspace));
+
+    // Split b out, then move it back.
+    let mut events = fx.core.ctx.events.subscribe();
+    let split: Value = fx
+        .ok(
+            Method::POST,
+            "/api/workspaces/move",
+            Some(json!({ "repo": repo.id, "path": b.path, "workspace": null })),
+        )
+        .await;
+    assert_ne!(split["id"], json!(workspace));
+    assert_eq!(split["worktrees"], json!([b.path]));
+    let changed = next_event(&mut events, "changed").await;
+    assert_eq!(changed.payload, json!({ "repo": repo.path }));
+    let back: Value = fx
+        .ok(
+            Method::POST,
+            "/api/workspaces/move",
+            Some(json!({ "repo": repo.id, "path": b.path, "workspace": workspace })),
+        )
+        .await;
+    assert_eq!(back["worktrees"], json!([a.path, b.path]));
+    let listed: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(listed[0].workspaces.len(), 2, "the split-off one is gone");
+
+    // Renamed, and back to the branch.
+    let named: Value = fx
+        .ok(
+            Method::PATCH,
+            &format!("/api/workspaces/{workspace}"),
+            Some(json!({ "name": "Auth" })),
+        )
+        .await;
+    assert_eq!(named["name"], "Auth");
+    next_event(&mut events, "changed").await;
+    let unnamed: Value = fx
+        .ok(
+            Method::PATCH,
+            &format!("/api/workspaces/{workspace}"),
+            Some(json!({ "name": null })),
+        )
+        .await;
+    assert_eq!(unnamed["name"], Value::Null);
+
+    // Main stays main.
+    for body in [
+        json!({ "repo": repo.id, "path": dir, "workspace": null }),
+        json!({ "repo": repo.id, "path": a.path, "workspace": main }),
+    ] {
+        let error = fx
+            .fails(
+                Method::POST,
+                "/api/workspaces/move",
+                Some(body),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        assert_eq!(error.code, "invalid");
+    }
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "c", "workspace": main })),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+    for (method, uri, body) in [
+        (
+            Method::POST,
+            "/api/workspaces/move".to_string(),
+            json!({ "repo": repo.id, "path": a.path, "workspace": "ws_nope" }),
+        ),
+        (
+            Method::PATCH,
+            "/api/workspaces/ws_nope".to_string(),
+            json!({ "name": "x" }),
+        ),
+        (
+            Method::POST,
+            "/api/worktrees".to_string(),
+            json!({ "repo": repo.id, "branch": "c", "workspace": "ws_nope" }),
+        ),
+    ] {
+        let error = fx
+            .fails(method, &uri, Some(body), StatusCode::NOT_FOUND)
+            .await;
+        assert_eq!(error.code, "not_found", "{uri}");
+    }
+
+    // Removing a worktree takes it out of its workspace.
+    let (status, _) = fx
+        .send(
+            Method::DELETE,
+            &format!("/api/worktrees?repo={}&path={}", repo.id, encode(&a.path)),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let listed: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(listed[0].workspaces[1].worktrees, std::slice::from_ref(&b.path));
+}
