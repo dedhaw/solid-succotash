@@ -16,6 +16,8 @@ pub(crate) struct Entry {
     pub bare: bool,
     pub locked: bool,
     pub prunable: bool,
+    /// `git worktree add` is still setting this worktree up.
+    pub initializing: bool,
 }
 
 /// Parses the whole output. Accepts both the NUL-terminated (`-z`) and the
@@ -58,7 +60,11 @@ pub(crate) fn parse(text: &str) -> Vec<Entry> {
             "detached" => entry.detached = true,
             "bare" => entry.bare = true,
             // `locked` and `prunable` may be followed by a reason.
-            "locked" => entry.locked = true,
+            "locked" => {
+                entry.locked = true;
+                // Git holds this lock while it creates a worktree.
+                entry.initializing = value == Some("initializing");
+            }
             "prunable" => entry.prunable = true,
             _ => {}
         }
@@ -110,6 +116,9 @@ mod tests {
         assert!(entries[1].head.is_some());
 
         assert!(entries[2].locked, "locked with a reason");
+        assert!(!entries[2].initializing, "locked by a person, not by git");
+        let half = parse("worktree /half\nHEAD 4444444444444444444444444444444444444444\ndetached\nlocked initializing\n\n");
+        assert!(half[0].locked && half[0].initializing);
         assert!(!entries[2].prunable);
 
         assert!(entries[3].locked, "locked without a reason");

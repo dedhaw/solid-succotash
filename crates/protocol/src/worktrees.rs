@@ -93,9 +93,71 @@ pub struct RemoveWorktree {
     pub force: bool,
 }
 
+/// Who made a worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Made through the daemon (`POST /api/worktrees`).
+    App,
+    /// Made some other way: `git worktree add` in a terminal, an agent, or
+    /// another tool.
+    External,
+}
+
+/// Payload of the `worktrees` / `created` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeCreated {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Absolute path of the new worktree.
+    pub path: String,
+    /// Short branch name. `None` when the HEAD is detached.
+    pub branch: Option<String>,
+    pub origin: Origin,
+    /// Path of every worktree of the repository, the new one included.
+    pub worktrees: Vec<String>,
+}
+
+/// Payload of the `worktrees` / `removed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeRemoved {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Absolute path the worktree had.
+    pub path: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_created_event_names_its_origin_in_lower_case() {
+        let event = WorktreeCreated {
+            repo: "/r".into(),
+            repo_id: "r1".into(),
+            path: "/r-x".into(),
+            branch: None,
+            origin: Origin::External,
+            worktrees: vec!["/r".into(), "/r-x".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "repo": "/r",
+                "repo_id": "r1",
+                "path": "/r-x",
+                "branch": null,
+                "origin": "external",
+                "worktrees": ["/r", "/r-x"],
+            })
+        );
+        assert_eq!(serde_json::to_value(Origin::App).unwrap(), "app");
+    }
 
     #[test]
     fn create_worktree_needs_only_repo_and_branch() {

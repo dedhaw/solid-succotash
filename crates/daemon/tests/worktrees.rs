@@ -128,6 +128,23 @@ impl Fixture {
     }
 }
 
+/// The next `worktrees` event of `kind`, waiting up to 5s for it.
+async fn next_event(
+    events: &mut tokio::sync::broadcast::Receiver<workspace_protocol::Event>,
+    kind: &str,
+) -> workspace_protocol::Event {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("the bus stays open");
+            if event.topic == "worktrees" && event.kind == kind {
+                return event;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("a worktrees/{kind} event within 5s"))
+}
+
 /// Percent-encodes a query value: paths contain `/` and may contain spaces.
 fn encode(value: &str) -> String {
     value
@@ -207,6 +224,13 @@ async fn worktrees_are_created_listed_and_removed() {
     let event = events.try_recv().unwrap();
     assert_eq!(
         (event.topic.as_str(), event.kind.as_str()),
+        ("worktrees", "created")
+    );
+    assert_eq!(event.payload["path"], created.path);
+    assert_eq!(event.payload["origin"], "app");
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        (event.topic.as_str(), event.kind.as_str()),
         ("worktrees", "changed")
     );
     assert_eq!(event.payload, json!({ "repo": repo.path }));
@@ -237,7 +261,10 @@ async fn worktrees_are_created_listed_and_removed() {
     let (status, _) = fx.send(Method::DELETE, &uri, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(!Path::new(&created.path).exists());
-    assert_eq!(events.try_recv().unwrap().payload["repo"], repo.path);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.kind, "removed");
+    assert_eq!(event.payload["path"], created.path);
+    assert_eq!(events.try_recv().unwrap().kind, "changed");
 
     let error = fx
         .fails(Method::DELETE, &uri, None, StatusCode::NOT_FOUND)
@@ -483,4 +510,109 @@ async fn worktree_routes_require_the_token() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(allowed).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn worktrees_made_through_the_api_and_outside_it_are_both_announced() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let repo = fx.add_repo(&dir).await;
+    let mut events = fx.core.ctx.events.subscribe();
+
+    let made: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "from-app" })),
+        )
+        .await;
+    let created = next_event(&mut events, "created").await;
+    assert_eq!(
+        created.payload,
+        json!({
+            "repo": repo.path,
+            "repo_id": repo.id,
+            "path": made.path,
+            "branch": "from-app",
+            "origin": "app",
+            "worktrees": [dir, made.path],
+        })
+    );
+
+    // What an agent does in its terminal.
+    let outside = fx.root.join("outside");
+    git(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "from-agent",
+            outside.to_str().unwrap(),
+        ],
+    );
+    let created = next_event(&mut events, "created").await;
+    assert_eq!(
+        created.payload,
+        json!({
+            "repo": repo.path,
+            "repo_id": repo.id,
+            "path": outside,
+            "branch": "from-agent",
+            "origin": "external",
+            "worktrees": [dir, made.path, outside],
+        })
+    );
+    assert_eq!(
+        next_event(&mut events, "changed").await.payload,
+        json!({ "repo": repo.path })
+    );
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn worktrees_removed_through_the_api_and_outside_it_are_both_announced() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let repo = fx.add_repo(&dir).await;
+    let made: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "from-app" })),
+        )
+        .await;
+    let outside = fx.root.join("outside");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", outside.to_str().unwrap()],
+    );
+    let mut events = fx.core.ctx.events.subscribe();
+    assert_eq!(
+        next_event(&mut events, "created").await.payload["path"],
+        json!(outside)
+    );
+
+    let (status, _) = fx
+        .send(
+            Method::DELETE,
+            &format!(
+                "/api/worktrees?repo={}&path={}",
+                repo.id,
+                encode(&made.path)
+            ),
+            None,
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(
+        next_event(&mut events, "removed").await.payload,
+        json!({ "repo": repo.path, "repo_id": repo.id, "path": made.path })
+    );
+
+    git(&dir, &["worktree", "remove", outside.to_str().unwrap()]);
+    assert_eq!(
+        next_event(&mut events, "removed").await.payload,
+        json!({ "repo": repo.path, "repo_id": repo.id, "path": outside })
+    );
 }

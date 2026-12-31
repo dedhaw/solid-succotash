@@ -10,6 +10,7 @@ import { formatShortcut } from "../commands";
 import { SidebarIcon } from "../icons/ws";
 import { useShell } from "../store";
 import { useWorkspace } from "../workspace/store";
+import { useFullscreen } from "./useFullscreen";
 import "./topbar.css";
 
 /** The daemon connection. Says nothing while all is well: a dot, and words only for trouble. */
@@ -50,14 +51,15 @@ function SidebarToggle({ hasRepo }: { hasRepo: boolean }) {
 
 export function TopBar() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
+  const fullscreen = useFullscreen();
+  const className = ["topbar", "tb-bar", hasRepo && "tb-has-repo", fullscreen && "tb-fullscreen"]
+    .filter(Boolean)
+    .join(" ");
   return (
     // The window has no native title bar, so this bar is how it is dragged.
     // "deep" makes the labels inside drag too; a bare attribute would only
     // count for clicks on the bar's own background. Buttons still click.
-    <header
-      className={hasRepo ? "topbar tb-bar tb-has-repo" : "topbar tb-bar"}
-      data-tauri-drag-region="deep"
-    >
+    <header className={className} data-tauri-drag-region="deep">
       <div className="tb-left">
         <DrawerButton />
         <SidebarToggle hasRepo={hasRepo} />
