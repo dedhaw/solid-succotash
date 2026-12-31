@@ -20,11 +20,11 @@ run-local: ## Run the desktop app (daemon embedded), with hot reload
 dev-web: ## Run only the UI in a browser at http://localhost:1420 (needs `make daemon`)
 	npm run dev
 
-daemon: ## Run the headless daemon on 127.0.0.1:7433
-	cargo run -p workspace-daemon
+daemon: ## Run the headless daemon on 127.0.0.1:7433 (flags: make daemon ARGS="--port 7500")
+	cargo run -p workspace-daemon -- $(ARGS)
 
-relay: ## Run the relay server on 127.0.0.1:7434
-	cargo run -p workspace-relay
+relay: ## Run the relay server on 127.0.0.1:7434 (flags: make relay ARGS="--addr 127.0.0.1:7600")
+	cargo run -p workspace-relay -- $(ARGS)
 
 test: test-rust test-web ## Run the fast tests (what pull requests run)
 
@@ -45,6 +45,17 @@ test-all: ## Run fast and slow tests (what production checks run)
 	cargo test -- --include-ignored
 	npm run test:all
 
+# The Tauri crate is not a default workspace member (it is slow and embeds the
+# built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
+# CI checks it on macOS after a merge, not on pull requests.
+.PHONY: build-web test-desktop check-all ci-guard
+build-web: ## Build the UI into apps/desktop/dist
+	npm run build
+
+test-desktop: build-web ## Lint and test the desktop shell (the Tauri crate)
+	cargo clippy -p workspace-desktop --all-targets -- -D warnings
+	cargo test -p workspace-desktop
+
 lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
 	npm run lint
@@ -59,7 +70,12 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check: fmt-check lint typecheck test ## Everything CI runs on a pull request
+check-all: ci-guard fmt-check lint typecheck test-all test-desktop ## Everything CI runs anywhere: slow tests and the desktop shell too
+
+ci-guard: ## Fail if CI runs a cargo or npm command no make check runs
+	@scripts/ci-guard.sh
+
+check: ci-guard fmt-check lint typecheck test build-web ## Everything CI runs on a pull request
 
 # BDD: user journeys in a real browser against a real daemon, one microVM per
 # scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.

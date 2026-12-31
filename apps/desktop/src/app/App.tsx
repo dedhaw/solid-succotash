@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { DrawerButton, DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { popOut } from "../features/windows";
-import { initDaemon, onDaemonChange, pingDaemon } from "../lib/daemon";
+import { daemonReady, onDaemonChange, pingDaemon } from "../lib/daemon";
 import { useShell } from "./store";
 
 /** `?view=<featureId>` renders one panel with no shell: used by pop-out and widget windows. */
@@ -15,19 +15,27 @@ function requestedView() {
 function useDaemonConnection() {
   const setStatus = useShell((state) => state.setDaemonStatus);
   useEffect(() => {
-    let cancelled = false;
+    // The one health check whose answer still counts. Starting another, or
+    // switching daemons, aborts it so a late answer about the previous
+    // daemon cannot overwrite the status of the current one.
+    let inFlight: AbortController | null = null;
     const check = async () => {
-      const online = await pingDaemon();
-      if (!cancelled) setStatus(online ? "online" : "offline");
+      inFlight?.abort();
+      const mine = new AbortController();
+      inFlight = mine;
+      const online = await pingDaemon(mine.signal);
+      if (inFlight !== mine || mine.signal.aborted) return;
+      setStatus(online ? "online" : "offline");
     };
-    initDaemon().then(check);
     const unsubscribe = onDaemonChange(() => {
       setStatus("connecting");
       check();
     });
+    daemonReady().then(check);
     const timer = setInterval(check, 5000);
     return () => {
-      cancelled = true;
+      inFlight?.abort();
+      inFlight = null;
       unsubscribe();
       clearInterval(timer);
     };

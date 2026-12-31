@@ -21,11 +21,11 @@ run-local:
 dev-web:
     npm run dev
 
-# Run the headless daemon on 127.0.0.1:7433
+# Run the headless daemon on 127.0.0.1:7433 (flags: just daemon --port 7500)
 daemon *args:
     cargo run -p workspace-daemon -- {{args}}
 
-# Run the relay server on 127.0.0.1:7434
+# Run the relay server on 127.0.0.1:7434 (flags: just relay --addr 127.0.0.1:7600)
 relay *args:
     cargo run -p workspace-relay -- {{args}}
 
@@ -54,6 +54,19 @@ test-all:
     cargo test -- --include-ignored
     npm run test:all
 
+# The Tauri crate is not a default workspace member (it is slow and embeds the
+# built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
+# CI checks it on macOS after a merge, not on pull requests.
+
+# Build the UI into apps/desktop/dist
+build-web:
+    npm run build
+
+# Lint and test the desktop shell (the Tauri crate)
+test-desktop: build-web
+    cargo clippy -p workspace-desktop --all-targets -- -D warnings
+    cargo test -p workspace-desktop
+
 # Lint Rust and TypeScript
 lint:
     cargo clippy --all-targets -- -D warnings
@@ -72,8 +85,15 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
+# Everything CI runs anywhere: slow tests and the desktop shell too
+check-all: ci-guard fmt-check lint typecheck test-all test-desktop
+
+# Fail if CI runs a cargo or npm command no make check runs
+ci-guard:
+    @scripts/ci-guard.sh
+
 # Everything CI runs on a pull request
-check: fmt-check lint typecheck test
+check: ci-guard fmt-check lint typecheck test build-web
 
 # BDD: user journeys in a real browser against a real daemon, one microVM per
 # scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.

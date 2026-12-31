@@ -75,6 +75,65 @@ async fn api_accepts_the_token_as_header_or_query() {
     );
 }
 
+/// A token with `+`, `/` and `=` (base64 has all three), and how
+/// `URLSearchParams` writes it into a WebSocket URL.
+const AWKWARD: &str = "a+b/c=";
+const AWKWARD_ENCODED: &str = "a%2Bb%2Fc%3D";
+
+#[tokio::test]
+async fn api_accepts_a_percent_encoded_query_token() {
+    let (core, _tmp) = core();
+    let app = workspace_daemon::app(core, Some(AWKWARD.into()));
+    let with = |token: &str| {
+        status(
+            app.clone(),
+            get(&format!("/api/nothing-here?token={token}")),
+        )
+    };
+
+    assert_eq!(with(AWKWARD_ENCODED).await, StatusCode::NOT_FOUND);
+    // Lower-case escapes, and the token pasted as it is.
+    assert_eq!(with("a%2bb%2fc%3d").await, StatusCode::NOT_FOUND);
+    assert_eq!(with(AWKWARD).await, StatusCode::NOT_FOUND);
+    let header = Request::get("/api/nothing-here")
+        .header("authorization", format!("Bearer {AWKWARD}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(status(app.clone(), header).await, StatusCode::NOT_FOUND);
+
+    for wrong in ["a%2Bb%2Fc", "a%2Bb%2Fc%3D%3D", "a%20b%2Fc%3D", "a-b_c", ""] {
+        assert_eq!(with(wrong).await, StatusCode::UNAUTHORIZED, "{wrong:?}");
+    }
+    // A header that is wrong is not rescued by the query.
+    let mixed = Request::get(format!("/api/nothing-here?token={AWKWARD_ENCODED}"))
+        .header("authorization", "Bearer nope")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(status(app, mixed).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn events_websocket_accepts_a_percent_encoded_token() {
+    let (core, _tmp) = core();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(workspace_daemon::serve(
+        core,
+        listener,
+        Some(AWKWARD.into()),
+    ));
+
+    let url = format!("ws://{addr}/api/events?token={AWKWARD_ENCODED}");
+    tokio_tungstenite::connect_async(url)
+        .await
+        .expect("the encoded token opens the event stream");
+
+    let wrong = format!("ws://{addr}/api/events?token=a%2Bb");
+    assert!(tokio_tungstenite::connect_async(wrong).await.is_err());
+
+    server.abort();
+}
+
 #[tokio::test]
 async fn api_is_open_when_no_token_is_configured() {
     let (core, _tmp) = core();
