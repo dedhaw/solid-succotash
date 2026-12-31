@@ -40,6 +40,33 @@ export interface Worktree {
    * when it is not shown, and on an older daemon (each worktree its own).
    */
   workspace?: string;
+  /** How its setup command stands. Absent when it had none, or it was dismissed. */
+  setup?: WorktreeSetup;
+}
+
+/** The setup command of a worktree (`npm ci`), run in a terminal of its own. */
+export interface WorktreeSetup {
+  /** `waiting`: the repository's command is not approved, and does not run until it is. */
+  state: "waiting" | "running" | "done" | "failed";
+  /** What runs, ran, or waits to be approved. */
+  command: string;
+  /** The user's own setting, or `.worktreesetup` in the repository. */
+  source: "settings" | "repository";
+  terminal_id: string | null;
+  /** Null unless it ended by itself. */
+  exit_code: number | null;
+  /** Why it could not be started. */
+  error: string | null;
+  /** Put down to an agent, which can be wrong: it waits even if its command is approved. */
+  credited?: boolean;
+}
+
+/** Payload of `worktrees` / `setup`. */
+export interface WorktreeSetupChanged {
+  repo: string;
+  repo_id: string;
+  path: string;
+  setup: WorktreeSetup;
 }
 
 /**
@@ -117,6 +144,37 @@ export interface RepoPulls {
   pulls: WorktreePull[];
   /** Why nothing can be said (no `gh`, not signed in, not on GitHub); `pulls` is empty then. */
   unavailable: string | null;
+}
+
+/** How a repository's new worktrees are made ready to work in. */
+export interface RepoSetup {
+  /** Patterns the daemon keeps, in gitignore syntax: ignored files to copy. */
+  copy: string;
+  /** The text of the repository's `.worktreeinclude`, whose patterns count too. */
+  include: string | null;
+  /** The user's setup command, run in every new worktree. Empty: the repository's, if any. */
+  command: string;
+  /** The text of the repository's `.worktreesetup`. */
+  script: string | null;
+  /** The user approved exactly that text. */
+  script_approved: boolean;
+  /** What a new worktree would get now: the first ones of `matches_total`. */
+  matches: { path: string; dir: boolean }[];
+  matches_total: number;
+  /** What is wrong with the patterns or the file. */
+  problems: string[];
+}
+
+/** Payload of `worktrees` / `copied`. */
+export interface WorktreeCopied {
+  repo: string;
+  repo_id: string;
+  path: string;
+  copied: number;
+  skipped: { path: string; reason: string }[];
+  skipped_total: number;
+  /** Why nothing could be copied at all. */
+  error: string | null;
 }
 
 /** The part of an agent session (`GET /api/agents/sessions`) this feature reads. */
@@ -243,6 +301,38 @@ export function addRepo(path: string): Promise<Repo> {
 
 export function removeRepo(id: string): Promise<void> {
   return api<void>(`/api/worktrees/repos/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function fetchRepoSetup(repo: string): Promise<RepoSetup> {
+  return api<RepoSetup>(`/api/worktrees/repos/${encodeURIComponent(repo)}/setup`);
+}
+
+/** What is left out stays as it is. */
+export function changeRepoSetup(
+  repo: string,
+  change: { copy?: string; command?: string },
+): Promise<RepoSetup> {
+  return api<RepoSetup>(`/api/worktrees/repos/${encodeURIComponent(repo)}/setup`, {
+    method: "PATCH",
+    body: change,
+  });
+}
+
+/**
+ * Runs the setup command in a worktree, again if it ran before. `approve` is
+ * the command exactly as the person was shown it. The answer is `waiting` when
+ * they have to be asked first, or it reads differently by now.
+ */
+export function runSetup(path: string, approve?: string): Promise<WorktreeSetup> {
+  return api<WorktreeSetup>("/api/worktrees/setup/run", {
+    method: "POST",
+    body: { path, approve },
+  });
+}
+
+/** Stops saying how a worktree's setup stands. */
+export function dismissSetup(path: string): Promise<void> {
+  return api<void>("/api/worktrees/setup/dismiss", { method: "POST", body: { path } });
 }
 
 export function createWorktree(request: CreateWorktree): Promise<Worktree> {
