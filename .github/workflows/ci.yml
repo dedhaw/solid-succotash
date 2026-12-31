@@ -39,6 +39,10 @@ jobs:
           fetch-depth: 0
       - name: Check the selection rules
         run: scripts/affected.test.sh
+      # Here, not in the UI job: this job runs on every change, and the UI job
+      # is skipped when a change needs no UI tests (a Makefile edit, say).
+      - name: Every command here has a make target
+        run: make ci-guard
       - name: Decide which tests to run
         id: plan
         run: scripts/affected.sh plan "$BASE" | tee -a "$GITHUB_OUTPUT"

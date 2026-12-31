@@ -87,7 +87,16 @@ state subscribes to topic `connection` and refetches.
 - Rust: unit tests beside the code; daemon route tests in
   `crates/daemon/tests/<feature>.rs`, driving `workspace_daemon::app()`.
 - UI: Vitest + Testing Library, beside the component (`*.test.tsx`).
-- `make check` runs everything CI runs on a pull request.
+- Desktop shell: unit tests beside the code in `apps/desktop/src-tauri`. Plain
+  `cargo test` skips that crate (it is not a default workspace member), and CI
+  only checks it on macOS after a merge. If you touch it, run
+  `make test-desktop`, which builds the UI first.
+- `make check` runs everything CI runs on a pull request. `make check-all`
+  adds the slow tests and the desktop shell: everything CI runs anywhere.
+- `make ci-guard` (`scripts/ci-guard.sh`) fails if a workflow runs a `cargo`
+  or `npm` command that neither `make check` nor `make check-all` does. To add
+  a CI step, add the command to a make target one of them reaches (and to the
+  justfile).
 
 ### Fast and slow tests
 
