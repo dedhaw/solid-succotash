@@ -8,6 +8,8 @@
  */
 import { ArrowUp, ChevronDown } from "lucide-react";
 import {
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   useCallback,
   useEffect,
@@ -21,6 +23,7 @@ import { useUnderTray } from "../../app/shell/useUnderTray";
 import { paneRects, type Tab } from "../../app/workspace/model";
 import { tabWorkspace, useSolo, useWorkspace, worksIn } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { freshKey, harnessFor, providerName, useAgentData, useAgentFeed } from "./agentData";
@@ -165,6 +168,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(0);
   const [focus, setFocus] = useState(false);
+  /** Files are being dragged over the text bar. */
+  const [dropping, setDropping] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
@@ -293,9 +298,62 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       cycleMode();
       return;
     }
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey) return;
+    // The Return that picks a word while typing Japanese or Chinese. Safari
+    // reports it as not composing, with key code 229.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
     void submit();
+  };
+
+  /**
+   * A file dropped or pasted into the message goes in as its path, which is
+   * how the agent is given a file: it reads the path with its own tools. The
+   * daemon keeps the file first, so the path is one the agent can read.
+   */
+  const addFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    const node = input.current;
+    const at = node ? { start: node.selectionStart, end: node.selectionEnd } : null;
+    setError(null);
+    keepFiles(files)
+      .then((kept) => {
+        // In quotes when it has a space, so the agent reads it as one path.
+        const paths = kept
+          .map((file) => (/\s/.test(file.path) ? `"${file.path}"` : file.path))
+          .join(" ");
+        setText((current) => {
+          const start = Math.min(at?.start ?? current.length, current.length);
+          const end = Math.min(at?.end ?? current.length, current.length);
+          const before = current.slice(0, start);
+          const lead = before && !/\s$/.test(before) ? " " : "";
+          return `${before}${lead}${paths} ${current.slice(end)}`;
+        });
+        input.current?.focus({ preventScroll: true });
+      })
+      .catch((cause: unknown) => setError(dropFailure(cause)));
+  };
+
+  const onDragOver = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const onDrop = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    setDropping(false);
+    addFiles(filesOf(event.dataTransfer));
+  };
+
+  // Text pastes as text, also when a file comes with it (a table copied from
+  // a spreadsheet is both its text and a picture of it).
+  const onPaste = (event: ClipboardEvent) => {
+    const files = filesOf(event.clipboardData);
+    if (files.length === 0 || event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    addFiles(files);
   };
 
   const answer = useCallback(
@@ -410,8 +468,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         </div>
         {chatMode ? (
           // A press on the bar's padding goes to its text field.
+          // biome-ignore lint/a11y/noStaticElementInteractions: a drop target around the text field, which is the control
           <div
             className="ag-bar"
+            data-dropping={dropping || undefined}
+            onDragEnter={(event) => hasFiles(event.dataTransfer) && setDropping(true)}
+            onDragLeave={(event) => {
+              // Leaving for a child of the bar is not leaving the bar.
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropping(false);
+              }
+            }}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
             onPointerDown={(event) => {
               if (event.target !== event.currentTarget) return;
               event.preventDefault();
@@ -429,6 +498,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               spellCheck={false}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
               onFocus={() => setFocus(true)}
               onBlur={() => setFocus(false)}
             />

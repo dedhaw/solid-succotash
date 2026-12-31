@@ -90,6 +90,16 @@ pub struct FileStat {
     pub modified_ms: u64,
 }
 
+/// `POST /api/fs/drop` response: where a dropped or pasted file was kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dropped {
+    /// Absolute path of the file on the daemon's machine.
+    pub path: String,
+    /// The name it was stored under: the name sent, made safe.
+    pub name: String,
+    pub size: u64,
+}
+
 /// `POST /api/fs/create` body. Missing parent directories are created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateRequest {

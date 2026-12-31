@@ -108,6 +108,7 @@ a `path` relative to it, `/`-separated. Errors are the usual
 | `DELETE /api/fs/file` | query `root`, `path` | `204` |
 | `POST /api/fs/create` | body `{ root, path, kind: "file"\|"dir" }` | the new entry |
 | `POST /api/fs/rename` | body `{ root, from, to }` | the moved entry |
+| `POST /api/fs/drop?name=` | raw bytes of a dropped or pasted file | `{ path, name, size }`: where the daemon kept it |
 
 Status codes:
 
@@ -136,6 +137,19 @@ Details worth knowing:
 - **Delete** removes a folder with everything in it. Deleting a symlink removes
   the link, not its target. `.git` cannot be deleted or renamed, and neither
   can the root.
+
+## Dropped and pasted files
+
+A terminal and an agent take a file as a path, and the app may be on another
+machine than the daemon, so the app sends the bytes and gets back a path on
+the daemon's machine. Use `keepFiles(files)` from `src/lib/drops.ts`; it is
+what the terminal and the agent's text bar call for a drop or a paste.
+
+- The file is kept at `data_dir/drops/<random>/<name>`, under the name sent
+  (only its last component, made safe), so it never overwrites another.
+- At most 25 MB (`413 too_large`); an empty body is `400 invalid`.
+- A kept file is removed a week later, the next time something is dropped.
+- This is not a way to add a file to a worktree: nothing is written there.
 
 ## Staying inside the root
 

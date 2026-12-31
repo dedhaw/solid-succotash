@@ -16,7 +16,10 @@ through `Spawner`, which this feature implements.
 - `program` is looked up on `PATH` unless it is a path. `args` are passed as
   they are, never through a shell.
 - `env` is added on top of the daemon's own environment. `TERM` is set to
-  `xterm-256color` and `COLORTERM` to `truecolor` (your `env` can override).
+  `xterm-256color`, `COLORTERM` to `truecolor` and `TERM_PROGRAM` to
+  `Workspace` (your `env` can override). What another terminal says about
+  itself (`ITERM_SESSION_ID`, `KITTY_WINDOW_ID` and the like) is not passed
+  on. If the daemon has no locale, `LANG` is `en_US.UTF-8`.
 - `cwd` must be an absolute path to an existing directory.
 - Errors: `Error::Invalid` for a bad `cwd`, a program that cannot be started,
   or a bad environment variable name.
@@ -309,6 +312,20 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - Look: Geist Mono 12.5px, 16px 18px padding, the palette's colours (muted
   text on the pane surface; green, bone, blush, blue, red). Line height is
   1.35, not the mocks' 1.5, so that boxes drawn by programs join up.
+
+## Keys and files
+
+- Rows are the font's own line height (`lineHeight: 1`). xterm multiplies
+  that height, not the font size, so a larger value pulls the rows apart and
+  breaks the boxes programs draw.
+- Shift+Enter sends Escape then Return, which command-line agents read as a
+  new line. A plain Return would send the prompt.
+- On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
+  clears it, and Option+Left and Right move by a word. Off the Mac,
+  Ctrl+Shift+C copies the selection (Ctrl+C interrupts).
+- A file dropped on a terminal, or a picture pasted into it, is sent to the
+  daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
+  prompt, quoted for the shell. Pasted text is pasted as text.
 
 ## Limits, on purpose for now
 

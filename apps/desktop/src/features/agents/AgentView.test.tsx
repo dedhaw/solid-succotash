@@ -215,6 +215,12 @@ async function show() {
 
 const box = () => screen.getByRole("textbox", { name: "Message" });
 
+vi.mock("../../lib/drops", async (original) => ({
+  ...(await original<typeof import("../../lib/drops")>()),
+  keepFiles: async (files: File[]) =>
+    files.map((file) => ({ path: `/data/drops/1/${file.name}`, name: file.name, size: file.size })),
+}));
+
 beforeEach(() => {
   handlers.clear();
   api.mockReset();
@@ -843,5 +849,37 @@ describe("the transcript's scroll", () => {
     height = 1600;
     more(4);
     expect(scroller.scrollTop).toBe(1600);
+  });
+});
+
+describe("files in a message", () => {
+  const transfer = (files: File[], text = "") => ({
+    files,
+    types: files.length ? ["Files"] : ["text/plain"],
+    items: [],
+    getData: () => text,
+  });
+  const shot = new File(["png"], "shot.png", { type: "image/png" });
+
+  it("adds the path of a dropped file where the cursor is, ready to send", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "Look at");
+
+    const bar = box().closest(".ag-bar") as HTMLElement;
+    expect(fireEvent.dragOver(bar, { dataTransfer: transfer([shot]) })).toBe(false);
+    fireEvent.drop(bar, { dataTransfer: transfer([shot]) });
+
+    await waitFor(() => expect(box()).toHaveValue("Look at /data/drops/1/shot.png "));
+  });
+
+  it("adds a pasted picture, quoting a path with a space, and pastes text as text", async () => {
+    await show();
+    expect(fireEvent.paste(box(), { clipboardData: transfer([shot], "text") })).toBe(true);
+    expect(box()).toHaveValue("");
+
+    const spaced = new File(["png"], "Screen Shot.png", { type: "image/png" });
+    expect(fireEvent.paste(box(), { clipboardData: transfer([spaced]) })).toBe(false);
+    await waitFor(() => expect(box()).toHaveValue('"/data/drops/1/Screen Shot.png" '));
   });
 });

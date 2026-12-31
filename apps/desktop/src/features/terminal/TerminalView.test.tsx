@@ -1,6 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type Ref, useImperativeHandle } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { setDaemon } from "../../lib/daemon";
 import { TerminalView } from "./TerminalView";
@@ -26,6 +27,7 @@ vi.mock("./Xterm", () => ({
           ),
         reset: () => xterm.calls.push("reset"),
         focus: () => xterm.calls.push("focus"),
+        paste: (text) => xterm.calls.push(`paste:${text}`),
         fit: () => xterm.calls.push("fit"),
         size: () => xterm.size,
       }),
@@ -34,6 +36,30 @@ vi.mock("./Xterm", () => ({
     return <textarea data-testid="xterm" aria-label={label} readOnly />;
   },
 }));
+
+/** The daemon keeping a dropped file: it answers with where the file is there. */
+const kept = vi.hoisted(() => ({ fail: null as Error | null }));
+vi.mock("../../lib/drops", async (original) => ({
+  ...(await original<typeof import("../../lib/drops")>()),
+  keepFiles: async (files: File[]) => {
+    if (kept.fail) throw kept.fail;
+    return files.map((file) => ({
+      path: `/data/drops/1/${file.name}`,
+      name: file.name,
+      size: file.size,
+    }));
+  },
+}));
+
+/** What a browser hands over for dragged or pasted files. */
+function transfer(files: File[], text = "") {
+  return {
+    files,
+    types: files.length ? ["Files"] : ["text/plain"],
+    items: [],
+    getData: () => text,
+  };
+}
 
 class FakeSocket {
   static OPEN = 1;
@@ -269,5 +295,67 @@ describe("TerminalView", () => {
     expect(opened).toEqual([{ url: "http://localhost:3000" }]);
     expect(useShell.getState().activeMain).toBe("browser");
     useShell.setState({ activeMain: "terminal" });
+  });
+
+  describe("files", () => {
+    const shot = new File(["png"], "shot.png", { type: "image/png" });
+    const spaced = new File(["png"], "Screen Shot 1.png", { type: "image/png" });
+    const pane = () => screen.getByLabelText("Terminal: zsh").closest(".tl-term") as HTMLElement;
+
+    beforeEach(() => {
+      kept.fail = null;
+      useOverlays.setState({ toasts: [] });
+    });
+
+    it("types the path of each dropped file at the prompt, quoted for the shell", async () => {
+      render(<TerminalView id="t1" title="zsh" active={false} />);
+      socket().accept();
+
+      const over = fireEvent.dragOver(pane(), { dataTransfer: transfer([shot]) });
+      // Prevented: that is what tells the browser a drop is welcome.
+      expect(over).toBe(false);
+      fireEvent.dragEnter(pane(), { dataTransfer: transfer([shot]) });
+      expect(pane()).toHaveAttribute("data-dropping");
+
+      fireEvent.drop(pane(), { dataTransfer: transfer([shot, spaced]) });
+      expect(pane()).not.toHaveAttribute("data-dropping");
+      await waitFor(() =>
+        expect(xterm.calls).toContain(
+          "paste:/data/drops/1/shot.png '/data/drops/1/Screen Shot 1.png' ",
+        ),
+      );
+    });
+
+    it("leaves a drag that carries no files alone", () => {
+      render(<TerminalView id="t1" title="zsh" active={false} />);
+      expect(fireEvent.dragOver(pane(), { dataTransfer: transfer([]) })).toBe(true);
+      expect(pane()).not.toHaveAttribute("data-dropping");
+    });
+
+    it("types the path of a pasted picture, and leaves pasted text to the terminal", async () => {
+      render(<TerminalView id="t1" title="zsh" active={false} />);
+      socket().accept();
+      const input = screen.getByLabelText("Terminal: zsh");
+
+      expect(fireEvent.paste(input, { clipboardData: transfer([shot], "some text") })).toBe(true);
+      expect(fireEvent.paste(input, { clipboardData: transfer([], "some text") })).toBe(true);
+      expect(xterm.calls.filter((call) => call.startsWith("paste:"))).toEqual([]);
+
+      expect(fireEvent.paste(input, { clipboardData: transfer([shot]) })).toBe(false);
+      await waitFor(() => expect(xterm.calls).toContain("paste:/data/drops/1/shot.png "));
+    });
+
+    it("says so when the file could not be kept, and types nothing", async () => {
+      kept.fail = new Error("the file is too large: the limit is 25 MB");
+      render(<TerminalView id="t1" title="zsh" active={false} />);
+      socket().accept();
+      fireEvent.drop(pane(), { dataTransfer: transfer([shot]) });
+      await waitFor(() =>
+        expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+          "Could not add the file: the file is too large: the limit is 25 MB",
+        ]),
+      );
+      expect(xterm.calls.filter((call) => call.startsWith("paste:"))).toEqual([]);
+    });
   });
 });
