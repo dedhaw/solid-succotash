@@ -271,6 +271,17 @@ describe("when the daemon refuses", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("asks the daemon for all of a request it cut, and says so when that is gone", async () => {
+    const user = userEvent.setup();
+    refuse.set(ANSWER.replace("POST", "GET"), new DaemonError(404, "not_found", "gone"));
+    const detail = { type: "command" as const, text: "npm", truncated: true };
+    await showChat({ status: "needs" }, [{ ...asks, detail } as ChatItem]);
+    await user.click(screen.getByRole("button", { name: "Show all of it" }));
+    expect(await screen.findByText(/no longer has the rest/)).toBeInTheDocument();
+    expect(calls("GET", "/api/agents/chats/c1/permissions/r1")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+
   it("says so when the agent cannot be stopped, from the button and from a queued message", async () => {
     const user = userEvent.setup();
     refuse.set("POST /api/agents/chats/c1/interrupt", new DaemonError(500, "internal", "No luck"));

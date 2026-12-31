@@ -90,6 +90,12 @@ The shell's "Close this tab" holds the same key for every other kind of tab
 (an agent, a diagram): it gives the key up while one of those three is in
 front.
 
+A field that acts on Return, Escape or the arrows itself first asks
+`isComposing(event)` (from `app/commands`): while someone writes Japanese or
+Chinese, those keys pick a word and are not the field's. Checking
+`event.isComposing` alone is not enough: Safari and the Mac app report such a
+key as key code 229 instead.
+
 The keymap is assigned here, so features do not collide:
 
 | Keys | Command | Owner |
