@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Loader } from "../../app/ui/Loader";
 import { type Entry, listDir } from "./api";
 
 interface DirState {
@@ -95,7 +96,7 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
     if (!dir || (dir.status === "loading" && dir.entries.length === 0)) {
       return (
         <li className="tree-note" style={indent}>
-          Loading…
+          <Loader size="inline" label="Loading…" />
         </li>
       );
     }

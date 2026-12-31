@@ -22,6 +22,7 @@ import {
   type Worktree,
 } from "./api";
 import "./worktrees.css";
+import { Loader, LoaderMark } from "../../app/ui/Loader";
 
 /**
  * What a command asks one part of the panel to do, for the state that lives
@@ -151,6 +152,7 @@ function NewWorktreeForm({
       ) : null}
       <div className="wt-actions">
         <button type="submit" className="wt-button wt-primary" disabled={!branch.trim() || busy}>
+          {busy ? <LoaderMark /> : null}
           {busy ? "Creating…" : "Create"}
         </button>
         <button type="button" className="wt-button" onClick={onCancel}>
@@ -191,6 +193,7 @@ function Confirm({
       ) : null}
       <div className="wt-actions">
         <button type="button" className="wt-button wt-danger" onClick={onConfirm} disabled={busy}>
+          {busy ? <LoaderMark /> : null}
           {confirmLabel}
         </button>
         <button type="button" className="wt-button" onClick={onCancel}>
@@ -484,6 +487,7 @@ function AddRepoForm({
           ref={input}
         />
         <button type="submit" className="wt-button" disabled={!path.trim() || busy}>
+          {busy ? <LoaderMark /> : null}
           {busy ? "Adding…" : "Add"}
         </button>
         <button
@@ -756,7 +760,9 @@ export function WorktreesPanel() {
 
       {repos === null ? (
         error ? null : (
-          <p className="wt-muted">Loading…</p>
+          <p className="wt-muted">
+            <Loader size="inline" label="Loading…" />
+          </p>
         )
       ) : repos.length === 0 ? (
         <p className="wt-muted">

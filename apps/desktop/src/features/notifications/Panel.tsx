@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import {
@@ -134,7 +135,9 @@ export function Panel() {
     return (
       <div className="notify-panel">
         <h1>Notifications</h1>
-        <p className="notify-muted">Loading…</p>
+        <p className="notify-muted">
+          <Loader size="inline" label="Loading…" />
+        </p>
       </div>
     );
   }
@@ -180,6 +183,7 @@ export function Panel() {
       <section aria-labelledby="notify-system">
         <h2 id="notify-system">System notifications</h2>
         <p className="notify-muted" role="status">
+          {permission ? null : <LoaderMark />}
           {permission === "granted" && isMacDevBuild()
             ? DEV_BUILD_TEXT
             : permission

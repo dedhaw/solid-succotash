@@ -12,8 +12,9 @@ import { Sidebar } from "./shell/Sidebar";
 import { Stage } from "./shell/Stage";
 import { TopBar } from "./shell/TopBar";
 import { useShell } from "./store";
+import { Loader } from "./ui/Loader";
 import { selectSidebarShown, selectTrayVisible, useWorkspace } from "./workspace/store";
-import { useWorkspaceSync } from "./workspace/sync";
+import { useRepoOpening, useWorkspaceSync } from "./workspace/sync";
 
 /** `?view=<featureId>` renders one panel with no shell: used by pop-out and widget windows. */
 function requestedView() {
@@ -113,6 +114,7 @@ function Shell() {
   const welcome = useShell((state) => !hasRepo && !state.welcomeDismissed);
   // Narrow screens only: the sidebar becomes a slide-over drawer (see mobile.css).
   const drawer = useDrawer();
+  const opening = useRepoOpening((state) => state.opening);
 
   return (
     <div
@@ -130,6 +132,12 @@ function Shell() {
         </div>
         {/* Always mounted: terminals and editors keep their state behind the welcome screen. */}
         <Stage shown={!welcome} />
+        {/* A repository is being opened: over the welcome screen or the stage until it is ready. */}
+        {opening ? (
+          <div className="shell-opening">
+            <Loader size="stage" label={`Opening ${opening.name}…`} immediate />
+          </div>
+        ) : null}
       </div>
       <Sidebar open={sidebarShown} drawer={drawer} />
       <EnvTray shown={trayVisible && !welcome} />

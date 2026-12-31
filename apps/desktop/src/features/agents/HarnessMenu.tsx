@@ -6,6 +6,7 @@
  */
 import { Check } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { Loader } from "../../app/ui/Loader";
 import { useAgentData } from "./agentData";
 import type { Provider } from "./types";
 
@@ -123,7 +124,9 @@ export function HarnessMenu({ tabId, placement, current, canChange, onPick }: Ha
       onKeyDown={move}
     >
       {providers === null ? (
-        <div className="ag-menu-empty">Loading</div>
+        <div className="ag-menu-empty">
+          <Loader size="inline" label="Loading" />
+        </div>
       ) : providers.length === 0 ? (
         <div className="ag-menu-empty">No agents found</div>
       ) : (

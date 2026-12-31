@@ -6,6 +6,7 @@
 
 import { useEffect } from "react";
 import { TermIcon } from "../../app/icons/ws";
+import { Loader } from "../../app/ui/Loader";
 import { useWorkspace } from "../../app/workspace/store";
 import type { TabLabelProps, TabViewProps } from "../tabs";
 import { TerminalEmbed } from "./TerminalEmbed";
@@ -75,7 +76,7 @@ export function TerminalTab({ tab, visible, focused }: TabViewProps) {
               </button>
             </>
           ) : (
-            <p role="status">Starting…</p>
+            <Loader label="Starting…" />
           )}
         </div>
       </div>
