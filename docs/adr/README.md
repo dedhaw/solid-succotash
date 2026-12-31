@@ -17,6 +17,7 @@ decided, why, and what enforces it.
 | [007](007-logs-never-hold-what-people-or-agents-wrote.md) | Logs never hold what a person or an agent wrote | Accepted | 2026-12-31 |
 | [008](008-native-access-through-narrow-commands.md) | Native access goes through narrow Rust commands | Accepted | 2026-12-30 |
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
+| [016](016-a-chat-goes-on-after-a-limit-only-as-told.md) | A chat goes on after a usage limit only if a person switched that on | Proposed | 2026-12-31 |
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
 | [011](011-new-worktrees-get-ignored-files.md) | New worktrees get the ignored files `.worktreeinclude` names | Accepted | 2026-12-31 |
 | [015](015-outside-text-reaches-an-agent-only-through-a-person.md) | Outside text reaches an agent only through a person, quoted and named | Proposed | 2026-12-31 |

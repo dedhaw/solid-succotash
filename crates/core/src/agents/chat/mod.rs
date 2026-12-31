@@ -28,6 +28,7 @@ mod housekeeping;
 mod images;
 #[cfg(unix)]
 mod leftovers;
+mod limit;
 mod mcp;
 mod shell;
 mod store;
@@ -284,6 +285,11 @@ pub enum Update {
     /// The account's usage limits. Each replaces what was known of its
     /// window.
     Limits(Vec<RateLimit>),
+    /// A usage limit refused the turn that has just ended ([`Update::TurnEnd`]
+    /// comes first). It resets then, if the provider said when.
+    LimitReached {
+        resets_at_ms: Option<u64>,
+    },
     /// The agent says it is in a mode the app does not offer, named in the
     /// provider's word. [`Update::Mode`] says it is in a known one again.
     OtherMode(String),
@@ -844,6 +850,12 @@ struct State {
     removed: bool,
     /// When a person last had it open, as it was last written down.
     opened_ms: u64,
+    /// How often the chat has gone on by itself after a usage limit since a
+    /// person last wrote.
+    limit_tries: u32,
+    /// A person stopped the agent since a limit did: it does not wait for
+    /// that one. Not saved: after a restart no more is said about it.
+    limit_declined: bool,
 }
 
 impl Service {
@@ -1124,6 +1136,9 @@ impl Service {
                     activity: None,
                     context: None,
                     limits: Vec::new(),
+                    limit_stop: None,
+                    limit_stops: 0,
+                    continue_at_reset: false,
                     other_mode: None,
                     effort: effort.clone(),
                     effort_in_use: None,
@@ -1170,6 +1185,8 @@ impl Service {
                 used: false,
                 removed: false,
                 opened_ms: now,
+                limit_tries: 0,
+                limit_declined: false,
             }),
         });
 
@@ -1241,6 +1258,7 @@ impl Service {
                 }
                 if !state.session.running {
                     revive(&self.launcher, &entry, &mut state, true)?;
+                    state.person_writes();
                     return Ok(state.say_with(&text, kept));
                 }
                 if state.stdin.is_some() {
@@ -1249,6 +1267,7 @@ impl Service {
                             "the agent is still working; wait for it or interrupt it first".into(),
                         ));
                     }
+                    state.person_writes();
                     return Ok(state.say_with(&text, kept));
                 }
                 // It is being stopped, or falls asleep: once it has gone, it
@@ -1323,10 +1342,11 @@ impl Service {
 
     /// Asks the agent to stop the current turn. The process stays alive.
     /// Between turns it stops what runs in the background, if that waits for
-    /// the person, and else does nothing.
+    /// the person, and else only a wait for a usage limit ends.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
+        state.stop_waiting();
         // Between turns only a background sub-agent can be waiting for the person.
         let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
         if !state.session.running || !(state.turn_active || asked) {
@@ -1689,7 +1709,8 @@ impl Service {
     pub async fn stop(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let alive = {
-            let state = entry.state.lock().unwrap();
+            let mut state = entry.state.lock().unwrap();
+            state.stop_waiting();
             state.session.running || state.session.asleep
         };
         entry.stop().await;
@@ -2253,6 +2274,7 @@ impl State {
         saved.untold = self.shell.untold.clone();
         saved.lineage = self.lineage.clone();
         saved.opened_at_ms = self.opened_ms;
+        saved.limit_tries = self.limit_tries;
         saved
     }
 
@@ -2475,6 +2497,7 @@ impl State {
                     }
                 }
             }
+            Update::LimitReached { resets_at_ms } => self.limit_reached(resets_at_ms, now_ms()),
             Update::Question {
                 request_id,
                 questions,
@@ -2877,6 +2900,8 @@ impl State {
                 output_tokens,
                 num_turns,
             } => {
+                // If a limit stopped this one too, that is said next.
+                self.session.limit_stop = None;
                 let interrupted = self.interrupting;
                 let ok = ok && !interrupted;
                 // A sub-agent can outlive a turn that went well (it may run in
@@ -3246,6 +3271,7 @@ impl State {
         self.stdin = None;
         self.session.running = false;
         self.session.resumable = false;
+        self.session.limit_stop = None;
         self.unproven = false;
         self.turn_active = false;
         self.turn_from = None;
@@ -3386,6 +3412,8 @@ fn restore(
         used,
         removed: false,
         opened_ms: saved.opened_at_ms,
+        limit_tries: saved.limit_tries,
+        limit_declined: false,
     };
     state.shell.untold = saved.untold;
     state.note_rewindable();
@@ -4055,5 +4083,7 @@ mod claude_lines_tests;
 mod failure_tests;
 #[cfg(test)]
 mod fork_tests;
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod tests;
