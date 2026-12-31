@@ -195,7 +195,7 @@ async fn providers_lists_install_and_sign_in_state() {
         .iter()
         .map(|p| p["chat"].as_bool().unwrap())
         .collect();
-    assert_eq!(chat, [true, true, false, false, false]);
+    assert_eq!(chat, [true, true, false, false, true]);
     assert_eq!(providers[2]["can_logout"], false);
     assert_eq!(providers[2]["auth"], "unknown");
     assert_eq!(providers[3]["installed"], false);

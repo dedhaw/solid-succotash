@@ -678,7 +678,8 @@ fn a_request_ends_when_its_call_becomes_another() {
     assert!(codec.decode(&over(run, "pending", json!({}))).is_empty());
     let other = call("c1", "pending", command("rm -rf ."));
     let updates = codec.decode(&over(other, "pending", json!({})));
-    assert_eq!(updates, withdrawn(&request));
+    assert!(matches!(&updates[0], Update::Notice { .. }));
+    assert_eq!(updates[1..], withdrawn(&request));
     assert_eq!(
         codec.answer(&request, PermissionDecision::Allow, None, None),
         None
