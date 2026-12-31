@@ -215,6 +215,61 @@ export interface SubagentItem extends ItemBase {
   result?: string;
   /** Id of the `subagent` item that started this one. Missing: the agent itself did. */
   subagent?: string;
+  /**
+   * When the provider said that it began. Missing while it waits to, and on an
+   * older daemon.
+   */
+  started_at_ms?: number;
+}
+
+export interface WorkflowPhase {
+  index: number;
+  title: string;
+}
+
+/**
+ * One agent of a workflow. Texts are previews: one line, at most 240
+ * characters. A number is missing until the provider has reported it.
+ */
+export interface WorkflowAgent {
+  /** Unique in its workflow. */
+  index: number;
+  label: string | null;
+  /** `index` of its phase. Missing: it belongs to none. */
+  phase?: number;
+  /** `waiting`: for a free place. `stopped`: cut short with the workflow. */
+  status: "waiting" | "running" | "done" | "failed" | "stopped";
+  model?: string;
+  prompt?: string;
+  /** While it runs: the tool it used last, and on what. */
+  tool?: string;
+  activity?: string;
+  started_at_ms?: number;
+  tool_uses?: number;
+  tokens?: number;
+  duration_ms?: number;
+  /** How its answer begins, once it is done. */
+  result?: string;
+  error?: string;
+}
+
+/** A script of the agent's that runs many agents, in phases, in the background. */
+export interface WorkflowItem extends ItemBase {
+  type: "workflow";
+  name: string;
+  description: string | null;
+  status: ToolStatus;
+  started_at_ms?: number;
+  /** Every phase the script names, also those not reached yet. */
+  phases: WorkflowPhase[];
+  /** Those started or asked for so far, at most 200: how many there will be is not known. */
+  agents: WorkflowAgent[];
+  /** How many are not in `agents`. */
+  agents_omitted?: number;
+  tool_uses?: number;
+  tokens?: number;
+  duration_ms?: number;
+  error?: string;
 }
 
 export interface PermissionItem extends ItemBase {
@@ -327,6 +382,7 @@ export type ChatItem =
   | AssistantItem
   | ToolItem
   | SubagentItem
+  | WorkflowItem
   | PermissionItem
   | ResultItem
   | ErrorItem
@@ -385,7 +441,7 @@ export interface PendingPermission {
 }
 
 export interface SubagentSummary {
-  /** The `subagent` item of the transcript. */
+  /** The `subagent` or `workflow` item of the transcript. */
   item_id: string;
   name: string;
   description: string | null;

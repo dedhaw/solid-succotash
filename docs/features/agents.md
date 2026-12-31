@@ -621,9 +621,11 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   like the answer. When a turn ends well while a sub-agent still runs in the
   background, that sub-agent, its calls and its text stay `running`; they
   end when the CLI says so.
-- `POST /interrupt` does nothing, and still answers `204`, when no turn is
-  running. The turn's end arrives afterwards as events: a `result` item with
-  `interrupted: true` and status `idle`.
+- `POST /interrupt` answers `204`. The turn's end arrives afterwards as events:
+  a `result` item with `interrupted: true` and status `idle`. When no turn is
+  running it does nothing, unless a sub-agent in the background waits for the
+  person: then it stops what runs there, the status is `idle` at once, and no
+  `result` item comes.
 - `GET /permissions/{request_id}` answers with the request's `detail`, of the
   same `type`, without the limits that keep it small in the transcript. A
   client must not offer to allow a request whose `detail` is `truncated`
@@ -1139,7 +1141,7 @@ chat was last saved:
       status: the provider's word, e.g. "allowed", "allowed_warning", "rejected"
     ChatForkedFrom    { id, title, rewound }
       title: the source's when the copy was made; rewound: it ends before one of its messages
-    SubagentSummary   { item_id, name, description, status }
+    SubagentSummary   { item_id, name, description, status } // item_id: a `subagent` or `workflow` item
     ChatCommand       { name, description, argument_hint, aliases }
       name, aliases: without the slash; argument_hint: e.g. "<model>", or null
 
@@ -1215,7 +1217,8 @@ null, an empty list or false); a daemon from before the field never sends it:
 | `user` | `text`, `images?` | A message a person sent. `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
-| `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
+| `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`?, `started_at_ms`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
+| `workflow` | `name`, `description`, `status`, `started_at_ms`?, `phases`, `agents`, `agents_omitted`?, `tool_uses`?, `tokens`?, `duration_ms`?, `error`? | A script of the agent's that runs many agents, in phases |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status`, `description`?, `detail`?, `suggestions`? | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms`, `cost_usd`?, `output_tokens`?, `num_turns`? | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
@@ -1315,7 +1318,33 @@ null, an empty list or false); a daemon from before the field never sends it:
   4 MiB of detail and can be dropped like a tool's `output`). `subagent` is
   the id of the `subagent` item that started it, for a sub-agent started by
   a sub-agent; absent when the agent itself did. The session's `subagents`
-  list has every one of them, flat.
+  list has every one of them, flat, and the workflows too.
+  `started_at_ms` is when the provider said that it began: a `running` one
+  without it still waits to (or comes from a daemon older than the field).
+- A `workflow` item runs in the background: it stays `running` after the turn
+  has ended, until the provider reports its end. `phases` is `{ index, title
+  }[]`, every phase the script names. `agents` is what the script has started
+  or asked for so far, at most 200 (`agents_omitted` counts the others): how
+  many there will be nobody knows. Each is `{ index, label, status, phase?,
+  model?, prompt?, tool?, activity?, started_at_ms?, tool_uses?, tokens?,
+  duration_ms?, result?, error? }`. `phase` is the `index` of its phase.
+  `status` is `waiting` (for a free place), `running`, `done`, `failed` or
+  `stopped` (cut short with the workflow). `tool` and `activity` are the tool
+  it used last and on what, while it runs. `prompt`, `result` and `error` are
+  how these begin, on one line of at most 240 characters; they count towards
+  the 4 MiB of detail. The numbers are the provider's: one that is absent was
+  not reported, so a client shows none. What the agents of a workflow say and
+  call is not in the transcript.
+- A permission request or question outlives a turn while a sub-agent goes on
+  after it, since it may be that sub-agent's. The chat stays `needs` until it is
+  answered, the CLI withdraws it, or the chat is interrupted. An interrupt then
+  stops that sub-agent and all else in the background, and the chat is `idle`.
+  Recorded with Claude Code 2.1.352: between turns the CLI answers an interrupt
+  with `control_cancel_request` and a `stopped` `task_notification`, and prints
+  no `result`. So the daemon does not wait for one.
+- What was left in the background (`background` on a `tool` or `subagent`, and
+  every `workflow`) goes on when a turn fails, and ends with an interrupt:
+  Claude Code stops it then (recorded).
 - Permission `status`: `pending`, `allowed`, `denied`, or `cancelled` (the
   agent withdrew the request: the turn was interrupted or the agent ended).
   A permission item follows the `tool` item it is about, with the same
@@ -1425,7 +1454,7 @@ about once a second, so these do not flood the stream; every other change,
 the start and the end of the activity included, is published at once. A
 sub-agent's progress (`activity`, `tool_uses`, `tokens`) comes as `item`
 events for its `subagent` item, as often as the provider reports it: a few
-times while it works.
+times while it works. A `workflow` item comes the same way, whole each time.
 
 Chats do not publish on topic `agents`, and do not use a terminal.
 
@@ -1645,7 +1674,17 @@ What a Claude Code chat does and does not do:
   the agent, which is only read when there is no other. A sub-agent started
   by a sub-agent is told by the `parent_tool_use_id` of the `assistant` line
   that starts it: that was not recorded with the real CLI.
-  A command left in the background (`Bash` with `run_in_background`) is a
+- **Workflows** (the `Workflow` tool) are read by `chat/workflow.rs`, from
+  lines recorded with Claude Code 2.1.352 that its documentation does not
+  describe: every field may be missing, and an agent in a state the daemon
+  does not know is left as it was. The call is answered at once with
+  `status: "async_launched"`; `task_started` has `task_type:
+  "local_workflow"` and `workflow_name`; each `task_progress` has the `usage`
+  of the whole and either `workflow_progress` (every phase and agent) or
+  `workflow_agent_tool_calls` (only counts); `task_notification` ends it.
+  An agent in `state: "start"` without `startedAt` waits; `error` with
+  `endedWithRun` was stopped, not failed.
+- **Commands in the background**: one (`Bash` with `run_in_background`) is a
   task too: `task_started` with `task_type: "local_bash"` and
   `is_backgrounded: true`, a result at once with
   `tool_use_result.backgroundTaskId`, and when it ends a `task_notification`
