@@ -1755,7 +1755,11 @@ What a Codex chat does and does not do (`chat/codex.rs`,
 - After a restart `thread/resume` goes on with the conversation, in the
   worktree the chat is at home in. It asks as before. If Codex no longer has
   the conversation, each message fails and says so.
-- Not there: pictures, the context meter, usage limits, cost, slash commands,
+- **Pictures** go with the message as `{ type: "image", url: "data:…" }` items
+  of the turn's `input`, before the text. Checked with Codex 0.179.0: one
+  picture with `gpt-5.6-luna`, and six of together 20 MB with a stand-in for
+  the model.
+- Not there: the context meter, usage limits, cost, slash commands,
   modes, forking and rewinding.
 
 ### Adding a provider

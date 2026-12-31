@@ -34,7 +34,9 @@ use super::claude::{
     MAX_PERMISSION_DESCRIPTION_CHARS, MAX_QUESTIONS, MAX_QUESTION_CHARS, MAX_QUESTION_HEADER_CHARS,
     MAX_QUESTION_OPTIONS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
 };
-use super::{Beginning, ChatAdapter, ChatCodec, NoticeLevel, SubagentProgress, ToolCall, Update};
+use super::{
+    Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress, ToolCall, Update,
+};
 use workspace_protocol::agents::{
     ChatQuestion, DiffHunk, PermissionDecision, PermissionDetail, QuestionOption, ToolKind,
     ToolStatus,
@@ -59,6 +61,10 @@ impl ChatAdapter for CodexAdapter {
     /// `thread/resume` finds a conversation by its id alone, and is told the
     /// directory to go on in.
     fn resumes_anywhere(&self) -> bool {
+        true
+    }
+
+    fn takes_images(&self) -> bool {
         true
     }
 
@@ -225,7 +231,8 @@ struct CodexCodec {
     opening: bool,
     thread: Option<String>,
     /// Messages that wait for the conversation to open or the turn to end.
-    waiting: VecDeque<String>,
+    /// What each of them is made of, for `input`.
+    waiting: VecDeque<Vec<Value>>,
     /// A turn was asked for or runs.
     busy: bool,
     /// The turn that runs was started by a message of ours.
@@ -408,13 +415,13 @@ impl CodexCodec {
             return None;
         }
         let thread = self.thread.clone()?;
-        let text = self.waiting.pop_front()?;
+        let input = self.waiting.pop_front()?;
         self.busy = true;
         self.ours = true;
         self.cut_short = false;
         let params = json!({
             "threadId": thread,
-            "input": [{ "type": "text", "text": text }],
+            "input": input,
             // Of this turn and those after it. Null leaves it as it is.
             "effort": self.beginning.effort.take(),
             "approvalPolicy": "untrusted",
@@ -1402,7 +1409,21 @@ impl ChatCodec for CodexCodec {
     }
 
     fn user_message(&mut self, text: &str) -> String {
-        self.waiting.push_back(text.to_string());
+        self.message_with_images(text, &[])
+    }
+
+    fn message_with_images(&mut self, text: &str, images: &[ImageData]) -> String {
+        let mut input: Vec<Value> = images
+            .iter()
+            .map(|image| {
+                let url = format!("data:{};base64,{}", image.media_type, image.base64);
+                json!({ "type": "image", "url": url })
+            })
+            .collect();
+        if input.is_empty() || !text.is_empty() {
+            input.push(json!({ "type": "text", "text": text }));
+        }
+        self.waiting.push_back(input);
         if self.thread.is_none() && !self.opening {
             return self.open();
         }
