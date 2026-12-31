@@ -1352,13 +1352,26 @@
   font-size: 11px;
 }
 
+/* A press on the text puts the message back in the text bar. */
 .ag-queued-text {
   flex: 1;
   min-width: 0;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
+  border: 0;
+  background: none;
   color: var(--text-soft);
+  font: inherit;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: text;
+}
+
+.ag-queued-text:hover,
+.ag-queued-text:focus-visible {
+  color: var(--text);
 }
 
 .ag-queued-x {
@@ -1529,13 +1542,24 @@
   bottom: calc(100% + 8px);
   left: 0;
   z-index: 6;
-  max-height: min(292px, 50vh);
+  /* `--ag-menu-room`: the room above the bar in this pane (AgentView.tsx). */
+  max-height: min(292px, 50vh, var(--ag-menu-room, 292px));
   overflow-y: auto;
   cursor: default;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
   transform-origin: bottom left;
   animation-name: ag-pop-up;
+}
+
+/* What the command being typed takes: one quiet row, nothing to choose. */
+.ag-slash-usage {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 14px;
+  color: var(--text-soft);
+  font: 12.5px / 18px var(--font-ui);
 }
 
 .ag-slash-item {
@@ -1865,6 +1889,19 @@
 }
 
 /* The model menu's button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
+/* The workspace a pinned tab stays in, said while another one is selected. */
+.ag-tab-ws {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .ag-tab-chev {
   margin-left: -4px;
   color: var(--text-muted);

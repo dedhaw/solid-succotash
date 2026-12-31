@@ -3,13 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
 import type { Tab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
-import { chatForTab } from "./AgentView";
+import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import { draftKey, resetDrafts, useDrafts } from "./drafts";
+import { newAgentTab } from "./show";
 import { useSubagentView } from "./subagent";
 import tabKind from "./tab";
 import type { AgentModel, Provider, ProviderModels, Session } from "./types";
@@ -156,6 +157,8 @@ let daemon: {
   /** Changing a chat's model fails with this. */
   modelError?: string;
   commands: ChatCommand[];
+  /** The files of every worktree, as `GET /api/fs/files` lists them. */
+  files: string[];
 };
 
 const calls = (method: string, path: string) =>
@@ -173,6 +176,7 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     return daemon.models;
   }
   if (path.startsWith("/api/agents/commands?")) return daemon.commands;
+  if (path === "/api/fs/files") return { files: daemon.files, truncated: false };
   if (path === "/api/agents/sessions" && method === "GET") return daemon.sessions;
   if (path === "/api/agents/sessions" && method === "POST") {
     const started: Session = {
@@ -291,6 +295,7 @@ beforeEach(() => {
     sessions: [],
     chats: new Map(),
     commands: [],
+    files: [],
   };
   api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
     route(path, options),
@@ -719,18 +724,21 @@ describe("slash commands", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
 
     await user.type(box(), "/");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(5));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(8));
     const [path] =
       api.mock.calls.find(([called]) => called.startsWith("/api/agents/commands")) ?? [];
     expect(new URLSearchParams(String(path).split("?")[1]).get("worktree")).toBe(WT);
     expect(new URLSearchParams(String(path).split("?")[1]).get("provider")).toBe("claude");
-    // The app's `/clear` stands in for the agent's.
+    // The app's `/clear` and `/model` stand in for the agent's.
     expect(options()).toEqual([
       "/clearStart a new chat in this tab",
+      "/model <model>Change the model",
+      "/mode <auto|ask|accept-edits|plan>Change how much the agent does without asking",
+      "/planPlan mode: the agent reads and plans, and changes nothing",
+      "/stopStop the agent's turn",
       "/compact [instructions]Does compact",
       "/usageDoes usage",
       "/contextDoes context",
-      "/model <model>Does model",
     ]);
     expect(box()).toHaveAttribute("aria-activedescendant", selected().id);
 
@@ -790,7 +798,7 @@ describe("slash commands", () => {
     expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
 
     await user.clear(box());
-    await user.type(box(), "/mo");
+    await user.type(box(), "/model");
     await screen.findByRole("option");
     await user.keyboard("{Enter}");
     expect(box()).toHaveValue("/model ");
@@ -937,7 +945,15 @@ describe("slash commands", () => {
 
     await user.type(box(), "/");
     // The app's own are there all the same.
-    await waitFor(() => expect(options()).toEqual(["/clearStart a new chat in this tab"]));
+    await waitFor(() =>
+      expect(options().map((option) => option?.split(/[ A-Z]/)[0])).toEqual([
+        "/clear",
+        "/model",
+        "/mode",
+        "/plan",
+        "/stop",
+      ]),
+    );
     await user.type(box(), "my-skill now{Enter}");
 
     await waitFor(() => expect(onlyTab().ref).toBe("new1"));
@@ -1277,6 +1293,383 @@ describe("the tab's chat", () => {
   });
 });
 
+describe("what a tab shows as the selection and the other tabs change", () => {
+  const tabs = () => workspace().panes.flatMap((pane) => pane.tabs);
+  const settle = () => act(async () => {});
+
+  it("keeps a chat started after /clear as the workspace's chat when it comes back", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/clear{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    await user.type(box(), "Second{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    // Bound again: the tab no longer asks for an empty chat here.
+    expect(useAgentData.getState().fresh).toEqual({});
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    expect(onlyTab().ref).toBe("new2");
+  });
+
+  it("goes back to the chat it showed in a workspace, not to the one that changed last", async () => {
+    hold(
+      {
+        session: chat({ id: "a", status: "done", updated_at_ms: 1 }),
+        items: [said("i1", "First")],
+      },
+      {
+        session: chat({ id: "b", status: "done", updated_at_ms: 2 }),
+        items: [said("i1", "Newer")],
+      },
+    );
+    await show();
+    expect(await screen.findByText("Newer")).toBeInTheDocument();
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    // Meanwhile the other chat of main finishes something in the background.
+    emit("session", chat({ id: "a", status: "done", updated_at_ms: 9, seq: 2 }));
+
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    expect(onlyTab().ref).toBe("b");
+  });
+
+  it("takes the workspace's chat when the tab that had it closes", async () => {
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    const following = onlyTab();
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    await show();
+    await screen.findByText("Earlier");
+    const pinned = tabs().find((tab) => tab.ref === "c1");
+
+    act(() => workspace().closeTab(workspace().panes[0]?.id ?? "", pinned?.id ?? ""));
+    await settle();
+
+    expect(tabs()).toHaveLength(1);
+    expect(tabs()[0]).toMatchObject({ id: following.id, ref: "c1" });
+  });
+
+  it("does not unbind the other tabs when a chat starts before the list of chats is known", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle" }), items: [said("u1", "Earlier")] });
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    let starting = true;
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (
+        starting &&
+        path.startsWith("/api/agents/chats") &&
+        (options?.method ?? "GET") === "GET"
+      ) {
+        throw new DaemonError(503, "internal", "starting");
+      }
+      return route(path, options);
+    });
+    await show();
+    const restored = () => tabs().find((tab) => tab.ws === WT);
+
+    const [first] = screen.getAllByRole("textbox", { name: "Message" });
+    await user.type(first as HTMLElement, "Hello{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    // One chat is not the list: nothing is known to be gone.
+    expect(useAgentData.getState().chats).toBeNull();
+    expect(restored()?.ref).toBe("c1");
+
+    starting = false;
+    emit("open", {}, "connection");
+    await waitFor(() => expect(useAgentData.getState().chats).toHaveLength(2));
+    expect(restored()?.ref).toBe("c1");
+    expect(onlyTab().ref).toBe("new2");
+  });
+
+  it("says which workspace a tab opened for one stays in, while another is selected", async () => {
+    await show();
+    act(() => newAgentTab());
+    await settle();
+    const pinned = tabs().find((tab) => tab.ws === WT);
+    const label = () =>
+      screen.getByTestId(`view-${pinned?.id}`).querySelector(".ag-tab-ws")?.textContent ?? null;
+    // In its own workspace it reads like any agent tab.
+    expect(label()).toBeNull();
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    expect(label()).toBe("main");
+    // The tab that follows the selection never says one.
+    expect(screen.getByTestId(`view-${onlyTab().id}`).querySelector(".ag-tab-ws")).toBeNull();
+  });
+});
+
+describe("one home per agent, and tabs that outlive their workspace", () => {
+  const tabs = () => workspace().panes.flatMap((pane) => pane.tabs);
+  const paneId = () => workspace().panes[0]?.id ?? "";
+  const settle = () => act(async () => {});
+  /** The view of the tab in front in the only pane. */
+  const front = () => within(screen.getByTestId(`view-${workspace().panes[0]?.active}`));
+
+  it("shows the selected workspace's chat, whatever agent tab was in front", async () => {
+    hold(
+      { session: chat({ status: "done" }), items: [said("i1", "In main")] },
+      {
+        session: chat({ id: "c2", worktree: WT2, status: "done" }),
+        items: [said("i1", "In login")],
+      },
+    );
+    // What "New agent" (Mod+N) leaves behind once it has a chat: a tab pinned to main.
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    await show();
+    expect(await front().findByText("In main")).toBeInTheDocument();
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+
+    // The sidebar has feat/login selected. The tab in front (labelled only
+    // "Claude Code") still shows main's chat.
+    expect(front().queryByText("In main")).toBeNull();
+    expect(front().getByText("In login")).toBeInTheDocument();
+  });
+
+  it("keeps a chat started in a draft out of the main workspace's tab", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "In main")] });
+    await show();
+    await screen.findByText("In main");
+
+    act(() => void workspace().newDraft());
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    await user.type(box(), "Fix the cart{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    await screen.findByText("Fix the cart");
+
+    // Back to main: the tab stays bound to the draft's chat (it "works in" main,
+    // where its process runs), and main's own chat is no longer shown.
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+
+    expect(screen.queryByText("Fix the cart")).toBeNull();
+    expect(screen.getByText("In main")).toBeInTheDocument();
+  });
+
+  it("does not reopen a closed tab onto a chat that another tab took meanwhile", async () => {
+    const session = chat({ status: "working" });
+    hold({ session, items: [said("i1", "Earlier")] });
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    await show();
+    await screen.findByText("Earlier");
+    const pinned = tabs().find((tab) => tab.ref === "c1");
+
+    act(() => workspace().closeTab(paneId(), pinned?.id ?? ""));
+    // The agent goes on working: the tab that follows the workspace takes its chat.
+    emit("session", { ...session, seq: 2 });
+    await waitFor(() => expect(onlyTab().ref).toBe("c1"));
+
+    act(() => workspace().reopenClosedTab());
+    await settle();
+
+    expect(tabs().filter((tab) => tab.ref === "c1")).toHaveLength(1);
+  });
+
+  it("unpins a tab whose worktree was removed: it has a workspace to show again", async () => {
+    await show();
+    act(() => workspace().selectWorkspace(WT2));
+    act(() => newAgentTab());
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    const pinned = tabs().find((tab) => tab.ws === WT2);
+    expect(pinned).toBeDefined();
+
+    // `git worktree remove`: the daemon no longer lists it.
+    act(() => workspace().syncDaemon([{ ...APP, worktrees: [worktree(WT, "main", true)] }], []));
+    await settle();
+
+    // The tab is still open, in front, pinned to nothing: no worktree, so nothing can be sent.
+    for (const tab of tabs()) expect(tabWorkspace(workspace(), tab)).toBeDefined();
+  });
+
+  it("does not reopen a tab pinned to a draft that was discarded as pinned to nothing", async () => {
+    hold({ session: chat({ status: "done" }), items: [said("i1", "In main")] });
+    await show();
+    await screen.findByText("In main");
+    let draft: string | null = null;
+    act(() => {
+      draft = workspace().newDraft();
+    });
+    act(() => newAgentTab());
+    const pinned = tabs().find((tab) => tab.ws === draft);
+    expect(pinned).toBeDefined();
+    act(() => workspace().closeTab(paneId(), pinned?.id ?? ""));
+    act(() => workspace().discardDraft(draft ?? ""));
+    await settle();
+
+    act(() => workspace().reopenClosedTab());
+    await settle();
+
+    // It comes back with `ws: "draft:1"`: it shows the selected workspace, and
+    // being "pinned" never takes that workspace's chat. Empty wherever it goes.
+    const known = workspace().workspaces.map((ws) => ws.id);
+    for (const tab of tabs()) expect(tab.ws == null || known.includes(tab.ws)).toBe(true);
+  });
+
+  it("leaves a chat in its home when its agent makes another worktree", async () => {
+    hold(
+      {
+        session: chat({ id: "maker", status: "done", spawned: [WT2], updated_at_ms: 9 }),
+        items: [said("i1", "Made login")],
+      },
+      {
+        session: chat({ id: "own", status: "done", updated_at_ms: 5 }),
+        items: [said("i1", "In main")],
+      },
+    );
+    await show();
+    expect(await screen.findByText("Made login")).toBeInTheDocument();
+
+    // The worktree it made is not its home: no chat there.
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(screen.queryByText("Made login")).toBeNull();
+
+    act(() => workspace().selectWorkspace(WT));
+    expect(await screen.findByText("Made login")).toBeInTheDocument();
+  });
+
+  it("shows a chat in the worktree that became its home, and no longer where it started", async () => {
+    hold({
+      session: chat({ id: "moved", status: "done", home: WT2, spawned: [WT2] }),
+      items: [said("i1", "Works in login")],
+    });
+    await show();
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+
+    act(() => workspace().selectWorkspace(WT2));
+    expect(await screen.findByText("Works in login")).toBeInTheDocument();
+  });
+});
+
+describe("a terminal agent's tab", () => {
+  const tabs = () => workspace().panes.flatMap((pane) => pane.tabs);
+  const settle = () => act(async () => {});
+  const running = (id: string, path: string, started: number, more: Partial<Session> = {}) =>
+    ({
+      id,
+      provider: "codex",
+      worktree: path,
+      terminal_id: id.replace("s", "t"),
+      title: "Codex",
+      status: "running",
+      exit_code: null,
+      started_at_ms: started,
+      spawned: [],
+      model: null,
+      ...more,
+    }) as Session;
+  const signedIn = () => {
+    const usable = { ...codex, auth: "signed_in", chat: false } as Provider;
+    daemon.providers = [claude, usable, gemini];
+    daemon.models = [listed(claude, [FABLE, OPUS], "Opus 5.5"), listed(usable, [GPT])];
+  };
+
+  it("is what a workspace shows when its agent runs in a terminal and it has no chat", async () => {
+    signedIn();
+    daemon.sessions = [running("s2", WT2, 2)];
+    await show();
+    expect(box()).toHaveAttribute("placeholder", "Ask anything");
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+
+    expect(screen.getByTestId("terminal")).toHaveTextContent("t2");
+    expect(onlyTab().ref).toBe("s2");
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    // Back in main, which has no agent: an empty chat again.
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(box()).toBeInTheDocument();
+  });
+
+  it("gives way to the workspace's chat", async () => {
+    signedIn();
+    daemon.sessions = [running("s1", WT, 1)];
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    expect(await screen.findByText("Earlier")).toBeInTheDocument();
+    expect(screen.queryByTestId("terminal")).toBeNull();
+  });
+
+  it("is one session per tab: a second tab starts a second agent", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    daemon.sessions = [running("s1", WT, 1)];
+    await show();
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+
+    act(() => newAgentTab());
+    await settle();
+    const second = within(screen.getByTestId(`view-${tabs()[1]?.id}`));
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    await user.click(row("Codex", "Default"));
+    // Not the first tab's terminal again.
+    expect(screen.getAllByTestId("terminal")).toHaveLength(1);
+    await user.click(second.getByRole("button", { name: "Start Codex" }));
+
+    await waitFor(() => expect(tabs().map((tab) => tab.ref)).toEqual(["s1", "s9"]));
+    expect(screen.getAllByTestId("terminal").map((node) => node.textContent)).toEqual(["t1", "t9"]);
+  });
+
+  it("is left for an empty chat when another harness is picked", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    daemon.sessions = [running("s1", WT, 1)];
+    await show();
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+
+    await user.click(selector("Codex, Default"));
+    await user.click(row("Claude Code", "Default, Opus 5.5"));
+
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    expect(box()).toHaveAttribute("placeholder", "Ask anything");
+    expect(screen.queryByTestId("terminal")).toBeNull();
+  });
+
+  it("picks by binding, then the newest free session, and never for a pinned or cleared tab", () => {
+    const sessions = [
+      running("s1", WT, 1),
+      running("s2", WT, 2),
+      running("s3", WT2, 3),
+      running("s4", WT, 4, { status: "finished" }),
+      running("s5", WT, 5, { provider: "gemini" }),
+    ];
+    const choice = { chats: [], sessions, taken: new Set<string>(), fresh: false };
+    expect(agentForTab({ id: "t", ref: "s1" }, WT, choice)).toBe("s1");
+    expect(agentForTab({ id: "t" }, WT, choice)).toBe("s5");
+    expect(agentForTab({ id: "t" }, WT, { ...choice, picked: "codex" })).toBe("s2");
+    expect(agentForTab({ id: "t" }, WT, { ...choice, last: "s1" })).toBe("s1");
+    expect(agentForTab({ id: "t" }, WT, { ...choice, taken: new Set(["s5", "s2"]) })).toBe("s1");
+    // Ended, or of another workspace: not kept.
+    expect(agentForTab({ id: "t", ref: "s4" }, WT, { ...choice, picked: "codex" })).toBe("s2");
+    expect(
+      agentForTab({ id: "t", ref: "s3" }, WT, { ...choice, picked: "claude" }),
+    ).toBeUndefined();
+    expect(agentForTab({ id: "t", ws: WT }, WT, choice)).toBeUndefined();
+    expect(agentForTab({ id: "t" }, WT, { ...choice, fresh: true })).toBeUndefined();
+    // A chat of the workspace comes first.
+    expect(agentForTab({ id: "t" }, WT, { ...choice, chats: [chat()] })).toBe("c1");
+    // Not known yet what the id is: it stays.
+    expect(agentForTab({ id: "t", ref: "s9" }, WT, { ...choice, sessions: null })).toBe("s9");
+  });
+});
+
 describe("in a workspace with no worktree yet", () => {
   const CART = "/code/app-cart";
   const withCart: RepoWorktrees = {
@@ -1357,6 +1750,40 @@ describe("in a workspace with no worktree yet", () => {
     expect(screen.getByText("Fix the cart")).toBeInTheDocument();
     expect(box()).toHaveValue("and the totals");
     expect(pills).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: CART }));
+  });
+  it("hands the chat its worktree when the draft was named while the chat was starting", async () => {
+    const user = userEvent.setup();
+    await show();
+    act(() => void workspace().newDraft());
+    let answer: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (path === "/api/agents/chats" && options?.method === "POST") await held;
+      if (path === "/api/agents/chats/new1/worktrees") {
+        const transcript = daemon.chats.get("new1") as ChatTranscript;
+        const session = { ...transcript.session, home: CART, spawned: [CART], seq: 3 };
+        hold({ ...transcript, session });
+        return session;
+      }
+      return route(path, options);
+    });
+    await user.type(box(), "Fix the cart{Enter}");
+
+    // The row's name field was left meanwhile: the draft has its worktree.
+    act(() => {
+      workspace().syncDaemon([withCart], null);
+      expect(workspace().resolveDraft("draft:1", CART)).toBe(true);
+    });
+    await act(async () => answer());
+
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats/new1/worktrees")[0]?.[1]).toMatchObject({
+      body: { path: CART },
+    });
+    expect(workspace().workspaceId).toBe(CART);
+    expect(await screen.findByText("Fix the cart")).toHaveClass("ag-user");
   });
 });
 
@@ -1634,6 +2061,235 @@ describe("the text bar and its queue", () => {
     await screen.findByText("Another one");
     // A new transcript, not the old one's scroll position with other content.
     expect(screen.getByRole("log")).not.toBe(log);
+  });
+});
+
+describe("what the text bar adds for the keyboard", () => {
+  const first = said("i1", "Fix the redirect.");
+  const idle = (more: Partial<ChatSession> = {}) => chat({ status: "idle", seq: 5, ...more });
+  const messages = () => calls("POST", "/api/agents/chats/c1/messages");
+  const queued = () =>
+    [...document.querySelectorAll(".ag-queued-text")].map((row) => row.textContent);
+  const options = () => screen.getAllByRole("option").map((option) => option.textContent);
+  const bind = (session: ChatSession, items: ChatItem[] = [first]) => {
+    hold({ session, items });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  };
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+
+  it("sends to a chat whose agent has gone when the daemon can start it again", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "done", running: false, resumable: true, mode: "ask" }));
+    await ready();
+
+    await user.type(box(), "And the tests{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests" } });
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+    expect(onlyTab().ref).toBe("c1");
+
+    // Its mode and its model are changed in place too, for when it starts again.
+    await user.click(screen.getByRole("button", { name: /^Mode: / }));
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "accept_edits" },
+    });
+  });
+
+  it("starts a new chat from one that has ended on a daemon that cannot start it again", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "done", running: false }));
+    await ready();
+
+    await user.type(box(), "And the tests{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(messages()).toHaveLength(0);
+  });
+
+  it("goes back through earlier messages with Up, and forward to what was being typed with Down", async () => {
+    const user = userEvent.setup();
+    bind(idle(), [first, said("i2", "Now the tests.")]);
+    await ready();
+    await user.type(box(), "/plan{Enter}");
+    await user.type(box(), "half");
+    const field = box() as HTMLTextAreaElement;
+
+    // Not from the middle of the text: there Up is the caret's.
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("half");
+
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    // What was sent from here counts too, and its menu stays shut.
+    expect(field).toHaveValue("/plan");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("Now the tests.");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(field).toHaveValue("Fix the redirect.");
+
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Now the tests.");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(field).toHaveValue("half");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("half");
+
+    // A message brought back and changed is the one being written.
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}{ArrowUp}!");
+    expect(field).toHaveValue("Now the tests.!");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Now the tests.!");
+  });
+
+  it("puts a queued message back in the text bar on a press, and what was typed first in the queue", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await user.type(box(), "half a thought");
+
+    await user.click(screen.getByRole("button", { name: "Edit queued message: Two" }));
+    expect(box()).toHaveValue("Two");
+    expect(box()).toHaveFocus();
+    expect(queued()).toEqual(["half a thought", "One"]);
+  });
+
+  it("sends a queued message now from its row: first in the queue, and the turn is stopped", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "Send queued message now: Two" }));
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(queued()).toEqual(["Two", "One"]);
+    expect(messages()).toHaveLength(0);
+
+    emit("session", idle({ seq: 6 }));
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Two" } });
+    expect(queued()).toEqual(["One"]);
+  });
+
+  it("lists the worktree's files for a word that starts with @, and writes the one picked", async () => {
+    const user = userEvent.setup();
+    daemon.files = ["README.md", "src/main.ts", "src/app/main menu.tsx", "docs/plan.md"];
+    bind(idle());
+    await ready();
+
+    await user.type(box(), "Look at @ma");
+    await waitFor(() => expect(screen.getByRole("listbox", { name: "Files" })).toBeInTheDocument());
+    expect(options()).toEqual(["main.tssrc", "main menu.tsxsrc/app"]);
+    expect(box()).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { selected: true }).id,
+    );
+    const asked = api.mock.calls.filter(([path]) => path === "/api/fs/files");
+    expect(asked[0]?.[1]).toMatchObject({ query: { root: WT } });
+
+    // More letters narrow the same list: it is asked for once for each opening.
+    await user.type(box(), "in");
+    expect(api.mock.calls.filter(([path]) => path === "/api/fs/files")).toHaveLength(1);
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" ');
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(messages()).toHaveLength(0);
+
+    // Tab picks too; Escape closes the list and leaves the text.
+    await user.type(box(), "and @read");
+    await screen.findByRole("option", { name: "README.md" });
+    await user.keyboard("{Tab}");
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" and README.md ');
+    await user.type(box(), "@pl");
+    await screen.findByRole("option", { name: "docs/plan.md" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" and README.md @pl');
+    // An address is not a file.
+    await user.clear(box());
+    await user.type(box(), "mail me@ma");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("runs the app's own commands: /mode, /plan, /stop and /model", async () => {
+    const user = userEvent.setup();
+    bind(idle({ mode: "auto" }));
+    await ready();
+    const mode = () => screen.getByRole("button", { name: /^Mode: / });
+
+    await user.type(box(), "/plan{Enter}");
+    expect(mode()).toHaveAccessibleName("Mode: Plan");
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "plan" },
+    });
+    expect(box()).toHaveValue("");
+
+    // Its choices are the modes, starting on the one in use.
+    await user.type(box(), "/mode ");
+    expect(options()).toEqual(["auto", "ask", "accept-edits", "plan"]);
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("plan");
+    await user.type(box(), "acc{Enter}");
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    await user.type(box(), "/mode sideways{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent('"sideways" is not a mode');
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+
+    // A model by its name; one the list does not have is the agent's to take.
+    await user.type(box(), "/model fable 5.2{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: FABLE.id },
+    });
+    expect(messages()).toHaveLength(0);
+
+    // /stop is Stop.
+    emit("session", idle({ status: "working", mode: "accept_edits", seq: 6 }));
+    await user.type(box(), "/stop{Enter}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(messages()).toHaveLength(0);
+    expect(queued()).toEqual([]);
+  });
+
+  it("opens the model menu for /model with nothing named", async () => {
+    const user = userEvent.setup();
+    daemon.models = [listed(claude, [], null)];
+    await show();
+    await user.type(box(), "/model");
+    await screen.findByRole("option");
+    // Nothing to choose from in place: Enter completes it, Enter again runs it.
+    await user.keyboard("{Enter}{Enter}");
+    expect(await screen.findByRole("menu", { name: "Agent model" })).toBeInTheDocument();
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+
+  it("says what a command takes while its arguments are typed", async () => {
+    const user = userEvent.setup();
+    daemon.commands = [
+      {
+        name: "compact",
+        description: "Does compact",
+        argument_hint: "[instructions]",
+        aliases: [],
+      },
+    ];
+    await show();
+    await user.type(box(), "/comp");
+    await screen.findByRole("option");
+    await user.keyboard("{Tab}");
+    expect(screen.getByRole("note")).toHaveTextContent("/compact [instructions]Does compact");
+    await user.type(box(), "keep the plan");
+    expect(screen.getByRole("note")).toHaveTextContent("/compact [instructions]");
+    // The room above the bar caps the list's height.
+    const bar = box().closest(".ag-bar") as HTMLElement;
+    expect(bar.style.getPropertyValue("--ag-menu-room")).toMatch(/^\d+px$/);
   });
 });
 
@@ -1933,13 +2589,16 @@ describe("the model", () => {
       started_at_ms: started,
       model: GPT.id,
     });
-    daemon.sessions = [running("s1", WT, 1), running("s2", WT2, 2)];
+    daemon.sessions = [running("s2", WT2, 2)];
     await show();
 
     await user.click(selector("Claude Code, Default"));
     await user.click(row("Codex", "Default"));
+    expect(await screen.findByRole("button", { name: "Start Codex" })).toBeInTheDocument();
 
-    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+    act(() => workspace().selectWorkspace(WT2));
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t2");
+    expect(onlyTab().ref).toBe("s2");
     // The session keeps the model it has, whatever is picked for the next one.
     expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
   });

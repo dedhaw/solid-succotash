@@ -692,28 +692,49 @@ const watchers = new Set<ChatsWatcher>();
 let watched: ChatSession[] | null = null;
 let stopWatching: (() => void) | null = null;
 let reloadWatched: ((force: boolean) => void) | null = null;
+let forgetWatched: ((id: string) => void) | null = null;
+
+/** How long after a failed request for the list the next one goes: doubled each time, to a limit. */
+const LIST_RETRY_MS = 1000;
+const LIST_RETRY_MAX_MS = 30_000;
 
 function startWatching(): () => void {
   let waiting: DaemonEvent[] = [];
   let load = 0;
   let loading = false;
   let closed = false;
+  let failures = 0;
+  let retry: ReturnType<typeof setTimeout> | null = null;
 
   const tell = (sessions: ChatSession[]) => {
     watched = sessions;
     for (const watcher of [...watchers]) watcher.onChange(sessions);
   };
+  forgetWatched = (id) => {
+    if (watched?.some((session) => session.id === id)) {
+      watched = watched.filter((session) => session.id !== id);
+    }
+  };
 
-  const refetch = () => {
+  /**
+   * Asks for the list. The list there was stays, and events go on being
+   * applied to it, until the answer comes: a request that fails (a daemon
+   * still starting) must not leave the window deaf. `drop` forgets it first:
+   * it was another daemon's.
+   */
+  const refetch = (drop = false) => {
     load += 1;
     const mine = load;
-    watched = null;
+    if (drop) watched = null;
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
     waiting = [];
     loading = true;
     fetchChats().then(
       (sessions) => {
         if (closed || mine !== load) return;
         loading = false;
+        failures = 0;
         const next = waiting.reduce(applyChatListEvent, sessions);
         waiting = [];
         tell(next);
@@ -721,23 +742,32 @@ function startWatching(): () => void {
       (error: unknown) => {
         if (closed || mine !== load) return;
         loading = false;
+        waiting = [];
         for (const watcher of [...watchers]) watcher.onError?.(error);
+        // A daemon without chats (404) will not have them later either.
+        if ((error as { status?: unknown } | null)?.status === 404) return;
+        const wait = Math.min(LIST_RETRY_MS * 2 ** failures, LIST_RETRY_MAX_MS);
+        failures += 1;
+        retry = setTimeout(() => {
+          retry = null;
+          if (!closed && mine === load) refetch();
+        }, wait);
       },
     );
   };
   // A watcher that joins after a failed request asks again.
   reloadWatched = (force) => {
-    if (force || (!loading && !watched)) refetch();
+    if (force) refetch(true);
+    else if (!loading && !watched) refetch();
   };
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
     if (event.topic === "connection" && event.kind === "open") return refetch();
     if (event.topic !== CHAT_TOPIC) return;
-    if (!watched) {
-      waiting.push(event);
-      return;
-    }
+    // The answer under way is from before this event: it is applied to that too.
+    if (loading) waiting.push(event);
+    if (!watched) return;
     const next = applyChatListEvent(watched, event);
     if (next !== watched) tell(next);
   });
@@ -747,6 +777,8 @@ function startWatching(): () => void {
     closed = true;
     watched = null;
     reloadWatched = null;
+    forgetWatched = null;
+    if (retry !== null) clearTimeout(retry);
     unsubscribe();
   };
 }
@@ -757,6 +789,24 @@ function startWatching(): () => void {
  */
 export function reloadChats(): void {
   reloadWatched?.(true);
+}
+
+/**
+ * The window's list of chats as far as it is known, or null: for code that
+ * runs once and has no watcher of its own. Fed while anything watches (the
+ * bell does for as long as a workspace window is open).
+ */
+export function knownChats(): ChatSession[] | null {
+  return watched;
+}
+
+/**
+ * A chat's own route said the daemon no longer has it: it leaves the list
+ * too, so the next event does not hand it back to whoever dropped it. The
+ * watchers are not told: the caller already knows.
+ */
+export function forgetChat(id: string): void {
+  forgetWatched?.(id);
 }
 
 /**

@@ -361,6 +361,78 @@ describe("watchChats", () => {
   });
 });
 
+describe("watchChats when a request for the list fails", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const ids = (sessions: ChatSession[] | undefined | null) => sessions?.map((each) => each.id);
+
+  it("keeps the list it had and goes on applying events", async () => {
+    api.mockResolvedValueOnce([session()]);
+    const seen: ChatSession[][] = [];
+    const errors: unknown[] = [];
+    const stop = chat.watchChats(
+      (sessions) => seen.push(sessions),
+      (error) => errors.push(error),
+    );
+    await settle();
+    expect(ids(seen.at(-1))).toEqual(["c1"]);
+
+    // The stream reconnects and the one request that follows fails.
+    api.mockRejectedValueOnce(new Error("503"));
+    deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: 2 });
+    await settle();
+    expect(errors).toHaveLength(1);
+    expect(ids(chat.knownChats())).toEqual(["c1"]);
+
+    // The stream itself is fine: a new chat is announced on it.
+    deliver({ topic: chat.CHAT_TOPIC, kind: "session", payload: session({ id: "c2" }), ts_ms: 3 });
+    expect(ids(seen.at(-1))).toEqual(["c1", "c2"]);
+    stop();
+  });
+
+  it("asks again by itself, later each time, until the daemon answers", async () => {
+    vi.useFakeTimers();
+    try {
+      api.mockRejectedValue(new Error("starting"));
+      const seen: ChatSession[][] = [];
+      const stop = chat.watchChats((sessions) => seen.push(sessions));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(api).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(api).toHaveBeenCalledTimes(2);
+      api.mockResolvedValue([session()]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(ids(seen.at(-1))).toEqual(["c1"]);
+      // Answered: nothing more is asked.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api).toHaveBeenCalledTimes(3);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hand back a chat its own route said is gone", async () => {
+    api.mockResolvedValueOnce([session(), session({ id: "c2" })]);
+    const seen: ChatSession[][] = [];
+    const stop = chat.watchChats((sessions) => seen.push(sessions));
+    await settle();
+
+    chat.forgetChat("c1");
+    deliver({
+      topic: chat.CHAT_TOPIC,
+      kind: "session",
+      payload: session({ id: "c2", seq: 9 }),
+      ts_ms: 3,
+    });
+    expect(ids(seen.at(-1))).toEqual(["c2"]);
+    stop();
+    expect(chat.knownChats()).toBeNull();
+  });
+});
+
 describe("fetchChatCommands", () => {
   it("asks for a provider's commands in a worktree", async () => {
     const commands = [{ name: "compact", description: "", argument_hint: null, aliases: [] }];

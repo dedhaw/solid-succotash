@@ -26,3 +26,33 @@ export function showsThinking(items: readonly ChatItem[], status: ChatStatus | u
     (item) => (item.type === "tool" || item.type === "subagent") && item.status === "running",
   );
 }
+
+/**
+ * What Up in the text bar goes back through, oldest first: the messages of
+ * the transcript, then what was sent from this view and is not in it (a
+ * command of the app, a message whose chat was left). The same text twice in
+ * a row is there once.
+ */
+export function inputHistory(items: readonly ChatItem[], sent: readonly string[]): string[] {
+  const said = items.flatMap((item) => (item.type === "user" ? [item.text] : []));
+  const known = new Set(said);
+  const history: string[] = [];
+  for (const text of [...said, ...sent.filter((each) => !known.has(each))]) {
+    if (text.trim() !== "" && history[history.length - 1] !== text) history.push(text);
+  }
+  return history;
+}
+
+/** A list over the text bar keeps this far from the bar and from the pane's top. */
+const MENU_GAP_PX = 8;
+/** It is never shorter than this: about two rows. */
+const MENU_MIN_PX = 72;
+
+/**
+ * How tall a list over the text bar may be, given how far the bar's top is
+ * from the top of the pane (`room`, in pixels): what is left once the gaps
+ * are taken off. CSS caps it further (`.ag-slash`).
+ */
+export function menuRoom(room: number): number {
+  return Math.max(MENU_MIN_PX, Math.floor(room) - 2 * MENU_GAP_PX);
+}
