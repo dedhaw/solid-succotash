@@ -1018,6 +1018,109 @@ fn the_reason_of_a_no_reaches_the_turn() {
 }
 
 #[test]
+fn a_conversation_is_carried_on_with_its_model_and_effort() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.begin(Beginning {
+        session: Some(THREAD.into()),
+        model: Some("gpt-5.6-luna".into()),
+        effort: Some("low".into()),
+    });
+    codec.hello();
+    codec.user_message("go on");
+    let open = &sent(&codec.decode(r#"{"id":1,"result":{}}"#))[1];
+    assert_eq!(open["method"], "thread/resume");
+    assert_eq!(open["params"]["threadId"], THREAD);
+    assert_eq!(open["params"]["model"], "gpt-5.6-luna");
+    // It asks as a new one does, whatever it was allowed before.
+    assert_eq!(open["params"]["approvalPolicy"], "untrusted");
+    assert_eq!(open["params"]["sandbox"], "read-only");
+    let turn = &sent(&codec.decode(&open_answer(2)))[0];
+    assert_eq!(turn["params"]["effort"], "low");
+
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.begin(Beginning {
+        session: Some(THREAD.into()),
+        ..Beginning::default()
+    });
+    codec.hello();
+    codec.user_message("go on");
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    let gone = r#"{"error":{"code":-32600,"message":"no rollout found for thread id x"},"id":2}"#;
+    let ends = codec.decode(gone);
+    let Update::TurnEnd {
+        ok: false,
+        error: Some(error),
+        ..
+    } = &ends[0]
+    else {
+        panic!("{ends:?}")
+    };
+    assert!(error.contains("could not go on") && error.contains("no rollout"));
+}
+
+#[test]
+fn the_model_and_the_effort_change_when_codex_says_so() {
+    let mut codec = opened();
+    let line = |line: Option<String>| -> Value { serde_json::from_str(&line.unwrap()).unwrap() };
+    let change = line(codec.set_model(Some("gpt-6-luna")));
+    assert_eq!(change["method"], "thread/settings/update");
+    assert_eq!(
+        change["params"],
+        json!({ "threadId": THREAD, "model": "gpt-6-luna" })
+    );
+    // One at a time.
+    assert_eq!(codec.set_effort(Some("max")).unwrap(), "");
+    let updates = codec.decode(r#"{"id":3,"result":{}}"#);
+    assert_eq!(updates[0], Update::Model("gpt-6-luna".into()));
+    assert_eq!(
+        updates[1],
+        Setting::Model(Some("gpt-6-luna".into())).update(true)
+    );
+    assert_eq!(sent(&updates)[0]["params"]["effort"], "max");
+    let refused = codec.decode(r#"{"id":4,"error":{"code":-32600,"message":"no"}}"#);
+    assert_eq!(refused, [Setting::Effort(Some("max".into())).update(false)]);
+}
+
+#[test]
+fn back_to_the_default_names_it() {
+    let models = json!({ "data": [
+        { "model": "a", "isDefault": false, "defaultReasoningEffort": "high" },
+        { "model": "b", "isDefault": true, "defaultReasoningEffort": "medium" },
+    ] });
+    for (config, model, effort) in [
+        (json!({ "model": null }), "b", "medium"),
+        (json!({ "model": "a" }), "a", "high"),
+        (
+            json!({ "model": "a", "model_reasoning_effort": "low" }),
+            "a",
+            "low",
+        ),
+    ] {
+        let mut codec = opened();
+        let ask: Value = serde_json::from_str(&codec.set_model(None).unwrap()).unwrap();
+        assert_eq!(ask["method"], "config/read");
+        codec.set_effort(None);
+        let config = json!({ "id": 3, "result": { "config": config } }).to_string();
+        assert_eq!(sent(&codec.decode(&config))[0]["method"], "model/list");
+        let listed = json!({ "id": 4, "result": models }).to_string();
+        assert_eq!(sent(&codec.decode(&listed))[0]["params"]["model"], model);
+        let updates = codec.decode(r#"{"id":5,"result":{}}"#);
+        assert_eq!(updates[1], Setting::Model(None).update(true));
+        assert_eq!(sent(&updates)[0]["params"]["effort"], effort);
+    }
+    // Codex does not tell: nothing changed.
+    let mut codec = opened();
+    codec.set_model(None);
+    codec.set_effort(None);
+    let updates = codec.decode(r#"{"id":3,"error":{"code":-1,"message":"no"}}"#);
+    let kept = [
+        Setting::Model(None).update(false),
+        Setting::Effort(None).update(false),
+    ];
+    assert_eq!(updates, kept);
+}
+
+#[test]
 fn the_shell_around_a_command_is_left_out_only_when_that_is_clear() {
     for (whole, shown) in [
         ("/bin/zsh -lc 'touch a.txt'", "touch a.txt"),
@@ -1082,7 +1185,8 @@ while IFS= read -r line; do
   id=${line#*\"id\":}; id=${id%%,*}
   case "$line" in
     *'"method":"initialize"'*) printf '%s\n' "{\"id\":$id,\"result\":{}}" ;;
-    *'"method":"thread/start"'*)
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      printf '%s\n' "$line" >> opened
       printf '%s\n' "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$T\"},\"model\":\"m\"}}" ;;
     *'"method":"turn/start"'*)
       say turn/started '"turn":{"id":"t"}'
@@ -1119,6 +1223,18 @@ impl ChatAdapter for Scripted {
         vec!["-c".into(), SCRIPT.into()]
     }
 
+    fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
+        CodexAdapter.resume_args(session_id)
+    }
+
+    fn effort_levels(&self) -> &'static [&'static str] {
+        CodexAdapter.effort_levels()
+    }
+
+    fn told_in_conversation(&self) -> bool {
+        CodexAdapter.told_in_conversation()
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         CodexAdapter.codec(worktree)
     }
@@ -1131,7 +1247,10 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::at(tempfile::tempdir().unwrap())
+    }
+
+    fn at(tmp: tempfile::TempDir) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -1257,5 +1376,37 @@ async fn a_command_runs_only_when_the_person_allows_it() {
         let done = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Done;
         let transcript = bench.until(&id, done).await;
         assert_eq!(first_tool(&transcript).unwrap().0, outcome);
+    }
+}
+
+#[tokio::test]
+async fn a_restart_goes_on_with_the_same_conversation() {
+    let done = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Done;
+    let bench = Bench::new();
+    let request = StartChat {
+        provider: "codex".into(),
+        worktree: bench.tmp.path().to_str().unwrap().into(),
+        prompt: Some("hello".into()),
+        model: Some("gpt-5.6-luna".into()),
+        effort: Some("low".into()),
+        ..StartChat::default()
+    };
+    let id = bench.chat.start(request).await.unwrap().id;
+    bench.until(&id, done).await;
+    bench.chat.shutdown();
+
+    let bench = Bench::at(bench.tmp);
+    bench.chat.send(&id, "again").await.unwrap();
+    bench.until(&id, done).await;
+    let opened = std::fs::read_to_string(bench.tmp.path().join("opened")).unwrap();
+    let opened: Vec<Value> = opened
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(opened[0]["method"], "thread/start");
+    assert_eq!(opened[1]["method"], "thread/resume");
+    assert_eq!(opened[1]["params"]["threadId"], THREAD);
+    for open in opened {
+        assert_eq!(open["params"]["model"], "gpt-5.6-luna");
     }
 }

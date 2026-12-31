@@ -371,6 +371,11 @@ pub trait ChatAdapter: Send + Sync {
     fn effort_args(&self, _effort: &str) -> Vec<String> {
         Vec::new()
     }
+    /// The CLI is told the model and the effort in the conversation (see
+    /// [`ChatCodec::begin`]), not on its command line.
+    fn told_in_conversation(&self) -> bool {
+        false
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
     /// [`ChatAdapter::resume_args`] find the conversation by its id from any
@@ -382,9 +387,23 @@ pub trait ChatAdapter: Send + Sync {
     }
 }
 
+/// How the conversation of a process that was just started begins.
+#[derive(Debug, Clone, Default)]
+pub struct Beginning {
+    /// The conversation to carry on, by the provider's id. `None`: a new one.
+    pub session: Option<String>,
+    /// What was asked for. `None`: the provider's default.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// Translates between one running agent's lines and ours. Must not panic on
 /// any input.
 pub trait ChatCodec: Send {
+    /// Called once, before [`ChatCodec::hello`]. For a provider that is told
+    /// these things in the conversation: the others have them on the command
+    /// line.
+    fn begin(&mut self, _how: Beginning) {}
     /// Lines written to the agent as soon as it has started, before any
     /// message: what the provider needs to be asked once per process.
     fn hello(&mut self) -> Vec<String> {
@@ -658,6 +677,7 @@ impl Launcher {
         let mode = adapter
             .default_mode()
             .map(|default| saved_mode.unwrap_or(default));
+        let on_command_line = !adapter.told_in_conversation();
         let args = provider
             .args
             .iter()
@@ -666,7 +686,7 @@ impl Launcher {
             .chain(resume_args.iter().cloned())
             .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
             // The model that was asked for, as when it was first started.
-            .chain(provider.model_args(saved_model))
+            .chain(provider.model_args(saved_model.filter(|_| on_command_line)))
             .chain(
                 saved_effort
                     .map(|effort| adapter.effort_args(effort))
@@ -1159,6 +1179,7 @@ impl Service {
         if let Some(effort) = &effort {
             takes_effort(&provider.name, adapter.as_ref(), effort, None)?;
         }
+        let on_command_line = model.as_deref().filter(|_| !adapter.told_in_conversation());
         let effort_args = effort
             .as_deref()
             .map(|effort| adapter.effort_args(effort))
@@ -1192,7 +1213,7 @@ impl Service {
                 .cloned()
                 .chain(adapter.args())
                 .chain(mode_args)
-                .chain(provider.model_args(model.as_deref()))
+                .chain(provider.model_args(on_command_line))
                 .chain(effort_args),
             &worktree,
         )?;
@@ -2545,6 +2566,11 @@ impl State {
     /// Writes what the provider is asked once per process. Called when the
     /// agent has started, before anything is said to it.
     fn greet(&mut self) {
+        self.codec.begin(Beginning {
+            session: self.provider_session.clone().filter(|_| self.used),
+            model: self.session.requested_model.clone(),
+            effort: self.session.effort.clone(),
+        });
         for line in self.codec.hello() {
             self.write(line);
         }

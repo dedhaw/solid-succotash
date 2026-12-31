@@ -33,7 +33,7 @@ use super::claude::{
     MAX_JSON_BYTES, MAX_PERMISSION_DESCRIPTION_CHARS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES,
     MAX_WRITE_BYTES,
 };
-use super::{ChatAdapter, ChatCodec, NoticeLevel, SubagentProgress, ToolCall, Update};
+use super::{Beginning, ChatAdapter, ChatCodec, NoticeLevel, SubagentProgress, ToolCall, Update};
 use workspace_protocol::agents::{
     DiffHunk, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
 };
@@ -47,6 +47,26 @@ pub struct CodexAdapter;
 impl ChatAdapter for CodexAdapter {
     fn args(&self) -> Vec<String> {
         vec!["app-server".into()]
+    }
+
+    /// The process is the same: it is told which conversation to open.
+    fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
+    /// `thread/resume` finds a conversation by its id alone, and is told the
+    /// directory to go on in.
+    fn resumes_anywhere(&self) -> bool {
+        true
+    }
+
+    /// Those of the models `codex debug models` lists (0.179.0).
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &["low", "medium", "high", "xhigh", "max"]
+    }
+
+    fn told_in_conversation(&self) -> bool {
+        true
     }
 
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
@@ -66,6 +86,56 @@ enum Asked {
     Interrupt(String),
     /// To add the reason of a "no" to the turn.
     Reason,
+    /// For the model and effort in the person's settings.
+    Config,
+    /// For the models, which say what is the default.
+    Models,
+    /// To change a setting, and what it is changed to.
+    Change(Setting, String),
+}
+
+/// A setting of the conversation. `None`: back to the default.
+#[derive(Clone)]
+enum Setting {
+    Model(Option<String>),
+    Effort(Option<String>),
+}
+
+impl Setting {
+    fn update(self, accepted: bool) -> Update {
+        match self {
+            Setting::Model(model) => Update::ModelChange { model, accepted },
+            Setting::Effort(effort) => Update::EffortChange { effort, accepted },
+        }
+    }
+}
+
+/// What Codex uses when it is told nothing.
+struct Defaults {
+    /// `config/read`.
+    config: Value,
+    /// `model/list`.
+    models: Value,
+}
+
+impl Defaults {
+    fn model(&self) -> Option<String> {
+        let chosen = self.config["model"].as_str();
+        let listed = || self.listed(|model| model["isDefault"] == true)?["model"].as_str();
+        chosen.or_else(listed).map(str::to_string)
+    }
+
+    fn effort(&self, model: Option<&str>) -> Option<String> {
+        let chosen = self.config["model_reasoning_effort"].as_str();
+        let listed = || {
+            self.listed(|one| one["model"].as_str() == model)?["defaultReasoningEffort"].as_str()
+        };
+        chosen.or_else(listed).map(str::to_string)
+    }
+
+    fn listed(&self, wanted: impl Fn(&Value) -> bool) -> Option<&Value> {
+        self.models.as_array()?.iter().find(|model| wanted(model))
+    }
 }
 
 /// A permission request that waits for the person.
@@ -169,6 +239,15 @@ struct CodexCodec {
     /// Why the person said no, by Codex's id for the request, until Codex
     /// has taken the answer, and who is to be told.
     reasons: HashMap<String, (Asker, String)>,
+    beginning: Beginning,
+    /// The model Codex says it uses.
+    model: Option<String>,
+    /// Settings to change once the conversation is open and the defaults
+    /// are known.
+    changes_wanted: Vec<Setting>,
+    /// The person's settings, while the models are asked for.
+    config: Option<Value>,
+    defaults: Option<Defaults>,
     /// The sub-agents, by conversation.
     subagents: HashMap<String, SubagentTurn>,
     /// The last turn was cut short and nothing new was started: a sub-agent
@@ -200,6 +279,11 @@ impl CodexCodec {
             tools: HashMap::new(),
             requests: HashMap::new(),
             reasons: HashMap::new(),
+            beginning: Beginning::default(),
+            model: None,
+            changes_wanted: Vec::new(),
+            config: None,
+            defaults: None,
             subagents: HashMap::new(),
             cut_short: false,
             cut_turn: None,
@@ -229,8 +313,9 @@ impl CodexCodec {
             });
             return self.request(Asked::Initialize, "initialize", params);
         }
-        let params = json!({
+        let mut params = json!({
             "cwd": self.cwd,
+            "model": self.beginning.model,
             // The strictest there is: asks before a command starts or a file changes,
             // unless a rule in the person's settings allows it.
             "approvalPolicy": "untrusted",
@@ -241,7 +326,71 @@ impl CodexCodec {
             // sandbox that can write comes with each turn instead.
             "sandbox": "read-only",
         });
-        self.request(Asked::Open, "thread/start", params)
+        let method = match &self.beginning.session {
+            Some(session) => {
+                params["threadId"] = json!(session);
+                // What was said is in the transcript here already.
+                params["excludeTurns"] = json!(true);
+                "thread/resume"
+            }
+            None => "thread/start",
+        };
+        self.request(Asked::Open, method, params)
+    }
+
+    /// Changes a setting from the next turn on.
+    fn change(&mut self, setting: Setting) -> String {
+        self.changes_wanted.push(setting);
+        self.next_change().unwrap_or_default()
+    }
+
+    /// The line towards the first setting that waits to be changed, unless
+    /// one is on its way.
+    fn next_change(&mut self) -> Option<String> {
+        let thread = self.thread.clone()?;
+        let on_its_way =
+            |asked: &Asked| matches!(asked, Asked::Config | Asked::Models | Asked::Change(..));
+        if self.asked.values().any(on_its_way) {
+            return None;
+        }
+        let setting = self.changes_wanted.first()?.clone();
+        // A null leaves it as it is: the default has to be named.
+        let (field, value) = match (&setting, &self.defaults) {
+            (Setting::Model(Some(model)), _) => ("model", model.clone()),
+            (Setting::Effort(Some(effort)), _) => ("effort", effort.clone()),
+            (Setting::Model(None), Some(defaults)) => ("model", defaults.model()?),
+            (Setting::Effort(None), Some(defaults)) => {
+                ("effort", defaults.effort(self.model.as_deref())?)
+            }
+            (_, None) => {
+                let params = json!({ "cwd": self.cwd, "includeLayers": false });
+                return Some(self.request(Asked::Config, "config/read", params));
+            }
+        };
+        self.changes_wanted.remove(0);
+        let mut params = json!({ "threadId": thread });
+        params[field] = json!(value);
+        let asked = Asked::Change(setting, value);
+        Some(self.request(asked, "thread/settings/update", params))
+    }
+
+    /// Goes on with the settings that wait. One whose default Codex did not
+    /// tell is given up.
+    fn more_changes(&mut self) -> Vec<Update> {
+        if let Some(line) = self.next_change() {
+            return vec![Update::Send(line)];
+        }
+        if self.defaults.is_some() && !self.changes_wanted.is_empty() {
+            return self.no_changes();
+        }
+        Vec::new()
+    }
+
+    fn no_changes(&mut self) -> Vec<Update> {
+        self.changes_wanted
+            .drain(..)
+            .map(|setting| setting.update(false))
+            .collect()
     }
 
     /// The line that starts a turn with the next waiting message, if one can
@@ -258,6 +407,8 @@ impl CodexCodec {
         let params = json!({
             "threadId": thread,
             "input": [{ "type": "text", "text": text }],
+            // Of this turn and those after it. Null leaves it as it is.
+            "effort": self.beginning.effort.take(),
             "approvalPolicy": "untrusted",
             "approvalsReviewer": "user",
             // Files of the worktree and the temporary folders, no network.
@@ -461,8 +612,10 @@ impl CodexCodec {
                 self.thread = Some(id.to_string());
                 let mut updates = vec![Update::ProviderSession(id.to_string())];
                 if let Some(model) = result["model"].as_str() {
+                    self.model = Some(model.to_string());
                     updates.push(Update::Model(model.to_string()));
                 }
+                updates.extend(self.more_changes());
                 // Interrupted before it could begin.
                 if std::mem::take(&mut self.interrupt_wanted) && self.waiting.pop_front().is_some()
                 {
@@ -471,7 +624,12 @@ impl CodexCodec {
                 updates.extend(self.next_turn().map(Update::Send));
                 updates
             }
-            (Asked::Initialize | Asked::Open, Some(error)) => self.cannot_open(error),
+            (Asked::Initialize | Asked::Open, Some(error)) => {
+                self.cannot_open(match &self.beginning.session {
+                    Some(_) => format!("Codex could not go on with this conversation: {error}"),
+                    None => error,
+                })
+            }
             // It names the turn, but Codex refuses to interrupt that before
             // it has said `turn/started`.
             (Asked::Turn, None) => Vec::new(),
@@ -489,6 +647,38 @@ impl CodexCodec {
                 level: NoticeLevel::Warning,
                 once: false,
             }],
+            (Asked::Config, None) => {
+                self.config = Some(message["result"]["config"].clone());
+                vec![Update::Send(self.request(
+                    Asked::Models,
+                    "model/list",
+                    json!({}),
+                ))]
+            }
+            (Asked::Models, None) => {
+                self.defaults = Some(Defaults {
+                    config: self.config.take().unwrap_or_default(),
+                    models: message["result"]["data"].clone(),
+                });
+                self.more_changes()
+            }
+            (Asked::Config | Asked::Models, Some(_)) => self.no_changes(),
+            (Asked::Change(setting, value), error) => {
+                let accepted = error.is_none();
+                let mut updates = Vec::new();
+                if accepted {
+                    updates.push(match &setting {
+                        Setting::Model(_) => {
+                            self.model = Some(value.clone());
+                            Update::Model(value)
+                        }
+                        Setting::Effort(_) => Update::EffortInUse(Some(value)),
+                    });
+                }
+                updates.push(setting.update(accepted));
+                updates.extend(self.more_changes());
+                updates
+            }
             (Asked::Reason, Some(_)) => vec![Update::Notice {
                 text: "Codex was told no, but did not take the reason.".into(),
                 level: NoticeLevel::Warning,
@@ -1188,6 +1378,20 @@ impl CodexCodec {
 }
 
 impl ChatCodec for CodexCodec {
+    fn begin(&mut self, how: Beginning) {
+        self.beginning = how;
+    }
+
+    fn set_model(&mut self, model: Option<&str>) -> Option<String> {
+        Some(self.change(Setting::Model(model.map(str::to_string))))
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) -> Option<String> {
+        // Else the first turn would set the old one again.
+        self.beginning.effort = None;
+        Some(self.change(Setting::Effort(effort.map(str::to_string))))
+    }
+
     fn hello(&mut self) -> Vec<String> {
         vec![self.open()]
     }

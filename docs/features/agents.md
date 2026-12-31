@@ -2016,6 +2016,15 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   answer has no place for it.
 - An interrupted turn takes its commands along, also the ones earlier turns
   left running.
+- The model and the effort are said when the conversation is opened, and
+  changed from the next turn on. "Default" is looked up (the person's setting,
+  else what Codex lists as its default), since Codex cannot be told to forget
+  one. Codex takes any name for a model; a wrong one fails the next turn.
+- After a restart `thread/resume` goes on with the conversation, in the
+  worktree the chat is at home in. It asks as before. If Codex no longer has
+  the conversation, each message fails and says so.
+- Not there: pictures, the context meter, usage limits, cost, slash commands,
+  modes, forking and rewinding.
 
 ### Adding a provider
 
@@ -2034,6 +2043,9 @@ session: `decode(line)` turns a line of the CLI's output into `Update`s
 request, and keeps what that id stands for);
 A line that is empty is not written: the agent cannot take it yet, and the
 codec sends it later with `Update::Send`.
+`begin` is told which conversation to carry on, the model and the effort. It
+is for a CLI that takes them in the conversation: its adapter says so with
+`told_in_conversation`, and they are then left off the command line.
 `hello` gives lines to write once when the process starts (Claude Code's asks
 for the slash commands, reported as `Update::Commands`).
 `set_mode` and `set_model` are optional: the lines that change the mode or
