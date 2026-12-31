@@ -216,6 +216,10 @@ fn drop_if_removed(
 }
 
 impl Lookup {
+    pub(super) fn options(&self) -> &Options {
+        &self.options
+    }
+
     pub(super) fn new(options: Options) -> Self {
         Self {
             options,
@@ -349,7 +353,7 @@ impl Service {
         Ok(join_all(repos.iter().map(|repo| self.pulls_of(repo, fresh, asked))).await)
     }
 
-    async fn pulls_of(&self, repo: &Repo, fresh: bool, asked: Instant) -> RepoPulls {
+    pub(super) async fn pulls_of(&self, repo: &Repo, fresh: bool, asked: Instant) -> RepoPulls {
         let answer = |pulls, unavailable| RepoPulls {
             repo: repo.id.clone(),
             pulls,
@@ -553,10 +557,11 @@ fn pick<'a>(
 /// Asks `gh` both questions at once and joins the answers: the open pull
 /// requests in full, then the merged and closed ones.
 async fn fetch(options: &Options, dir: &Path) -> std::result::Result<Vec<Pull>, String> {
-    let (open, past) = tokio::join!(
-        run(options, dir, "open", OPEN_FIELDS),
-        run(options, dir, "all", PAST_FIELDS),
+    let (open, past) = (
+        list_args("open", OPEN_FIELDS),
+        list_args("all", PAST_FIELDS),
     );
+    let (open, past) = tokio::join!(run(options, dir, &open), run(options, dir, &past));
     let mut pulls = parse(&open?)?;
     pulls.retain(|pull| pull.pull.state == PullState::Open);
     // The second answer lists the open ones too, with less detail.
@@ -568,14 +573,20 @@ async fn fetch(options: &Options, dir: &Path) -> std::result::Result<Vec<Pull>, 
     Ok(pulls)
 }
 
-/// `gh pr list --state <state> --limit 100 --json <fields>` in `dir`, set up
-/// to run unattended and print nothing but the JSON.
-fn command(options: &Options, dir: &Path, state: &str, fields: &str) -> Command {
+/// The arguments of `gh pr list --state <state> --limit 100 --json <fields>`.
+fn list_args<'a>(state: &'a str, fields: &'a str) -> [&'a str; 8] {
+    [
+        "pr", "list", "--state", state, "--limit", LIMIT, "--json", fields,
+    ]
+}
+
+/// `gh <args>` in `dir`, set up to run unattended and print nothing but what
+/// it was asked for.
+pub(super) fn command(options: &Options, dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(&options.program);
     command
         .args(&options.leading)
-        .args(["pr", "list", "--state", state, "--limit", LIMIT])
-        .args(["--json", fields])
+        .args(args)
         .current_dir(dir)
         // The Mac app is started with a minimal PATH; gh is usually installed
         // where a shell would find it (Homebrew), and it needs git as well.
@@ -599,24 +610,13 @@ fn command(options: &Options, dir: &Path, state: &str, fields: &str) -> Command 
 }
 
 /// Runs that command. Its stdout, or the reason there is none.
-async fn run(
+pub(super) async fn run(
     options: &Options,
     dir: &Path,
-    state: &str,
-    fields: &str,
+    args: &[&str],
 ) -> std::result::Result<String, String> {
-    let mut command = command(options, dir, state, fields);
-    let child = command.spawn().map_err(|error| {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            format!("could not run gh: {error}")
-        } else if dir.is_dir() {
-            "gh is not installed".to_string()
-        } else {
-            // A missing working directory is reported the same way as a
-            // missing program.
-            format!("{} is not a directory", dir.display())
-        }
-    })?;
+    let mut command = command(options, dir, args);
+    let child = command.spawn().map_err(|error| not_started(&error, dir))?;
     // Dropping the wait on a timeout stops gh (`kill_on_drop`).
     let finished = tokio::time::timeout(options.timeout, child.wait_with_output())
         .await
@@ -632,8 +632,21 @@ async fn run(
     }
 }
 
+/// Why `gh` could not be started, as one line for the user.
+pub(super) fn not_started(error: &std::io::Error, dir: &Path) -> String {
+    if error.kind() != std::io::ErrorKind::NotFound {
+        format!("could not run gh: {error}")
+    } else if dir.is_dir() {
+        "gh is not installed".to_string()
+    } else {
+        // A missing working directory is reported the same way as a
+        // missing program.
+        format!("{} is not a directory", dir.display())
+    }
+}
+
 /// Why `gh` failed, as one line for the user, from what it printed.
-fn reason(stderr: &str, code: Option<i32>) -> String {
+pub(super) fn reason(stderr: &str, code: Option<i32>) -> String {
     if stderr.contains("no git remotes found") {
         return "the repository has no git remote".into();
     }
@@ -735,24 +748,11 @@ fn checks(rollup: Option<&Value>) -> PullChecks {
     };
     let (mut pending, mut passed) = (false, false);
     for item in latest(items) {
-        let text = |key: &str| field(item, key).to_ascii_uppercase();
-        if is_context(item) {
-            match text("state").as_str() {
-                "FAILURE" | "ERROR" => return PullChecks::Failing,
-                "PENDING" | "EXPECTED" => pending = true,
-                "SUCCESS" => passed = true,
-                _ => {}
-            }
-        } else if text("status") != "COMPLETED" {
-            pending = true;
-        } else {
-            match text("conclusion").as_str() {
-                "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
-                    return PullChecks::Failing
-                }
-                "SKIPPED" | "NEUTRAL" => {}
-                _ => passed = true,
-            }
+        match outcome(item) {
+            Outcome::Failed => return PullChecks::Failing,
+            Outcome::Running => pending = true,
+            Outcome::Passed => passed = true,
+            Outcome::Neither => {}
         }
     }
     if pending {
@@ -764,13 +764,45 @@ fn checks(rollup: Option<&Value>) -> PullChecks {
     }
 }
 
-fn field<'a>(item: &'a Value, key: &str) -> &'a str {
+/// How one entry of the checks list stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Running,
+    Passed,
+    Failed,
+    /// Skipped, neutral, or something this code does not know.
+    Neither,
+}
+
+pub(super) fn outcome(item: &Value) -> Outcome {
+    let text = |key: &str| field(item, key).to_ascii_uppercase();
+    if is_context(item) {
+        return match text("state").as_str() {
+            "FAILURE" | "ERROR" => Outcome::Failed,
+            "PENDING" | "EXPECTED" => Outcome::Running,
+            "SUCCESS" => Outcome::Passed,
+            _ => Outcome::Neither,
+        };
+    }
+    if text("status") != "COMPLETED" {
+        return Outcome::Running;
+    }
+    match text("conclusion").as_str() {
+        "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
+            Outcome::Failed
+        }
+        "SKIPPED" | "NEUTRAL" => Outcome::Neither,
+        _ => Outcome::Passed,
+    }
+}
+
+pub(super) fn field<'a>(item: &'a Value, key: &str) -> &'a str {
     item.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// Whether an entry of the checks list is a status context rather than a
 /// check run. Told apart by their fields when `gh` does not say.
-fn is_context(item: &Value) -> bool {
+pub(super) fn is_context(item: &Value) -> bool {
     match item.get("__typename").and_then(Value::as_str) {
         Some(kind) => kind == "StatusContext",
         None => item.get("state").is_some() && item.get("status").is_none(),
@@ -786,7 +818,7 @@ fn is_context(item: &Value) -> bool {
 /// does; the one that started last is kept, or the one later in the list
 /// when that cannot be told. `gh pr checks` does the same. An entry with no
 /// name at all is always kept.
-fn latest(items: &[Value]) -> Vec<&Value> {
+pub(super) fn latest(items: &[Value]) -> Vec<&Value> {
     // A run that has not started yet has no time, which gh prints as year 1.
     fn started(item: &Value) -> Option<&str> {
         Some(field(item, "startedAt")).filter(|at| !at.is_empty() && !at.starts_with("0001-"))
@@ -1233,7 +1265,11 @@ mod tests {
 
     #[test]
     fn gh_is_run_without_what_would_colour_page_or_misdirect_its_answer() {
-        let command = command(&Options::default(), Path::new("/repo"), "open", OPEN_FIELDS);
+        let command = command(
+            &Options::default(),
+            Path::new("/repo"),
+            &list_args("open", OPEN_FIELDS),
+        );
         let command = command.as_std();
         let set: HashMap<_, _> = command.get_envs().collect();
         // Removed whatever the daemon itself was started with.
@@ -1525,7 +1561,9 @@ mod tests {
                 program,
                 ..Options::default()
             };
-            run(&options, &dir, "open", OPEN_FIELDS).await.unwrap_err()
+            run(&options, &dir, &list_args("open", OPEN_FIELDS))
+                .await
+                .unwrap_err()
         };
 
         // A file that is not a program.
