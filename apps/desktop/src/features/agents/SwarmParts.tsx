@@ -1,5 +1,6 @@
 /** Pieces that the swarm panel and a workflow's view share. */
 import { useEffect, useState } from "react";
+import type { WorkflowAgent } from "./chat";
 import { type AgentState, figures } from "./swarm";
 
 /** The time, once a second while `running`. */
@@ -44,5 +45,27 @@ export function Figures({
       {tokens ? <span className="sw-tokens">{tokens}</span> : null}
       {time ? <span className="sw-time">{time}</span> : null}
     </span>
+  );
+}
+
+/** What the provider told of an agent of a workflow, each cut to a line. */
+export function AgentPreviews({ agent }: { agent: WorkflowAgent }) {
+  return (
+    <dl className="wf-detail">
+      <Line what="Task" text={agent.prompt} />
+      <Line what="Answer" text={agent.result} />
+      <Line what="Error" text={agent.error} />
+      <Line what="Model" text={agent.model} />
+    </dl>
+  );
+}
+
+function Line({ what, text }: { what: string; text: string | undefined }) {
+  if (!text) return null;
+  return (
+    <>
+      <dt>{what}</dt>
+      <dd>{text}</dd>
+    </>
   );
 }

@@ -5,10 +5,11 @@
  */
 import { memo, type ReactNode, useRef, useState } from "react";
 import type { WorkflowAgent, WorkflowItem } from "./chat";
-import { Figures, StateWord } from "./SwarmParts";
-import { countsText, type PhaseGroup, phaseGroups, workflowText } from "./swarm";
+import { AgentPreviews, Figures, StateWord } from "./SwarmParts";
+import { agentName, countsText, type PhaseGroup, phaseGroups, workflowText } from "./swarm";
 import { rowClass } from "./ToolRows";
 import { useTrayExclusion } from "./useTrayExclusion";
+import { WorkflowAgentView } from "./WorkflowTranscript";
 import "./swarm.css";
 
 /** "Workflow tiny-swarm · Read · 1 of 3 finished". A button when it can be shown. */
@@ -62,59 +63,103 @@ const PHASE_WORDS: Record<PhaseGroup["state"], string> = {
   stopped: "",
 };
 
-export function WorkflowView({ item, head }: { item: WorkflowItem; head?: ReactNode }) {
+export function WorkflowView({
+  item,
+  head,
+  chatId,
+  harness,
+  root,
+  visible,
+  paneId,
+}: {
+  item: WorkflowItem;
+  head?: ReactNode;
+  chatId: string;
+  harness: string;
+  root: string | null;
+  visible: boolean;
+  paneId?: string | undefined;
+}) {
+  /** The `index` of the agent whose transcript is on show. */
+  const [shown, setShown] = useState<number | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  // The phases level with the Environment tray end to its left, as a chat's rows do.
+  useTrayExclusion(scroller);
+  const agent = item.agents.find((one) => one.index === shown);
   const groups = phaseGroups(item);
   const running = item.status === "running";
-  const scroller = useRef<HTMLDivElement>(null);
-  // As in the chat: the rows level with the Environment tray end to its left.
-  useTrayExclusion(scroller);
   return (
-    <div className="ag-scroll ag-layer-in" ref={scroller}>
-      <section className="ag-chat" aria-label={`Workflow ${item.name}`}>
-        {head}
-        <div className="wf-sum">
-          {item.description ? <p className="wf-what">{item.description}</p> : null}
-          <Figures item={item} running={running} />
-        </div>
-        {item.error ? (
-          <div className="ag-msg ag-error" role="alert">
-            {item.error}
+    <>
+      <div
+        ref={scroller}
+        className="ag-scroll ag-layer-in"
+        data-covered={agent ? "true" : undefined}
+      >
+        <section className="ag-chat" aria-label={`Workflow ${item.name}`}>
+          {head}
+          <div className="wf-sum">
+            {item.description ? <p className="wf-what">{item.description}</p> : null}
+            <Figures item={item} running={running} />
           </div>
-        ) : null}
-        {item.agents.length === 0 && running ? <p className="wf-none">No agents yet</p> : null}
-        {groups.map((group) => (
-          <section
-            key={group.phase?.index ?? "none"}
-            className="wf-phase"
-            data-state={group.state}
-            aria-label={group.phase?.title ?? "Agents"}
-          >
-            <h3 className="wf-phase-head">
-              <span className="sw-dot" data-state={group.state} aria-hidden="true" />
-              <span className="wf-phase-name">{group.phase?.title ?? "Agents"}</span>
-              <span className="wf-phase-how">
-                {PHASE_WORDS[group.state] || countsText(group.counts)}
-              </span>
-            </h3>
-            {group.agents.map((agent) => (
-              <AgentCard key={agent.index} agent={agent} />
-            ))}
-          </section>
-        ))}
-        {item.agents_omitted ? (
-          <p className="wf-none">{item.agents_omitted} more not shown</p>
-        ) : null}
-      </section>
-    </div>
+          {item.error ? (
+            <div className="ag-msg ag-error" role="alert">
+              {item.error}
+            </div>
+          ) : null}
+          {item.agents.length === 0 && running ? <p className="wf-none">No agents yet</p> : null}
+          {groups.map((group) => (
+            <section
+              key={group.phase?.index ?? "none"}
+              className="wf-phase"
+              data-state={group.state}
+              aria-label={group.phase?.title ?? "Agents"}
+            >
+              <h3 className="wf-phase-head">
+                <span className="sw-dot" data-state={group.state} aria-hidden="true" />
+                <span className="wf-phase-name">{group.phase?.title ?? "Agents"}</span>
+                <span className="wf-phase-how">
+                  {PHASE_WORDS[group.state] || countsText(group.counts)}
+                </span>
+              </h3>
+              {group.agents.map((agent) => (
+                <AgentCard key={agent.index} agent={agent} onOpen={setShown} />
+              ))}
+            </section>
+          ))}
+          {item.agents_omitted ? (
+            <p className="wf-none">{item.agents_omitted} more not shown</p>
+          ) : null}
+        </section>
+      </div>
+      {agent ? (
+        <WorkflowAgentView
+          key={agent.index}
+          chatId={chatId}
+          flow={item}
+          agent={agent}
+          harness={harness}
+          root={root}
+          visible={visible}
+          paneId={paneId}
+          onBack={() => setShown(null)}
+        />
+      ) : null}
+    </>
   );
 }
 
-const AgentCard = memo(function AgentCard({ agent }: { agent: WorkflowAgent }) {
+const AgentCard = memo(function AgentCard({
+  agent,
+  onOpen,
+}: {
+  agent: WorkflowAgent;
+  onOpen: (index: number) => void;
+}) {
   const [open, setOpen] = useState(false);
-  const name = agent.label ?? `Agent ${agent.index}`;
+  const name = agentName(agent);
   const running = agent.status === "running";
   const now = [agent.tool, agent.activity].filter(Boolean).join(" ");
-  const opens = Boolean(agent.prompt || agent.result || agent.error || agent.model);
+  const opens = Boolean(agent.prompt || agent.result || agent.error || agent.model || agent.id);
   return (
     <div className="wf-agent">
       <button
@@ -133,23 +178,15 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: WorkflowAgent }) {
         <Figures item={agent} running={running} />
       </button>
       {open ? (
-        <dl className="wf-detail">
-          <Line what="Task" text={agent.prompt} />
-          <Line what="Answer" text={agent.result} />
-          <Line what="Error" text={agent.error} />
-          <Line what="Model" text={agent.model} />
-        </dl>
+        <>
+          <AgentPreviews agent={agent} />
+          {agent.id && agent.status !== "waiting" ? (
+            <button type="button" className="wf-open" onClick={() => onOpen(agent.index)}>
+              Open transcript
+            </button>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
 });
-
-function Line({ what, text }: { what: string; text: string | undefined }) {
-  if (!text) return null;
-  return (
-    <>
-      <dt>{what}</dt>
-      <dd>{text}</dd>
-    </>
-  );
-}

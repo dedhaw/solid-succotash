@@ -756,6 +756,27 @@ pub struct RateLimit {
     pub status: String,
 }
 
+/// A chat whose last turn one of the account's usage limits refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitStop {
+    /// When that limit starts over, as the provider said. Milliseconds since
+    /// the Unix epoch. Null when it did not say: the chat then cannot go on
+    /// by itself.
+    pub resets_at_ms: Option<u64>,
+    /// When the daemon sends the agent a message to go on. Null: it does not.
+    pub continues_at_ms: Option<u64>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/continue-at-reset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetContinueAtReset {
+    pub on: bool,
+}
+
+fn no_stops(count: &u32) -> bool {
+    *count == 0
+}
+
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
@@ -920,6 +941,11 @@ pub struct WorkflowPhase {
 pub struct WorkflowAgent {
     /// Unique in its workflow.
     pub index: u32,
+    /// The provider's own id for it. Absent until it has given one, and then
+    /// there is no transcript to ask for with
+    /// `GET /api/agents/chats/{id}/workflows/{item_id}/agents/{index}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub label: Option<String>,
     /// `index` of its phase. Absent: it belongs to none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -962,6 +988,35 @@ pub enum WorkflowAgentStatus {
     Failed,
     /// Cut short with the workflow.
     Stopped,
+}
+
+/// What one agent of a `workflow` item said and did, as far as the provider's
+/// own files tell: no provider promises them, so there may be nothing.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WorkflowTranscript {
+    /// `user` (its task), `assistant`, `tool`, `subagent` and `notice` items,
+    /// oldest first. Their ids are not those of the chat's items, and their
+    /// `at_ms` is 0: not known.
+    pub items: Vec<ChatItem>,
+    /// True when what came before `items` was left out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Why there is nothing to show. Absent when there is something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<TranscriptMissing>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptMissing {
+    /// The provider did not say where it writes it.
+    NotRecorded,
+    /// There is no file, or not where the provider keeps such files: not
+    /// written yet, or deleted since.
+    NoFile,
+    /// There is a file, and nothing in it is understood: the provider
+    /// writes them another way now.
+    NotUnderstood,
 }
 
 /// A sub-agent of a chat session, as listed in [`ChatSession::subagents`].
@@ -1070,6 +1125,19 @@ pub struct ChatSession {
     /// entry a window. Empty until it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<RateLimit>,
+    /// The last turn was refused by one of them. Absent once a message was
+    /// sent, or the agent has done a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_stop: Option<LimitStop>,
+    /// How often a usage limit has stopped the chat since a person last wrote
+    /// to it. It stays when the chat went on by itself. While it is not 0, a
+    /// client MUST NOT send by itself what a person wrote earlier. Absent: 0.
+    #[serde(default, skip_serializing_if = "no_stops")]
+    pub limit_stops: u32,
+    /// A person switched on that this chat goes on by itself when a usage
+    /// limit that stopped it has reset. Absent: it does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_at_reset: bool,
     /// The mode the agent says it is in, in the provider's own word, when
     /// it is one this app does not offer (`bypassPermissions`). `mode` then
     /// still holds the last mode the app knows, which is no longer true:

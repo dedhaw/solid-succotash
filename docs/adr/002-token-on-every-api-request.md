@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-12-31
 **Decision makers:** dedhaw
-**Related:** [ADR-001](001-daemon-owns-everything-with-a-lifetime.md)
+**Related:** [ADR-001](001-daemon-owns-everything-with-a-lifetime.md), [ADR-014](014-a-phone-pairs-with-a-one-time-code.md) (proposes one more route without the token)
 
 ## Context
 

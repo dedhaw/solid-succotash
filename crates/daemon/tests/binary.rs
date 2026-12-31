@@ -300,6 +300,27 @@ fn the_token_it_makes_is_not_written_to_a_log() {
     assert!(!log.contains(token.trim()), "{log}");
 }
 
+#[test]
+fn a_pairing_code_is_not_written_to_a_log() {
+    let home = tempfile::tempdir().unwrap();
+    let log = std::fs::File::create(home.path().join("log")).unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.env("WORKSPACE_TOKEN", TOKEN);
+        command.env("RUST_LOG", "trace");
+        command.stdout(log.try_clone().unwrap());
+        command.stderr(log.try_clone().unwrap());
+    });
+    let (_, made) = daemon.call("POST", "/api/pair", TOKEN, "");
+    let code = made["code"].as_str().unwrap();
+    let claim = json!({ "code": code }).to_string();
+    let (status, claimed) = daemon.call("POST", "/pair/claim", "", &claim);
+    assert_eq!((status, &claimed["token"]), (200, &json!(TOKEN)));
+    drop(daemon);
+    let log = std::fs::read_to_string(home.path().join("log")).unwrap();
+    assert!(log.contains("/pair/claim"), "requests are logged: {log}");
+    assert!(!log.contains(code) && !log.contains(TOKEN), "{log}");
+}
+
 /// Every directory called `workspace` under `dir`.
 fn data_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -397,6 +418,85 @@ fn it_stops_also_when_the_disk_hangs() {
         assert!(started.elapsed() < PATIENCE);
     }
     assert!(daemon.stop("-TERM"), "it ended with an error");
+}
+
+/// The old one closes its port first and may still be writing after that, so
+/// the port does not keep the two apart.
+#[cfg(unix)]
+#[test]
+fn a_second_one_on_the_same_data_waits_until_the_first_has_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let start = || {
+        Daemon::start(home.path(), |command| {
+            command.args(["--token", TOKEN]);
+        })
+    };
+    let first = start();
+    std::thread::scope(|scope| {
+        let second = scope.spawn(start);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!second.is_finished(), "two at once");
+        assert!(first.stop("-TERM"), "it ended with an error");
+        let second = second.join().unwrap();
+        assert_eq!(second.call("GET", "/api/terminal", TOKEN, "").0, 200);
+    });
+}
+
+#[test]
+#[ignore = "slow: waits as long as the program does for the other to go"]
+fn a_second_one_on_the_same_data_says_why_it_does_not_start() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let first = Daemon::start(home.path(), |command| {
+        command.args(["--token", TOKEN, "--data-dir"]).arg(&data);
+    });
+    let output = run_to_end(
+        workspaced(home.path())
+            .args(["--port", "0", "--data-dir"])
+            .arg(&data),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    let owner = format!("another Workspace (process {})", first.child.id());
+    assert!(stderr.contains(&owner), "{stderr}");
+    assert!(stderr.contains(&data.display().to_string()), "{stderr}");
+    assert!(first.is_up());
+}
+
+/// What the daemon started must not keep the data directory locked either.
+#[cfg(unix)]
+#[test]
+fn after_a_crash_the_next_one_starts_also_while_a_command_lives_on() {
+    let home = tempfile::tempdir().unwrap();
+    let start = || {
+        Daemon::start(home.path(), |command| {
+            command.args(["--token", TOKEN]);
+        })
+    };
+    let first = start();
+    let request = json!({
+        "cwd": home.path(), "program": "/bin/sh",
+        "args": ["-c", "trap '' HUP; echo $$ >pid.tmp; mv pid.tmp pid; exec sleep 60"],
+    });
+    let (status, created) = first.call("POST", "/api/terminal", TOKEN, &request.to_string());
+    assert_eq!(status, 201, "{created}");
+    let started = Instant::now();
+    let pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(home.path().join("pid")) {
+            break pid.trim().to_string();
+        }
+        assert!(started.elapsed() < PATIENCE);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let kill = |signal: &str| Command::new("kill").args([signal, &pid]).status().unwrap();
+
+    // Dropping it is `kill -9`.
+    drop(first);
+    let alive = kill("-0").success();
+    let next = std::panic::catch_unwind(start);
+    kill("-KILL");
+    assert!(alive, "the command was to outlive the daemon");
+    assert!(next.is_ok(), "the next one did not start");
 }
 
 #[cfg(unix)]

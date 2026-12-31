@@ -162,7 +162,7 @@ async fn failures(options: &Options, dir: &Path, pull: &PullRequest) -> Read<Pul
         "--repo",
         &format!("{}/{}/{}", place.host, place.owner, place.name),
         "--json",
-        "headRefOid,statusCheckRollup",
+        "headRefOid,isCrossRepository,statusCheckRollup",
     ];
     let answer: Value = serde_json::from_str(&pulls::run(options, dir, &args).await?)
         .map_err(|_| "gh printed something other than a pull request".to_string())?;
@@ -188,6 +188,8 @@ async fn failures(options: &Options, dir: &Path, pull: &PullRequest) -> Read<Pul
         number: pull.number,
         url: pull.url.clone(),
         commit: field(&answer, "headRefOid").to_string(),
+        // Not said: as if it were.
+        from_fork: answer["isCrossRepository"] != Value::Bool(false),
         checks,
         more,
         running,

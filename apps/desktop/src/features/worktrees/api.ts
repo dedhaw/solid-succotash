@@ -240,6 +240,61 @@ export function fetchPulls(
   });
 }
 
+/** `PullFailures`, `PullComments` and theirs: see crates/protocol/src/worktrees.rs. */
+export interface FailedCheck {
+  name: string;
+  workflow: string | null;
+  result: string;
+  url: string;
+  log: { step: string | null; text: string; cut: boolean } | null;
+  log_unavailable: string | null;
+}
+
+export interface PullFailures {
+  number: number;
+  url: string;
+  commit: string;
+  /** Its branch is in another repository: what the checks printed may be an outsider's. */
+  from_fork: boolean;
+  checks: FailedCheck[];
+  more: number;
+  running: number;
+}
+
+export interface PullComment {
+  author: string;
+  bot: boolean;
+  /** Owns the project, is in its organization, or was invited to it. */
+  member: boolean;
+  body: string;
+  cut: number;
+  url: string;
+  at: string;
+}
+
+export interface PullComments {
+  number: number;
+  url: string;
+  threads: {
+    path: string | null;
+    line: number | null;
+    outdated: boolean;
+    comments: PullComment[];
+    more: number;
+  }[];
+  more: number;
+}
+
+/** The failed checks of the worktree's pull request. Text somebody else wrote (ADR-015). */
+export function fetchPullFailures(path: string, signal?: AbortSignal): Promise<PullFailures> {
+  return api<PullFailures>("/api/worktrees/pulls/failures", { query: { path }, signal });
+}
+
+/** The open comments on it. Text somebody else wrote (ADR-015). */
+export function fetchPullComments(path: string, signal?: AbortSignal): Promise<PullComments> {
+  return api<PullComments>("/api/worktrees/pulls/comments", { query: { path }, signal });
+}
+
 export function addRepo(path: string): Promise<Repo> {
   return api<Repo>("/api/worktrees/repos", { method: "POST", body: { path } });
 }
