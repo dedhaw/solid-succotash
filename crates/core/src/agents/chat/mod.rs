@@ -29,6 +29,7 @@ mod housekeeping;
 mod images;
 #[cfg(unix)]
 mod leftovers;
+mod line_diff;
 mod mcp;
 mod plan;
 mod shell;
