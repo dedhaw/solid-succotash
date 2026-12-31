@@ -7,7 +7,6 @@
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
  * hover actions slide in over the row's right edge.
  */
-import { Folder, GitBranch, Plus, X } from "lucide-react";
 import {
   type CSSProperties,
   useCallback,
@@ -19,6 +18,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { formatShortcut } from "../../app/commands";
+import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
@@ -142,7 +142,7 @@ function WorkspaceRow({
         onClick={() => selectWorkspace(workspace.id)}
       >
         <span className="sb-ico">
-          <GitBranch size={14} aria-hidden="true" />
+          <BranchIcon size={14} />
         </span>
         <span className="sb-text">
           <span className="sb-branch">{workspace.branch}</span>
@@ -165,7 +165,7 @@ function WorkspaceRow({
               title={`Reveal in ${fileManagerName()}`}
               onClick={() => void revealWorkspace(workspace)}
             >
-              <Folder size={13} aria-hidden="true" />
+              <FolderIcon size={13} />
             </button>
           ) : null}
           {closable ? (
@@ -176,7 +176,7 @@ function WorkspaceRow({
               title="Close workspace"
               onClick={() => void closeWorkspace(workspace)}
             >
-              <X size={13} aria-hidden="true" />
+              <XIcon size={13} />
             </button>
           ) : null}
         </div>
@@ -337,7 +337,7 @@ function ToolList({
           title={add}
           onClick={() => (kind === "term" ? newTerminalTab() : openTab(kind, { fresh: true }))}
         >
-          <Plus size={14} aria-hidden="true" />
+          <PlusIcon size={14} />
         </button>
       </div>
       <ul className="sb-list">

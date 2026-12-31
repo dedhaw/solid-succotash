@@ -13,8 +13,11 @@
   left: 0;
 }
 
+/* Opacity as well: a view's parts that set their own visibility (the agent's
+   harness selector) would otherwise show through the welcome screen. */
 .shell[data-welcome="shown"] .st-stage {
   visibility: hidden;
+  opacity: 0;
 }
 
 .st-panes,
@@ -278,13 +281,18 @@
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: var(--dim);
+  background: var(--pop);
   transition: background-color var(--med) ease;
 }
 
+/* As the harness selector under the chat: blush while idle or working (it
+   pulses while working), amber when it waits for you, dim once done. */
 .st-dot[data-status="working"] {
-  background: var(--pop);
   animation: ws-pulse 1.6s ease-in-out infinite;
+}
+
+.st-dot[data-status="done"] {
+  background: var(--dim);
 }
 
 .st-dot[data-status="needs"] {

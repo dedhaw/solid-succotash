@@ -7,7 +7,7 @@
  * they cross-slide when a repository opens or closes; the menu stays mounted
  * for a moment after it closes so that it animates out too.
  */
-import { Check, ChevronsUpDown, FolderOpen, X } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 import { formatShortcut } from "../../app/commands";
+import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
 import {
   type RepoRef,
@@ -219,7 +220,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
               <span className="tb-repo-path ws-mono">{candidate.path}</span>
             </span>
             <span className="tb-check">
-              {candidate.id === repo.id ? <Check size={14} aria-hidden="true" /> : null}
+              {candidate.id === repo.id ? <CheckIcon size={14} /> : null}
             </span>
           </button>
         ))}
@@ -235,7 +236,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
             void askForRepository();
           }}
         >
-          <FolderOpen size={14} aria-hidden="true" />
+          <FolderOpen size={14} strokeWidth={1.6} aria-hidden="true" />
           <span>Open a repository…</span>
           <span className="tb-key" aria-hidden="true">
             {formatShortcut("Mod+O")}
@@ -253,7 +254,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
           closeRepo();
         }}
       >
-        <X size={14} aria-hidden="true" />
+        <XIcon size={14} />
         <span>Close repository</span>
       </button>
     </div>
@@ -317,7 +318,7 @@ export function RepoSwitcher() {
           }}
         >
           <span className="tb-switch-name">{drawn?.name}</span>
-          <ChevronsUpDown size={13} aria-hidden="true" />
+          <UpDownIcon size={13} />
         </button>
         <span
           className={branchOn ? "tb-branch ws-mono tb-on" : "tb-branch ws-mono"}

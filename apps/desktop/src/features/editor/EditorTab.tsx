@@ -3,8 +3,9 @@
  * whether it is saved; the body is the code. The file tree is not here: it is
  * the Environment tray's Files tab. After `design/prototype/js/editor.js`.
  */
-import { FileCode } from "lucide-react";
+
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { CodeIcon } from "../../app/icons/ws";
 import { confirm } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
@@ -495,7 +496,7 @@ export function EditorTabLabel({ tab }: TabLabelProps) {
   return (
     <>
       <span className="st-tab-icon">
-        <FileCode size={13} />
+        <CodeIcon size={13} />
       </span>
       <span
         className="st-tab-title ed-tab"
