@@ -1,7 +1,8 @@
 /**
  * Puts text another part of the app wrote in the text bar of an agent tab.
  * The person reads it there and sends it: nothing here sends. See
- * docs/features/agents.md, "Text put in the text bar".
+ * docs/features/agents.md, "Text put in the text bar", and ADR-015 for text
+ * that somebody else wrote.
  */
 import { findTab, type Tab } from "../../app/workspace/model";
 import {

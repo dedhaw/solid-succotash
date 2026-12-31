@@ -18,6 +18,7 @@ import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
 import { NARROW_QUERY } from "../mobile/drawer";
 import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
+import { closeFeedback, useFeedback } from "../worktrees/feedback";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
 import { SidebarContents, subtitle } from "./SidebarContents";
@@ -93,6 +94,7 @@ beforeEach(() => {
   resetWorkspace();
   resetAgentData();
   resetPulls();
+  closeFeedback();
   vi.mocked(native.canReveal).mockReturnValue(false);
 });
 
@@ -1348,9 +1350,10 @@ describe("Pull requests", () => {
       "title",
       "/code/app-login\nPull request #108 Sign in with a passkey — auto-merge on",
     );
-    expect(
-      screen.getByRole("button", { name: "Open pull request #108 of feat/login" }),
-    ).toHaveAttribute("title", "Open pull request #108 (auto-merge on)");
+    expect(screen.getByRole("button", { name: "Pull request #108 of feat/login" })).toHaveAttribute(
+      "title",
+      "Pull request #108 (auto-merge on)",
+    );
   });
 
   it("shows the badge and offers nothing to open when the address is not a web page", async () => {
@@ -1415,17 +1418,53 @@ describe("Pull requests", () => {
     const [main, login] = rows("Workspaces") as HTMLElement[];
     // Main has no Close and, here, no Reveal: the pull request alone brings the actions.
     expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
-    const action = await screen.findByRole("button", { name: "Open pull request #7 of main" });
+    const action = await screen.findByRole("button", { name: "Pull request #7 of main" });
     expect(main?.querySelector(".sb-ws-main")).toHaveClass("sb-acted");
     expect(main).toContainElement(action);
-    expect(action).toHaveAttribute("title", "Open pull request #7 (checks passing)");
+    expect(action).toHaveAttribute("title", "Pull request #7 (checks passing)");
     expect(within(login as HTMLElement).queryByRole("button", { name: /pull request/ })).toBeNull();
 
     await userEvent.click(action);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open on GitHub" }));
     expect(urls).toEqual(["https://github.com/acme/app/pull/7"]);
     expect(useShell.getState().activeMain).toBe("browser");
     // Opening it does not select the workspace's row or anything else.
     expect(store().workspaceId).toBe("/code/app");
+  });
+
+  it("offers to fix failing checks and address comments while a pull request is open", async () => {
+    withPulls({
+      "/code/app": pull({ number: 7, state: "merged" }),
+      "/code/app-login": pull({ checks: "failing" }),
+    });
+    const urls = opened();
+    open();
+    render(<SidebarContents />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Pull request #108 of feat/login" }),
+    );
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Open on GitHub",
+      "Fix failing checks…",
+      "Address comments…",
+    ]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Fix failing checks…" }));
+    expect(useFeedback.getState().asked).toMatchObject({
+      worktree: "/code/app-login",
+      kind: "checks",
+      pull: { number: 108 },
+    });
+    // One that is merged opens at once, and has no commands but that.
+    await userEvent.click(screen.getByRole("button", { name: "Open pull request #7 of main" }));
+    expect(urls).toHaveLength(1);
+    expect(runCommand("workspace.fixChecks")).toBe(false);
+    expect(runCommand("workspace.addressComments")).toBe(false);
+
+    act(() => store().selectWorkspace("/code/app-login"));
+    await act(async () => {
+      expect(runCommand("workspace.addressComments")).toBe(true);
+    });
+    expect(useFeedback.getState().asked?.kind).toBe("comments");
   });
 
   it('offers "Open pull request" for the selected workspace while it has one', async () => {

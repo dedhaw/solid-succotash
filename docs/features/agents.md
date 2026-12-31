@@ -2504,7 +2504,10 @@ read, change and send. `textBar.ts` is the only way in, and it never sends:
   `<AgentPick />`.
 - `fenced(text, language)` quotes a text that may hold backticks.
 
-The review tab's comments use it (docs/features/changes.md, "Comments").
+The review tab's comments use it (docs/features/changes.md, "Comments"), and
+what GitHub says about a pull request (docs/features/worktrees.md, "Handing it
+to an agent"). Text that somebody else wrote has rules of its own: see
+[ADR-015](../adr/015-outside-text-reaches-an-agent-only-through-a-person.md).
 
 ### Settings: Terminal agents
 
