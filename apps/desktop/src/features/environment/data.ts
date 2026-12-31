@@ -10,7 +10,14 @@
  */
 import { useEffect } from "react";
 import { create } from "zustand";
-import { useSelectedWorkspace, worksIn } from "../../app/workspace/store";
+import {
+  agentsOf,
+  samePath,
+  selectWorkspace,
+  useSelectedWorkspace,
+  useWorkspace,
+  type Workspace,
+} from "../../app/workspace/store";
 import { subscribe } from "../../lib/events";
 import { fetchProviders, fetchSessions } from "../agents/api";
 import { CHAT_TOPIC, type ChatSession, type PendingPermission, watchChats } from "../agents/chat";
@@ -42,10 +49,6 @@ export const useEnv = create<EnvState>(() => EMPTY);
 export function resetEnv(): void {
   useEnv.setState(EMPTY, true);
 }
-
-/** A path without the slashes at its end; the root stays the root. */
-const trimSlash = (path: string) => (path.length > 1 ? path.replace(/[\\/]+$/, "") : path);
-const samePath = (a: string, b: string) => trimSlash(a) === trimSlash(b);
 
 /**
  * True when an event's payload names the worktree: where an agent runs
@@ -132,45 +135,44 @@ export interface AgentRow {
 }
 
 /**
- * The agents of one worktree: its chats, oldest first, then its terminal
- * sessions. An agent is listed in the worktree it started in and in every
- * worktree it created.
+ * The agents of one workspace: its chats, oldest first, then its terminal
+ * sessions. An agent has one home (`agentsOf`, app/workspace/store.ts): a
+ * worktree lists the agents that belong in it, and a workspace with no
+ * worktree yet (a draft) only the chats started in it, whatever runs in the
+ * main worktree it stands on.
  */
 export function agentRows(
   state: Pick<EnvState, "chats" | "sessions" | "providers">,
-  worktree: string,
+  workspace: Pick<Workspace, "path" | "draft">,
 ): AgentRow[] {
+  const own = agentsOf(workspace, state);
   const name = (provider: string) => state.providers[provider] ?? provider;
-  const chats = state.chats
-    .filter((chat) => worksIn(chat, worktree))
-    .map<AgentRow>((chat) => ({
-      key: `chat:${chat.id}`,
-      id: chat.id,
-      kind: "chat",
-      provider: chat.provider,
-      name: name(chat.provider),
-      status: chat.status,
-      subs: (chat.subagents ?? []).map((sub) => ({
-        id: sub.item_id,
-        name: sub.name,
-        description: sub.description ?? null,
-        status: sub.status === "running" ? "working" : "done",
-      })),
-      pending: chat.pending?.[0] ?? null,
-    }));
-  const terminals = state.sessions
-    .filter((session) => worksIn(session, worktree))
-    .map<AgentRow>((session) => ({
-      key: `term:${session.id}`,
-      id: session.id,
-      kind: "terminal",
-      provider: session.provider,
-      name: name(session.provider),
-      status:
-        session.status === "running" ? "working" : session.status === "failed" ? "failed" : "done",
-      subs: [],
-      pending: null,
-    }));
+  const chats = own.chats.map<AgentRow>((chat) => ({
+    key: `chat:${chat.id}`,
+    id: chat.id,
+    kind: "chat",
+    provider: chat.provider,
+    name: name(chat.provider),
+    status: chat.status,
+    subs: (chat.subagents ?? []).map((sub) => ({
+      id: sub.item_id,
+      name: sub.name,
+      description: sub.description ?? null,
+      status: sub.status === "running" ? "working" : "done",
+    })),
+    pending: chat.pending?.[0] ?? null,
+  }));
+  const terminals = own.sessions.map<AgentRow>((session) => ({
+    key: `term:${session.id}`,
+    id: session.id,
+    kind: "terminal",
+    provider: session.provider,
+    name: name(session.provider),
+    status:
+      session.status === "running" ? "working" : session.status === "failed" ? "failed" : "done",
+    subs: [],
+    pending: null,
+  }));
   return [...chats, ...terminals];
 }
 
@@ -179,9 +181,10 @@ export function busyCount(rows: AgentRow[]): number {
   return rows.filter((row) => row.status === "working" || row.status === "needs").length;
 }
 
-/** True while something in the worktree is probably writing files. */
-function isBusy(worktree: string): boolean {
-  return busyCount(agentRows(useEnv.getState(), worktree)) > 0;
+/** True while an agent of the selected workspace is probably writing files. */
+function isBusy(): boolean {
+  const workspace = selectWorkspace(useWorkspace.getState());
+  return workspace !== undefined && busyCount(agentRows(useEnv.getState(), workspace)) > 0;
 }
 
 /**
@@ -220,7 +223,7 @@ export function useEnvFeed(shown: boolean): void {
           if (visible()) void refreshChanges(worktree);
           schedule();
         },
-        isBusy(worktree) ? BUSY_POLL_MS : QUIET_POLL_MS,
+        isBusy() ? BUSY_POLL_MS : QUIET_POLL_MS,
       );
     };
     const soon = () => {

@@ -9,7 +9,7 @@
  *   while nobody is looking at it.
  */
 import { useEffect } from "react";
-import { draftOfChat, useWorkspace, worksIn } from "../../app/workspace/store";
+import { type AgentPlace, chatsOf, useWorkspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { fetchProviders } from "../agents/api";
 import { type ChatSession, reloadChats, watchChats } from "../agents/chat";
@@ -24,21 +24,15 @@ import {
   wants,
 } from "./store";
 
-/** What `isLookingAt` needs of a chat. */
-export interface Watched {
-  /** The chat's id. */
-  id: string;
-  worktree: string;
-  home?: string | null;
-  spawned?: string[];
-}
+/** What `isLookingAt` needs of a chat: its id and where it belongs. */
+export type Watched = AgentPlace & { id: string };
 
 /**
  * True while this window is in front and showing the workspace that chat
- * belongs in: the draft it was started in while that is one, else the
- * workspace of its worktree (`worksIn`). A draft stands on the main
- * worktree's path but does not show the main worktree's agents, and the main
- * workspace does not stand in for a draft's.
+ * belongs in (`chatsOf`): the draft it was started in while that is one,
+ * else the workspace of its home. A draft stands on the main worktree's path
+ * but does not show the main worktree's agents, and the main workspace does
+ * not stand in for a draft's.
  */
 export function isLookingAt(chat: Watched): boolean {
   if (typeof document === "undefined" || !document.hasFocus()) return false;
@@ -46,9 +40,7 @@ export function isLookingAt(chat: Watched): boolean {
   const { repo, workspaceId, workspaces } = useWorkspace.getState();
   if (!repo || workspaceId === null) return false;
   const shown = workspaces.find((workspace) => workspace.id === workspaceId);
-  const draft = draftOfChat(chat.id);
-  if (shown?.draft || draft !== undefined) return shown?.id === draft;
-  return worksIn(chat, shown?.path ?? workspaceId);
+  return chatsOf(shown ?? { path: workspaceId }, [chat]).length > 0;
 }
 
 /** What the system notification says. */

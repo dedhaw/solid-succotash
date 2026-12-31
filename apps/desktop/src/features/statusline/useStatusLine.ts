@@ -3,6 +3,7 @@
  * docs/features/statusline.md.
  */
 import { useEffect, useRef, useState } from "react";
+import { samePath } from "../../app/workspace/store";
 import { subscribe } from "../../lib/events";
 import {
   fetchStatusLine,
@@ -166,8 +167,3 @@ export function useStatusLine(worktree: string, context: StatusLineContext): Pil
 }
 
 const EMPTY: Pill[] = [];
-
-/** A path without the slashes at its end; the root stays the root. */
-const trimSlash = (path: string) => (path.length > 1 ? path.replace(/[\\/]+$/, "") : path);
-/** The daemon and the window may spell one folder with and without a slash at the end. */
-const samePath = (a: string, b: string) => trimSlash(a) === trimSlash(b);

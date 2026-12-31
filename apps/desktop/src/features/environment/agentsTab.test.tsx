@@ -1,8 +1,7 @@
 /**
- * PART TWO, NOT FIXED YET: skipped until the workspace store exports the
- * helper that gives a workspace's own chats and sessions (audit finding B1).
- * The tray's Agents tab of a draft must list only the chats started in that
- * draft; today it lists the main worktree's. Un-skip with the fix.
+ * The Environment tray's Agents tab lists the agents of the selected
+ * workspace. A workspace with no worktree yet (a draft) stands on the main
+ * worktree's path, but only the chats started in it are its agents.
  */
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,7 +114,7 @@ beforeEach(() => {
 const page = () => within(document.getElementById("env-page-agents") as HTMLElement);
 const tray = () => within(screen.getByRole("complementary", { name: "Environment" }));
 
-describe.skip("part two: the tray's Agents tab of a workspace with no worktree yet (a draft)", () => {
+describe("the tray's Agents tab of a workspace with no worktree yet (a draft)", () => {
   it("does not list the main worktree's agents: only the chats started in the draft are its", async () => {
     // One chat and one terminal agent run in the main worktree. Neither was started in the draft.
     routes["/api/agents/chats"] = () => [chat({ id: "main-chat" })];
@@ -153,5 +152,24 @@ describe.skip("part two: the tray's Agents tab of a workspace with no worktree y
     // Only the second draft's chat (the one that needs a person) is its agent.
     const rows = page().queryAllByRole("button", { name: /Claude Code/ });
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Claude Code, needs you"]);
+  });
+
+  it("keeps a draft's chat out of the main workspace it runs beside", async () => {
+    routes["/api/agents/chats"] = () => [
+      chat({ id: "of-draft", status: "needs" }),
+      chat({ id: "of-main" }),
+    ];
+    act(() => {
+      useWorkspace.getState().newDraft();
+      useWorkspace.getState().noteDraftChat("draft:1", "of-draft");
+      useWorkspace.getState().selectWorkspace("/code/app");
+    });
+    render(<EnvTray shown />);
+    await waitFor(() => expect(useEnv.getState().chats).toHaveLength(2));
+
+    const rows = page().queryAllByRole("button", { name: /Claude Code/ });
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Claude Code, working"]);
+    // One agent working here; the one that needs a person is the draft's.
+    expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
   });
 });

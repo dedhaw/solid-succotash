@@ -3,7 +3,7 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { type Command, useCommands } from "../../app/commands";
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { leaveRepo, leaveWorktree } from "../../app/workspace/store";
+import { leaveRepo, leaveWorktree, samePath } from "../../app/workspace/store";
 import { offerWorktrees } from "../../app/workspace/sync";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
@@ -23,7 +23,6 @@ import {
   type RepoWorktrees,
   removeRepo,
   removeWorktree,
-  samePath,
   showWorktree,
   terminalsIn,
   type Worktree,

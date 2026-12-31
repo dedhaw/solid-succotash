@@ -2,6 +2,7 @@
  * Client for `/api/worktrees`. The types mirror
  * `crates/protocol/src/worktrees.rs`.
  */
+import { homeOf, trimSlash } from "../../app/workspace/store";
 import { api } from "../../lib/daemon";
 
 export interface Repo {
@@ -71,6 +72,7 @@ interface AgentSession {
 
 /** The part of a chat session (`GET /api/agents/chats`) this feature reads. */
 interface AgentChat {
+  id?: string;
   worktree?: string | null;
   /** The one worktree the chat belongs in. Missing on an older daemon: where it started. */
   home?: string | null;
@@ -128,10 +130,6 @@ export function hideWorktree(path: string): Promise<void> {
   return api<void>("/api/worktrees/hide", { method: "POST", body: { path } });
 }
 
-function withoutTrailingSlash(path: string): string {
-  return path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
-}
-
 /**
  * Running agents (terminal sessions and chats) and terminals. Any of them may be missing or failing;
  * that just means no badges and nothing to warn about.
@@ -153,7 +151,7 @@ export async function activity(signal?: AbortSignal): Promise<Activity> {
 
   const agents: Record<string, number> = {};
   const count = (path: string) => {
-    const key = withoutTrailingSlash(path);
+    const key = trimSlash(path);
     agents[key] = (agents[key] ?? 0) + 1;
   };
   // An agent runs in a terminal of its own, which must not be counted twice.
@@ -166,30 +164,25 @@ export async function activity(signal?: AbortSignal): Promise<Activity> {
   // A chat whose agent is alive, working or waiting for the next message.
   for (const chat of chats) {
     if (chat?.running !== true) continue;
-    const home = typeof chat.home === "string" && chat.home ? chat.home : chat.worktree;
-    if (typeof home === "string") count(home);
+    if (typeof chat.worktree !== "string") continue;
+    count(homeOf({ id: chat.id, worktree: chat.worktree, home: chat.home || undefined }));
   }
   return {
     agents,
     terminals: terminals
       .filter((terminal) => terminal?.running === true && typeof terminal.cwd === "string")
       .filter((terminal) => !(typeof terminal.id === "string" && owned.has(terminal.id)))
-      .map((terminal) => withoutTrailingSlash(terminal.cwd as string)),
+      .map((terminal) => trimSlash(terminal.cwd as string)),
   };
 }
 
-/** Whether two paths name the same directory, give or take a trailing slash. */
-export function samePath(a: string, b: string): boolean {
-  return withoutTrailingSlash(a) === withoutTrailingSlash(b);
-}
-
 export function agentsIn(counts: Record<string, number>, path: string): number {
-  return counts[withoutTrailingSlash(path)] ?? 0;
+  return counts[trimSlash(path)] ?? 0;
 }
 
 /** How many of those terminals were started in `path` or somewhere inside it. */
 export function terminalsIn(terminals: string[], path: string): number {
-  const base = withoutTrailingSlash(path);
+  const base = trimSlash(path);
   const inside = base === "/" ? base : `${base}/`;
   return terminals.filter((cwd) => cwd === base || cwd.startsWith(inside)).length;
 }
