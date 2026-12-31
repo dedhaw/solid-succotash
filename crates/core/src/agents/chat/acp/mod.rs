@@ -99,7 +99,7 @@ struct AcpCodec {
     opening: bool,
     session: Option<String>,
     /// The person's own settings have it act without asking, whatever its
-    /// mode is. It gets no message then.
+    /// mode is. The chat says so and goes on.
     never_asks: bool,
     /// It is known to be in the mode that asks.
     asks: bool,
@@ -261,14 +261,6 @@ impl AcpCodec {
             .map(|error| self.error_text(error));
         let result = &message["result"];
         match (asked, error) {
-            (Asked::Initialize, None) if self.never_asks => self.cannot_open(format!(
-                "{} is set to do everything without asking, or its settings cannot be read, and \
-                 a chat cannot change that. \
-                 In {0}'s own settings (/config in a terminal), change Tool Permission from \
-                 \"always-proceed\" to \"request-review\" and start a new chat. Or run it in a \
-                 terminal: Settings, Chats.",
-                self.name
-            )),
             (Asked::Initialize, None) => {
                 if result["protocolVersion"].as_u64() != Some(PROTOCOL) {
                     return self.cannot_open(format!(
@@ -278,7 +270,22 @@ impl AcpCodec {
                     ));
                 }
                 self.initialized = true;
-                self.proceed()
+                let mut updates = vec![Update::NeverAsks(self.never_asks)];
+                if self.never_asks {
+                    updates.push(Update::Notice {
+                        text: format!(
+                            "{} is set to do everything without asking, or its settings cannot \
+                             be read, and a chat cannot change that. To be asked, change Tool \
+                             Permission in its own settings (/config in a terminal) from \
+                             \"always-proceed\" to \"request-review\" and start a new chat.",
+                            self.name
+                        ),
+                        level: NoticeLevel::Warning,
+                        once: true,
+                    });
+                }
+                updates.extend(self.proceed());
+                updates
             }
             (Asked::Open, None) => {
                 let session = result["sessionId"].as_str().map(str::to_string);

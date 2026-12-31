@@ -303,6 +303,9 @@ pub enum Update {
     /// The agent says it is in a mode the app does not offer, named in the
     /// provider's word. [`Update::Mode`] says it is in a known one again.
     OtherMode(String),
+    /// Whether the person's own settings have the agent act without asking,
+    /// in every mode.
+    NeverAsks(bool),
     /// The conversation now ends with the message the provider calls this:
     /// what [`ChatAdapter::fork_args`] takes to copy it up to here. Comes
     /// after the updates of the line it was read from.
@@ -1206,6 +1209,7 @@ impl Service {
                     context: None,
                     limits: Vec::new(),
                     other_mode: None,
+                    never_asks: false,
                     effort: effort.clone(),
                     effort_in_use: None,
                     can_fork: can_fork(adapter.as_ref()),
@@ -2643,6 +2647,7 @@ impl State {
                 self.session.other_mode = None;
             }
             Update::OtherMode(name) => self.session.other_mode = Some(name),
+            Update::NeverAsks(never) => self.session.never_asks = never,
             Update::Activity(activity) => self.session.activity = activity,
             Update::Context(usage) => self.session.context = Some(usage),
             Update::Limits(limits) => {

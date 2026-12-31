@@ -1263,6 +1263,7 @@ chat was last saved:
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      never_asks?,     // true: the person's own settings have the agent act without asking
       still_working?,  // true while a sub-agent goes on after the turn, and /interrupt ends it
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
@@ -1984,9 +1985,11 @@ the home empty: nothing was tried with a real model or a Google sign-in.
 - **It asks before it runs a command or changes a file.** The chat puts agy in
   the mode that does (`default`) before the first message, and again at once
   when agy leaves it.
-- **With "Tool Permission" at `always-proceed` in agy's own settings there is
-  no chat**: agy then asks in no mode. Each message fails and says what to
-  change (`never_asks` in `agents/antigravity.rs`). A rule there that allows a
+- **With "Tool Permission" at `always-proceed` in agy's own settings the chat
+  acts without asking**: agy then asks in no mode. "Acts without asking" stays
+  beside the status pills (`never_asks` of the session), there is no choice of
+  mode, and a notice says what to change (`never_asks` in
+  `agents/antigravity.rs`). agy reads this when it starts. A rule there that allows a
   single command holds. Nothing in a project's folder had such an effect.
 - **A request can be allowed once or denied.** agy offers no "Always allow".
   The card shows the command, the new file or the change, and says when a file
