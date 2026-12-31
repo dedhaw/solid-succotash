@@ -1763,7 +1763,7 @@ async fn who_asks_while_git_is_looking_hears_of_a_change_it_missed() {
     let made = Command::new("mkfifo").arg(&excludes).status().unwrap();
     assert!(made.success());
 
-    let looks = uncommitted::Looks::new();
+    let looks = looks::Looks::new();
     let first = looks.is_dirty(&dir);
     let second = looks.is_dirty(&dir);
     tokio::pin!(first, second);
@@ -1795,6 +1795,46 @@ async fn who_asks_while_git_is_looking_hears_of_a_change_it_missed() {
         second.await,
         "it was given the answer from before the change"
     );
+}
+
+/// Also those that do not ask for changes, which a window does all the time.
+#[tokio::test]
+async fn lists_asked_for_together_run_git_once_for_a_repository() {
+    let fx = manual();
+    let dir = fx.repo("alpha");
+    fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+
+    let listings = fx.service.inner.listings.clone();
+    let all = listings.turns.available_permits() as u32;
+    let busy = listings.turns.acquire_many(all).await.unwrap();
+    let ask = || fx.service.list_with(None, Changes::Skip);
+    let both = futures_util::future::join(ask(), ask());
+    tokio::pin!(both);
+    let second = Duration::from_secs(1);
+    assert!(tokio::time::timeout(second, &mut both).await.is_err());
+    let answer = listings.lock().values().next().cloned().unwrap();
+    // The one in the list, this one, and one for each who asked.
+    assert_eq!(answer.strong_count(), Some(4));
+
+    // Made while they wait: git has not been asked yet, so both have it.
+    git(&dir, &["worktree", "add", "-q", "-b", "late", "../late"]);
+    drop(busy);
+    let (first, second) = both.await;
+    assert_eq!(first.unwrap()[0].worktrees.len(), 2);
+    assert_eq!(second.unwrap()[0].worktrees.len(), 2);
+    assert!(listings.lock().is_empty());
+}
+
+#[tokio::test]
+async fn a_shared_listing_that_fails_says_why() {
+    let fx = manual();
+    let dir = fx.repo("alpha");
+    let repo = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let direct = list_entries(&dir).await.unwrap_err();
+    let shared = fx.service.worktrees(&repo.id).await.unwrap_err();
+    assert!(matches!(shared, Error::Invalid(_)), "{shared:?}");
+    assert_eq!(shared.to_string(), direct.to_string());
 }
 
 // ---------------------------------------------------------------------------

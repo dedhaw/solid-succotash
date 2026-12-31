@@ -1526,6 +1526,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 tool: "Bash".into(),
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
+                calls: vec![],
                 status: PermissionStatus::Cancelled,
                 description: Some("Install the packages".into()),
                 detail: None,
@@ -2727,7 +2728,7 @@ fn background_work(transcript: &ChatTranscript) -> (ToolStatus, ToolStatus) {
 impl Harness {
     /// A chat whose turn ended while its sub-agent still runs in the
     /// background.
-    async fn with_background_agent(&self) -> ChatSession {
+    pub(super) async fn with_background_agent(&self) -> ChatSession {
         let session = self.start(Some("background")).await;
         self.until_status(&session.id, ChatStatus::Done)
             .await
@@ -2735,7 +2736,7 @@ impl Harness {
     }
 
     /// Any line lets the fake go on; this one changes nothing that matters.
-    fn nudge(&self, id: &str) {
+    pub(super) fn nudge(&self, id: &str) {
         self.agents.chat.set_mode(id, ChatMode::Auto).unwrap();
     }
 }

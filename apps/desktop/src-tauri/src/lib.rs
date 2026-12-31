@@ -109,8 +109,7 @@ fn start_embedded_daemon(
 #[cfg(desktop)]
 fn shut_down_embedded_daemon(app: &tauri::AppHandle) {
     if let Some(core) = app.try_state::<EmbeddedCore>() {
-        core.shutdown();
-        tauri::async_runtime::block_on(core.gone());
+        tauri::async_runtime::block_on(core.quit());
     }
 }
 

@@ -230,6 +230,12 @@ pub enum Update {
         /// each stands for and takes its id in [`ChatCodec::answer`].
         suggestions: Vec<PermissionSuggestion>,
     },
+    /// A [`Update::Permission`] whose provider names the calls it is about, by
+    /// their keys. One update, so that the two cannot come apart.
+    PermissionAbout {
+        about: Vec<String>,
+        permission: Box<Update>,
+    },
     /// The agent withdrew a permission request.
     PermissionCancelled {
         request_id: String,
@@ -986,16 +992,35 @@ impl Service {
     /// carried on by the next daemon, and no client takes the end of a turn
     /// for the time to send its next message. No agent is started any more.
     /// Does not wait for the agents: see [`Service::gone`].
+    ///
+    /// A chat whose lock is held (by a start that hangs, say) holds up neither
+    /// the others nor their files, only the end of this.
     pub fn shutdown(&self) {
         self.launcher.closing.store(true, Ordering::Release);
-        save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
-        self.commands.save();
+        self.store.freeze();
         self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
+        let (mut copies, mut stuck) = (Vec::new(), Vec::new());
         for entry in entries {
-            entry.state.lock().unwrap().quiet = true;
+            let free = entry.state.try_lock().ok();
+            let Some(copy) = free.map(|state| last_copy(state, &self.store)) else {
+                let (store, sessions) = (self.store.clone(), self.sessions.clone());
+                stuck.push(std::thread::spawn(move || {
+                    let copy = last_copy(entry.state.lock().unwrap(), &store);
+                    entry.kill_shell();
+                    entry.ask_to_leave();
+                    write_last(&store, &sessions, copy);
+                }));
+                continue;
+            };
             entry.kill_shell();
             entry.ask_to_leave();
+            copies.extend(copy);
+        }
+        write_last(&self.store, &self.sessions, copies);
+        self.commands.save();
+        for chat in stuck {
+            let _ = chat.join();
         }
     }
 
@@ -2222,10 +2247,12 @@ impl State {
     /// A chat that has just finished or failed is one nobody has looked at;
     /// one that works, waits or was interrupted is not.
     fn note_unseen(&mut self) {
-        let before = self.published.as_ref().map(|published| published.status);
-        if before != Some(self.session.status) {
-            let over = matches!(self.session.status, ChatStatus::Done | ChatStatus::Failed);
-            self.session.unseen = over && before.is_some();
+        let Some(before) = &self.published else {
+            self.session.unseen = false;
+            return;
+        };
+        if before.status != self.session.status || is_over(before) != is_over(&self.session) {
+            self.session.unseen = is_over(&self.session);
         }
     }
 
@@ -2492,6 +2519,55 @@ impl State {
                 level: NoticeLevel::Info,
             });
         }
+    }
+
+    /// The agent asks to be allowed `asked`, an [`Update::Permission`]. `about`:
+    /// the keys of the calls it names, of which some may have no row.
+    fn permission_asked(&mut self, asked: Update, about: &[String]) {
+        let Update::Permission {
+            request_id,
+            call,
+            description,
+            detail,
+            suggestions,
+        } = asked
+        else {
+            return;
+        };
+        let known = |pending: &PendingPermission| pending.request_id == request_id;
+        if self.session.pending.iter().any(known) {
+            return;
+        }
+        let calls = about
+            .iter()
+            .filter_map(|key| self.index_of_key(key))
+            .map(|index| self.items[index].id.clone())
+            .collect();
+        let number = self.push(ChatItemBody::Permission {
+            calls,
+            request_id: request_id.clone(),
+            tool: call.tool.clone(),
+            kind: call.kind,
+            target: call.target.clone(),
+            status: PermissionStatus::Pending,
+            description: description.clone(),
+            detail: detail.clone(),
+            suggestions: suggestions.clone(),
+        });
+        if let Some(index) = self.index_of(number) {
+            self.detail_added(index);
+        }
+        self.session.pending.push(PendingPermission {
+            request_id,
+            item_id: format!("i{number}"),
+            tool: call.tool,
+            kind: call.kind,
+            target: call.target,
+            at_ms: now_ms(),
+            description,
+            detail,
+            suggestions,
+        });
     }
 
     fn apply(&mut self, update: Update) {
@@ -2902,45 +2978,9 @@ impl State {
                     self.end_subagent_summary(&item_id, status);
                 }
             }
-            Update::Permission {
-                request_id,
-                call,
-                description,
-                detail,
-                suggestions,
-            } => {
-                if self
-                    .session
-                    .pending
-                    .iter()
-                    .any(|pending| pending.request_id == request_id)
-                {
-                    return;
-                }
-                let number = self.push(ChatItemBody::Permission {
-                    request_id: request_id.clone(),
-                    tool: call.tool.clone(),
-                    kind: call.kind,
-                    target: call.target.clone(),
-                    status: PermissionStatus::Pending,
-                    description: description.clone(),
-                    detail: detail.clone(),
-                    suggestions: suggestions.clone(),
-                });
-                if let Some(index) = self.index_of(number) {
-                    self.detail_added(index);
-                }
-                self.session.pending.push(PendingPermission {
-                    request_id,
-                    item_id: format!("i{number}"),
-                    tool: call.tool,
-                    kind: call.kind,
-                    target: call.target,
-                    at_ms: now_ms(),
-                    description,
-                    detail,
-                    suggestions,
-                });
+            asked @ Update::Permission { .. } => self.permission_asked(asked, &[]),
+            Update::PermissionAbout { about, permission } => {
+                self.permission_asked(*permission, &about)
             }
             Update::PermissionCancelled { request_id } => {
                 self.resolve_question(&request_id, None);
@@ -3471,8 +3511,13 @@ fn restore(
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
+    let was_over = is_over(&state.session);
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, Outlives::Nothing);
+    // Its sub-agents went on until then: nobody was told that it is over.
+    if !was_over && is_over(&state.session) {
+        state.session.unseen = true;
+    }
     state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
@@ -3543,6 +3588,16 @@ fn tidy_session(session: &mut ChatSession) {
         );
         session.home = session.worktree.clone();
     }
+}
+
+/// The chat finished or failed, and no sub-agent of it goes on. A command in
+/// the background does not count: a server may be left running for good.
+fn is_over(session: &ChatSession) -> bool {
+    matches!(session.status, ChatStatus::Done | ChatStatus::Failed)
+        && session
+            .subagents
+            .iter()
+            .all(|one| one.status != ToolStatus::Running)
 }
 
 /// Starts the agent of a restored chat again, in the same worktree and on the
@@ -3624,8 +3679,18 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             drop(state);
             agent
         }
-        Err(why) => {
+        Err(why) if launcher.open().is_ok() => {
             entry.could_not_continue(&why);
+            return;
+        }
+        Err(_) => {
+            // Not started because the daemon is going away: the chat is still
+            // cut off, and the next daemon continues it. It is left alone
+            // until it was copied to be saved like that, which is when it is
+            // asked to leave.
+            let asked = entry.state.lock().unwrap().stop.clone();
+            asked.notified().await;
+            entry.finish(Some(0), &launcher);
             return;
         }
     };
@@ -3674,6 +3739,8 @@ fn revive(
     let (agent, mode, prepared) = match started {
         Ok(started) => started,
         Err(why) => {
+            // The daemon began to go away just now.
+            launcher.open()?;
             state.not_resumable();
             return Err(ended_for_good(why));
         }
@@ -3907,32 +3974,33 @@ enum Save {
     /// Those that have waited long enough.
     Due,
     All,
-    /// All, and nothing is written after this any more.
-    Last,
+}
+
+fn listed(sessions: &StdMutex<Vec<Arc<Entry>>>, id: &str) -> Option<Arc<Entry>> {
+    let sessions = sessions.lock().unwrap();
+    sessions.iter().find(|entry| entry.id == id).cloned()
 }
 
 /// Writes every chat marked as changed. One that cannot be written is tried
 /// again later (see [`Store::write_failed`]) and does not hold up the others.
+/// Once the store is frozen it leaves the rest to [`Service::shutdown`].
 fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, now: Instant) {
-    let _writing = store.writing();
-    if store.frozen() {
-        return;
-    }
+    let _saving = store.saving();
     let mut ids = store.take_dirty();
     ids.extend(store.retries((which == Save::Due).then_some(now)));
     for id in ids {
-        let entry = sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned();
+        // Not with the files held: a chat's lock can be held for long.
+        let copy = listed(sessions, &id).map(|entry| entry.state.lock().unwrap().snapshot());
+        let _writing = store.writing();
+        if store.frozen() {
+            return;
+        }
         // Not listed: removed since it was marked.
-        let Some(entry) = entry else {
+        let Some(saved) = copy.filter(|_| listed(sessions, &id).is_some()) else {
             store.forget_failure(&id);
+            store.taken_care_of(&id);
             continue;
         };
-        let saved = entry.state.lock().unwrap().snapshot();
         // Said when it starts to fail and when it is over, not at every try.
         match store.write(&saved) {
             Ok(()) if store.forget_failure(&id) => {
@@ -3944,9 +4012,35 @@ fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, 
             }
             Err(_) => {}
         }
+        store.taken_care_of(&id);
     }
-    if which == Save::Last {
-        store.freeze();
+}
+
+/// The chat as the next daemon is to find it, if that is not on disk yet.
+/// From here on it announces nothing.
+fn last_copy(mut state: std::sync::MutexGuard<'_, State>, store: &Store) -> Option<Saved> {
+    state.quiet = true;
+    store.unsaved(&state.session.id).then(|| state.snapshot())
+}
+
+/// Writes these after the store was frozen, each of them once.
+fn write_last(
+    store: &Store,
+    sessions: &StdMutex<Vec<Arc<Entry>>>,
+    copies: impl IntoIterator<Item = Saved>,
+) {
+    for saved in copies {
+        let id = &saved.session.id;
+        let _writing = store.writing();
+        // Removed meanwhile: it is not to come back.
+        if listed(sessions, id).is_none() {
+            continue;
+        }
+        if let Err(error) = store.write(&saved) {
+            tracing::warn!(%error, chat = %id, "could not save a chat before the end");
+        }
+        store.forget_failure(id);
+        store.taken_care_of(id);
     }
 }
 
@@ -3957,14 +4051,14 @@ async fn save_when_dirty(store: Arc<Store>, sessions: Arc<StdMutex<Vec<Arc<Entry
     loop {
         tokio::select! {
             _ = store.woken() => {
-                if store.closed() {
+                if store.closed() || store.frozen() {
                     return;
                 }
                 store.settle(SAVE_DELAY).await;
             }
             _ = store.retry_due() => {}
         }
-        if store.closed() {
+        if store.closed() || store.frozen() {
             return;
         }
         let (store, sessions) = (store.clone(), sessions.clone());
@@ -4142,6 +4236,8 @@ async fn supervise(
                 Ok(status) => status,
                 Err(_) => {
                     killed = true;
+                    #[cfg(unix)]
+                    leftovers.hold_and_look().await;
                     let _ = child.start_kill();
                     child.wait().await
                 }

@@ -992,7 +992,7 @@ command runs on. The code is
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
-  `Core::shutdown()` kills it, and `Core::gone()` waits until it is over, also
+  `Core::shutdown()` kills it, and `Core::quit()` waits until it is over, also
   when it was only just being started. `POST /stop` ends the agent only. A daemon
   that is itself killed (`kill -9`) cannot do either.
 - **The agent is told** with the next message: every
@@ -1113,6 +1113,10 @@ it. The daemon keeps it with the chat, so it is the same in every window and
 device and is still there after a restart. Falling asleep does not change it, a
 turn that was interrupted does not set it, and `updated_at_ms` does not move.
 What counts as looking is the client's to say: `features/attention/seen.ts`.
+While a sub-agent (or a workflow) goes on after the turn, the chat is not
+finished: `unseen` comes when that is over, also when a restart of the daemon
+ended it. A command in the background does not count, since a server may be
+left running for good.
 Agents that run in a terminal have no such mark.
 
 ### Deleting chats
@@ -1206,16 +1210,23 @@ chat was last saved:
 - A saved file that cannot be read (damaged, another version, not named after
   its chat) is logged and skipped; the other chats still come back. A chat
   saved before there was a `requested_model` has none.
-- When the daemon is told to stop, `Core::shutdown()` calls
+- When the daemon is told to stop, `Core::quit()` does all of what follows in
+  3 seconds at most. A chat whose lock is held by a start that hangs, or a disk
+  that hangs, delays neither the other chats' leaving nor the terminals, and
+  when the time is up the process ends without them. A chat that was just being
+  carried on, and whose agent is not started any more, stays cut off: the next
+  daemon continues it. First `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
   ending. From then on it announces nothing and starts no agent, or a client
   would take the end of a turn for the time to send its next message.
-  `Core::gone()` then waits until the agents have left and the commands started
-  from chats are over, 3 seconds at most. An agent that is asked to leave ends
+  `Core::quit()` then waits until the agents have left and the commands started
+  from chats are over. An agent that is asked to leave ends
   its own commands, but it needs a moment for that: Claude Code 2.1.352 took
   0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
-  that has not left after 2 s is killed, and what it was running with it.
+  that has not left after 2 s is killed, and what it was running with it: the
+  agent is held still (SIGSTOP) and looked at just before, so that its newest
+  command is known too.
   Gone at once, the daemon left the command running, and after the restart the
   agent, told to continue, ran it a second time beside the first. Without that call (a crash, `kill -9`) the last write decides, which
   says the same thing unless the daemon saw the
@@ -1348,7 +1359,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
 | `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`?, `started_at_ms`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
 | `workflow` | `name`, `description`, `status`, `started_at_ms`?, `phases`, `agents`, `agents_omitted`?, `tool_uses`?, `tokens`?, `duration_ms`?, `error`? | A script of the agent's that runs many agents, in phases |
-| `permission` | `request_id`, `tool`, `kind`, `target`, `status`, `description`?, `detail`?, `suggestions`? | The agent asks to be allowed a tool call |
+| `permission` | `request_id`, `tool`, `kind`, `target`, `calls`?, `status`, `description`?, `detail`?, `suggestions`? | The agent asks to be allowed a tool call. `calls`: the `tool` items it is about, by id. Codex names them, because its request has the shell around a command and one request can be for several files; not for a request to use the network that does not say for which command. Without them it is the nearest call of the same tool and target |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms`, `cost_usd`?, `output_tokens`?, `num_turns`? | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
 | `notice` | `text`, `level` | Something the harness or one of its hooks says to the person |
