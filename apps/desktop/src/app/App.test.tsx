@@ -637,6 +637,16 @@ describe("App shell", () => {
     expect(container.querySelector(".single.widget")).not.toBeNull();
   });
 
+  it("gives a settings page in a window of its own a margin, and a main panel the whole window", () => {
+    window.history.replaceState(null, "", "/?view=notifications");
+    const page = render(<App />);
+    expect(page.container.querySelector(".single > .single-page > *")).not.toBeNull();
+    page.unmount();
+    window.history.replaceState(null, "", "/?view=terminal");
+    const main = render(<App />);
+    expect(main.container.querySelector(".single-page")).toBeNull();
+  });
+
   it("shows the whole shell for a view it does not know", () => {
     window.history.replaceState(null, "", "/?view=retired");
     const { container } = render(<App />);

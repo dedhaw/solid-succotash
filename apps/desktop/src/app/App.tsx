@@ -205,7 +205,13 @@ export function App() {
         className={widget ? "single widget" : "single"}
         data-tauri-drag-region={widget || undefined}
       >
-        <single.Panel />
+        {single.area === "settings" ? (
+          <div className="single-page">
+            <single.Panel />
+          </div>
+        ) : (
+          <single.Panel />
+        )}
         {/* A pop-out window runs its own panel's commands; a widget is too small. */}
         {widget ? null : <CommandLayer />}
       </div>
