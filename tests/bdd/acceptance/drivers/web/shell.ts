@@ -66,7 +66,9 @@ export async function showMainTab(ctx: VerbContext, tab: string): Promise<void> 
 export async function openSettings(ctx: VerbContext, panel: string): Promise<void> {
   await clickText(
     ctx,
-    { within: ".topbar", candidates: "button", text: "Settings" },
+    // By its name, wherever the shell puts it: it has lived in the top bar
+    // and now sits at the foot of the sidebar.
+    { within: ".shell", candidates: "button", text: "Settings" },
     "Open Settings",
   );
   await see(ctx, '[role="dialog"][aria-label="Settings"]', "Settings opens");

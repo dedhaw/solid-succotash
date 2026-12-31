@@ -21,6 +21,8 @@ export interface XtermHandle {
    * (only xterm's 80 x 24 placeholder), and must not impose one on the process.
    */
   size(): { cols: number; rows: number } | null;
+  /** Fits the terminal to its container now: for a tab that just came to the front. */
+  fit(): void;
 }
 
 export interface XtermProps {
@@ -42,33 +44,52 @@ function token(style: CSSStyleDeclaration, name: string): string | undefined {
   return style.getPropertyValue(name).trim() || undefined;
 }
 
-/** Colours and font from the design tokens, so the terminal follows the app theme. */
-function readTokens(): { theme: ITheme; fontFamily: string | undefined } {
-  const style = getComputedStyle(document.documentElement);
+/**
+ * Colours and font from the design tokens, as the mocks draw a terminal:
+ * muted text on the pane's surface, bright for what stands out, and the
+ * palette's own green, bone, blush, blue and red. Read from the terminal's own
+ * element, so whatever holds it can set `--tl-bg` to the surface it sits on.
+ */
+function readTokens(element: Element): { theme: ITheme; fontFamily: string | undefined } {
+  const style = getComputedStyle(element);
+  const background = token(style, "--tl-bg") ?? token(style, "--surf");
   return {
     fontFamily: token(style, "--font-mono"),
     theme: {
-      background: token(style, "--bg"),
-      foreground: token(style, "--text"),
-      cursor: token(style, "--accent"),
-      cursorAccent: token(style, "--bg"),
+      background,
+      foreground: token(style, "--text-muted"),
+      cursor: token(style, "--text-soft"),
+      cursorAccent: background,
       selectionBackground: token(style, "--bg-active"),
+      black: token(style, "--border-strong"),
+      brightBlack: token(style, "--text-faint"),
       red: token(style, "--danger"),
       brightRed: token(style, "--danger"),
       green: token(style, "--ok"),
       brightGreen: token(style, "--ok"),
       yellow: token(style, "--warn"),
-      brightYellow: token(style, "--warn"),
-      brightBlack: token(style, "--text-faint"),
+      brightYellow: token(style, "--accent"),
+      blue: token(style, "--info"),
+      brightBlue: token(style, "--info"),
+      magenta: token(style, "--pop"),
+      brightMagenta: token(style, "--pop"),
+      cyan: token(style, "--info"),
+      brightCyan: token(style, "--accent"),
+      white: token(style, "--text-soft"),
+      brightWhite: token(style, "--text"),
     },
   };
 }
+
+/** A pane glides to a new size over many frames; the process is told once, when it settles. */
+const REFIT_MS = 80;
 
 export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   /** True once the terminal has been fitted to a visible container. */
   const fitted = useRef(false);
+  const fitNow = useRef<() => void>(() => {});
   // The terminal is created once; it always calls the latest callbacks.
   const callbacks = useRef({ onInput, onResize, onLink });
   callbacks.current = { onInput, onResize, onLink };
@@ -83,6 +104,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
         const current = terminal.current;
         return current && fitted.current ? { cols: current.cols, rows: current.rows } : null;
       },
+      fit: () => fitNow.current(),
     }),
     [],
   );
@@ -91,12 +113,17 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
     const element = container.current;
     if (!element) return;
 
-    const tokens = readTokens();
+    const tokens = readTokens(element);
     const term = new Terminal({
       theme: tokens.theme,
       fontFamily: tokens.fontFamily,
-      fontSize: 13,
+      // Geist Mono 12.5px, as in the mocks. Their 1.5 line height is for
+      // plain lines of text; a real terminal also draws boxes, which need
+      // the rows to touch.
+      fontSize: 12.5,
+      lineHeight: 1.35,
       cursorBlink: true,
+      cursorStyle: "block",
       scrollback: 10_000,
       macOptionIsMeta: true,
     });
@@ -118,9 +145,10 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       }),
     ];
 
-    // Panels are hidden with the `hidden` attribute, which gives the container
-    // no size. Fitting then would shrink the terminal to nothing, so wait: the
-    // observer fires again when the panel is shown.
+    // A panel hidden with the `hidden` attribute (the pop-out's inner tabs)
+    // gives the container no size. Fitting then would shrink the terminal to
+    // nothing, so wait: the observer fires again when the panel is shown. A
+    // pane tab in the background is hidden with `visibility` and keeps its size.
     const fitIfVisible = () => {
       if (element.clientWidth === 0 || element.clientHeight === 0) return;
       try {
@@ -138,17 +166,52 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       callbacks.current.onResize(term.cols, term.rows);
     };
     fitIfVisible();
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fitIfVisible);
+    let settle: ReturnType<typeof setTimeout> | null = null;
+    const fitSoon = () => {
+      // The first size is wanted at once: the process is waiting for it.
+      if (!fitted.current) {
+        fitIfVisible();
+        return;
+      }
+      if (settle) clearTimeout(settle);
+      settle = setTimeout(() => {
+        settle = null;
+        fitIfVisible();
+      }, REFIT_MS);
+    };
+    fitNow.current = () => {
+      if (settle) clearTimeout(settle);
+      settle = null;
+      fitIfVisible();
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fitSoon);
     observer?.observe(element);
+
+    // Cells are measured when the terminal opens. If the font arrives after
+    // that, measure again: changing the family is what makes xterm do so.
+    let disposed = false;
+    const fonts = document.fonts;
+    if (fonts && fonts.status !== "loaded" && tokens.fontFamily) {
+      const family = tokens.fontFamily;
+      fonts.ready
+        .then(() => {
+          if (disposed) return;
+          term.options.fontFamily = `${family}, monospace`;
+          fitIfVisible();
+        })
+        .catch(() => {});
+    }
 
     const scheme = window.matchMedia?.("(prefers-color-scheme: light)");
     const retheme = () => {
-      term.options.theme = readTokens().theme;
+      term.options.theme = readTokens(element).theme;
     };
     scheme?.addEventListener("change", retheme);
 
     return () => {
+      disposed = true;
+      if (settle) clearTimeout(settle);
+      fitNow.current = () => {};
       scheme?.removeEventListener("change", retheme);
       observer?.disconnect();
       for (const subscription of subscriptions) subscription.dispose();
@@ -160,5 +223,5 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
 
   // xterm puts its own focusable textarea inside; the group gives it a name.
   // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the terminal
-  return <div ref={container} className="terminal-xterm" role="group" aria-label={label} />;
+  return <div ref={container} className="tl-xterm" role="group" aria-label={label} />;
 }

@@ -29,6 +29,43 @@
   margin-right: 4px;
 }
 
+/* Things that exist only while a repository is open: fade and slide in. */
+.tb-repo-only {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--med) var(--ease),
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med);
+}
+
+.tb-has-repo .tb-repo-only {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
+}
+
+/* The sidebar toggle keeps the icon button's own colour and press timing. */
+.tb-side.tb-repo-only {
+  transition:
+    opacity var(--med) var(--ease),
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med),
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.tb-has-repo .tb-side:active {
+  transform: scale(0.94);
+}
+
+.tb-bell-slot {
+  position: relative;
+  display: flex;
+}
+
 /* Centred on the window, whatever sits left and right. */
 .tb-centre {
   position: absolute;
