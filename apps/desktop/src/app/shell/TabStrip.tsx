@@ -274,7 +274,10 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
       // The highlight's corner goes on past the tab.
       const room = tabsElement.clientWidth - 10;
       const end = active.offsetLeft + active.offsetWidth;
-      const grew = end > ended.current && ended.current <= tabsElement.scrollLeft + room;
+      const inView =
+        active.offsetLeft >= tabsElement.scrollLeft &&
+        ended.current <= tabsElement.scrollLeft + room;
+      const grew = inView && end > ended.current;
       ended.current = end;
       if (overflows && (shown !== revealed.current || growing || grew)) {
         revealed.current = shown;
