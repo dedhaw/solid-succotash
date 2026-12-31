@@ -84,6 +84,10 @@ How Attest itself works is in the agent skill under
   unbundled modules per page load; with four browsers loading at once, one
   request now and then is refused and the page stays blank. The build is the
   same source, takes under a second, and loads in a few dozen requests.
+- **Connections to the UI stay open** (`serve-ui.mjs`). A microVM's network
+  refuses some of the connections opened at the same moment, and a script that
+  is loaded late gets one try. In a run's network log, a refused call to the
+  daemon is this too; the app asks again.
 - **Terminals run `/bin/sh` with an empty home**, so no scenario depends on
   anyone's dotfiles and no report carries the machine's host or user name.
 - **The token never enters the corpus, a command line or a report.** It is
@@ -99,6 +103,6 @@ How Attest itself works is in the agent skill under
 - **Anything Tauri-native**: the embedded daemon, native windows and pop-outs,
   system notifications, the embedded browser view, the mobile shells. The
   suite covers the UI as a browser client of a daemon.
-- **CI**: GitHub's runners have no Shuru microVM, so `.github/workflows/ci.yml`
-  does not run this suite. Run it locally before a change that touches a
-  journey, and publish the run with `make bdd-publish`.
+- **CI** does not run this suite, though GitHub's runners can (issue 351).
+  Run it locally before a change that touches a journey, and publish the run
+  with `make bdd-publish`.
