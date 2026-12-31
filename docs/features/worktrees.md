@@ -7,7 +7,8 @@ and remove worktrees, and pick the one you are working in.
 
 The **Worktrees** page of Settings (it was a sidebar section before the
 workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
-its worktrees underneath.
+its worktrees underneath. In a narrow window a worktree's branch has a line of
+its own, with its workspace and the rest below it.
 
 - Type a path into the box at the bottom and press **Add** to register a
   repository. The path is absolute, or starts with `~/` for the home directory
