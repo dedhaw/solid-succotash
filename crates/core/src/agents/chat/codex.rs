@@ -1221,7 +1221,14 @@ impl CodexCodec {
             self.requests.insert(request_id, waiting);
             return update;
         }
-        let item = waiting.item.as_ref().and_then(|item| self.items.get(item));
+        // An address and no command: the card would stand for the row of a
+        // command that it does not show.
+        let shows_its_row = match &waiting.ask {
+            Ask::Command(asked) => asked.contains_key("command"),
+            _ => true,
+        };
+        let item = waiting.item.as_ref().filter(|_| shows_its_row);
+        let item = item.and_then(|item| self.items.get(item));
         let update = Update::Permission {
             request_id: request_id.clone(),
             call: self.asked_call(&waiting.ask),

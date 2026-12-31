@@ -591,6 +591,16 @@ fn a_request_names_the_rows_it_is_about() {
     ));
     let ask = shown(codec.decode(&asks_command(json!({}))));
     assert_eq!(ask.about, ["exec-1"]);
+    // The network for a command: its row, unless the card does not say which
+    // command it is. That row stays beside the card.
+    let to = json!({ "host": "example.com", "protocol": "https" });
+    let network = json!({ "networkApprovalContext": to });
+    let ask = shown(codec.decode(&asks_command(network)));
+    assert_eq!(ask.about, ["exec-1"]);
+    let network = json!({ "networkApprovalContext": to, "command": null });
+    let ask = shown(codec.decode(&asks_command(network)));
+    assert_eq!(ask.call.target.as_deref(), Some("https://example.com"));
+    assert_eq!(ask.about, Vec::<String>::new());
 
     let add = |path: &str| json!({ "path": path, "kind": { "type": "add" }, "diff": "x\n" });
     let changes = json!([add("/w/one.txt"), add("/w/two.txt")]);
