@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use super::testing::{FakeRunner, FakeSpawner};
+use super::testing::{FakeRunner, FakeSpawner, FAKE_PATH};
 use super::*;
 
 struct Fixture {
@@ -302,7 +302,7 @@ async fn starting_a_session_spawns_the_agent_in_the_worktree_and_announces_it() 
             cwd: PathBuf::from(fx.worktree("wt-a")),
             program: "/fake/bin/claude".into(),
             args: vec!["--".into(), "Fix the flaky test\nand explain why".into()],
-            env: vec![("PATH".into(), "/fake/bin".into())],
+            env: vec![("PATH".into(), FAKE_PATH.into())],
             title: Some("Fix the flaky test".into()),
         }]
     );
@@ -619,7 +619,7 @@ async fn logout_starts_the_providers_own_sign_out_command_in_a_terminal() {
         requests[0].title.as_deref(),
         Some("Sign out of Claude Code")
     );
-    assert_eq!(requests[0].env, [("PATH".into(), "/fake/bin".into())]);
+    assert_eq!(requests[0].env, [("PATH".into(), FAKE_PATH.into())]);
     assert_eq!(requests[1].program, "/fake/bin/agy");
     assert_eq!(requests[1].args, ["logout"]);
     assert_eq!(
@@ -1696,7 +1696,7 @@ async fn a_running_session_is_started_again_in_its_terminal_with_the_resume_argu
             program: "/fake/bin/claude".into(),
             // The provider's way to carry on, and never the prompt again.
             args: vec!["--continue".into()],
-            env: vec![("PATH".into(), "/fake/bin".into())],
+            env: vec![("PATH".into(), FAKE_PATH.into())],
             title: Some("Refactor auth".into()),
         }
     );

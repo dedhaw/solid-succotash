@@ -496,6 +496,41 @@ pub enum ChatItemBody {
         answers: BTreeMap<String, Vec<String>>,
         status: QuestionStatus,
     },
+    /// A shell command the person ran from the chat (`!git status`): theirs,
+    /// not a call of the agent. The agent is told of it, and of what it
+    /// printed, with the next user message.
+    Shell {
+        /// The command, without the `!`.
+        command: String,
+        /// Absolute path of the folder it ran in: the chat's `home`.
+        cwd: String,
+        /// True when that is the repository's main worktree because the
+        /// chat's workspace had no worktree of its own yet.
+        #[serde(default, skip_serializing_if = "is_false")]
+        main_worktree: bool,
+        /// `running`, then `done` (exit code 0), `failed`, or `stopped` (by
+        /// the person, or by the app closing).
+        status: ToolStatus,
+        /// Absent while it runs and when it was stopped. 128 and the
+        /// signal's number for a command that a signal ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// What it has printed so far, output and error output in the order
+        /// they came, without escape codes. At most about 8 KiB, cut like a
+        /// tool call's `output`. Absent when there is nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        /// How long it ran, once it is over and that is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+}
+
+/// Body of `POST /api/agents/chats/{id}/shell`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunShell {
+    /// What the person's login shell runs, without the `!`. At most 16 KiB.
+    pub command: String,
 }
 
 /// A picture in a [`ChatItemBody::User`] message: where the daemon keeps its

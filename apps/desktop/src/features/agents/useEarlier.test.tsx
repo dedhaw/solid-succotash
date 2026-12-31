@@ -223,6 +223,31 @@ describe("what goes on working in a long chat", () => {
     expect(topOf(300)).toBe(before);
   });
 
+  it("has a shell command that runs in the page, however old, so that it can be stopped", () => {
+    const command = (status: "running" | "stopped"): ChatItem => ({
+      id: "sh",
+      at_ms: 0,
+      type: "shell",
+      command: "npm run dev",
+      cwd: "/w",
+      status,
+    });
+    const items = (status: "running" | "stopped") => [
+      ...chat(0, 100),
+      command(status),
+      ...chat(100, 500),
+    ];
+    const stop = vi.fn();
+    const next = draw(items("running"), { onStopShell: stop });
+    fireEvent.click(screen.getByRole("button", { name: "Stop npm run dev" }));
+    expect(stop).toHaveBeenCalledWith("sh");
+    expect(earlier()).toBeInTheDocument();
+    expect(messages()).not.toContain("message 99");
+    // Over, it goes nowhere until the chat is opened again.
+    next(items("stopped"));
+    expect(screen.getByText("stopped")).toBeInTheDocument();
+  });
+
   it("has Retry on its last turn", () => {
     const failed: ChatItem = {
       id: "end",

@@ -26,6 +26,7 @@ mod fork;
 mod housekeeping;
 mod images;
 mod mcp;
+mod shell;
 mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -399,6 +400,12 @@ pub trait ChatCodec: Send {
     ) -> Option<String> {
         None
     }
+    /// `line`, a user message made by [`ChatCodec::user_message`], with
+    /// something for the agent to read before the user's words, kept apart
+    /// from them (a slash command stays one). `None`: this provider cannot.
+    fn add_context(&mut self, _line: &str, _context: &str) -> Option<String> {
+        None
+    }
     /// The agent has something under way, or planned, that ends with its
     /// process and that the transcript does not show: it is not shut down
     /// for being idle.
@@ -607,7 +614,9 @@ impl Launcher {
     /// done. `None` as the reason: there is no conversation to go back to.
     fn revivable(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
         let sleeps = state.session.asleep || state.falling_asleep;
-        let fresh = !state.used && state.lineage.start.is_none();
+        // Shell commands of the person's are something to go on with: the
+        // agent is told of them.
+        let fresh = !state.used && state.lineage.start.is_none() && !state.has_commands();
         if (state.session.running || fresh) && !sleeps {
             return Err(None);
         }
@@ -777,6 +786,8 @@ struct State {
     resume_refused: bool,
     /// When a `session` event last told what the agent is doing.
     activity_told: Option<Instant>,
+    /// The commands the person runs from the chat (see [`shell`]).
+    shell: shell::Shell,
     /// What it takes to copy this chat, and to be a copy.
     lineage: Lineage,
     /// The first item of the turn that runs, and where the conversation was
@@ -887,6 +898,7 @@ impl Service {
         self.commands.save();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
+            entry.kill_shell();
             entry.ask_to_leave();
         }
     }
@@ -1069,6 +1081,7 @@ impl Service {
                 unproven: false,
                 resume_refused: false,
                 activity_told: None,
+                shell: shell::Shell::default(),
                 lineage: Lineage::empty(),
                 turn_from: None,
                 active_ms: now,
@@ -1572,6 +1585,7 @@ impl Service {
         let entry = self.entry(id)?;
         // A message that comes meanwhile does not start the agent again.
         entry.state.lock().unwrap().removed = true;
+        entry.close_shell().await;
         entry.stop().await;
         let removed = {
             let mut sessions = self.sessions.lock().unwrap();
@@ -2115,6 +2129,7 @@ impl State {
         );
         saved.resume_refused = self.resume_refused;
         saved.note = self.note.clone();
+        saved.untold = self.shell.untold.clone();
         saved.lineage = self.lineage.clone();
         saved
     }
@@ -2236,6 +2251,15 @@ impl State {
             self.codec.user_message(&text)
         } else {
             self.codec.message_with_images(&text, &data)
+        };
+        // And what the user ran in a shell since their last message.
+        let told = self.shell.untold.context();
+        let line = match told.and_then(|told| self.codec.add_context(&line, &told)) {
+            Some(line) => {
+                self.shell.untold.clear();
+                line
+            }
+            None => line,
         };
         self.write(line);
         self.turn_active = true;
@@ -3139,6 +3163,7 @@ fn restore(
         unproven: false,
         resume_refused: saved.resume_refused,
         activity_told: None,
+        shell: shell::Shell::default(),
         lineage,
         turn_from: None,
         active_ms: now_ms(),
@@ -3146,12 +3171,14 @@ fn restore(
         used,
         removed: false,
     };
+    state.shell.untold = saved.untold;
     state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, true);
+    state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
             ok: false,
@@ -3511,6 +3538,7 @@ fn detail_size(body: &ChatItemBody) -> usize {
             | PermissionDetail::Json { text, .. } => text.len(),
         },
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
+        ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
         _ => 0,
     }
 }
@@ -3546,6 +3574,7 @@ fn drop_detail(body: &mut ChatItemBody) {
         } => (*output, *diff, *diff_truncated) = (None, None, false),
         ChatItemBody::Permission { detail, .. } => *detail = None,
         ChatItemBody::Subagent { result, .. } => *result = None,
+        ChatItemBody::Shell { output, .. } => *output = None,
         _ => {}
     }
 }

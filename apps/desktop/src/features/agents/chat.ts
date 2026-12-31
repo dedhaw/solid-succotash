@@ -287,6 +287,28 @@ export interface NoticeItem extends ItemBase {
   level: "info" | "warning";
 }
 
+/**
+ * A shell command the person ran from the chat (`!git status`): theirs, not a
+ * call of the agent, which is told of it with the next user message. While it
+ * runs the item comes again with more `output`.
+ */
+export interface ShellItem extends ItemBase {
+  type: "shell";
+  /** Without the `!`. */
+  command: string;
+  /** Absolute path of the folder it ran in. */
+  cwd: string;
+  /** True when that is the main worktree because the workspace had none of its own yet. */
+  main_worktree?: boolean;
+  /** `failed`: its exit code is not 0. `stopped`: by the person, or by the app closing. */
+  status: ToolStatus;
+  /** Missing while it runs and when it was stopped. */
+  exit_code?: number;
+  /** Output and error output, in the order they came. Cut like a tool call's `output`. */
+  output?: string;
+  duration_ms?: number;
+}
+
 export type ChatItem =
   | UserItem
   | AssistantItem
@@ -296,7 +318,8 @@ export type ChatItem =
   | ResultItem
   | ErrorItem
   | NoticeItem
-  | QuestionItem;
+  | QuestionItem
+  | ShellItem;
 
 /** An unanswered question, as listed in `ChatSession.questions`. */
 export interface PendingQuestion {
@@ -615,6 +638,21 @@ export function sendChatMessage(
     method: "POST",
     body: images.length > 0 ? { text, images } : { text },
   });
+}
+
+/**
+ * Runs a shell command (without its `!`) for the person in the chat's
+ * worktree, also while the agent works or has ended. Answers with its item,
+ * `running`; the rest comes as `item` events. Rejects (`invalid`) while
+ * another one runs in this chat, and with `not_found` on an older daemon.
+ */
+export function runShell(id: string, command: string): Promise<ShellItem> {
+  return api<ShellItem>(`${chatPath(id)}/shell`, { method: "POST", body: { command } });
+}
+
+/** Ends a shell command and all it started. No-op when it is over. */
+export function stopShell(id: string, itemId: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/shell/${encodeURIComponent(itemId)}/stop`, { method: "POST" });
 }
 
 /** Stops the current turn; the session stays usable. No-op when idle. */

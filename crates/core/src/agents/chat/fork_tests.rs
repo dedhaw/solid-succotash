@@ -466,6 +466,51 @@ async fn a_sub_agent_that_still_runs_stays_with_the_source() {
 }
 
 #[tokio::test]
+async fn a_copy_is_told_of_the_shell_commands_its_conversation_does_not_know() {
+    let h = Harness::new();
+    let id = h.start_as(false).await.id;
+    let ended = |now: &ChatTranscript| {
+        let running = ToolStatus::Running;
+        !now.items.iter().any(
+            |item| matches!(&item.body, ChatItemBody::Shell { status, .. } if *status == running),
+        )
+    };
+    let to_tell = |id: &str| {
+        let entry = h.agents.chat.entry(id).unwrap();
+        let state = entry.state.lock().unwrap();
+        state.shell.untold.context().unwrap_or_default()
+    };
+    h.say(&id, "PLUM").await;
+    h.agents.chat.run_shell(&id, "echo mango").unwrap();
+    h.until(&id, ended).await;
+    h.say(&id, "ROCKET").await;
+    h.agents.chat.run_shell(&id, "echo kiwi").unwrap();
+    h.until(&id, ended).await;
+
+    // The source's agent was told of the first one, and so was the copy's.
+    let fork = h.fork(&id, None).id;
+    assert!(to_tell(&fork).contains("kiwi") && !to_tell(&fork).contains("mango"));
+    // Not in a conversation that ends before the message that told it.
+    let back = h.fork(&id, Some(&h.message(&id, "ROCKET"))).id;
+    assert!(to_tell(&back).contains("mango") && !to_tell(&back).contains("kiwi"));
+    h.say(&back, "FIG").await;
+    assert_eq!(to_tell(&back), "");
+    assert!(
+        to_tell(&id).contains("kiwi"),
+        "the source still has its own"
+    );
+
+    // One that runs is the source's, and goes on there.
+    let item = h.agents.chat.run_shell(&id, "sleep 600").unwrap();
+    let fork = h.fork(&id, None).id;
+    assert!(h.items(&fork).iter().any(|copied| copied.id == item.id));
+    assert!(ended(&h.agents.chat.transcript(&fork).unwrap()));
+    assert!(!to_tell(&fork).contains("sleep 600"));
+    assert!(!ended(&h.agents.chat.transcript(&id).unwrap()));
+    h.agents.chat.stop_shell(&id, &item.id).unwrap();
+}
+
+#[tokio::test]
 async fn a_note_the_source_was_not_told_yet_goes_with_the_copy() {
     let h = Harness::new();
     let id = h.start_as(true).await.id;

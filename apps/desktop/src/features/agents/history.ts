@@ -78,7 +78,9 @@ export function cleanTitle(typed: string): string {
  * agent. Null otherwise: the last turn ended well or still runs, or the
  * agent began it by itself.
  */
-export function retryItem(items: readonly ChatItem[]): UserItem | null {
+export function retryItem(all: readonly ChatItem[]): UserItem | null {
+  // The person's own shell commands are no part of any turn.
+  const items = all.filter((item) => item.type !== "shell");
   let at = items.length - 1;
   const last = items[at];
   if (!last) return null;
