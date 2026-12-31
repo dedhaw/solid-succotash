@@ -114,6 +114,14 @@ describe("marks in a cell", () => {
   it("takes marks off again", async () => {
     expect((await format("~~one~~ two", "X", 2, 5, true)).row).toBe("| one two | x |");
   });
+  it("takes the whole fence off code", async () => {
+    expect((await format("``a`b`` c", "e", 2, 5)).row).toBe("| a`b c | x |");
+    expect((await format("x `` `ab` ``", "e", 7, 7)).row).toBe("| x `ab` | x |");
+    expect(await format("`one two`", "e", 5, 8)).toEqual({
+      row: "| one two | x |",
+      selected: "two",
+    });
+  });
   it("makes bold text italic too, and takes only the italic off", async () => {
     expect((await format("**one**", "i", 2, 5)).row).toBe("| ***one*** | x |");
     expect((await format("***one***", "i", 3, 6)).row).toBe("| **one** | x |");

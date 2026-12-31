@@ -10,7 +10,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { isMac } from "../../../app/commands";
 import type { InlineMark } from "./commands";
 import { frontMatterEnd } from "./frontMatter";
-import { renderInline } from "./inline";
+import { codeAround, renderInline } from "./inline";
 import { cellChange, editTable, parseTable, type TableEdit, writeTable } from "./tables";
 
 /** The cell with the keyboard: its table's position in the text, and where in the table. */
@@ -125,7 +125,15 @@ export function toggleInCell(view: EditorView, mark: InlineMark): boolean {
   // One star next to another is bold, not italic.
   const single = mark !== "*" || text[from - 2] !== "*" || text[from - 3] === "*";
   let start = from + size;
-  if (from >= size && marked && single) {
+  const span = mark === "`" ? codeAround(text, from, to) : null;
+  if (span) {
+    const { code } = span;
+    cell.textContent =
+      text.slice(0, span.from) + text.slice(code.from, code.to) + text.slice(span.to);
+    from = Math.min(Math.max(from, code.from), code.to);
+    to = Math.max(from, Math.min(to, code.to));
+    start = from - (code.from - span.from);
+  } else if (from >= size && marked && single) {
     cell.textContent = text.slice(0, from - size) + text.slice(from, to) + text.slice(to + size);
     start = from - size;
   } else {
