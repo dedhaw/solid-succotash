@@ -33,6 +33,8 @@ export interface Tab {
   ws?: string | null;
   /** What the tab shows within its feature: a terminal id, a browser page's URL, a file path. */
   ref?: string;
+  /** Unsaved changes: the tab shows a dot in place of its close button. Not remembered. */
+  dirty?: boolean;
   /** What the tab is called, when its feature has a name for it ("Terminal 1"). Kept by the feature. */
   title?: string;
   /** A second, quieter line for lists that show one (the sidebar): "zsh". Kept by the feature. */
@@ -377,8 +379,8 @@ export function closeTab(state: PaneState, paneId: string, tabId: string): PaneS
 
 /**
  * Moves a tab to `toPaneId` (at `index`, default last), within its pane or
- * across panes. The tab becomes the visible one there. A source pane left
- * empty goes away.
+ * across panes. In another pane the tab becomes the visible one; within its
+ * own pane it is only reordered. A source pane left empty goes away.
  */
 export function moveTab(
   state: PaneState,
@@ -395,7 +397,11 @@ export function moveTab(
     const rest = source.tabs.filter((other) => other.id !== tabId);
     const at = Math.min(Math.max(index ?? rest.length, 0), rest.length);
     rest.splice(at, 0, tab);
-    return { ...replacePane(state, { ...source, tabs: rest, active: tabId }), focusedPane: to.id };
+    // A reorder: the pane keeps showing the tab it showed.
+    if (rest.every((other, position) => other === source.tabs[position])) {
+      return focusPane(state, to.id);
+    }
+    return { ...replacePane(state, { ...source, tabs: rest }), focusedPane: to.id };
   }
 
   const left = source.tabs.filter((other) => other.id !== tabId);
@@ -457,6 +463,18 @@ export function splitPane(
   };
   if (left.length > 0) return next;
   return { ...dropPane(next, source.id), layout: "custom", focusedPane: fresh.id };
+}
+
+/** Marks a tab as holding unsaved changes, or not. */
+export function setTabDirty(state: PaneState, tabId: string, dirty: boolean): PaneState {
+  const hit = findTab(state, (tab) => tab.id === tabId);
+  if (!hit || Boolean(hit.tab.dirty) === dirty) return state;
+  const tabs = hit.pane.tabs.map((tab) => {
+    if (tab.id !== tabId) return tab;
+    const { dirty: _was, ...rest } = tab;
+    return dirty ? { ...rest, dirty: true } : rest;
+  });
+  return replacePane(state, { ...hit.pane, tabs });
 }
 
 /** Moves a split's divider. `ratio` is the first side's share, clamped to 0.2–0.8. */

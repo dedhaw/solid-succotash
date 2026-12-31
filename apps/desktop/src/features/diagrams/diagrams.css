@@ -1,297 +1,728 @@
-.diagrams {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+/* Diagrams view (prefix dg-). Ported from design/prototype/css/diagrams.css;
+   the canvas itself is Excalidraw, framed and themed here. */
+.dg-root {
+  /* The mocks' canvas, tool strip and pressed-tool colours, from the tokens. */
+  --dg-canvas: color-mix(in srgb, var(--bg-sunken) 50%, var(--bg));
+  --dg-dot: var(--border);
+  --dg-island: var(--composer);
+  --dg-on: var(--composer-pane);
+  --dg-pressed: color-mix(in srgb, var(--bg-active) 65%, var(--border-strong));
+
+  position: relative;
+  display: flex;
+  flex: 1;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
-/* ---- file list ---- */
-
-.diagrams-files {
+/* ---------- list ---------- */
+.dg-list {
   display: flex;
   flex-direction: column;
+  flex: none;
+  width: 196px;
   min-height: 0;
-  border-right: 1px solid var(--border);
-  background: var(--bg-raised);
+  padding: 12px 8px;
+  border-right: 1px solid var(--bg-hover);
 }
 
-.diagrams-bar {
+.dg-list-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex: none;
-  gap: 2px;
-  height: 32px;
-  padding: 0 var(--space-1) 0 var(--space-3);
-  border-bottom: 1px solid var(--border);
+  padding: 0 2px 6px 10px;
 }
 
-.diagrams-title {
-  flex: 1;
+.dg-list-title {
   color: var(--text-faint);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.08em;
 }
 
-.diagrams-note {
+.dg-note {
+  flex: none;
   margin: 0;
-  padding: var(--space-2) var(--space-3) 0;
-  color: var(--text-faint);
-  font-size: var(--text-s);
-}
-
-.diagrams-error {
+  padding: 0 10px 8px;
   color: var(--danger);
+  font-size: 12px;
 }
 
-.diagrams code {
-  font-family: var(--font-mono);
-  color: var(--text-muted);
-}
-
-.diagrams-list {
+.dg-rows {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   margin: 0;
-  padding: var(--space-1) 0;
-  overflow: auto;
+  padding: 0;
+  overflow-y: auto;
   list-style: none;
 }
 
-.diagrams-row {
+.dg-row {
+  position: relative;
   display: flex;
   align-items: center;
-  height: 26px;
-  padding-right: var(--space-1);
+  flex: none;
+  height: 30px;
+  margin-bottom: 2px;
+  border-radius: 9px;
+  color: var(--text-muted);
+  overflow: hidden;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease,
+    height var(--med) var(--ease),
+    margin var(--med) var(--ease),
+    opacity var(--fast) ease;
 }
 
-.diagrams-row:hover,
-.diagrams-row:focus-within {
+.dg-row.dg-new {
+  animation: ws-rise var(--med) var(--ease);
+}
+
+.dg-row:hover {
   background: var(--bg-hover);
 }
 
-.diagrams-row:has([aria-current="true"]) {
-  background: var(--bg-active);
-}
-
-.diagrams-open {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0 var(--space-2) 0 var(--space-3);
-  overflow: hidden;
-  border: 0;
-  background: none;
-  color: var(--text-muted);
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.diagrams-row:hover .diagrams-open,
-.diagrams-open[aria-current="true"] {
+.dg-row.dg-on {
+  background: var(--dg-on);
   color: var(--text);
 }
 
-.diagrams-row-action {
-  flex: none;
-  width: 22px;
-  height: 22px;
+.dg-row.dg-gone {
+  height: 0;
+  margin-bottom: 0;
   opacity: 0;
+  pointer-events: none;
 }
 
-.diagrams-row:hover .diagrams-row-action,
-.diagrams-row:focus-within .diagrams-row-action {
-  opacity: 1;
-}
-
-.diagrams-confirm {
+.dg-row-main {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  background: var(--bg-active);
-  font-size: var(--text-s);
-}
-
-.diagrams-confirm span {
-  flex-basis: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.diagrams-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  padding: var(--space-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.diagrams-form label {
-  flex-basis: 100%;
-}
-
-.diagrams-form input {
-  width: 100%;
-  height: 24px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
-  background: var(--bg);
-  font-size: var(--text-s);
-}
-
-.diagrams-form input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.diagrams-form .diagrams-note {
-  flex-basis: 100%;
-  padding: 0;
-}
-
-.diagrams-button {
-  height: 24px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
-  background: var(--bg);
-  font-size: var(--text-s);
-}
-
-.diagrams-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.diagrams-button:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.diagrams-button.primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-contrast);
-}
-
-.diagrams-button.danger {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-/* ---- open diagram ---- */
-
-.diagrams-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.diagrams-main > .diagrams-bar {
-  gap: var(--space-3);
-  padding-right: var(--space-3);
-}
-
-.diagrams-name {
+  gap: 8px;
   flex: 1;
   min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.dg-row-main:focus-visible {
+  outline-offset: -2px;
+}
+
+.dg-row-main svg {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.dg-row-name {
   overflow: hidden;
-  font-size: var(--text-s);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.diagrams-status {
-  flex: none;
-  color: var(--text-faint);
-  font-size: var(--text-s);
+.dg-row-acts {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  gap: 1px;
+  padding-left: 14px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, transparent, var(--bg-hover) 14px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--fast) ease;
 }
 
-.diagrams-status-error {
+.dg-row.dg-on .dg-row-acts {
+  background: linear-gradient(90deg, transparent, var(--dg-on) 14px);
+}
+
+.dg-row:hover .dg-row-acts,
+.dg-row:focus-within .dg-row-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dg-row-acts .ws-iconbtn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.dg-row-acts .ws-iconbtn:hover {
+  background: var(--bg-active);
+}
+
+.dg-row[data-mode="rename"] .dg-row-name,
+.dg-row[data-mode="rename"] .dg-row-acts,
+.dg-row[data-mode="confirm"] .dg-row-main,
+.dg-row[data-mode="confirm"] .dg-row-acts {
+  display: none;
+}
+
+.dg-row[data-mode="rename"] .dg-row-main {
+  flex: none;
+  padding-right: 0;
+  pointer-events: none;
+}
+
+.dg-rename {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin: 0 6px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  outline: 0;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+  animation: ws-fade var(--fast) ease;
+}
+
+.dg-rename:focus-visible {
+  outline: 0;
+  border-color: var(--accent);
+}
+
+.dg-rename.dg-bad {
+  border-color: var(--danger);
+  animation: dg-shake 260ms ease;
+}
+
+.dg-confirm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  color: var(--text-soft);
+  animation: ws-fade var(--fast) ease;
+}
+
+.dg-confirm span {
+  flex: 1;
+}
+
+.dg-ans {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.dg-ans:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.dg-ans.dg-yes {
   color: var(--danger);
 }
 
-.diagrams-status-conflict {
-  color: var(--warn);
+.dg-ans.dg-yes:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
 }
 
-.diagrams-notice {
+@keyframes dg-shake {
+  25% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(3px);
+  }
+}
+
+/* ---------- header ---------- */
+.dg-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dg-head {
   display: flex;
   align-items: center;
   flex: none;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-raised);
-  font-size: var(--text-s);
+  height: 44px;
+  padding: 0 10px 0 16px;
 }
 
-.diagrams-notice span {
+.dg-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
   flex: 1;
-  min-width: 200px;
+  min-width: 0;
+  transition: opacity var(--fast) ease;
 }
 
-.diagrams-notice.warn {
-  box-shadow: inset 2px 0 0 var(--warn);
+.dg-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.diagrams-notice.danger {
-  box-shadow: inset 2px 0 0 var(--danger);
+.dg-status {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  white-space: nowrap;
+  transition:
+    opacity 120ms ease,
+    color var(--fast) ease;
 }
 
-.diagrams-stage {
+.dg-status[data-state="unsaved"],
+.dg-status[data-state="saving"] {
+  color: var(--text-muted);
+}
+
+.dg-status[data-state="conflict"] {
+  color: var(--warn);
+}
+
+.dg-status[data-state="error"] {
+  color: var(--danger);
+}
+
+.dg-status[data-state="updated"] {
+  color: var(--accent);
+}
+
+.dg-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.dg-export-wrap {
+  position: relative;
+}
+
+.dg-export {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease,
+    transform var(--fast) ease,
+    opacity var(--fast) ease;
+}
+
+.dg-export:hover,
+.dg-export[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dg-export:active {
+  transform: translateY(1px);
+}
+
+.dg-export:disabled {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
+}
+
+.dg-menu {
+  top: 34px;
+  right: 0;
+  z-index: 8;
+  transform-origin: top right;
+}
+
+.dg-menu .ws-menu-item svg {
+  flex: none;
+  color: var(--text-faint);
+}
+
+/* Narrow (a diagram beside an agent): the list is an overlay opened from the header. */
+.dg-root[data-narrow="true"] .dg-list {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-raised);
+  box-shadow: 14px 0 34px rgba(5, 4, 3, 0.55);
+  transform: translateX(-104%);
+  visibility: hidden;
+  transition:
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med);
+}
+
+.dg-root[data-narrow="true"][data-list="open"] .dg-list {
+  transform: none;
+  visibility: visible;
+  transition:
+    transform var(--med) var(--ease),
+    visibility 0s;
+}
+
+.dg-toggle {
+  display: none;
+  flex: none;
+  margin-right: 6px;
+}
+
+.dg-root[data-narrow="true"] .dg-toggle {
+  display: inline-grid;
+}
+
+.dg-root[data-narrow="true"] .dg-head {
+  padding-left: 8px;
+}
+
+/* ---------- changed on disk ---------- */
+.dg-banner-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  flex: none;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--med) var(--ease),
+    opacity var(--med) ease;
+}
+
+.dg-banner-wrap[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.dg-banner-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dg-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 0 12px 8px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warn) 6%, transparent);
+  transform: translateY(-8px);
+  transition: transform var(--med) var(--ease);
+}
+
+.dg-banner[data-tone="danger"] {
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+
+.dg-banner-wrap[data-open="true"] .dg-banner {
+  transform: none;
+}
+
+.dg-banner > span {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.dg-banner-btns {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+.dg-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease,
+    transform var(--fast) ease,
+    filter var(--fast) ease;
+}
+
+.dg-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dg-btn:active {
+  transform: scale(0.96);
+}
+
+.dg-btn.dg-primary,
+.dg-btn.dg-primary:hover {
+  padding: 0 14px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.dg-btn.dg-primary:hover {
+  filter: brightness(1.08);
+}
+
+/* ---------- canvas ---------- */
+.dg-canvas {
   position: relative;
   flex: 1;
   min-height: 0;
+  margin: 0 8px 8px;
+  border-radius: 10px;
+  background-color: var(--dg-canvas);
+  background-image: radial-gradient(var(--dg-dot) 1px, transparent 1px);
+  background-size: 22px 22px;
+  overflow: hidden;
+}
+
+/* The drawing, once open, carries the dots itself so they move with it. */
+.dg-canvas[data-ready="true"] {
+  background-image: none;
+}
+
+/* Opacity only: Excalidraw measures its place on screen as it starts, and a
+   transform on an ancestor would give it the wrong one. */
+.dg-stage {
+  position: absolute;
+  inset: 0;
+  animation: ws-fade var(--fast) ease;
+}
+
+/* What an agent wrote arrives a little slower than a diagram you opened. */
+.dg-stage.dg-from-disk {
+  animation: dg-in 420ms var(--ease) backwards;
+}
+
+@keyframes dg-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .diagram-canvas {
   position: absolute;
   inset: 0;
+  background-color: var(--dg-canvas);
+  background-image: radial-gradient(var(--dg-dot) 1px, transparent 1px);
+  background-size: 22px 22px;
 }
 
-.diagrams-message {
+.dg-message {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-2);
+  gap: 8px;
   max-width: 520px;
   margin: 0;
-  padding: var(--space-5);
+  padding: 24px;
   color: var(--text-muted);
 }
 
-.diagrams-message strong {
+.dg-message strong {
   color: var(--text);
   font-weight: 500;
 }
 
-.diagrams button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+.dg-message.dg-loading {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.dg-zoom {
+  position: absolute;
+  z-index: 3;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 3px;
+  border-radius: 9px;
+  background: var(--dg-island);
+  color: var(--text-muted);
+  font-size: 12px;
+  animation: ws-fade var(--fast) ease;
+  transition:
+    opacity var(--fast) ease,
+    left var(--med) var(--ease),
+    bottom var(--med) var(--ease);
+}
+
+.dg-zoom[data-ready="false"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dg-zoom button {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.dg-zoom button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dg-zoom .dg-zoom-pct {
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  animation: ws-fade var(--med) ease;
+}
+
+.dg-empty .dg-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  background: var(--bg-hover);
+  color: var(--text-soft);
+}
+
+.dg-empty .dg-btn:hover {
+  background: var(--bg-active);
+}
+
+.dg-root[data-empty="true"] .dg-head-acts {
+  visibility: hidden;
+}
+
+/* ---------- Excalidraw inside the frame ---------- */
+
+/* Its colours come from the palette, through the variables it documents for this. */
+.dg-canvas .excalidraw {
+  --ui-font: var(--font-ui);
+}
+
+.dg-canvas .excalidraw.theme--dark {
+  --island-bg-color: var(--dg-island);
+  --popup-bg-color: var(--bg-raised);
+  --popup-secondary-bg-color: var(--bg-hover);
+  --default-bg-color: var(--dg-canvas);
+  --input-bg-color: var(--bg-sunken);
+  --input-border-color: var(--border-strong);
+  --input-hover-bg-color: var(--bg-hover);
+  --default-border-color: var(--border);
+  --dialog-border-color: var(--border);
+  --shadow-island: 0 6px 18px rgba(5, 4, 3, 0.5);
+  --button-hover-bg: var(--bg-hover);
+  --button-active-bg: var(--dg-pressed);
+  --button-active-border: var(--border-strong);
+  --icon-fill-color: var(--text-muted);
+  --keybinding-color: var(--dim);
+  --text-primary-color: var(--text);
+  --color-on-surface: var(--text-soft);
+  --color-surface-lowest: var(--bg-sunken);
+  --color-surface-low: var(--dg-island);
+  --color-surface-mid: var(--bg-hover);
+  --color-surface-high: var(--bg-active);
+  --color-surface-primary-container: var(--dg-pressed);
+  --color-on-primary-container: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-darker: var(--accent);
+  --color-primary-darkest: var(--accent);
+  --color-primary-hover: var(--accent);
+  --color-primary-light: var(--dg-pressed);
+  --color-primary-light-darker: var(--bg-active);
+  --color-brand-hover: var(--accent);
+  --color-brand-active: var(--accent);
+  --color-border-outline: var(--border-strong);
+  --color-border-outline-variant: var(--border);
+  --color-selection: var(--accent);
+  --select-highlight-color: var(--accent);
+  --focus-highlight-color: var(--accent);
+  --link-color: var(--info);
+  --scrollbar-thumb: var(--bg-active);
+  --scrollbar-thumb-hover: var(--border-strong);
 }
 
 /* The library panel links out to a hosted catalogue and would not persist here. */
-.diagram-canvas .excalidraw .default-sidebar-trigger {
+.dg-canvas .excalidraw .default-sidebar-trigger {
   display: none;
 }
 
-/* Narrow screens: the list sits above the canvas. */
-@media (max-width: 720px) {
-  .diagrams {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
+/* Excalidraw's own zoom and undo buttons sit where the frame's zoom strip is.
+   It has no option to leave them out, so they are hidden by name; undo and
+   redo stay on the keyboard. If a later version renames this, both show. */
+.dg-canvas .excalidraw .layer-ui__wrapper__footer-left {
+  display: none;
+}
 
-  .diagrams-files {
-    max-height: 30vh;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
+/* In a narrow pane Excalidraw moves its tools to a bar along the bottom. */
+.dg-canvas:has(.excalidraw--mobile) .dg-zoom {
+  bottom: 64px;
+}
+
+/* Sidebar closed: keep the zoom strip clear of the Account / Settings pill in
+   the window's bottom-left corner. */
+.shell[data-sidebar="pill"] .st-pane[data-edge-left][data-edge-bottom] .dg-scratch .dg-zoom {
+  left: 116px;
+}
+
+.shell[data-sidebar="pill"]
+  .st-pane[data-edge-left][data-edge-bottom]
+  .dg-root[data-narrow="true"]
+  .dg-zoom {
+  left: 116px;
 }

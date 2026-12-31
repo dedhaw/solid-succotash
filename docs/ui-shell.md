@@ -95,9 +95,10 @@ stylesheet with its component, `mobile.css` last.
 | `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. |
 | `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
-| `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). A source pane left empty is removed. The view is not remounted. |
+| `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). Within its pane the visible tab does not change; in another pane the moved tab shows. A source pane left empty is removed. The view is not remounted. |
 | `splitPane(targetPaneId, side, tabId)` | The tab leaves its pane and opens in a new pane on that side (`left \| right \| top \| bottom`) of the target. A pane's only tab cannot split its own pane. |
 | `setSplitRatio(splitId, ratio)` | Moves a divider; clamped to 0.2–0.8. |
+| `setTabDirty(tabId, dirty)` | Marks a tab as holding unsaved changes (`tab.dirty`): its close x shows a dot. Not remembered. |
 | `focusPane(paneId)` | |
 | `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
 | `setTrayTab(tab)` | |
@@ -178,7 +179,7 @@ interface TabKindDef {
   label: string;                 // new-tab menu, default tab title
   Icon: ComponentType<{ size?: number }>;
   View: ComponentType<TabViewProps>;   // { tab, paneId, visible, focused }
-  Label?: ComponentType<TabLabelProps>; // { tab, active }: replaces icon + title in the tab
+  Label?: ComponentType<TabLabelProps>; // { tab, active }: replaces icon + title in the tab; may hold buttons
 }
 ```
 
@@ -187,7 +188,7 @@ interface TabKindDef {
 | `agent` | `features/agents/tab.tsx` | agent / chat PR | Old Agents panel in a column (`.ag-placeholder`); `Label` shows status dot + provider id. |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its host (`localhost:3000`) and `sub` its document title; all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
-| `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
+| `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
 | `editor` | `features/editor/tab.tsx` | editor PR | **Real.** One tab per file; `ref` names the file (see "Editor tabs" below). No tree: that is the Files tab. |
 
 Facts a `View` can rely on:
@@ -383,20 +384,60 @@ too, and mounts `useEnvFeed(shown)`.
   (rows that stay for their fold when they leave), `Tick` (text that ticks
   when it changes). `env.css` has the timing.
 
-### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` (owner: stage PR)
+### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` (owner: stage PR)
 
 Panes are absolutely positioned by `paneRects(tree)` in %, keyed by pane id
 (`data-pane`), with `data-edge-*`, `data-kind`, `.st-solo`, `.st-multi`,
-`.st-focused`, `.st-first-active`. One handle per split drags
-`setSplitRatio` (plain: no keyboard, no snap). The new-tab menu lists
-`tabKinds`.
+`.st-focused`, `.st-first-active`. A pane that lost its last tab stays for
+200ms as `.st-leaving` (inert, holding no views) while it fades.
 
-**Dragging tabs is not built.** The actions it needs are (`moveTab`,
-`splitPane`); the pointer drag, ghost and drop zones (`.st-ghost`, `.st-drop`
-in `design/prototype/js/stage.js`) are the stage owner's. Until then panes
-are split from the keyboard and the palette: `Mod+\` toggles side by side,
-"Move this tab to a new pane on the right / below", and "Layout: …" for the
-presets.
+The strip (`.st-strip > .st-tabs[role=tablist]`) holds one `.st-hl` (the
+highlight that slides under the active tab and joins it to the body), the
+tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
+
+```
+.st-tab[data-tab][data-kind]  (+ .st-active .st-first .st-dirty; data-leaving while it closes up)
+├─ div.st-tab-main[role=tab][tabindex=0]   the kind's Label, else icon + title
+└─ button.st-tab-btn.st-tab-x              "Close <title> tab"
+```
+
+`.st-tab-main` is a `div`, not a button, so a kind's `Label` may hold
+buttons of its own (the agent tab's harness menu): a press on any `button`,
+`a`, `input` or `[role=menu]` inside a tab neither drags it nor is swallowed.
+Without a `Label` the title is `tab.title`, else the file name of an editor
+tab's `ref`, else the kind's `label`. `tab.dirty` (set with
+`setTabDirty(tabId, dirty)`, not remembered) shows a dot in place of the
+close x. Enter/Space show a tab, Left/Right move between tabs.
+
+The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
+keys, Escape): the kinds of `tabKinds`, Agent first. Agent opens an agent for
+a workspace that is not on screen yet; Terminal and Editor always open a new
+tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
+because their panels are still shared. **A kind that becomes one-thing-per-tab
+adds itself to `PER_TAB` in `TabStrip.tsx`.**
+
+Dragging a tab (`tabDrag.ts`, after 5px of travel; Escape cancels): along a
+strip reorders it (`moveTab` with an index; the pane keeps showing the tab it
+showed), onto another pane's strip or the middle of its body moves it, onto
+the outer 28% of a body splits that pane on that side (`splitPane`). While
+it lasts the stage has `.st-dnd` (views take no pointer events), a copy of
+the tab (`.st-ghost`) follows the pointer, `.st-drop` shows the body zone and
+the strip's tabs part around `.st-mark`. The decisions are pure functions in
+`stageGeometry.ts` (`hitTest`, `stripIndex`, `zoneBox`, `stripGap`,
+`applyDrop`, `dragRatio`, `keepLeaving`); the pointer layer only measures
+and draws, and sets nothing on a tab but inline styles and `data-*`
+(`data-src`, `data-anim`, `data-shift`). No view is remounted by any of it
+(`Stage.test.tsx` proves it).
+
+One handle per split (`button.st-handle[data-axis]`, 4×44 / 44×4) drags
+`setSplitRatio` by the pointer's travel and moves by 0.02 with the arrow
+keys along its axis; ratios clamp to 0.2–0.8. Everything draggable also has
+a keyboard path: `Mod+\` toggles side by side, "Move this tab to a new pane
+on the right / below", "Layout: …" for the presets.
+
+Scripted motion (tabs growing in and out, the ghost's landing, the
+highlight following a tab) is skipped under `prefers-reduced-motion` and
+where the engine has no Web Animations (jsdom): then nothing lingers.
 
 ### Overlays: `app/overlays/` (shared)
 
@@ -432,13 +473,13 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `sidebar.*` | `sb-` | `app/shell/Sidebar.tsx`, `app/shell/sidebar.css`, `features/sidebar/*`, `features/welcome/*` (`wl-`) | Pill ⇄ tray grow; footer buttons travel; rows rise in staggered (also on first open, via `@starting-style`); welcome fades/scales out; status dot pulse; sliding selection highlight (`.sb-hl`), glued to its row while others collapse; row enter/leave collapse; hover actions slide in over the dot and hint | — |
 | `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label ⇄ switcher cross-slide; repo-only controls fade/slide in; `/ branch` slides in and out; branch name swap; repository menu opens and closes | Bell shake, badge pop; attention popover |
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast enter and collapse out; modal and scrim in and out | — |
-| `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
+| `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles, fade in and fade out; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray; sliding tab highlight with the curved joins; tabs grow in and out; tab drag (lift, ghost, drop zones, strip gap and marker, landing); handle hover/drag/keyboard | A closed tab's view fading out (`.st-gone`): the view unmounts with its tab |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/*` (`BrowserView.tsx`, `browser.css`) | View fades in; loading bar (`tl-load`, as transitions: a real load has no fixed length); page rises in (`tl-page`) and dims while loading (both iframe mode only: a native webview is not DOM); reload icon turns (`tl-rot`); address row focus ring | The "Reloaded" chip (needs a hot-reload signal from a dev server) |
 | `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; tray / pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
-| `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
+| `diagrams.*` | `dg-` | `features/diagrams/*` (`diagrams.css`) | List rows (rise in, collapse out, rename shake, hover actions); narrow list slides over; save word fades between states; banner slides down; title and canvas fade on switching; menus pop | The stand-in canvas itself (shapes scaling in, `dg-in`'s scale): the canvas is Excalidraw, which only fades in |
 
 ## Commands and keys
 
@@ -470,6 +511,5 @@ tab`, `Move this tab to a new pane on the right / below`
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.
-- Placeholders: the agent view, the bell, static (non-sliding) tab highlights, and
-  tab dragging (not built).
+- Placeholders: the agent view, the bell, and whatever the table above still lists.
 - `tests/bdd` drivers have not been updated to the new shell.
