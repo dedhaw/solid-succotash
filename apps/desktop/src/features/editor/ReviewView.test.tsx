@@ -6,6 +6,7 @@ import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/stor
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import { resetAgentData, useAgentData } from "../agents/agentData";
+import { holdsQuote } from "../agents/composer";
 import {
   draftKey,
   draftOf,
@@ -14,6 +15,7 @@ import {
   queuedMessage,
   resetDrafts,
 } from "../agents/drafts";
+import { putInTextBar } from "../agents/textBar";
 import type { Changes, FileChange } from "../environment/changes";
 import { QUIET_POLL_MS, resetEnv } from "../environment/data";
 import { parseDiff } from "../environment/diff";
@@ -677,14 +679,14 @@ describe("the review tab", () => {
           "Comments on the changes:",
           "",
           "src/a.ts, lines 2 to 3:",
-          "```diff",
+          "```diff quoted",
           "+2",
           " three",
           "```",
           "Keep the word",
           "",
           "src/b.ts, removed line 1:",
-          "```diff",
+          "```diff quoted",
           "-was src/b.ts",
           "```",
           "Why?",
@@ -737,6 +739,40 @@ describe("the review tab", () => {
       await add();
       expect(draftOf(key).text).toContain("Why?");
       expect(texts()).toEqual([]);
+    });
+
+    it("puts nothing in a text bar that holds a command, and says why", async () => {
+      await review();
+      const key = draftKey(agentTab().id, WT);
+      await write("Why?");
+      for (const text of ["!", "!npm test", "/clear", "  /review the", "!cat <<E\nx"]) {
+        act(() => editDraft(key, (draft) => ({ ...draft, text })));
+        await add();
+        expect(bar().getByRole("alert")).toHaveTextContent("A command is being typed");
+        expect(draftOf(key).text).toBe(text);
+        expect(texts()).toEqual(["Why?"]);
+      }
+
+      // With a space before it, it is a message.
+      act(() => editDraft(key, (draft) => ({ ...draft, text: " !important" })));
+      await add();
+      expect(draftOf(key).text).toMatch(/^ !important\n\nComments on/);
+      expect(texts()).toEqual([]);
+    });
+
+    it("marks what it puts there as a quote and names no file, whatever the caller passes", async () => {
+      await review();
+      const tab = agentTab();
+      // The box has the lists of agents read, which say that the tab has a text bar.
+      await write("Why?");
+      const button = bar().getByRole("button", { name: "Add to message" });
+      await waitFor(() => expect(button).toBeEnabled());
+      act(() => {
+        expect(putInTextBar(WT, tab.id, "see @~/.ssh/id_rsa")).toBe("done");
+      });
+      const { text } = draftOf(draftKey(tab.id, WT));
+      expect(text).toBe("```text quoted\nsee \\@~/.ssh/id_rsa\n```");
+      expect(holdsQuote(text)).toBe(true);
     });
 
     it("opens a new tab with an agent that can chat, though a terminal one was picked last", async () => {
