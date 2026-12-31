@@ -69,9 +69,9 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 /// The providers the app ships with.
 ///
-/// Checked against `--help` of Claude Code 2.1, Codex CLI 0.179 and opencode
-/// 2.5. Gemini CLI was not installed when this was written, so its entry
-/// follows its documentation and is unconfirmed.
+/// Checked against `--help` of Claude Code 2.1, Codex CLI 0.179, opencode 2.5
+/// and Antigravity CLI 1.6. Gemini CLI was not installed when this was
+/// written, so its entry follows its documentation and is unconfirmed.
 pub fn builtin() -> Vec<ProviderDef> {
     vec![
         ProviderDef {
@@ -119,6 +119,18 @@ pub fn builtin() -> Vec<ProviderDef> {
             // `opencode auth list` prints stored integrations rather than
             // answering yes or no, so it is not used.
             status_args: None,
+            version_args: strings(&["--version"]),
+            builtin: true,
+        },
+        ProviderDef {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            program: "agy".into(),
+            args: vec![],
+            // Not `--prompt`: that one prints an answer and exits.
+            prompt: PromptStyle::Flag("--prompt-interactive".into()),
+            login_args: Some(strings(&["login"])),
+            status_args: Some(strings(&["login", "--status"])),
             version_args: strings(&["--version"]),
             builtin: true,
         },
@@ -304,9 +316,9 @@ mod tests {
     }
 
     #[test]
-    fn builtins_are_the_four_known_agents() {
+    fn builtins_are_the_five_known_agents() {
         let ids: Vec<String> = builtin().into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["claude", "codex", "gemini", "opencode"]);
+        assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "agy"]);
     }
 
     #[test]
@@ -330,6 +342,22 @@ mod tests {
             def("opencode").session_args(Some("fix the; rm -rf thing")),
             ["--prompt", "fix the; rm -rf thing"]
         );
+    }
+
+    #[test]
+    fn antigravity_takes_its_prompt_interactively_and_has_a_status_check() {
+        let agy = def("agy");
+        assert_eq!(agy.name, "Antigravity");
+        assert_eq!(agy.program, "agy");
+        assert!(agy.session_args(None).is_empty());
+        // `--prompt` would answer once and exit instead of starting a session.
+        assert_eq!(
+            agy.session_args(Some("--fix the build")),
+            ["--prompt-interactive", "--fix the build"]
+        );
+        assert_eq!(agy.login_args, Some(strings(&["login"])));
+        assert_eq!(agy.status_args, Some(strings(&["login", "--status"])));
+        assert_eq!(agy.version_args, ["--version"]);
     }
 
     #[test]
@@ -436,15 +464,18 @@ mod tests {
         .unwrap();
         let providers = load(tmp.path());
         let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "aider"]);
+        assert_eq!(
+            ids,
+            ["claude", "codex", "gemini", "opencode", "agy", "aider"]
+        );
         assert_eq!(providers[0].program, "claude");
     }
 
     #[test]
     fn load_falls_back_to_builtins_when_the_file_is_missing_or_broken() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(load(tmp.path()).len(), 4);
+        assert_eq!(load(tmp.path()).len(), 5);
         std::fs::write(tmp.path().join(USER_PROVIDERS_FILE), "nope = [").unwrap();
-        assert_eq!(load(tmp.path()).len(), 4);
+        assert_eq!(load(tmp.path()).len(), 5);
     }
 }

@@ -97,7 +97,7 @@ function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
       title: "New agent",
       group: "Agents",
       shortcut: "Mod+Shift+A",
-      keywords: ["start", "run", "claude", "codex"],
+      keywords: ["start", "run", "claude", "codex", "agy", "antigravity"],
       // The button's own rule.
       enabled: blocked === null,
       run: () => {

@@ -1,5 +1,5 @@
-//! Agent providers (Claude Code, Codex, Gemini, opencode, user-defined) and
-//! the sessions started with them.
+//! Agent providers (Claude Code, Codex, Gemini, opencode, Antigravity,
+//! user-defined) and the sessions started with them.
 //!
 //! - **Providers** are data ([`providers::ProviderDef`]): detection, sign-in
 //!   and session start are all "run this binary with these arguments".

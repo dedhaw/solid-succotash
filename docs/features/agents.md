@@ -4,7 +4,7 @@ Run several coding agents at once, each in a worktree, and see which is working
 where and when it ends.
 
 A **provider** is a coding-agent CLI (Claude Code, Codex, Gemini CLI, opencode,
-or one you define). A **session** is one run of a provider in a worktree. It
+Antigravity, or one you define). A **session** is one run of a provider in a worktree. It
 runs in a daemon-owned terminal, so you can watch and type into it like any
 other terminal.
 
@@ -77,15 +77,19 @@ only way it learns that an agent ended.
 | `codex` | `codex` | `codex -- <prompt>` | `codex login` | `codex login status` |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (it asks on start) | none |
 | `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode auth login` | none |
+| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy login` | `agy login --status` |
 
 The prompt is always passed as one argument, never through a shell.
 
 What was checked, and what was not:
 
-- Subcommands and flags for `claude` (2.1), `codex` (0.179) and `opencode`
-  (2.5) were read from their `--help`.
-- `claude auth status` and `codex login status` were seen to exit 0 when
-  signed in. That they exit non-zero when signed out was not tested.
+- Subcommands and flags for `claude` (2.1), `codex` (0.179), `opencode`
+  (2.5) and `agy` (Antigravity CLI 1.6.6) were read from their `--help`.
+- `claude auth status`, `codex login status` and `agy login --status` were
+  seen to exit 0 when signed in. That they exit non-zero when signed out was
+  not tested (`agy`'s help says it exits 1).
+- `agy --prompt` is not used: it prints an answer and exits.
+  `--prompt-interactive` starts a session with the prompt.
 - `gemini` was not installed, so its row is from its documentation only.
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
