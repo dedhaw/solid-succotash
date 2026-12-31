@@ -936,6 +936,7 @@ fn every_kind_of_detail_counts_and_can_be_dropped() {
         duration_ms: None,
         result,
         subagent: None,
+        started_at_ms: None,
     };
     let mut full: Vec<ChatItemBody> = details.into_iter().map(|it| asked(Some(it))).collect();
     full.push(reported(Some(text())));
@@ -1478,3 +1479,6 @@ fn a_failure_is_news_once_and_so_is_its_end() {
     assert!(store.forget_failure("one"));
     assert!(!store.forget_failure("one"));
 }
+
+#[path = "workflow_tests.rs"]
+mod workflows;
