@@ -2477,6 +2477,23 @@ not of the content (`trayExclusion.ts`, `useTrayExclusion.ts`).
 and model, the open menu),
 with one set of watchers for all tabs.
 
+### Text put in the text bar
+
+Other parts of the app can put a text in an agent's text bar, for the person to
+read, change and send. `textBar.ts` is the only way in, and it never sends:
+
+- `putInTextBar(worktree, tabId, text)` adds it after what is already there and
+  shows the tab; `tabId` null opens a new agent tab. It says what became of the
+  text: `done`, `no text bar`, or `busy` while a queued message is being
+  changed there. Keep the text until it is `done`.
+- `hasTextBar` is true only for a tab that shows a text bar for certain. An
+  agent that runs in a terminal has none.
+- `AgentPick.tsx` lets the person pick which agent: `useAgentPick(worktree)` and
+  `<AgentPick />`.
+- `fenced(text, language)` quotes a text that may hold backticks.
+
+The review tab's comments use it (docs/features/changes.md, "Comments").
+
 ### Settings: Terminal agents
 
 The older panel for agents that run in terminals (`AgentsPanel.tsx`; also the
