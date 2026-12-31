@@ -104,6 +104,8 @@ Five things Codex does that the codec works around, each seen in a recording:
 - What a sub-agent runs MUST be shown, asked about and ended like what the
   chat's own turn runs.
 - A request the codec cannot show in full MUST be refused, not shown in part.
+- A request of an MCP server MUST NOT be shown as Codex's. What a server
+  writes (`_meta`, the message) is no proof; the call Codex said it began is.
 - Codex MUST NOT be registered in `builtin_adapters` before approvals work
   (ADR-004).
 
@@ -111,7 +113,11 @@ Five things Codex does that the codec works around, each seen in a recording:
 
 - `crates/core/src/agents/chat/codex_tests.rs`:
   `asks_first_and_says_so_for_this_conversation_only`,
-  `nothing_is_allowed_without_a_person`,
+  `what_cannot_be_shown_is_refused`,
+  `what_goes_beyond_the_command_is_shown_too`,
+  `a_change_is_shown_with_every_file_it_touches`,
+  `a_command_never_looks_as_if_the_sandbox_held`,
+  `a_server_cannot_pass_its_question_off_as_a_tool_call`,
   `an_interrupted_turn_takes_its_commands_along`,
   `an_interrupted_turn_takes_its_sub_agents_along`,
   `what_a_sub_agent_does_is_shown_as_its_own`,
