@@ -271,11 +271,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
 | `POST /chats` | `{ provider, worktree, prompt?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
-| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn | `201` and the `user` item |
+| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
+| `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
@@ -311,7 +312,30 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   delivered is lost.
 - `POST /messages` answers `400 invalid` when the text is empty or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
-  interrupt it first), and once the session has ended (`running: false`).
+  interrupt it first), and in a chat that has ended and cannot be continued
+  (`running: false` and `resumable: false`; the message starts with "this
+  chat has ended", and gives the reason when there is one to give).
+- **A message to an ended chat that is `resumable` continues it.** The CLI is
+  started again in the same worktree on the same conversation, in the
+  session's `mode` and with its `requested_model` (Claude Code: `--resume
+  <its session id>`, as after a restart), and the message is its next turn.
+  The chat keeps its id, title, transcript, cost and `started_at_ms`. The
+  route answers `201` with the `user` item as usual, once the process is
+  started. Events, in this order: one `session` with `running: true`,
+  `status: "working"` and `resumable: false`, then the `item` of the message,
+  then the turn like any other. A second message sent at the same moment is
+  answered "still working". A message sent while the chat is being stopped
+  waits until the process has gone, then starts it again. Stop and interrupt
+  work on the started chat like on any other; a chat stopped before its CLI
+  answered stays `resumable`.
+- If the CLI started this way will not pick the conversation up (it exits
+  before it has finished a turn, and nobody stopped it), the chat ends the
+  usual way: `failed`, with the CLI's error output in an `error` item. From
+  then on it is `resumable: false`, also after a restart, so the next message
+  is refused and the app starts a new chat instead of trying again.
+- `POST /title` answers with the session and publishes `session`. `title` is
+  one line of at most 120 characters (`400 invalid` when it is empty or
+  longer). It works whether the agent is alive or not.
 - The chat view does not send into a turn. A message written while the agent
   works is **queued** in the view (a list above the text bar, each row
   removable) and sent when the turn ends, oldest first, one per turn.
@@ -349,8 +373,10 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   are asked about), `"accept_edits"` (file edits are made, the rest is asked
   about) or `"plan"` (it reads and plans and changes nothing). There is no
   mode that skips every check. `POST /mode` works in the middle of a turn and
-  holds from the agent's next action; it answers `400 invalid` once the
-  session has ended. The session shows the new mode at once; if the agent
+  holds from the agent's next action. In an ended chat that is `resumable` it
+  starts nothing: the mode is kept on the session (and `session` published),
+  and the agent is started in it by the next message. In an ended chat that
+  is not, it answers `400 invalid`. The session shows the new mode at once; if the agent
   refuses the change, or changes mode by itself (leaving plan mode), a
   `session` event says which mode it is really in. For Claude Code this is
   `--permission-mode` at the start and a `set_permission_mode` control request
@@ -361,7 +387,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   `{ "model": "sonnet" }`, or `{ "model": null }` for the CLI's own default.
   It answers with the session, whose `requested_model` is already the new
   one, and publishes `session`. It answers `400 invalid` for a model that is
-  not acceptable and once the session has ended. The session's `model` (what
+  not acceptable and in an ended chat that is not `resumable`. In an ended
+  chat that is `resumable` it starts nothing: `requested_model` is kept, and
+  the agent is started with it by the next message. The session's `model` (what
   the agent says it uses) follows when the agent has answered. If the agent
   refuses the model (it does not know it), `requested_model` goes back to
   what it was and a `session` event says so; nothing is added to the
@@ -435,7 +463,7 @@ chat was last saved:
 |---|---|
 | Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
 | Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item, and the chat is `working` again |
-| Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started again |
+| Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started by the restart; `resumable` is worked out anew, and the next message starts it again if it is true (see [Routes](#routes)) |
 | Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
 
 - In every restored chat nothing is left open: unanswered permission requests
@@ -453,7 +481,10 @@ chat was last saved:
 - If the CLI itself refuses to resume (Claude Code no longer has the
   conversation, say), it exits and the chat ends the usual way, with the
   CLI's error output in an `error` item.
-- A chat that could not be continued stays ended; it is not tried again.
+- A chat that could not be continued stays ended; the restart does not try
+  again. A message can, as long as the chat is `resumable`.
+- A chat's file is written again at the start only if restoring changed the
+  chat (something was left open, or `resumable` is not what was saved).
 - `seq` goes on from where it was plus 100 000, so every event after a restart
   is newer than anything a client saw before it. A client that kept a
   transcript across the restart sees a skipped `seq` and fetches again.
@@ -481,7 +512,8 @@ chat was last saved:
       subagents,       // SubagentSummary[]: every sub-agent started, oldest first
       spawned,         // string[]: paths of the worktrees this agent created
       started_at_ms, updated_at_ms,
-      seq              // number of this session's last event (see Events)
+      seq,             // number of this session's last event (see Events)
+      resumable        // an ended chat that the next message starts again
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms }
     SubagentSummary   { item_id, name, description, status }
@@ -509,7 +541,17 @@ in a menu compare `requested_model`; to show what is running use `model`.
 `running` is separate from `status`: after a `done` or `failed` turn the agent
 is normally still alive and takes the next message. `running: false` means the
 process has gone (stopped, crashed, or left by itself); the session stays
-listed until it is deleted, and cannot be continued.
+listed until it is deleted.
+
+`resumable` says whether an ended chat can be continued: it is true when the
+process has gone, the agent had said which conversation it was in (it does
+with its first turn), its provider is installed and can pick a conversation
+up (Claude Code can), the worktree is still a directory, and the CLI has not
+refused to resume it before. It is false while `running` is true. The daemon
+works it out when the agent ends, when it starts, and each time
+`GET /chats/{id}` is read (a change is published as `session`); `GET /chats`
+gives the last answer. A daemon older than this field never sends it: read a
+missing `resumable` as false.
 
 Every item has `id` (unique within the session, never changes; an item is
 updated in place), `at_ms`, and `type` with these fields:
@@ -570,7 +612,9 @@ updated in place), `at_ms`, and `type` with these fields:
 - `error` items are written by the daemon: "Claude Code stopped unexpectedly
   (exit code 3). It said: …" with the end of the CLI's error output.
 - `notice`: plain text, cut at 2000 characters. `level` is `info` or
-  `warning` (something was stopped: a hook blocked the prompt). A daemon
+  `warning` (something was stopped: a hook blocked the prompt). The daemon
+  writes one itself, "Claude Code ended the session.", when the CLI exits
+  with code 0 between turns and nobody stopped it. A daemon
   older than this item never sends it; a saved transcript without any reads
   as before.
 
