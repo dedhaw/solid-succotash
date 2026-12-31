@@ -124,7 +124,8 @@ describe("main window top bar", () => {
     expect(screen.getByRole("button", { name: "Switch repository" })).toHaveTextContent(
       "fix-login",
     );
-    expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
+    // The label stays in the DOM to slide out; it is hidden from everyone.
+    expect(screen.getByText("Workspace")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("restores the repository's tabs and layout from before a reload", async () => {

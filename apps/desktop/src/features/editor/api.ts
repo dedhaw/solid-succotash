@@ -77,3 +77,14 @@ export function locate(absolute: string, worktree: string | null): { root: strin
   const cut = absolute.lastIndexOf("/");
   return { root: absolute.slice(0, cut) || "/", path: absolute.slice(cut + 1) };
 }
+
+/**
+ * The unified diff of one file against HEAD (`/api/changes`, see
+ * docs/features/changes.md). Rejects when `root` is not a worktree of a
+ * registered repository.
+ */
+export function fileDiff(root: string, path: string): Promise<{ diff: string; binary: boolean }> {
+  return api<{ diff: string; binary: boolean }>("/api/changes/diff", {
+    query: { worktree: root, path },
+  });
+}

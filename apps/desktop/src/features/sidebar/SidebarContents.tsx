@@ -1,18 +1,34 @@
 /**
- * What the sidebar tray lists: Workspaces, Terminals, Browsers. A simple
- * working version: the sidebar pull request owns this folder. The box around
- * it (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
+ * What the sidebar tray lists: Workspaces (one per git worktree, main first),
+ * Terminals and Browsers (the open tabs of those kinds). The box around it
+ * (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
- * Terminals and Browsers list the tabs of those kinds that are open in the
- * panes; the real lists (every terminal and browser tab, with titles) come
- * with their features.
+ * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
+ * the selected workspace, rows grow in and collapse out (rows.tsx), and the
+ * hover actions slide in over the row's right edge.
  */
-import { GitBranch, Plus } from "lucide-react";
-import type { CSSProperties } from "react";
+import { Folder, GitBranch, Plus, X } from "lucide-react";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { formatShortcut } from "../../app/commands";
-import type { TabKind } from "../../app/workspace/model";
+import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
+import { onDaemonChange } from "../../lib/daemon";
+import { canReveal, fileManagerName } from "../../lib/native";
+import { fetchProviders } from "../agents/api";
 import { tabKind } from "../tabKinds";
+import { newTerminalTab } from "../terminal/terminals";
+import { closeWorkspace, revealWorkspace } from "./actions";
+import { NewWorkspace } from "./NewWorkspace";
+import { type Presence, ROW_MS, Row, reducedMotion, sameRows, usePresence } from "./rows";
 import "./sidebar.css";
 
 const STATUS_WORDS: Record<Workspace["status"], string> = {
@@ -22,22 +38,105 @@ const STATUS_WORDS: Record<Workspace["status"], string> = {
   done: "done",
 };
 
-function subtitle(workspace: Workspace): string {
-  if (!workspace.harness) return workspace.main ? "your checkout" : "no agent yet";
-  return `${workspace.harness} · ${STATUS_WORDS[workspace.status]}`;
+/** "2m", "1h 5m"; nothing under a minute. */
+function elapsed(since: number, now: number): string {
+  const minutes = Math.floor((now - since) / 60_000);
+  if (minutes < 1) return "";
+  if (minutes < 60) return `${minutes}m`;
+  const rest = minutes % 60;
+  return rest ? `${Math.floor(minutes / 60)}h ${rest}m` : `${Math.floor(minutes / 60)}h`;
 }
 
-/** `--i` staggers the rows as the tray opens. */
+/** The line under a branch name: "Claude Code · working 2m". */
+export function subtitle(workspace: Workspace, harness: string | null, now: number): string {
+  if (workspace.main && workspace.status === "idle") return "your checkout";
+  let words = STATUS_WORDS[workspace.status];
+  if (workspace.status === "working" && typeof workspace.since === "number") {
+    const time = elapsed(workspace.since, now);
+    if (time) words = `${words} ${time}`;
+  }
+  return harness ? `${harness} · ${words}` : words;
+}
+
+/** `--i` staggers the items as the tray opens. */
 const order = (index: number) => ({ "--i": index }) as CSSProperties;
 
-function WorkspaceRow({ workspace, index }: { workspace: Workspace; index: number }) {
+/** Provider names by id ("claude" -> "Claude Code"), asked for once a workspace has an agent. */
+function useHarnessNames(needed: boolean): Record<string, string> {
+  const [names, setNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!needed) return;
+    let current = true;
+    const load = () => {
+      fetchProviders()
+        .then((providers) => {
+          if (!current) return;
+          setNames(Object.fromEntries(providers.map((provider) => [provider.id, provider.name])));
+        })
+        .catch(() => {
+          // No agents service: the provider's id is shown as it is.
+        });
+    };
+    load();
+    const stop = onDaemonChange(load);
+    return () => {
+      current = false;
+      stop();
+    };
+  }, [needed]);
+  return names;
+}
+
+/** The time, refreshed twice a minute while something is counting. */
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+function useCanReveal(): boolean {
+  return useSyncExternalStore(onDaemonChange, canReveal, () => false);
+}
+
+function WorkspaceRow({
+  row,
+  index,
+  at,
+  harness,
+  now,
+  reveal,
+  rowRef,
+}: {
+  row: Presence<Workspace>;
+  /** Place among the workspaces, for the Mod+n hint. */
+  index: number;
+  at: number;
+  harness: string | null;
+  now: number;
+  reveal: boolean;
+  rowRef: (element: HTMLLIElement | null) => void;
+}) {
+  const workspace = row.item;
   const selected = useWorkspace((state) => state.workspaceId === workspace.id);
   const selectWorkspace = useWorkspace((state) => state.selectWorkspace);
+  const closable = !workspace.main;
+  const acted = reveal || closable;
   return (
-    <li className="sb-item sb-ws" style={order(index)}>
+    <Row
+      entering={row.entering}
+      leaving={row.leaving}
+      order={at}
+      className={acted ? "sb-ws sb-acted" : "sb-ws"}
+      rowRef={rowRef}
+    >
       <button
         type="button"
-        className={selected ? "sb-row sb-row-ws sb-active" : "sb-row sb-row-ws"}
+        className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
         aria-current={selected ? "true" : undefined}
         title={workspace.path}
         onClick={() => selectWorkspace(workspace.id)}
@@ -47,15 +146,164 @@ function WorkspaceRow({ workspace, index }: { workspace: Workspace; index: numbe
         </span>
         <span className="sb-text">
           <span className="sb-branch">{workspace.branch}</span>
-          <span className="sb-sub">{subtitle(workspace)}</span>
+          <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
         </span>
         <span className="sb-meta">
           <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
-          {index < 9 ? <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span> : null}
+          {index < 9 && !row.leaving ? (
+            <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
+          ) : null}
         </span>
       </button>
-    </li>
+      {acted ? (
+        <div className="sb-acts">
+          {reveal ? (
+            <button
+              type="button"
+              className="ws-iconbtn sb-act"
+              aria-label={`Reveal ${workspace.branch} in ${fileManagerName()}`}
+              title={`Reveal in ${fileManagerName()}`}
+              onClick={() => void revealWorkspace(workspace)}
+            >
+              <Folder size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+          {closable ? (
+            <button
+              type="button"
+              className="ws-iconbtn sb-act sb-act-close"
+              aria-label={`Close workspace ${workspace.branch}`}
+              title="Close workspace"
+              onClick={() => void closeWorkspace(workspace)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </Row>
   );
+}
+
+/** The Workspaces list, with the highlight that slides to the selected row. */
+function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
+  const workspaceId = useWorkspace((state) => state.workspaceId);
+  const reveal = useCanReveal();
+  const names = useHarnessNames(rows.some((row) => row.item.harness !== null));
+  const now = useNow(
+    rows.some((row) => row.item.status === "working" && typeof row.item.since === "number"),
+  );
+
+  const highlight = useRef<HTMLLIElement>(null);
+  const elements = useRef(new Map<string, HTMLLIElement>());
+  const selected = useRef(workspaceId);
+  selected.current = workspaceId;
+
+  const place = useCallback(() => {
+    const bar = highlight.current;
+    if (!bar) return;
+    const row = selected.current === null ? undefined : elements.current.get(selected.current);
+    bar.classList.toggle("sb-on", row !== undefined);
+    if (!row) return;
+    bar.style.transform = `translateY(${row.offsetTop}px)`;
+    bar.style.height = `${row.offsetHeight}px`;
+  }, []);
+
+  /** Puts the highlight where it belongs without sliding there. */
+  const snap = useCallback(() => {
+    const bar = highlight.current;
+    if (!bar) return;
+    bar.style.transition = "none";
+    place();
+    void bar.offsetHeight;
+    bar.style.transition = "";
+  }, [place]);
+
+  // While rows collapse or grow the selected row moves: keep the highlight
+  // glued to it frame by frame.
+  const following = useRef({ until: 0, frame: 0 });
+  const follow = useCallback(() => {
+    const state = following.current;
+    state.until = performance.now() + ROW_MS + 60;
+    if (state.frame !== 0) return;
+    if (highlight.current) highlight.current.style.transition = "none";
+    const tick = () => {
+      place();
+      if (performance.now() < state.until) {
+        state.frame = requestAnimationFrame(tick);
+        return;
+      }
+      state.frame = 0;
+      const bar = highlight.current;
+      if (bar) {
+        void bar.offsetHeight;
+        bar.style.transition = "";
+      }
+    };
+    state.frame = requestAnimationFrame(tick);
+  }, [place]);
+
+  const before = useRef<Presence<Workspace>[] | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the selection and every row change move the highlight
+  useLayoutEffect(() => {
+    const previous = before.current;
+    before.current = rows;
+    if (previous === null) snap();
+    else if (!sameRows(previous, rows) && !reducedMotion()) follow();
+    else if (following.current.frame === 0) place();
+  }, [rows, workspaceId, names, now, follow, place, snap]);
+
+  useEffect(() => {
+    const state = following.current;
+    // Row heights depend on the web font: measure again once it is in.
+    let current = true;
+    void document.fonts?.ready?.then(() => {
+      if (current) snap();
+    });
+    const resized = () => {
+      if (state.frame === 0) snap();
+    };
+    window.addEventListener("resize", resized);
+    return () => {
+      current = false;
+      window.removeEventListener("resize", resized);
+      if (state.frame !== 0) cancelAnimationFrame(state.frame);
+      state.frame = 0;
+      if (highlight.current) highlight.current.style.transition = "";
+    };
+  }, [snap]);
+
+  let live = 0;
+  return (
+    <ul className="sb-list">
+      <li className="sb-hl" ref={highlight} aria-hidden="true" />
+      {rows.map((row, position) => {
+        const workspace = row.item;
+        const index = row.leaving ? -1 : live++;
+        return (
+          <WorkspaceRow
+            key={workspace.id}
+            row={row}
+            index={index}
+            at={1 + position}
+            harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+            now={now}
+            reveal={reveal}
+            rowRef={(element) => {
+              if (element) elements.current.set(workspace.id, element);
+              else elements.current.delete(workspace.id);
+            }}
+          />
+        );
+      })}
+    </ul>
+  );
+}
+
+interface ToolTab {
+  id: string;
+  tab: Tab;
+  paneId: string;
 }
 
 /** The open tabs of one kind, and a button to open another. */
@@ -63,70 +311,142 @@ function ToolList({
   kind,
   title,
   add,
+  rows,
   from,
 }: {
   kind: TabKind;
   title: string;
   add: string;
+  rows: Presence<ToolTab>[];
   from: number;
 }) {
-  const panes = useWorkspace((state) => state.panes);
+  // The tab in front in the focused pane: its row is lit.
+  const front = useWorkspace((state) => (state.repo ? focusedTab(state)?.id : undefined));
   const activateTab = useWorkspace((state) => state.activateTab);
   const openTab = useWorkspace((state) => state.openTab);
-  const { Icon, label } = tabKind(kind);
-  const open = panes.flatMap((pane) =>
-    pane.tabs.filter((tab) => tab.kind === kind).map((tab) => ({ pane, tab })),
-  );
+  const { Icon, Label, label } = tabKind(kind);
 
   return (
     <section aria-label={title}>
       <div className="sb-item sb-head sb-head-add" style={order(from)}>
         <h2 className="sb-label">{title}</h2>
-        <button type="button" className="ws-iconbtn" aria-label={add} onClick={() => openTab(kind)}>
+        <button
+          type="button"
+          className="ws-iconbtn"
+          aria-label={add}
+          title={add}
+          onClick={() => (kind === "term" ? newTerminalTab() : openTab(kind, { fresh: true }))}
+        >
           <Plus size={14} aria-hidden="true" />
         </button>
       </div>
       <ul className="sb-list">
-        {open.map(({ pane, tab }, index) => (
-          <li key={tab.id} className="sb-item" style={order(from + 1 + index)}>
-            <button
-              type="button"
-              className={pane.active === tab.id ? "sb-row sb-sel" : "sb-row"}
-              onClick={() => activateTab(pane.id, tab.id)}
+        {rows.map((row, index) => {
+          const { tab, paneId } = row.item;
+          const active = !row.leaving && front === tab.id;
+          return (
+            <Row
+              key={tab.id}
+              entering={row.entering}
+              leaving={row.leaving}
+              order={from + 1 + index}
             >
-              <span className="sb-ico">
-                <Icon size={14} />
-              </span>
-              <span className="sb-title">{label}</span>
-            </button>
-          </li>
-        ))}
+              <button
+                type="button"
+                className={active ? "sb-row sb-active" : "sb-row"}
+                aria-current={active ? "true" : undefined}
+                onClick={() => activateTab(paneId, tab.id)}
+              >
+                {tab.title ? (
+                  <>
+                    <span className="sb-ico">
+                      <Icon size={14} />
+                    </span>
+                    <span className="sb-title">{tab.title}</span>
+                    {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
+                  </>
+                ) : Label ? (
+                  <span className="sb-tab">
+                    <Label tab={tab} active={active} />
+                  </span>
+                ) : (
+                  <>
+                    <span className="sb-ico">
+                      <Icon size={14} />
+                    </span>
+                    <span className="sb-title">{label}</span>
+                  </>
+                )}
+              </button>
+            </Row>
+          );
+        })}
       </ul>
     </section>
   );
 }
 
-export function SidebarContents() {
-  const workspaces = useWorkspace((state) => state.workspaces);
+function useToolTabs(kind: TabKind): Presence<ToolTab>[] {
+  const panes = useWorkspace((state) => state.panes);
+  const open = useMemo(
+    () =>
+      panes.flatMap((pane) =>
+        pane.tabs
+          .filter((tab) => tab.kind === kind)
+          .map((tab): ToolTab => ({ id: tab.id, tab, paneId: pane.id })),
+      ),
+    [panes, kind],
+  );
+  return usePresence(open);
+}
+
+/** One repository's lists. Keyed by repository, so switching does not animate every row. */
+function Lists() {
+  const listed = useWorkspace((state) => state.workspaces);
+  const hasRepo = useWorkspace((state) => state.repo !== null);
+  // Closing the repository empties the list at once; the rows stay drawn so
+  // they can fade while the tray shrinks back to the pill.
+  const kept = useRef(listed);
+  if (hasRepo) kept.current = listed;
+  const workspaces = usePresence(kept.current);
+  const terminals = useToolTabs("term");
+  const browsers = useToolTabs("browser");
+  const afterWorkspaces = 1 + workspaces.length;
   return (
-    <nav className="sb-lists" aria-label="Workspace">
+    <>
       <section aria-label="Workspaces">
         <div className="sb-item sb-head" style={order(0)}>
           <h2 className="sb-label">Workspaces</h2>
         </div>
-        <ul className="sb-list">
-          {workspaces.map((workspace, index) => (
-            <WorkspaceRow key={workspace.id} workspace={workspace} index={index} />
-          ))}
-        </ul>
+        <WorkspaceList rows={workspaces} />
       </section>
-      <ToolList kind="term" title="Terminals" add="New terminal" from={workspaces.length + 1} />
+      <ToolList
+        kind="term"
+        title="Terminals"
+        add="New terminal"
+        rows={terminals}
+        from={afterWorkspaces}
+      />
       <ToolList
         kind="browser"
         title="Browsers"
         add="New browser tab"
-        from={workspaces.length + 3}
+        rows={browsers}
+        from={afterWorkspaces + 1 + terminals.length}
       />
+    </>
+  );
+}
+
+export function SidebarContents() {
+  const repoId = useWorkspace((state) => state.repo?.id ?? null);
+  // Without a repository the last one's lists stay (hidden, inert) until another opens.
+  const shown = useRef("");
+  if (repoId !== null) shown.current = repoId;
+  return (
+    <nav className="sb-lists" aria-label="Workspace">
+      <Lists key={shown.current} />
+      <NewWorkspace />
     </nav>
   );
 }
