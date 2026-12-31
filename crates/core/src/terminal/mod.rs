@@ -395,7 +395,9 @@ impl Service {
     /// cut off by the daemon stopping. A command is never run again here.
     fn restore(&self, saved: Saved, shell_env: &[(String, String)]) {
         let Saved { meta, scrollback } = saved;
-        self.next_seq.fetch_max(meta.seq + 1, Ordering::Relaxed);
+        // The number is read from a file: it can be anything, the largest too.
+        self.next_seq
+            .fetch_max(meta.seq.saturating_add(1), Ordering::Relaxed);
         if lock(&self.terminals).contains_key(&meta.id) {
             return;
         }
