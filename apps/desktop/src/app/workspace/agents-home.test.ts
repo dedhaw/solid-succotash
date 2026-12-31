@@ -312,6 +312,17 @@ describe("a draft becomes its worktree from what the lists say", () => {
     expect(draftWorktreeAnnounced("c1", "/code/app-cart")).toBe(true);
   });
 
+  it("only once its repository can be read again", () => {
+    const chat = chatSession({ worktree: "/code/app", spawned: ["/code/app-cart"] });
+    store().syncDaemon([{ ...WITH_CART, error: "git: index.lock exists" }, SITE], null);
+    store().syncChats([chat]);
+    expect(draftBecame("draft:1")).toBeUndefined();
+    expect(store().workspaceId).toBe("draft:1");
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+    expect(store().workspaceId).toBe("/code/app-cart");
+  });
+
   it("goes with its pinned tab though another repository was on screen", () => {
     store().openTab("agent", { ws: "draft:1", fresh: true, ref: "c1" });
     store().openRepo("r2");
