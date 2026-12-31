@@ -2072,10 +2072,11 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   `seven_day`, else e.g. `30_day`. A limit that is not the account's own has its
   name added. The status is the daemon's: `allowed_warning` from 80%,
   `rejected` at 100%. A turn that ends with `usageLimitExceeded` was refused by
-  a limit, so the chat can go on at the reset (`limit_stop`). The time is that
-  of the windows at 100% which Codex named just before, the latest if there
-  are two. There is none if Codex says that credits or a workspace's own limit
-  are the reason. (Recorded with 0.180.0 and a stand-in for the service.)
+  a limit, so the chat can go on at the reset (`limit_stop`). Codex sends only
+  what is new, so the daemon keeps what it said of each limit. The time is that
+  of the limit's windows at 100%, the later of two. There is none if credits, a
+  workspace's own limit or a spending limit is the reason, or if two limits are
+  used up, since Codex does not say which one refused. (Recorded with 0.180.0 and a stand-in for the service.)
 - Not there: cost, slash commands, modes, forking and rewinding.
 
 ### Adding a provider

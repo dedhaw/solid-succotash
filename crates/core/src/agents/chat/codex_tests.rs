@@ -409,7 +409,7 @@ fn the_accounts_usage_limits_are_told() {
     }));
     let own = limit("1_day_Fast", 1.0, None, "rejected");
     assert_eq!(updates, vec![Update::Limits(vec![own])]);
-    assert!(told(json!({ "limitId": "codex", "primary": null, "secondary": null })).is_empty());
+    assert!(told(json!({ "limitId": "new", "primary": null, "secondary": null })).is_empty());
 }
 
 #[test]
@@ -421,17 +421,13 @@ fn a_turn_that_a_usage_limit_refused_says_when_it_resets() {
         let turn = json!({ "id": "turn-1", "status": "failed", "error": error });
         said("turn/completed", json!({ "turn": turn }))
     };
-    let used_up =
-        json!({ "primary": window(100, 1_798_741_141), "secondary": window(31, 1_799_137_541) });
-    let both = json!({ "primary": window(100, 5), "secondary": window(100, 9) });
-    let near = json!({ "primary": window(99, 5) });
-    let mut credits = used_up.clone();
-    credits["rateLimitReachedType"] = "workspace_member_credits_depleted".into();
-    let ended = |limits: &Value, info: &str| {
+    let ended = |said: &[Value], info: &str| {
         let mut codec = working();
-        let params = json!({ "rateLimits": limits });
-        let line = json!({ "method": "account/rateLimits/updated", "params": params });
-        codec.decode(&line.to_string());
+        for limits in said {
+            let params = json!({ "rateLimits": limits });
+            let line = json!({ "method": "account/rateLimits/updated", "params": params });
+            codec.decode(&line.to_string());
+        }
         let updates = codec.decode(&refused(info));
         let end = updates
             .iter()
@@ -441,13 +437,35 @@ fn a_turn_that_a_usage_limit_refused_says_when_it_resets() {
             _ => None,
         }
     };
-    let limit = "usageLimitExceeded";
-    assert_eq!(ended(&used_up, limit), Some(Some(1_798_741_141_000)));
-    assert_eq!(ended(&both, limit), Some(Some(9000)));
-    // Not guessed, and nothing to wait for.
-    assert_eq!(ended(&near, limit), Some(None));
-    assert_eq!(ended(&credits, limit), Some(None));
-    assert_eq!(ended(&used_up, "serverOverloaded"), None);
+    let when = |said: &[Value]| ended(said, "usageLimitExceeded").expect("a limit refused it");
+    let used_up =
+        json!({ "limitId": "codex", "primary": window(100, 4), "secondary": window(31, 9) });
+    assert_eq!(when(std::slice::from_ref(&used_up)), Some(4000));
+    assert_eq!(
+        ended(std::slice::from_ref(&used_up), "serverOverloaded"),
+        None
+    );
+    // Not guessed.
+    assert_eq!(when(&[]), None);
+    assert_eq!(when(&[json!({ "primary": window(99, 5) })]), None);
+    // What an update leaves out still holds: the week is used up too.
+    let week = json!({ "limitId": "codex", "secondary": window(100, 9) });
+    let five = json!({ "limitId": "codex", "primary": window(100, 4), "secondary": null });
+    assert_eq!(when(&[week, five]), Some(9000));
+    // Time does not help here, also when only an earlier update said so.
+    let mut credits = used_up.clone();
+    credits["rateLimitReachedType"] = "workspace_member_credits_depleted".into();
+    assert_eq!(when(&[credits, used_up.clone()]), None);
+    let mut spent = used_up.clone();
+    spent["spendControlReached"] = true.into();
+    assert_eq!(when(&[spent.clone()]), None);
+    spent["spendControlReached"] = false.into();
+    assert_eq!(when(&[spent]), Some(4000));
+    // Another limit does not take the place of the account's, and with both
+    // used up it is not known which one it was.
+    let other = |used| json!({ "limitId": "codex_other", "primary": window(used, 7) });
+    assert_eq!(when(&[used_up.clone(), other(20)]), Some(4000));
+    assert_eq!(when(&[used_up, other(100)]), None);
 }
 
 #[test]
