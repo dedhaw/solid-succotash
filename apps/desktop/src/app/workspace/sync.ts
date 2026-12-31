@@ -15,6 +15,7 @@ import {
 import { harnessName, knowsHarness, useAttention } from "../../features/attention/store";
 import type { RepoWorktrees, WorktreeCopied } from "../../features/worktrees/api";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
+import { noteSetups } from "../../features/worktrees/setups";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
@@ -61,6 +62,7 @@ export function refreshWorktrees(): Promise<void> {
       // A worktree selected while the list was on its way (restored at launch,
       // or just created) may be missing from it without being gone: ask again.
       const fresh = useShell.getState().activeWorktree === selected;
+      noteSetups(list);
       useWorkspace.getState().syncDaemon(list, null, fresh);
       if (!fresh) await refreshWorktrees();
     } catch {
