@@ -402,7 +402,7 @@ impl Service {
             return None;
         }
         // A model that cannot be passed on is not offered.
-        let source = match definition.model_flag {
+        let source = match definition.model_pick {
             Some(_) => definition.models.clone(),
             None => ModelSource::None,
         };
@@ -511,6 +511,13 @@ impl Service {
         let model = validate_model(request.model)?;
         takes_model(&provider, model.as_deref())?;
         let program = self.installed_program(&provider)?;
+        let own_server = {
+            let (runner, provider, program) =
+                (self.runner.clone(), provider.clone(), program.clone());
+            tokio::task::spawn_blocking(move || has_own_server(&*runner, &provider, &program))
+                .await
+                .unwrap_or(false)
+        };
 
         let mut sessions = self.shared.sessions.lock().await;
         let terminal_id = self
@@ -518,8 +525,8 @@ impl Service {
             .spawn(SpawnRequest {
                 cwd: PathBuf::from(&worktree),
                 program,
-                args: provider.session_args(prompt.as_deref(), model.as_deref()),
-                env: self.runner.env(),
+                args: provider.session_args(prompt.as_deref(), model.as_deref(), own_server),
+                env: session_env(self.runner.as_ref(), &provider, model.as_deref()),
                 title: Some(title.clone()),
             })
             .await?;
@@ -1605,11 +1612,13 @@ fn resume_sessions(
     runner: &dyn CommandRunner,
 ) -> bool {
     let mut changed = false;
+    // The daemon serves nothing yet, so each tool is asked once.
+    let mut own_servers = HashMap::new();
     for session in sessions
         .iter_mut()
         .filter(|session| session.status == SessionStatus::Running)
     {
-        if let Err(error) = resume_session(session, agents_dir, spawner, runner) {
+        if let Err(error) = resume_session(session, agents_dir, spawner, runner, &mut own_servers) {
             tracing::warn!(session = %session.id, provider = %session.provider, %error, "could not start an agent session again");
             session.status = SessionStatus::Failed;
             session.exit_code = None;
@@ -1624,6 +1633,7 @@ fn resume_session(
     agents_dir: &Path,
     spawner: &dyn Spawner,
     runner: &dyn CommandRunner,
+    own_servers: &mut HashMap<String, bool>,
 ) -> Result<()> {
     let provider = find_definition(agents_dir, &session.provider)?;
     let program = locate_installed(runner, &provider)?;
@@ -1637,6 +1647,9 @@ fn resume_session(
             session.worktree
         )));
     }
+    let own_server = *own_servers
+        .entry(session.provider.clone())
+        .or_insert_with(|| has_own_server(runner, &provider, &program));
     spawner.respawn(
         &session.terminal_id,
         SpawnRequest {
@@ -1645,11 +1658,29 @@ fn resume_session(
             // Never the original prompt: that would do the work again. The
             // model it was started with, though: a restart is no reason for
             // another one.
-            args: provider.resume_session_args(session.model.as_deref()),
-            env: runner.env(),
+            args: provider.resume_session_args(session.model.as_deref(), own_server),
+            env: session_env(runner, &provider, session.model.as_deref()),
             title: Some(session.title.clone()),
         },
     )
+}
+
+/// Whether the installed version of a provider can be told to do its work
+/// itself ([`ProviderDef::own_server_flag`]). Runs the tool, so it blocks.
+fn has_own_server(runner: &dyn CommandRunner, provider: &ProviderDef, program: &str) -> bool {
+    let flag = provider.own_server_flag.as_deref();
+    flag.is_some_and(|flag| runner.knows_flag(Path::new(program), flag))
+}
+
+/// The extra environment of a terminal session.
+fn session_env(
+    runner: &dyn CommandRunner,
+    provider: &ProviderDef,
+    model: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut env = runner.env();
+    env.extend(provider.model_env(model, |name| std::env::var(name).ok()));
+    env
 }
 
 fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
@@ -1661,7 +1692,7 @@ fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
 
 /// Refuses a model for a provider that has no way to be started with one.
 fn takes_model(provider: &ProviderDef, model: Option<&str>) -> Result<()> {
-    if model.is_some() && provider.model_flag.is_none() {
+    if model.is_some() && provider.model_pick.is_none() {
         return Err(Error::Invalid(format!(
             "{} cannot be started with a model of your choice; leave the model out",
             provider.name

@@ -73,26 +73,78 @@ pub struct ProviderDef {
     pub version_args: Vec<String>,
     /// How the models this CLI offers are listed.
     pub models: ModelSource,
-    /// The flag a model id follows on the command line, e.g. `--model`.
-    /// `None`: it cannot be started with a model, so none is offered.
-    pub model_flag: Option<String>,
+    /// How it is started with a model. `None`: it cannot be, so none is
+    /// offered.
+    pub model_pick: Option<ModelPick>,
+    /// The flag that makes an interactive session do its work itself, for a
+    /// tool that can leave it to a background server it shares with others.
+    /// There the agent would work on after its terminal was closed, and with
+    /// the server's environment instead of ours. Older versions of a tool do
+    /// not have it: ask [`super::CommandRunner::knows_flag`] first.
+    pub own_server_flag: Option<String>,
     pub builtin: bool,
 }
+
+/// How a model id reaches an interactive session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelPick {
+    /// It follows this flag, e.g. `--model`.
+    Flag(String),
+    /// As `model` in the JSON of [`OPENCODE_CONFIG`]. opencode's interactive
+    /// session has no flag for one.
+    OpencodeConfig,
+}
+
+/// The environment variable opencode reads settings from, over those in its
+/// files.
+const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 impl ProviderDef {
     /// The arguments that pick `model`. Empty for no model, and for a provider
     /// that has no flag for one.
     pub fn model_args(&self, model: Option<&str>) -> Vec<String> {
-        match (&self.model_flag, model) {
-            (Some(flag), Some(model)) => vec![flag.clone(), model.to_string()],
+        match (&self.model_pick, model) {
+            (Some(ModelPick::Flag(flag)), Some(model)) => vec![flag.clone(), model.to_string()],
             _ => Vec::new(),
         }
     }
 
+    /// The environment that picks `model`, for a provider that takes it that
+    /// way. `inherited` reads our own environment, which the session gets
+    /// too: settings that are there are kept.
+    pub fn model_env(
+        &self,
+        model: Option<&str>,
+        inherited: impl Fn(&str) -> Option<String>,
+    ) -> Vec<(String, String)> {
+        let (Some(ModelPick::OpencodeConfig), Some(model)) = (&self.model_pick, model) else {
+            return Vec::new();
+        };
+        let mut config: serde_json::Map<String, serde_json::Value> = inherited(OPENCODE_CONFIG)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        config.insert("model".into(), model.into());
+        let config = serde_json::Value::Object(config).to_string();
+        vec![(OPENCODE_CONFIG.to_string(), config)]
+    }
+
+    /// What every interactive session starts with. `own_server`: whether the
+    /// installed version knows [`ProviderDef::own_server_flag`].
+    fn base_args(&self, own_server: bool) -> Vec<String> {
+        let mut args = self.args.clone();
+        args.extend(self.own_server_flag.clone().filter(|_| own_server));
+        args
+    }
+
     /// Arguments for an interactive session, with `model` and `prompt` if
     /// there are any. The model comes first: a prompt can end the options.
-    pub fn session_args(&self, prompt: Option<&str>, model: Option<&str>) -> Vec<String> {
-        let mut args = self.args.clone();
+    pub fn session_args(
+        &self,
+        prompt: Option<&str>,
+        model: Option<&str>,
+        own_server: bool,
+    ) -> Vec<String> {
+        let mut args = self.base_args(own_server);
         args.extend(self.model_args(model));
         if let Some(prompt) = prompt {
             match &self.prompt {
@@ -110,8 +162,8 @@ impl ProviderDef {
     /// for a new session, with `model` if there is one. Never includes a
     /// prompt: handing the original one over again would make the agent do
     /// the work twice.
-    pub fn resume_session_args(&self, model: Option<&str>) -> Vec<String> {
-        let mut args = self.args.clone();
+    pub fn resume_session_args(&self, model: Option<&str>, own_server: bool) -> Vec<String> {
+        let mut args = self.base_args(own_server);
         args.extend(self.resume_args.iter().flatten().cloned());
         args.extend(self.model_args(model));
         args
@@ -129,10 +181,10 @@ fn strings(items: &[&str]) -> Vec<String> {
 /// written, so its entry follows its documentation and is unconfirmed, and it
 /// has no `resume_args`.
 ///
-/// The model commands were run with the same versions. opencode 2.5 lists its
-/// models, but its interactive session takes no model flag (`opencode --model
-/// x` prints the help and exits 1; only `opencode run` and `opencode mini`
-/// have the flag), so it has no `model_flag` and offers no models.
+/// The model commands were run with the same versions. opencode 2.5's
+/// interactive session takes no model flag (`opencode --model x` prints the
+/// help and exits 1; only `opencode run` and `opencode mini` have the flag),
+/// so it gets its model through [`ModelPick::OpencodeConfig`].
 pub fn builtin() -> Vec<ProviderDef> {
     vec![
         ProviderDef {
@@ -157,7 +209,8 @@ pub fn builtin() -> Vec<ProviderDef> {
                 "stream-json",
                 "--verbose",
             ])),
-            model_flag: Some("--model".into()),
+            model_pick: Some(ModelPick::Flag("--model".into())),
+            own_server_flag: None,
             builtin: true,
         },
         ProviderDef {
@@ -175,7 +228,10 @@ pub fn builtin() -> Vec<ProviderDef> {
             version_args: strings(&["--version"]),
             models: ModelSource::CodexJson(strings(&["debug", "models"])),
             // Also accepted after `resume --last`.
-            model_flag: Some("--model".into()),
+            model_pick: Some(ModelPick::Flag("--model".into())),
+            // "Run without the shared background server, even if it is
+            // already running".
+            own_server_flag: Some("--no-daemon".into()),
             builtin: true,
         },
         ProviderDef {
@@ -195,7 +251,8 @@ pub fn builtin() -> Vec<ProviderDef> {
             version_args: strings(&["--version"]),
             // No command that lists its models is known.
             models: ModelSource::None,
-            model_flag: Some("--model".into()),
+            model_pick: Some(ModelPick::Flag("--model".into())),
+            own_server_flag: None,
             builtin: true,
         },
         ProviderDef {
@@ -216,7 +273,10 @@ pub fn builtin() -> Vec<ProviderDef> {
             // One `provider/model` per line.
             models: ModelSource::Lines(strings(&["models"])),
             // Its interactive session has no flag for a model (see above).
-            model_flag: None,
+            model_pick: Some(ModelPick::OpencodeConfig),
+            // "Run with a private server instead of the background service",
+            // which has an environment of its own.
+            own_server_flag: Some("--standalone".into()),
             builtin: true,
         },
         ProviderDef {
@@ -234,7 +294,10 @@ pub fn builtin() -> Vec<ProviderDef> {
             version_args: strings(&["--version"]),
             // `id<TAB>name` per line.
             models: ModelSource::Lines(strings(&["models"])),
-            model_flag: Some("--model".into()),
+            model_pick: Some(ModelPick::Flag("--model".into())),
+            // "Run with an embedded language server instead of attaching to
+            // or starting a shared server".
+            own_server_flag: Some("--no-server".into()),
             builtin: true,
         },
     ]
@@ -422,7 +485,8 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
                 .version_args
                 .unwrap_or_else(|| strings(&["--version"])),
             models,
-            model_flag,
+            model_pick: model_flag.map(ModelPick::Flag),
+            own_server_flag: None,
             builtin: false,
         });
     }
@@ -481,13 +545,13 @@ mod tests {
 
     #[test]
     fn session_args_without_a_prompt_are_just_the_base_args() {
-        assert!(def("claude").session_args(None, None).is_empty());
-        assert!(def("opencode").session_args(None, None).is_empty());
+        assert!(def("claude").session_args(None, None, false).is_empty());
+        assert!(def("opencode").session_args(None, None, false).is_empty());
     }
 
     #[test]
     fn resume_args_carry_on_the_last_conversation_and_never_take_a_prompt() {
-        let resume = |id: &str| def(id).resume_session_args(None);
+        let resume = |id: &str| def(id).resume_session_args(None, false);
         assert_eq!(resume("claude"), ["--continue"]);
         assert_eq!(resume("codex"), ["resume", "--last"]);
         assert_eq!(resume("opencode"), ["--continue"]);
@@ -514,11 +578,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            parsed[0].resume_session_args(None),
+            parsed[0].resume_session_args(None, false),
             ["--no-auto-commits", "--restore-chat-history"]
         );
         assert_eq!(parsed[1].resume_args, None);
-        assert!(parsed[1].resume_session_args(None).is_empty());
+        assert!(parsed[1].resume_session_args(None, false).is_empty());
         assert!(parse_user_providers(
             "[[provider]]\nname = \"A\"\nprogram = \"a\"\nresume_args = [\"a\\u0000b\"]\n"
         )
@@ -528,31 +592,78 @@ mod tests {
     #[test]
     fn a_model_follows_its_flag_before_the_prompt_and_after_the_resume_arguments() {
         assert_eq!(
-            def("claude").session_args(None, Some("sonnet")),
+            def("claude").session_args(None, Some("sonnet"), false),
             ["--model", "sonnet"]
         );
         assert_eq!(
-            def("claude").session_args(Some("fix it"), Some("sonnet")),
+            def("claude").session_args(Some("fix it"), Some("sonnet"), false),
             ["--model", "sonnet", "--", "fix it"]
         );
         assert_eq!(
-            def("agy").session_args(Some("fix it"), Some("gemini-x")),
+            def("agy").session_args(Some("fix it"), Some("gemini-x"), false),
             ["--model", "gemini-x", "--prompt-interactive", "fix it"]
         );
         assert_eq!(
-            def("codex").resume_session_args(Some("gpt-x")),
+            def("codex").resume_session_args(Some("gpt-x"), false),
             ["resume", "--last", "--model", "gpt-x"]
         );
         assert_eq!(
-            def("claude").resume_session_args(Some("opus")),
+            def("claude").resume_session_args(Some("opus"), false),
             ["--continue", "--model", "opus"]
         );
-        // opencode's interactive session takes no model.
-        assert_eq!(def("opencode").model_flag, None);
+        // opencode's interactive session has no flag for it.
         assert_eq!(
-            def("opencode").session_args(Some("hi"), Some("a/b")),
+            def("opencode").session_args(Some("hi"), Some("a/b"), false),
             ["--prompt", "hi"]
         );
+    }
+
+    #[test]
+    fn a_session_does_its_work_itself_where_the_tool_can_be_told_to() {
+        assert_eq!(
+            def("codex").session_args(Some("fix it"), Some("gpt-x"), true),
+            ["--no-daemon", "--model", "gpt-x", "--", "fix it"]
+        );
+        assert_eq!(
+            def("codex").resume_session_args(None, true),
+            ["--no-daemon", "resume", "--last"]
+        );
+        assert_eq!(
+            def("opencode").session_args(Some("hi"), Some("a/b"), true),
+            ["--standalone", "--prompt", "hi"]
+        );
+        assert_eq!(
+            def("agy").resume_session_args(None, true),
+            ["--no-server", "--continue"]
+        );
+        // Claude Code has no such server.
+        assert!(def("claude").session_args(None, None, true).is_empty());
+    }
+
+    #[test]
+    fn opencode_is_told_its_model_in_its_environment() {
+        let env = |id: &str, model, inherited: Option<&str>| {
+            def(id).model_env(model, |name| {
+                assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
+                inherited.map(str::to_string)
+            })
+        };
+        let set = |config: &str| vec![(OPENCODE_CONFIG.to_string(), config.to_string())];
+        let model = Some("opencode/big-pickle");
+        let alone = set(r#"{"model":"opencode/big-pickle"}"#);
+        assert_eq!(env("opencode", model, None), alone);
+        assert_eq!(env("opencode", model, Some("not json")), alone);
+        // What the person set there stays.
+        assert_eq!(
+            env(
+                "opencode",
+                model,
+                Some(r#"{"autoupdate":false,"model":"x/y"}"#)
+            ),
+            set(r#"{"autoupdate":false,"model":"opencode/big-pickle"}"#)
+        );
+        assert!(env("opencode", None, None).is_empty());
+        assert!(env("claude", Some("opus"), None).is_empty());
     }
 
     #[test]
@@ -570,7 +681,8 @@ mod tests {
         assert_eq!(models("agy"), ModelSource::Lines(strings(&["models"])));
         assert_eq!(models("gemini"), ModelSource::None);
         for id in ["claude", "codex", "gemini", "agy"] {
-            assert_eq!(def(id).model_flag.as_deref(), Some("--model"), "{id}");
+            let flag = ModelPick::Flag("--model".into());
+            assert_eq!(def(id).model_pick, Some(flag), "{id}");
         }
     }
 
@@ -597,24 +709,27 @@ mod tests {
             ModelSource::Lines(strings(&["--list-models", "all"]))
         );
         assert_eq!(
-            parsed[0].session_args(Some("hi"), Some("gpt-x")),
+            parsed[0].session_args(Some("hi"), Some("gpt-x"), false),
             ["--model", "gpt-x", "hi"]
         );
         assert_eq!(
             parsed[1].models,
             ModelSource::Fixed(strings(&["gpt-x", "local/qwen:7b"]))
         );
-        assert_eq!(parsed[1].session_args(None, Some("gpt-x")), ["-m", "gpt-x"]);
+        assert_eq!(
+            parsed[1].session_args(None, Some("gpt-x"), false),
+            ["-m", "gpt-x"]
+        );
     }
 
     #[test]
     fn positional_prompts_are_shielded_from_option_parsing() {
         assert_eq!(
-            def("claude").session_args(Some("--dangerously-skip-permissions"), None),
+            def("claude").session_args(Some("--dangerously-skip-permissions"), None, false),
             ["--", "--dangerously-skip-permissions"]
         );
         assert_eq!(
-            def("codex").session_args(Some("fix it"), None),
+            def("codex").session_args(Some("fix it"), None, false),
             ["--", "fix it"]
         );
     }
@@ -622,7 +737,7 @@ mod tests {
     #[test]
     fn flag_prompts_follow_their_flag_as_one_argument() {
         assert_eq!(
-            def("opencode").session_args(Some("fix the; rm -rf thing"), None),
+            def("opencode").session_args(Some("fix the; rm -rf thing"), None, false),
             ["--prompt", "fix the; rm -rf thing"]
         );
     }
@@ -632,10 +747,10 @@ mod tests {
         let agy = def("agy");
         assert_eq!(agy.name, "Antigravity");
         assert_eq!(agy.program, "agy");
-        assert!(agy.session_args(None, None).is_empty());
+        assert!(agy.session_args(None, None, false).is_empty());
         // `--prompt` would answer once and exit instead of starting a session.
         assert_eq!(
-            agy.session_args(Some("--fix the build"), None),
+            agy.session_args(Some("--fix the build"), None, false),
             ["--prompt-interactive", "--fix the build"]
         );
         assert_eq!(agy.login_args, Some(strings(&["login"])));
@@ -680,7 +795,7 @@ mod tests {
         assert_eq!(aider.status_args, Some(vec!["whoami".to_string()]));
         assert_eq!(aider.version_args, ["-V"]);
         assert_eq!(
-            aider.session_args(Some("hi"), None),
+            aider.session_args(Some("hi"), None, false),
             ["--no-auto-commits", "--message", "hi"]
         );
     }
@@ -701,11 +816,11 @@ mod tests {
         assert_eq!(agent.logout_args, None);
         assert_eq!(agent.status_args, None);
         assert_eq!(agent.version_args, ["--version"]);
-        assert_eq!(agent.session_args(Some("go"), None), ["go"]);
+        assert_eq!(agent.session_args(Some("go"), None, false), ["go"]);
         assert_eq!(agent.models, ModelSource::None);
-        assert_eq!(agent.model_flag, None);
+        assert_eq!(agent.model_pick, None);
         // Without a flag there is no way to pass a model.
-        assert_eq!(agent.session_args(Some("go"), Some("m1")), ["go"]);
+        assert_eq!(agent.session_args(Some("go"), Some("m1"), false), ["go"]);
     }
 
     #[test]
