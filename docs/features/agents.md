@@ -954,6 +954,8 @@ changed (`system`/`commands_changed`), the new list replaces the old one.
 The lists are kept per provider and worktree (the latest 40), also on disk
 (`<data dir>/agents/commands.json`): after the daemon starts most chats are
 asleep, and a list that is a little old is better than an empty menu.
+A Codex chat lists `/compact` and the person's skills; the notes on Codex
+above "Adding a provider" say how.
 
 Checked with Claude Code 2.1.352:
 
@@ -2093,7 +2095,16 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   of the limit's windows at 100%, the later of two. There is none if credits, a
   workspace's own limit or a spending limit is the reason, or if two limits are
   used up, since Codex does not say which one refused. (Recorded with 0.180.0 and a stand-in for the service.)
-- Not there: cost, slash commands, modes, forking and rewinding.
+- **Slash commands** are `/compact` and the person's skills (`skills/list`,
+  asked again on `skills/changed`; one that is switched off is left out).
+  `/compact` becomes `thread/compact/start`, which is a turn of its own; with
+  words after it, it is a message like any other. A message that starts with
+  the name of a skill goes to the model as it was written, with the skill
+  beside it, and Codex adds the text of the skill's file. A message with `/`
+  in front waits until the skills are known. The commands of Codex's own
+  terminal screen (`/status`, `/review`) are not there. (Recorded with 0.180.0
+  and a stand-in for the model.)
+- Not there: cost, modes, forking and rewinding.
 
 What an Antigravity chat does and does not do (`chat/acp/`,
 [ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`
