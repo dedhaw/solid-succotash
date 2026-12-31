@@ -76,6 +76,7 @@ fn all_installed() -> FakeRunner {
         .with("claude", Some("2.1.0 (Claude Code)"), Some(0))
         .with("codex", Some("codex-cli 0.179.0"), Some(1))
         .with("opencode", Some("opencode v2.5.1"), Some(0))
+        .with("agy", Some("1.6.6"), Some(0))
 }
 
 /// The next `agents` event of `kind`, or a panic after two seconds.
@@ -119,6 +120,12 @@ async fn providers_report_install_version_and_sign_in_state() {
     assert!(opencode.installed);
     assert_eq!(opencode.auth, AuthStatus::Unknown);
 
+    let agy = by_id("agy");
+    assert!(agy.installed && agy.builtin && agy.can_login);
+    assert_eq!(agy.name, "Antigravity");
+    assert_eq!(agy.version.as_deref(), Some("1.6.6"));
+    assert_eq!(agy.auth, AuthStatus::SignedIn);
+
     let gemini = by_id("gemini");
     assert!(!gemini.installed);
     assert_eq!(gemini.version, None);
@@ -129,6 +136,8 @@ async fn providers_report_install_version_and_sign_in_state() {
     assert_eq!(
         calls,
         [
+            "/fake/bin/agy --version",
+            "/fake/bin/agy login --status",
             "/fake/bin/claude --version",
             "/fake/bin/claude auth status",
             "/fake/bin/codex --version",
@@ -215,6 +224,27 @@ async fn starting_a_session_spawns_the_agent_in_the_worktree_and_announces_it() 
         })
     );
     assert_eq!(fx.service.sessions().await, [session]);
+}
+
+#[tokio::test]
+async fn antigravity_starts_with_its_interactive_prompt_flag() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("agy");
+    request.prompt = Some("Fix the flaky test".into());
+
+    let session = fx.service.start(request).await.unwrap();
+
+    assert_eq!(session.provider, "agy");
+    let requests = fx.spawner.requests();
+    assert_eq!(requests[0].program, "/fake/bin/agy");
+    assert_eq!(
+        requests[0].args,
+        ["--prompt-interactive", "Fix the flaky test"]
+    );
+
+    let idle = fx.service.start(fx.request("agy")).await.unwrap();
+    assert_eq!(idle.title, "Antigravity");
+    assert!(fx.spawner.requests()[1].args.is_empty());
 }
 
 #[tokio::test]
