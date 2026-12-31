@@ -48,7 +48,13 @@ beforeEach(() => {
 function show() {
   return render(
     <>
-      <FileTree root="/repo" showIgnored={false} refreshKey={0} activePath={null} onOpen={vi.fn()} />
+      <FileTree
+        root="/repo"
+        showIgnored={false}
+        refreshKey={0}
+        activePath={null}
+        onOpen={vi.fn()}
+      />
       <Overlays />
     </>,
   );

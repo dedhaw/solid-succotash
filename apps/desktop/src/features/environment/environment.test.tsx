@@ -215,7 +215,9 @@ describe("Files", () => {
   });
 
   it("adds files dropped on a folder, and at the top of an empty worktree", async () => {
-    const drop = { dataTransfer: { types: ["Files"], files: [new File(["x"], "a.png")], items: [] } };
+    const drop = {
+      dataTransfer: { types: ["Files"], files: [new File(["x"], "a.png")], items: [] },
+    };
     routes["POST /api/fs/add"] = (call) => ({ path: call.query.path, size: 1, modified_ms: 1 });
     const { unmount } = render(<EnvTray shown />);
     fireEvent.drop(await page("files").findByRole("button", { name: "app" }), drop);
