@@ -15,20 +15,39 @@
   display: flex;
 }
 
-/* ---------- centre: label or switcher ---------- */
+/* ---------- centre: label <-> switcher ---------- */
+/* Both are always there, stacked in the centre cell; they cross-slide. */
 .tb-label {
   color: var(--text-faint);
   font-size: 12px;
   font-weight: 500;
-  animation: ws-fade var(--med) var(--ease);
+  transition:
+    opacity var(--med) var(--ease),
+    transform var(--med) var(--ease);
+}
+
+.tb-has-repo .tb-label {
+  opacity: 0;
+  transform: translateY(-8px);
 }
 
 .tb-switch-wrap {
-  position: relative;
-  display: flex;
   justify-content: center;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(8px);
+  transition:
+    opacity var(--med) var(--ease),
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med);
+}
+
+.tb-has-repo .tb-switch-wrap {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
   pointer-events: auto;
-  animation: ws-rise var(--med) var(--ease);
 }
 
 .tb-switch {
@@ -47,7 +66,15 @@
     transform var(--fast) ease;
 }
 
+.tb-switch-name {
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tb-switch svg {
+  flex: none;
   color: var(--text-faint);
 }
 
@@ -60,11 +87,12 @@
   transform: translateY(1px);
 }
 
-/* " / branch" hangs to the right of the switcher, which stays centred. */
+/* " / branch" hangs to the right of the switcher (which stays centred) while
+   the sidebar is closed. */
 .tb-branch {
   position: absolute;
   left: 100%;
-  top: 0;
+  top: 1px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -73,14 +101,20 @@
   font-size: 12px;
   white-space: nowrap;
   pointer-events: none;
-  animation: tb-branch-in var(--med) var(--ease);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-8px);
+  transition:
+    opacity var(--med) var(--ease),
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med);
 }
 
-@keyframes tb-branch-in {
-  from {
-    opacity: 0;
-    transform: translateX(-8px);
-  }
+.tb-branch.tb-on {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
 }
 
 .tb-branch-slash {
@@ -89,7 +123,14 @@
 
 .tb-branch-name {
   color: var(--accent);
-  font-family: var(--font-mono);
+  transition:
+    opacity 150ms ease,
+    transform 150ms ease;
+}
+
+.tb-branch-name.tb-swap {
+  opacity: 0;
+  transform: translateY(3px);
 }
 
 /* ---------- menus ---------- */
@@ -104,10 +145,38 @@
   background: var(--border);
 }
 
+/* The repository menu is mounted while open and for --fast after, so it
+   animates both ways. */
 .tb-repo-menu {
   left: 50%;
   width: 264px;
+  max-width: calc(100vw - 16px);
   margin-left: -132px;
+  animation: tb-menu-in var(--fast) var(--ease);
+}
+
+.tb-repo-menu.tb-closing {
+  pointer-events: none;
+  animation: tb-menu-out var(--fast) var(--ease) forwards;
+}
+
+@keyframes tb-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+
+@keyframes tb-menu-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+
+.tb-repo-list {
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
 }
 
 .tb-repo-item {
@@ -124,8 +193,11 @@
 }
 
 .tb-repo-name {
+  overflow: hidden;
   color: var(--text);
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tb-repo-path {
@@ -143,22 +215,45 @@
   color: var(--accent);
 }
 
-.tb-open {
-  padding: 2px 4px;
+.tb-repo-menu .ws-menu-item svg {
+  flex: none;
 }
 
-.tb-open input {
+.tb-repo-menu .ws-menu-item:focus-visible {
+  outline: none;
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.tb-key {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.tb-path {
+  padding: 2px 4px 6px;
+}
+
+.tb-path input {
   width: 100%;
   height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-sunken);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: 12px;
+  transition: border-color var(--fast) ease;
 }
 
-.tb-open-error {
+.tb-path input:focus-visible {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.tb-path-error {
   margin: 6px 4px 2px;
   color: var(--danger);
   font-size: 11.5px;

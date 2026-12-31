@@ -1,0 +1,200 @@
+/* Status pills (prefix sl-). Ported from the prototype's .ag-pills / .ag-pill /
+   .ag-grip / .ag-stack / .ag-circle (design/prototype/css/agent.css).
+   The host may set --ag-ring (the surface behind the circles) and --ag-chip
+   (a circle's fill), as the prototype's .ag-root does. */
+.sl-root {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sl-root[data-expanded="true"] {
+  flex-wrap: wrap;
+}
+
+.sl-pill {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 12px 0 3px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+  font: 11.5px var(--font-mono);
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* One pill left and still too wide: it gives way instead of pushing the line. */
+.sl-root[data-shown="1"] > .sl-pill,
+.sl-root[data-expanded="true"] > .sl-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sl-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.sl-pill.sl-new {
+  animation: sl-pill-in var(--med) var(--ease);
+}
+
+/* The prototype's ag-pill-in. */
+@keyframes sl-pill-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+.sl-pill.sl-dragging {
+  z-index: 3;
+  box-shadow:
+    0 8px 20px rgba(5, 4, 3, 0.7),
+    0 0 0 1px var(--border-strong);
+  cursor: grabbing;
+}
+
+.sl-grip {
+  display: grid;
+  flex: none;
+  grid-template-columns: 2px 2px;
+  gap: 2px;
+  place-content: center;
+  width: 16px;
+  height: 24px;
+  margin-right: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px 4px 4px 999px;
+  background: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sl-grip i {
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  transition: background-color var(--fast) ease;
+}
+
+.sl-grip:hover i,
+.sl-grip:focus-visible i,
+.sl-dragging .sl-grip i {
+  background: var(--text-muted);
+}
+
+.sl-grip:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -2px;
+}
+
+.sl-dragging .sl-grip {
+  cursor: grabbing;
+}
+
+/* Uncoloured separators and bars, as the prototype draws them. */
+.sl-sep,
+.sl-bar-off {
+  color: var(--dim);
+}
+
+.sl-bar-on {
+  color: var(--ok);
+}
+
+.sl-stack {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  touch-action: none;
+  transition:
+    transform var(--fast) var(--ease),
+    opacity var(--fast) ease;
+}
+
+.sl-stack:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 1px;
+}
+
+.sl-stack.sl-drop {
+  transform: scale(1.14);
+}
+
+.sl-circle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  margin-left: -4px;
+  border: 2px solid var(--ag-ring, var(--surf));
+  border-radius: 50%;
+  background: var(--ag-chip, var(--bg-hover));
+  color: var(--text-muted);
+  font: 600 9.5px var(--font-mono);
+  transition:
+    background-color var(--fast) ease,
+    border-color var(--fast) ease,
+    margin var(--fast) var(--ease);
+  animation: ws-fade var(--fast) ease;
+}
+
+.sl-circle:first-child {
+  margin-left: 0;
+}
+
+.sl-circle[data-line] {
+  cursor: grab;
+}
+
+.sl-circle.sl-dragging {
+  z-index: 3;
+  box-shadow: 0 8px 20px rgba(5, 4, 3, 0.7);
+  cursor: grabbing;
+  transition: none;
+}
+
+.sl-stack:hover .sl-circle,
+.sl-stack:focus-visible .sl-circle {
+  background: var(--bg-active);
+}
+
+.sl-stack.sl-drop .sl-circle {
+  border-color: var(--border-strong);
+  background: var(--bg-active);
+}
+
+/* Every pill at its own width, out of sight, to count how many fit. */
+.sl-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
