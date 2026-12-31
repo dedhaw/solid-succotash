@@ -93,6 +93,41 @@ async function heardIn(ctx: VerbContext, repo: string): Promise<string[]> {
   return answer.ok && content ? (JSON.parse(content) as string[]) : [];
 }
 
+/** What it was sent, once there is something. */
+async function firstHeard(ctx: VerbContext, repo: string): Promise<string[]> {
+  let messages: string[] = [];
+  for (let attempt = 0; attempt < 40 && messages.length === 0; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+    messages = await heardIn(ctx, repo);
+  }
+  return messages;
+}
+
+async function heardOnly(
+  ctx: VerbContext,
+  repo: string,
+  wanted: string,
+): Promise<{ heard: boolean; messages: string[] }> {
+  const messages = await firstHeard(ctx, repo);
+  return { heard: messages.length === 1 && messages[0] === wanted, messages };
+}
+
+/** The message Workspace makes of comments on lines that were added. */
+function commentsOn(
+  comments: { file: string; lines: string; quoted: string[]; comment: string }[],
+): string {
+  const parts = comments.map(({ file, lines, quoted, comment }) =>
+    [
+      `${file}, ${lines}:`,
+      "```diff quoted",
+      ...quoted.map((line) => `+${line}`),
+      "```",
+      comment,
+    ].join("\n"),
+  );
+  return ["Comments on the changes:", ...parts].join("\n\n");
+}
+
 interface SessionJson {
   id?: string;
   terminal_id?: string;
@@ -190,21 +225,47 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; file: string; line: string; quoted: string; comment: string },
   ): Promise<{ heard: boolean; messages: string[] }> {
-    const wanted = [
-      "Comments on the changes:",
-      "",
-      `${body.file}, line ${body.line}:`,
-      "```diff quoted",
-      `+${body.quoted}`,
-      "```",
-      body.comment,
-    ].join("\n");
-    let messages: string[] = [];
-    for (let attempt = 0; attempt < 40 && messages.length === 0; attempt++) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
-      messages = await heardIn(ctx, body.repo);
-    }
-    return { heard: messages.length === 1 && messages[0] === wanted, messages };
+    const wanted = commentsOn([{ ...body, lines: `line ${body.line}`, quoted: [body.quoted] }]);
+    return heardOnly(ctx, body.repo, wanted);
+  },
+
+  /** The same for one comment on two lines, one after the other. */
+  async heardRange(
+    ctx: VerbContext,
+    body: {
+      repo: string;
+      file: string;
+      from: string;
+      to: string;
+      first: string;
+      last: string;
+      comment: string;
+    },
+  ): Promise<{ heard: boolean; messages: string[] }> {
+    const lines = `lines ${body.from} to ${body.to}`;
+    const wanted = commentsOn([{ ...body, lines, quoted: [body.first, body.last] }]);
+    return heardOnly(ctx, body.repo, wanted);
+  },
+
+  /** The same for two comments, each on a line of a file of its own. */
+  async heardTwo(
+    ctx: VerbContext,
+    body: { repo: string; file: string; comment: string; other: string; second: string },
+  ): Promise<{ heard: boolean; messages: string[] }> {
+    // One message, with each comment under its file and in the order written.
+    const messages = await firstHeard(ctx, body.repo);
+    const [message = ""] = messages;
+    const parts = message.split("\n\n").slice(1);
+    const about = (part: string | undefined, file: string, comment: string) =>
+      part !== undefined && part.startsWith(`${file}, line `) && part.endsWith(`\n${comment}`);
+    return {
+      heard:
+        messages.length === 1 &&
+        parts.length === 2 &&
+        about(parts[0], body.file, body.comment) &&
+        about(parts[1], body.other, body.second),
+      messages,
+    };
   },
 
   /** Starts a stand-in agent that prints a line and then waits. */
@@ -271,6 +332,8 @@ export const verbsMeta = {
   heard: { title: "Look for a message among those the agent was sent" },
   heardAll: { title: "Read all the agent was sent" },
   heardComment: { title: "Read what the agent was sent" },
+  heardRange: { title: "Read what the agent was sent about several lines" },
+  heardTwo: { title: "Read what the agent was sent with two comments" },
   startStandIn: { title: "Start a stand-in agent in a repository" },
   startWorktreeMaker: { title: "Start a stand-in agent that creates a worktree when told to" },
   startAsker: { title: "Start a stand-in agent that asks when told to" },
