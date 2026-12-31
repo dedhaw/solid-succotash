@@ -2047,6 +2047,7 @@ async fn the_worktree_a_chat_starts_in_is_shown_as_a_workspace() {
         mode: None,
         model: None,
         make_worktree: false,
+        ..workspace_protocol::agents::StartChat::default()
     };
 
     // A chat that does not start is no reason to show anything.

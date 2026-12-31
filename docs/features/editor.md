@@ -303,7 +303,9 @@ what the terminal and the agent's text bar call for a drop or a paste.
 - The file is kept at `data_dir/drops/<random>/<name>`, under the name sent
   (only its last component, made safe), so it never overwrites another.
 - At most 25 MB (`413 too_large`); an empty body is `400 invalid`.
-- A kept file is removed a week later, the next time something is dropped.
+- A kept file is removed a week later, the next time something is dropped. A
+  picture sent to an agent has been copied by then (docs/features/agents.md,
+  "Pictures").
 - This is not a way to add a file to a worktree: nothing is written there.
 
 ## Staying inside the root

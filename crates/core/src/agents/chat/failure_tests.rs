@@ -168,6 +168,7 @@ impl Bench {
             mode: None,
             model: None,
             make_worktree,
+            ..StartChat::default()
         };
         self.chat.start(request).await
     }
@@ -697,11 +698,9 @@ async fn a_chat_whose_provider_can_no_longer_chat_is_there_to_be_read() {
              Claude Code cannot run as a chat any more."
         );
     }
-    assert!(again
-        .transcript(&idle)
-        .items
-        .iter()
-        .any(|item| matches!(&item.body, ChatItemBody::User { text } if text == "still there?")));
+    assert!(again.transcript(&idle).items.iter().any(
+        |item| matches!(&item.body, ChatItemBody::User { text, .. } if text == "still there?")
+    ));
 }
 
 #[test]
