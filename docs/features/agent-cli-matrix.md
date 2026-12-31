@@ -67,11 +67,42 @@ Codex in a terminal. The chat, with the real CLI:
 | Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model. For a model that takes none, the app says so before sending and keeps the picture, with #471 [^later]; not for the first message of a chat on Codex's own default model |
 | Context meter | yes, with #423 |
 | Its plan | yes, with #468: a row says how far it is, and a sub-agent's plan is under the sub-agent [^later]. Codex makes plans only with `tools.update_plan.enabled = true` in its own settings |
-| Usage and limits | no: #389 |
-| Slash commands | no: Codex has them in its terminal screen only |
+| Usage and limits | yes, with #502: both limits, and a refused turn that can go on at the reset [^later]. Not seen with a real account |
+| Slash commands | yes, with #509: the skills and `/compact` [^later]. The other commands are in Codex's terminal screen only |
+| MCP servers | yes, with #503: a list with one that failed, which could be connected again [^later] |
+| Modes, fork and rewind | no: #498, #494 |
 | Message during a turn | the app keeps it and sends it after the turn [^web]; the daemon refuses it (400) |
 | When signed out | the app lists it as signed out and offers no models; a chat that is there fails with Codex's 401. That it says "not signed in" is only in a test |
 | When not installed | not offered; the daemon names the program it looked for |
+
+### Antigravity as a chat
+
+With #490 and those after it, Antigravity runs as a chat too, through
+`agy acp`. The column above is Antigravity in a terminal. The chat was tried
+with the real agy 1.6.7, an empty home and a stand-in for the model, through a
+daemon. **No answer of a real model has been seen in it.**
+
+| | Antigravity, chat |
+|---|---|
+| Starts, streamed answer, tool calls, changes to files | yes |
+| Model and effort | yes; each level is one of its models. Also switched in a session |
+| Asks, approve and deny | yes, for commands and new or changed files. Once only: agy offers no "always allow" |
+| Modes | Ask, Accept edits and Plan, with #492. agy has no Auto |
+| When agy's own settings say never to ask | it acts without asking, and the chat says so all the time, with #501 [^web] |
+| Interrupt, Stop | yes, and the command it ran is gone |
+| Comes back after a daemon restart | yes, it knew the conversation |
+| A sub-agent's command | asks, and has the sub-agent's row |
+| Its own questions | as text with numbered options; the next message answers |
+| Images, context meter | yes; a picture was not sent from the browser |
+| Its list of steps | yes, with #510 |
+| Slash commands | yes, with #510: those agy lists, the skills among them |
+| Usage and limits | with #506. The command behind it was run once with a real sign-in; the row in the app is only in tests |
+| When signed out | only in a test |
+| MCP servers | not tested |
+| Fork and rewind | no |
+
+opencode has the same protocol but stays in the terminal: one of its tools ran
+code without asking.
 
 Not looked at for any of the terminal agents: how the sidebar shows these states. The daemon's
 session status was right in every row above unless it says otherwise.
