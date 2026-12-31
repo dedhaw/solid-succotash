@@ -951,7 +951,7 @@ function chatRun(session: ChatSession): Run {
           ? "working"
           : (CHAT_STATUS[session.status] ?? "idle"),
     since: chatSince[session.id] ?? session.updated_at_ms,
-    unseen: session.unseen === true && !session.still_working,
+    unseen: session.unseen === true,
   };
 }
 

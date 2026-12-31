@@ -192,7 +192,7 @@ export function agentRows(
     name: name(chat.provider),
     title: chatTitle(chat, name(chat.provider)),
     status: chat.still_working && chat.status !== "needs" ? "working" : chat.status,
-    ...(chat.unseen && !chat.still_working ? { unseen: true } : {}),
+    ...(chat.unseen ? { unseen: true } : {}),
     subs: (chat.subagents ?? []).map((sub) => ({
       id: sub.item_id,
       name: sub.name,

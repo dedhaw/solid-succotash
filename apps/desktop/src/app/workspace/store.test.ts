@@ -604,13 +604,11 @@ describe("chat sessions", () => {
   });
 
   it("are at work while a sub-agent goes on after the turn", () => {
-    const after = { still_working: true, unseen: true, updated_at_ms: 40 };
+    const after = { still_working: true, updated_at_ms: 40 };
     workspace().syncChats([chat("/code/app-login", "done", after)]);
-    // Not marked as finished before all of it is.
-    expect(login()).toMatchObject({ status: "working", since: 40, unseen: false });
-    const over = { unseen: true, updated_at_ms: 90 };
-    workspace().syncChats([chat("/code/app-login", "done", over)]);
-    expect(login()).toMatchObject({ status: "done", since: null, unseen: true });
+    expect(login()).toMatchObject({ status: "working", since: 40 });
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90 })]);
+    expect(login()).toMatchObject({ status: "done", since: null });
   });
 
   it("count together with agents started in a terminal", () => {

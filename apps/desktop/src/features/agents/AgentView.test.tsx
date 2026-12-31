@@ -646,11 +646,10 @@ describe("a running chat", () => {
     await show();
     await screen.findByText("Fix the redirect after login.");
     const sub = { item_id: "i5", name: "Sub-agent", description: null, status: "running" as const };
-    const after = { status: "done" as const, still_working: true, unseen: true };
+    const after = { status: "done" as const, still_working: true };
     act(() => emit("session", chat({ ...after, subagents: [sub], seq: 9 })));
     expect(screen.getByText("A sub-agent still works")).toBeInTheDocument();
     expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
-    expect(document.querySelector(".st-dot[data-unseen]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Interrupt" }));
     expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
     await user.type(box(), "{Escape}");

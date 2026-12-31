@@ -1109,7 +1109,7 @@ pub struct ChatSession {
     /// otherwise, also for a provider that cannot end only that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_working: bool,
-    /// The chat finished or failed and nobody has looked at it since
+    /// The chat finished or failed, with its sub-agents, and nobody has looked at it since
     /// (`POST /api/agents/chats/{id}/seen`). Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
