@@ -929,5 +929,8 @@ async fn workspaces_group_worktrees_and_can_be_moved_between_and_renamed() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let listed: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
-    assert_eq!(listed[0].workspaces[1].worktrees, std::slice::from_ref(&b.path));
+    assert_eq!(
+        listed[0].workspaces[1].worktrees,
+        std::slice::from_ref(&b.path)
+    );
 }
