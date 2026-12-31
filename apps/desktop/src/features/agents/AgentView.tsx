@@ -102,7 +102,15 @@ import {
   slashCommands,
   slashQuery,
 } from "./commands";
-import { asTyped, inputHistory, menuRoom, shellCommand, showsThinking } from "./composer";
+import {
+  asTyped,
+  holdsQuote,
+  inputHistory,
+  isCommand,
+  menuRoom,
+  shellCommand,
+  showsThinking,
+} from "./composer";
 import {
   draftKey,
   draftOf,
@@ -152,6 +160,9 @@ import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
 const MODE_SHORTCUT = "Mod+Shift+M";
+/** Why a text with a quote in it (`holdsQuote`) is not run or sent as a command. */
+const QUOTE_IN_COMMAND =
+  "This is not run as a command: it holds a quote that others may have written. To send it as a message, take away the ! or / at its start.";
 
 const NO_SERVERS: readonly McpServer[] = [];
 
@@ -687,7 +698,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const ready = worktree !== null && !loading;
   /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
-  const shell = chatMode && !editing ? shellCommand(text) : null;
+  const shell = chatMode && !editing && !holdsQuote(text) ? shellCommand(text) : null;
   const canSend =
     worktree !== null &&
     (shell === null ? !busy && (text.trim() !== "" || images.length > 0) : ready && shell !== "");
@@ -996,6 +1007,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
   const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
     if (!worktree) return false;
+    // The agent's CLI would run it, with the quote as its arguments.
+    if (holdsQuote(words) && words.trimStart().startsWith("/")) {
+      setError(QUOTE_IN_COMMAND);
+      return false;
+    }
     // The harness was changed since they were added: it gets their paths.
     const canSee = takesPictures(provider);
     const value = canSee ? words : withPaths(words, sentImages);
@@ -1085,9 +1101,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     }
     const withImages = draftOf(key).images ?? NO_IMAGES;
     if (!worktree || (value === "" && withImages.length === 0)) return;
+    const raw = typed ?? draftOf(key).text;
+    if (holdsQuote(raw) && isCommand(raw)) {
+      setError(QUOTE_IN_COMMAND);
+      return;
+    }
     // A shell command runs now, also while the agent works: it is never
     // queued. Pictures in the bar stay there for the next message.
-    const command = shellCommand(typed ?? draftOf(key).text);
+    const command = shellCommand(raw);
     if (command !== null) {
       if (command === "" || !ready) return;
       setText("");

@@ -18,6 +18,7 @@ import {
 } from "../../app/workspace/store";
 import { harnessFor, useAgentData } from "./agentData";
 import { providerSupportsChat } from "./chat";
+import { holdsQuote, isCommand, QUOTED } from "./composer";
 import { draftKey, draftOf, editDraft } from "./drafts";
 
 type State = ReturnType<typeof useWorkspace.getState>;
@@ -94,13 +95,18 @@ function newTabIn(worktree: string): Tab | null {
 }
 
 /** What became of the text: only "done" put it anywhere. */
-export type PutText = "done" | "no text bar" | "busy";
+export type PutText = "done" | "no text bar" | "busy" | "command";
 
 /**
  * Puts `text` in the text bar of an agent tab, after what is there, and shows
  * the tab: the person sends the message. `tabId` null: a new agent tab. It is
- * "done" only when a text bar shows it, and "busy" while a queued message is
- * being changed in that one.
+ * "done" only when a text bar shows it, "busy" while a queued message is
+ * being changed in that one, and "command" when that one holds a command:
+ * what comes after a `!` is run, so the text would be too.
+ *
+ * Others may have written the text, so whatever the caller passes, it has a
+ * quote in it that keeps it from being run later (`holdsQuote`), and it names
+ * no file to be read (`withoutMentions`).
  */
 export function putInTextBar(worktree: string, tabId: string | null, text: string): PutText {
   const tab =
@@ -112,17 +118,28 @@ export function putInTextBar(worktree: string, tabId: string | null, text: strin
   if (!tab || !workspace || !hasTextBar(state, useAgentData.getState(), tab)) return "no text bar";
   const key = draftKey(tab.id, workspace.id);
   if (draftOf(key).editing) return "busy";
+  if (isCommand(draftOf(key).text)) return "command";
+  const put = withoutMentions(holdsQuote(text) ? text : fenced(text, "text"));
   if (!showTab(tab.id)) return "no text bar";
   editDraft(key, (draft) => ({
     ...draft,
-    text: draft.text.trim() === "" ? text : `${draft.text.trimEnd()}\n\n${text}`,
+    text: draft.text.trim() === "" ? put : `${draft.text.trimEnd()}\n\n${put}`,
   }));
   return "done";
+}
+
+/**
+ * `text` with a backslash before each `@` that could name a file. Claude Code
+ * puts the file `@path` names in the message, from anywhere on the disk, also
+ * when it stands in a fence. The `@` in an e-mail address names none.
+ */
+export function withoutMentions(text: string): string {
+  return text.replace(/(^|[^\w.%+\\@-])@/g, "$1\\@");
 }
 
 /** `text` in a fence longer than any run of backticks it holds, or it could end the fence itself. */
 export function fenced(text: string, language: string): string {
   const runs = text.match(/`+/g) ?? [];
   const fence = "`".repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
-  return `${fence}${language}\n${text}\n${fence}`;
+  return `${fence}${language} ${QUOTED}\n${text}\n${fence}`;
 }
