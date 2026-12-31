@@ -36,6 +36,7 @@ import {
   sanitizePanes,
   setLayout,
   setSplitRatio,
+  setTabDirty,
   splitPane,
   type Tab,
   type TabKind,
@@ -111,6 +112,8 @@ export interface WorkspaceState extends PaneState {
   splitPane: (targetPaneId: string, side: SplitSide, tabId: string) => void;
   /** Moves a split's divider: `ratio` is the first side's share, clamped to 0.2–0.8. */
   setSplitRatio: (splitId: string, ratio: number) => void;
+  /** Marks a tab as holding unsaved changes: its close button shows a dot. */
+  setTabDirty: (tabId: string, dirty: boolean) => void;
   focusPane: (paneId: string) => void;
   /** Applies a preset: panes are added or merged to fit. */
   setLayout: (layout: LayoutPreset) => void;
@@ -337,6 +340,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     splitPane: (targetPaneId, side, tabId) =>
       change((state) => splitPane(state, targetPaneId, side, tabId)),
     setSplitRatio: (splitId, ratio) => change((state) => setSplitRatio(state, splitId, ratio)),
+    setTabDirty: (tabId, dirty) => change((state) => setTabDirty(state, tabId, dirty)),
     focusPane: (paneId) => change((state) => focusPane(state, paneId)),
     setLayout: (layout) =>
       change((state) =>

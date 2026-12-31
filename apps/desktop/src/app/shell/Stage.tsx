@@ -6,9 +6,10 @@
  * as the tab is open. The views are rendered here, in one flat list, through
  * portals into those hosts; each pane body adopts the hosts of its tabs. So a
  * view is not remounted when its tab moves to another pane or the layout
- * changes, and a hidden view keeps its state.
+ * changes, and a hidden view keeps its state. Dragging a tab (`tabDrag.ts`)
+ * goes through the same pane actions, so it does not remount one either.
  */
-import { type PointerEvent, useEffect, useLayoutEffect, useRef } from "react";
+import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { tabKind } from "../../features/tabKinds";
 import {
@@ -20,7 +21,9 @@ import {
   treeSplits,
 } from "../workspace/model";
 import { selectSolo, useWorkspace } from "../workspace/store";
-import { TabStrip } from "./TabStrip";
+import { dragRatio, edgesOf, HANDLE_STEP } from "./stageGeometry";
+import { TabStrip, useLeaving } from "./TabStrip";
+import { abortTabDrag } from "./tabDrag";
 import "./stage.css";
 
 const hosts = new Map<string, HTMLElement>();
@@ -73,18 +76,30 @@ function TabViews({ shown }: { shown: boolean }) {
 
 /** Which stage edges a pane touches: those sides get the stage's own margin. */
 function edges(rect: Rect) {
-  const near = (a: number, b: number) => Math.abs(a - b) < 0.001;
+  const touches = edgesOf(rect);
   return {
-    "data-edge-top": near(rect.y, 0) || undefined,
-    "data-edge-left": near(rect.x, 0) || undefined,
-    "data-edge-right": near(rect.x + rect.w, 1) || undefined,
-    "data-edge-bottom": near(rect.y + rect.h, 1) || undefined,
+    "data-edge-top": touches.top || undefined,
+    "data-edge-left": touches.left || undefined,
+    "data-edge-right": touches.right || undefined,
+    "data-edge-bottom": touches.bottom || undefined,
   };
 }
 
 const percent = (fraction: number) => `${(fraction * 100).toFixed(4)}%`;
 
-function PaneView({ pane, rect, solo }: { pane: Pane; rect: Rect; solo: boolean }) {
+/** How long a pane that lost its last tab takes to fade out. */
+const PANE_LEAVE_MS = 200;
+
+interface PaneViewProps {
+  pane: Pane;
+  rect: Rect;
+  solo: boolean;
+  /** The pane is gone from the layout and fading out: it holds no views any more. */
+  leaving: boolean;
+  onGone: (id: string) => void;
+}
+
+function PaneView({ pane, rect, solo, leaving, onGone }: PaneViewProps) {
   const focused = useWorkspace((state) => state.focusedPane === pane.id);
   const multi = useWorkspace((state) => state.panes.length > 1);
   const focusPane = useWorkspace((state) => state.focusPane);
@@ -94,7 +109,7 @@ function PaneView({ pane, rect, solo }: { pane: Pane; rect: Rect; solo: boolean 
   // Adopt this pane's tab views, and show the active one.
   useLayoutEffect(() => {
     const element = body.current;
-    if (!element) return;
+    if (!element || leaving) return;
     for (const tab of pane.tabs) {
       const host = hostFor(tab.id);
       if (host.parentElement !== element) element.appendChild(host);
@@ -105,12 +120,19 @@ function PaneView({ pane, rect, solo }: { pane: Pane; rect: Rect; solo: boolean 
       host.setAttribute("aria-label", tabKind(tab.kind).label);
       host.dataset.kind = tab.kind;
     }
-  }, [pane.tabs, current?.id]);
+  }, [pane.tabs, current?.id, leaving]);
+
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => onGone(pane.id), PANE_LEAVE_MS);
+    return () => clearTimeout(timer);
+  }, [leaving, onGone, pane.id]);
 
   const classes = ["st-pane"];
   if (solo) classes.push("st-solo");
   if (multi) classes.push("st-multi");
   if (focused) classes.push("st-focused");
+  if (leaving) classes.push("st-leaving");
   if (pane.tabs[0]?.id === current?.id) classes.push("st-first-active");
 
   return (
@@ -118,6 +140,8 @@ function PaneView({ pane, rect, solo }: { pane: Pane; rect: Rect; solo: boolean 
       className={classes.join(" ")}
       data-pane={pane.id}
       data-kind={current?.kind}
+      inert={leaving}
+      aria-hidden={leaving || undefined}
       style={{
         left: percent(rect.x),
         top: percent(rect.y),
@@ -134,51 +158,70 @@ function PaneView({ pane, rect, solo }: { pane: Pane; rect: Rect; solo: boolean 
   );
 }
 
-/** A split's divider. Dragging it moves the split's ratio. Plain: no snapping, no keyboard. */
+/**
+ * A split's divider. Dragging it moves the split's ratio by as far as the
+ * pointer went; the arrow keys along its axis nudge it.
+ */
 function SplitHandle({ split }: { split: SplitInfo }) {
   const setSplitRatio = useWorkspace((state) => state.setSplitRatio);
   const { rect, dir, ratio } = split;
+  const row = dir === "row";
 
   const drag = (event: PointerEvent<HTMLButtonElement>) => {
-    const stage = event.currentTarget.closest(".st-stage");
-    if (!stage) return;
+    if (event.button !== 0) return;
     const target = event.currentTarget;
-    target.setPointerCapture?.(event.pointerId);
+    const stage = target.closest<HTMLElement>(".st-stage");
+    if (!stage) return;
+    event.preventDefault();
+    try {
+      target.setPointerCapture?.(event.pointerId);
+    } catch {
+      // The pointer is already gone: the listeners below still end the drag.
+    }
+    const start = { x: event.clientX, y: event.clientY, ratio };
+    // While a handle is dragged nothing glides.
     stage.classList.add("st-dragging");
+    target.classList.add("st-active");
     const move = (moved: globalThis.PointerEvent) => {
       const box = stage.getBoundingClientRect();
-      if (box.width === 0 || box.height === 0) return;
-      // The pointer's place within the area this split divides.
-      const along =
-        dir === "row"
-          ? (moved.clientX - box.left - rect.x * box.width) / (rect.w * box.width)
-          : (moved.clientY - box.top - rect.y * box.height) / (rect.h * box.height);
-      setSplitRatio(split.id, along);
+      const delta = row ? moved.clientX - start.x : moved.clientY - start.y;
+      setSplitRatio(split.id, dragRatio({ dir, rect }, start.ratio, delta, box));
     };
     const stop = () => {
-      stage.classList.remove("st-dragging");
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", stop);
       target.removeEventListener("pointercancel", stop);
+      target.classList.remove("st-active");
+      // The last ratio paints before the transitions come back.
+      requestAnimationFrame(() => stage.classList.remove("st-dragging"));
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", stop);
     target.addEventListener("pointercancel", stop);
   };
 
-  const style =
-    dir === "row"
-      ? { left: percent(rect.x + rect.w * ratio), top: percent(rect.y), height: percent(rect.h) }
-      : { top: percent(rect.y + rect.h * ratio), left: percent(rect.x), width: percent(rect.w) };
+  const nudge = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const steps: Record<string, number> = row
+      ? { ArrowLeft: -1, ArrowRight: 1 }
+      : { ArrowUp: -1, ArrowDown: 1 };
+    const step = steps[event.key];
+    if (!step) return;
+    event.preventDefault();
+    setSplitRatio(split.id, ratio + step * HANDLE_STEP);
+  };
+
+  const style = row
+    ? { left: percent(rect.x + rect.w * ratio), top: percent(rect.y), height: percent(rect.h) }
+    : { top: percent(rect.y + rect.h * ratio), left: percent(rect.x), width: percent(rect.w) };
   return (
     <button
       type="button"
       className="st-handle"
-      data-axis={dir === "row" ? "x" : "y"}
+      data-axis={row ? "x" : "y"}
       style={style}
-      tabIndex={-1}
-      aria-label={dir === "row" ? "Resize columns" : "Resize rows"}
+      aria-label={row ? "Resize columns" : "Resize rows"}
       onPointerDown={drag}
+      onKeyDown={nudge}
     />
   );
 }
@@ -190,12 +233,30 @@ export function Stage({ shown }: { shown: boolean }) {
   const solo = useWorkspace(selectSolo);
   const rects = paneRects(tree);
   const whole: Rect = { x: 0, y: 0, w: 1, h: 1 };
+  // A pane that lost its last tab stays where it was while it fades out.
+  const [drawn, gone] = useLeaving(panes);
+  const last = useRef(new Map<string, Rect>());
+  for (const pane of panes) last.current.set(pane.id, rects[pane.id] ?? whole);
+  useEffect(() => {
+    const live = new Set(drawn.map((entry) => entry.item.id));
+    for (const id of last.current.keys()) if (!live.has(id)) last.current.delete(id);
+  }, [drawn]);
+
+  // A drag does not outlive the stage.
+  useEffect(() => abortTabDrag, []);
 
   return (
     <main className="st-stage" id="stage" inert={!shown} aria-hidden={!shown}>
       <div className="st-panes">
-        {panes.map((pane) => (
-          <PaneView key={pane.id} pane={pane} rect={rects[pane.id] ?? whole} solo={solo} />
+        {drawn.map(({ item: pane, leaving }) => (
+          <PaneView
+            key={pane.id}
+            pane={pane}
+            rect={last.current.get(pane.id) ?? whole}
+            solo={solo && !leaving}
+            leaving={leaving}
+            onGone={gone}
+          />
         ))}
       </div>
       <div className="st-handles">
@@ -203,6 +264,7 @@ export function Stage({ shown }: { shown: boolean }) {
           <SplitHandle key={split.id} split={split} />
         ))}
       </div>
+      <div className="st-drop" aria-hidden="true" />
       <TabViews shown={shown} />
     </main>
   );
