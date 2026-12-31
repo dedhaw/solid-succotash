@@ -231,6 +231,48 @@ describe("a terminal tab", () => {
     expect(await screen.findByTestId("view-new1")).toBeInTheDocument();
   });
 
+  it.each([
+    ["the daemon cannot be reached", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["nothing useful comes back", async () => Response.json({})],
+  ])("says so when %s", async (what, answer) => {
+    render(<Window />);
+    const listing = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      init?.method === "POST" ? answer() : listing(input, init),
+    );
+    openBlank();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      what === "nothing useful comes back"
+        ? "Could not open a terminal. No terminal came back."
+        : "Could not open a terminal. The daemon did not answer.",
+    );
+    expect(only().ref).toBeUndefined();
+  });
+
+  it("ends the shell that comes back for a tab that was closed meanwhile", async () => {
+    render(<Window />);
+    const answer = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "POST") await held;
+      return answer(input, init);
+    });
+    openBlank();
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "POST")).toBe(true),
+    );
+    close(only());
+    await act(async () => release());
+    await waitFor(() =>
+      expect(daemon.sent("DELETE").map((request) => request.path)).toEqual(["/api/terminal/new1"]),
+    );
+    expect(daemon.terminals).toEqual([]);
+    expect(tabs()).toEqual([]);
+  });
+
   it("attaches to its terminal again after a reload, without starting another", async () => {
     daemon.terminals = [terminal("kept")];
     // What the store reads back from storage: the tab with its ref and names.
@@ -670,6 +712,42 @@ describe("terminal tabs and workspaces", () => {
     await emit("terminal", "activity", { id: "new1", command: null, live_cwd: "/code/app/web" });
     await waitFor(() => expect(everywhere()[0]).toMatchObject({ title: "web" }));
     expect(daemon.sent("GET")).toHaveLength(asked);
+  });
+
+  it.each([
+    ["names a terminal the list does not hold", { id: "other", command: "make", live_cwd: "/" }],
+    ["does not say what runs", { id: "new1" }],
+    ["says nothing at all", null],
+  ])("asks for the list when an activity event %s", async (_what, payload) => {
+    daemon.live = true;
+    openApp();
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    await act(async () => {});
+    const asked = daemon.sent("GET").length;
+    await emit("terminal", "activity", payload);
+    expect(daemon.sent("GET")).toHaveLength(asked + 1);
+    expect(everywhere()[0]).toMatchObject({ title: "app" });
+  });
+
+  it("ends the shells of a draft whose repository is closed while another is on screen", async () => {
+    openApp();
+    render(<Window />);
+    act(() => {
+      useWorkspace.getState().newDraft();
+    });
+    openBlank();
+    await screen.findByTestId("view-new1");
+    act(() => useShell.getState().setActiveWorktree("/code/site"));
+    await act(async () => {});
+    expect(daemon.sent("DELETE")).toEqual([]);
+
+    // The daemon no longer has the repository: nothing can bring those tabs back.
+    act(() => useWorkspace.getState().syncDaemon([SITE], []));
+    await waitFor(() =>
+      expect(daemon.sent("DELETE").map((sent) => sent.path)).toEqual(["/api/terminal/new1"]),
+    );
   });
 
   it("ends nothing when the repository is switched, in either workspace, and brings them back", async () => {

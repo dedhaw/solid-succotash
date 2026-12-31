@@ -13,6 +13,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function Theme() {
+  return <output>{useTheme()}</output>;
+}
+
 describe("Canvas", () => {
   it("says why the diagram editor could not start, and leaves the rest of the app up", async () => {
     // React reports the caught error on the console.
@@ -35,10 +39,6 @@ describe("Canvas", () => {
 });
 
 describe("useTheme", () => {
-  function Theme() {
-    return <output>{useTheme()}</output>;
-  }
-
   it("is dark unless the system asks for light, and follows a change", () => {
     const system = Object.assign(new EventTarget(), { matches: false });
     vi.stubGlobal("matchMedia", () => system);
