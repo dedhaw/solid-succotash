@@ -909,6 +909,24 @@ describe("Worktrees panel", () => {
       expect(screen.queryByText(/still running in it/)).toBeNull();
     });
 
+    it("counts a chat too, from the moment the daemon says it runs", async () => {
+      let chats: unknown[] = [];
+      daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] },
+        "GET /api/agents/chats": () => ({ body: chats }),
+      });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "Remove worktree feature" });
+      expect(screen.queryByText(/agent running/)).toBeNull();
+
+      chats = [{ id: "c1", worktree: FEATURE.path, status: "working", running: true }];
+      act(() => emit("agent_chat", "session", { id: "c1" }));
+      expect(await screen.findByText("1 agent running")).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Remove worktree feature" }));
+      expect(screen.getByText(/^1 agent is still running in it/)).toBeInTheDocument();
+    });
+
     it("follows terminals as they start and exit", async () => {
       let terminals = [{ id: "t1", cwd: FEATURE.path, running: true }];
       daemon({

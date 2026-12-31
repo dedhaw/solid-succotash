@@ -236,6 +236,30 @@ describe("Workspaces", () => {
     expect(screen.queryByText("feat/login")).not.toBeInTheDocument();
   });
 
+  it("says so before closing a workspace an agent is still running in", async () => {
+    const calls = daemon((url) => {
+      if (url.pathname !== "/api/agents/chats") return undefined;
+      return json([
+        { id: "c1", worktree: "/code/app", home: "/code/app-login", status: "idle", running: true },
+      ]);
+    });
+    open();
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Close feat/login?" });
+    expect(dialog).toHaveTextContent(
+      "1 agent is still running in it and will be left without a directory.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toHaveLength(0);
+  });
+
   it("closing the selected workspace shows the one used before it, never the welcome screen", async () => {
     let gone = false;
     let answer: (() => void) | null = null;

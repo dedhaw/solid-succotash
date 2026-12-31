@@ -13,6 +13,7 @@ import {
   addRepo,
   agentsIn,
   createWorktree,
+  inUse,
   listWorktrees,
   NO_ACTIVITY,
   type Repo,
@@ -55,16 +56,6 @@ function flagsOf(worktree: Worktree): string[] {
   if (worktree.locked) flags.push("locked");
   if (worktree.prunable) flags.push("missing");
   return flags;
-}
-
-/** Says what would be left without a directory, or null when nothing would. */
-function inUse(agents: number, terminals: number): string | null {
-  const parts: string[] = [];
-  if (agents > 0) parts.push(agents === 1 ? "1 agent" : `${agents} agents`);
-  if (terminals > 0) parts.push(terminals === 1 ? "1 terminal" : `${terminals} terminals`);
-  if (parts.length === 0) return null;
-  const several = agents + terminals > 1;
-  return `${parts.join(" and ")} ${several ? "are" : "is"} still running in it and will be left without a directory.`;
 }
 
 type Listed = "yes" | "no" | "unknown";
@@ -624,6 +615,11 @@ export function WorktreesPanel() {
         loadActivity();
         if (event.kind === "exited") refresh(true);
       }, "terminal"),
+      // A chat started, ended, was removed or got its worktree. Not its
+      // `item` and `delta` events: those are the transcript streaming.
+      subscribe((event) => {
+        if (event.kind === "session" || event.kind === "removed") loadActivity();
+      }, "agent_chat"),
       // Events sent while the stream was down are lost for good.
       subscribe((event) => {
         if (event.kind !== "open") return;
