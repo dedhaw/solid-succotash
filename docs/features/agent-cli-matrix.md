@@ -93,10 +93,11 @@ daemon. **No answer of a real model has been seen in it.**
 | Comes back after a daemon restart | yes, it knew the conversation |
 | A sub-agent's command | asks, and has the sub-agent's row |
 | Its own questions | as text with numbered options; the next message answers |
-| Images, context meter | yes; a picture was not sent from the browser |
-| Its list of steps | yes, with #510 |
-| Slash commands | yes, with #510: those agy lists, the skills among them |
+| Images, context meter | yes; a picture also from the browser [^web] |
+| Its list of steps | yes, with #510 [^web] |
+| Slash commands | yes, with #510: those agy lists, the skills among them [^web] |
 | Usage and limits | with #506. The command behind it was run once with a real sign-in; the row in the app is only in tests |
+| An error of the model's | shown as a text of agy's, but the turn counts as done |
 | When signed out | only in a test |
 | MCP servers | not tested |
 | Fork and rewind | no |
