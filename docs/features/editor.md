@@ -38,7 +38,10 @@ and a remote one.
   disk in between, the changed-on-disk banner shows straight away.
 - If the file changed on disk since it was opened (an agent rewrote it), the
   save is refused and a banner offers **Reload from disk** or **Overwrite**.
-  Saving again before answering only shakes the banner.
+  Saving again before answering only shakes the banner. With unsaved edits
+  on screen the banner does not wait for a save: the file is compared with
+  the one on disk when you come back to its tab or the window and every few
+  seconds while it shows. Dismissed, it is not raised again for that change.
 - An open file with no local edits is refreshed from disk when you come back
   to its tab or the window. The text is replaced in place (scroll position
   and undo history stay), the lines that changed flash, and the header says

@@ -158,6 +158,8 @@ interface PillDrag {
   from: number;
   lockUntil: number;
   overStack: boolean;
+  /** Takes the drag's listeners off the window. */
+  stop: () => void;
   x: number;
   y: number;
 }
@@ -313,7 +315,7 @@ export function StatusPills({ worktree, sessionId, model, extra }: StatusPillsPr
 
   const onGripMove = (event: PointerEvent) => {
     const d = drag.current;
-    if (!d) return;
+    if (!d || event.pointerId !== d.pointer) return;
     d.x = event.clientX;
     d.y = event.clientY;
     placeDragged(d);
@@ -346,10 +348,8 @@ export function StatusPills({ worktree, sessionId, model, extra }: StatusPillsPr
 
   const onGripUp = (event: PointerEvent) => {
     const d = drag.current;
-    if (!d) return;
-    d.grip.removeEventListener("pointermove", onGripMove);
-    d.grip.removeEventListener("pointerup", onGripUp);
-    d.grip.removeEventListener("pointercancel", onGripUp);
+    if (!d || event.pointerId !== d.pointer) return;
+    d.stop();
     try {
       d.grip.releasePointerCapture(d.pointer);
     } catch {
@@ -402,22 +402,31 @@ export function StatusPills({ worktree, sessionId, model, extra }: StatusPillsPr
       overStack: false,
       x: event.clientX,
       y: event.clientY,
+      stop: () => {},
     };
     try {
       grip.setPointerCapture(event.pointerId);
     } catch {
-      // No capture (a synthetic event): the listeners below still get the moves over the grip.
+      // No capture (a synthetic event): the window's listeners below get the moves anyway.
     }
     node.classList.add("sl-dragging");
-    grip.addEventListener("pointermove", onGripMove);
-    grip.addEventListener("pointerup", onGripUp);
-    grip.addEventListener("pointercancel", onGripUp);
+    // On the window, not the grip: a swap moves the pill in the document, which
+    // ends the grip's pointer capture, and the release would then be missed.
+    window.addEventListener("pointermove", onGripMove);
+    window.addEventListener("pointerup", onGripUp);
+    window.addEventListener("pointercancel", onGripUp);
+    drag.current.stop = () => {
+      window.removeEventListener("pointermove", onGripMove);
+      window.removeEventListener("pointerup", onGripUp);
+      window.removeEventListener("pointercancel", onGripUp);
+    };
     setDragOrder([...shown]);
   };
 
   // A drag that outlives the component leaves nothing behind.
   useEffect(
     () => () => {
+      drag.current?.stop();
       drag.current = null;
       circleDrag.current = null;
     },

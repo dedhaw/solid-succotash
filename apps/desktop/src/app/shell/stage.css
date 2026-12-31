@@ -278,17 +278,20 @@
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: var(--dim);
+  background: var(--pop);
   transition: background-color var(--med) ease;
 }
 
 .st-dot[data-status="working"] {
-  background: var(--pop);
   animation: ws-pulse 1.6s ease-in-out infinite;
 }
 
 .st-dot[data-status="needs"] {
   background: var(--warn);
+}
+
+.st-dot[data-status="done"] {
+  background: var(--dim);
 }
 
 .st-tab-title {

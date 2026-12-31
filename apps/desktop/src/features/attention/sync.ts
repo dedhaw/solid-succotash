@@ -12,7 +12,7 @@ import { useEffect } from "react";
 import { useWorkspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { fetchProviders } from "../agents/api";
-import { type ChatSession, watchChats } from "../agents/chat";
+import { type ChatSession, reloadChats, watchChats } from "../agents/chat";
 import { getSettings } from "../notifications/api";
 import { announcesNatively, showNative } from "../notifications/native";
 import {
@@ -110,15 +110,14 @@ export function startAttentionSync(): () => void {
     }
   };
 
-  let stop = watchChats(onChange);
+  const stop = watchChats(onChange);
   const unwatch = onDaemonChange(() => {
     // Another daemon: its agents are not news, and the old ones are gone.
-    stop();
     known = null;
     namesAsked = false;
     useAttention.setState({ chats: [], names: {}, loaded: false });
     useWorkspace.getState().syncChats([]);
-    stop = watchChats(onChange);
+    reloadChats();
   });
   return () => {
     unwatch();

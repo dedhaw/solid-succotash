@@ -211,6 +211,43 @@ describe("watchChats", () => {
     expect(seen.at(-1)?.map((s) => s.id)).toEqual(["c2"]);
     stop();
   });
+
+  it("asks the daemon once however many watch, and tells them all", async () => {
+    api.mockClear();
+    api.mockResolvedValueOnce([session({ seq: 2 })]);
+    const first = vi.fn();
+    const second = vi.fn();
+    const late = vi.fn();
+    const stopFirst = chat.watchChats(first);
+    const stopSecond = chat.watchChats(second);
+    await settle();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+
+    // One that starts later gets the list that is already known.
+    const stopLate = chat.watchChats(late);
+    await settle();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(late.mock.calls.at(-1)?.[0]).toHaveLength(1);
+
+    stopFirst();
+    deliver(event("session", session({ id: "c2", seq: 1 })));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second.mock.calls.at(-1)?.[0]).toHaveLength(2);
+    expect(late.mock.calls.at(-1)?.[0]).toHaveLength(2);
+    stopSecond();
+    stopLate();
+
+    // With nobody left the next watcher starts from a new request.
+    api.mockResolvedValueOnce([]);
+    const again = vi.fn();
+    const stopAgain = chat.watchChats(again);
+    await settle();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(again).toHaveBeenLastCalledWith([]);
+    stopAgain();
+  });
 });
 
 describe("chat API calls", () => {

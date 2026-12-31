@@ -3,7 +3,7 @@
  * without one starts a shell and keeps its id; a tab restored after a reload
  * attaches to its terminal again, which replays what it printed.
  */
-import { SquareTerminal } from "lucide-react";
+import { Terminal } from "lucide-react";
 import { useEffect } from "react";
 import { useWorkspace } from "../../app/workspace/store";
 import type { TabLabelProps, TabViewProps } from "../tabs";
@@ -30,7 +30,7 @@ export function TerminalTabLabel({ tab }: TabLabelProps) {
   return (
     <>
       <span className="st-tab-icon">
-        <SquareTerminal size={13} aria-hidden="true" />
+        <Terminal size={13} aria-hidden="true" />
       </span>
       <span className="st-tab-title">{title ?? "Terminal"}</span>
     </>
