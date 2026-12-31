@@ -1,0 +1,180 @@
+.accounts {
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.accounts h2 {
+  margin: 0;
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.accounts h3 {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.accounts-lead,
+.accounts-note {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.accounts-note {
+  font-size: var(--text-s);
+}
+
+.accounts-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.accounts-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.accounts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}
+
+.accounts-list > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.accounts-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+}
+
+.accounts-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.accounts-row-side {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.accounts-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.accounts-meta {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
+
+.accounts-missing .accounts-name {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.accounts-badge {
+  color: var(--text-muted);
+  font-size: var(--text-s);
+  white-space: nowrap;
+}
+
+.accounts-badge-ok {
+  color: var(--ok);
+}
+
+.accounts-button {
+  height: 26px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--bg-raised);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.accounts-button:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.accounts-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.accounts-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.accounts-button-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.accounts-button-primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+.accounts-button-quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--text-muted);
+}
+
+.accounts-error {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--danger);
+  font-size: var(--text-s);
+}
+
+/* The sign-in or sign-out terminal, under its provider's row. */
+.accounts-flow {
+  flex-basis: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.accounts-flow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.accounts-terminal {
+  height: 300px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+}
