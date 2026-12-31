@@ -57,12 +57,20 @@ Codex in a terminal. The chat, with the real CLI:
 | Asks, approve and deny | yes, for commands and for a change to two files; a reason for "no" arrives |
 | Interrupt, Stop | yes, and the command it ran is gone |
 | Comes back after a daemon restart | yes, it knew the conversation; a turn that was cut off went on |
-| Process killed from outside | yes, says so in the chat, and the command it ran is gone. Killed in the middle of a turn: only with a stand-in |
+| Process killed from outside | yes, also in the middle of a turn, while a request waited or a command ran: the chat says so, nothing was carried out, and the command is gone. The chat can go on after the first time; killed again before a turn ends, it has ended |
 | "Needs you" while it asks | yes, in the sidebar and the bell |
-| An MCP server's tool | asks; seen from the CLI only, not through a daemon |
-| Images, usage and limits, Codex's own questions | no: #389 |
+| A second try without the sandbox | asks, allowed and denied. Every request for a command says that it may run outside the sandbox, since Codex does not tell |
+| Network | off in the sandbox (`curl` failed). A request for the network by itself was not seen: Codex sends it only with a proxy that is off by default |
+| An MCP server's tool | asks, allowed and denied. A server's own question is refused, also one that copies Codex's words [^forge] |
+| A sub-agent's command | asks, allowed and denied, also after the chat's own turn ended; Interrupt ends it |
+| Codex's own questions | yes, with #421 |
+| Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model |
+| Context meter | yes, with #423 |
+| Usage and limits | no: #389 |
 | Slash commands | no: Codex has them in its terminal screen only |
-| Message during a turn, when signed out, when not installed | not tested |
+| Message during a turn | the app keeps it and sends it after the turn [^web]; the daemon refuses it (400) |
+| When signed out | the app lists it as signed out and offers no models; a chat that is there fails with Codex's 401. That it says "not signed in" is only in a test |
+| When not installed | not offered; the daemon names the program it looked for |
 
 Not looked at for any of the terminal agents: how the sidebar shows these states. The daemon's
 session status was right in every row above unless it says otherwise.
@@ -80,6 +88,8 @@ session status was right in every row above unless it says otherwise.
     does not say what it waits for.
 [^bg]: Codex keeps a command it had put in the background; its `/stop` ends
     it. That is its own design.
+[^forge]: The real CLI and two test servers, with a stand-in for the model.
+[^web]: The web UI in headless Chrome, with a stand-in for the model.
 [^server]: Seen with a private app server, not with the shared one.
 
 Approvals were asked for with settings for that session only: Codex `-s
