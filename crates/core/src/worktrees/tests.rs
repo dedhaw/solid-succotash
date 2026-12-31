@@ -1149,7 +1149,10 @@ async fn a_repository_with_a_separate_git_dir_is_registered_as_its_checkout() {
             git_dir.to_str().unwrap(),
         ],
     );
-    git(&checkout, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(
+        &checkout,
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    );
 
     let repo = fx
         .service
@@ -1197,7 +1200,11 @@ async fn a_repository_whose_path_changed_form_is_still_one_repository() {
         .collect();
 
     assert_eq!(again.id, repo.id, "registered twice: {mains:?}");
-    assert_eq!(all.len(), 1, "the same worktrees under two repositories: {mains:?}");
+    assert_eq!(
+        all.len(),
+        1,
+        "the same worktrees under two repositories: {mains:?}"
+    );
     assert_eq!(
         mains[0].0, mains[0].1,
         "the repository's path is not its main worktree's path"

@@ -742,32 +742,31 @@ impl Inner {
             return Ok(None);
         };
         let id = &repo.id;
-        let worktrees = join_all(
-            entries
-                .into_iter()
-                .enumerate()
-                .map(|(index, entry)| async move {
-                    // Nothing to inspect in a bare repository or a missing directory.
-                    let dirty =
-                        !entry.bare && !entry.prunable && is_dirty(Path::new(&entry.path)).await;
-                    let main = index == 0;
-                    let shown =
-                        main || self.shown.is_shown(&entry.path, identity(&entry.path).as_deref());
-                    Worktree {
-                        repo: id.clone(),
-                        path: entry.path,
-                        branch: entry.branch,
-                        head: entry.head,
-                        detached: entry.detached,
-                        bare: entry.bare,
-                        locked: entry.locked,
-                        prunable: entry.prunable,
-                        main,
-                        dirty,
-                        shown,
-                    }
-                }),
-        )
+        let worktrees = join_all(entries.into_iter().enumerate().map(
+            |(index, entry)| async move {
+                // Nothing to inspect in a bare repository or a missing directory.
+                let dirty =
+                    !entry.bare && !entry.prunable && is_dirty(Path::new(&entry.path)).await;
+                let main = index == 0;
+                let shown = main
+                    || self
+                        .shown
+                        .is_shown(&entry.path, identity(&entry.path).as_deref());
+                Worktree {
+                    repo: id.clone(),
+                    path: entry.path,
+                    branch: entry.branch,
+                    head: entry.head,
+                    detached: entry.detached,
+                    bare: entry.bare,
+                    locked: entry.locked,
+                    prunable: entry.prunable,
+                    main,
+                    dirty,
+                    shown,
+                }
+            },
+        ))
         .await;
         Ok(Some((repo, worktrees)))
     }
