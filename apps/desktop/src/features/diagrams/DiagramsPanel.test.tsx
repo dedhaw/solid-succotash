@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +9,7 @@ import { resetDaemon } from "../../lib/daemon";
 import type { CanvasHandle, DiagramCanvasProps } from "./DiagramCanvas";
 import { DiagramsPanel } from "./DiagramsPanel";
 import { openDiagram, refToFile } from "./ref";
-import { SCRATCH_KEY } from "./ScratchDiagram";
+import { SCRATCH_KEY, SCRATCH_SAVE_DELAY_MS } from "./ScratchDiagram";
 import tabKind from "./tab";
 
 /** What the frame asked of the canvas: the zoom strip and Export go through this. */
@@ -66,6 +66,8 @@ function fakeDaemon(initial: Record<string, string> = {}) {
   );
   const calls: Call[] = [];
   const overrides: Record<string, (call: Call) => Reply | undefined> = {};
+  /** Requests to these routes are not answered until the promise is done. */
+  const gates: Record<string, Promise<void>> = {};
   let clock = 1000;
   const nameOf = (path: unknown) => String(path).replace(/^diagrams\//, "");
 
@@ -140,6 +142,7 @@ function fakeDaemon(initial: Record<string, string> = {}) {
       };
       calls.push(call);
       const key = `${call.method} ${call.path}`;
+      if (gates[key]) await gates[key];
       const reply = overrides[key]?.(call) ??
         routes[key]?.(call) ?? { status: 404, json: { code: "not_found", message: "no route" } };
       const body = reply.json === undefined ? null : JSON.stringify(reply.json);
@@ -150,6 +153,17 @@ function fakeDaemon(initial: Record<string, string> = {}) {
   return {
     files,
     overrides,
+    /** Holds the answers of a route back. Returns what lets them go. */
+    hold(route: string) {
+      let release = () => {};
+      gates[route] = new Promise((resolve) => {
+        release = () => {
+          delete gates[route];
+          resolve();
+        };
+      });
+      return () => release();
+    },
     sent: (method: string, path: string) =>
       calls.filter((call) => call.method === method && call.path === path),
     /** Something other than this app rewrites a file. */
@@ -176,6 +190,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -641,9 +656,231 @@ describe("DiagramsPanel with a worktree", () => {
     expect(await drawing("billing")).toBeInTheDocument();
     expect(root).toHaveAttribute("data-list", "closed");
 
+    // So do Escape and a press on the drawing.
+    await user.click(toggle);
+    await user.keyboard("{Escape}");
+    expect(root).toHaveAttribute("data-list", "closed");
+    await user.click(toggle);
+    await user.click(screen.getByRole("textbox", { name: "Drawing billing" }));
+    expect(root).toHaveAttribute("data-list", "closed");
+
+    // A hidden window reports no width, which says nothing about the pane.
+    act(() => observed.at(-1)?.resize(0));
+    expect(root).toHaveAttribute("data-narrow", "true");
     act(() => observed.at(-1)?.resize(900));
     expect(root).toHaveAttribute("data-narrow", "false");
     expect(list).not.toHaveAttribute("inert");
+  });
+});
+
+describe("DiagramsPanel when something goes wrong", () => {
+  const PUT = "PUT /api/fs/file";
+  const refused = (status: number, message: string) => () => ({
+    status,
+    json: { code: status === 409 ? "conflict" : "internal", message },
+  });
+  const puts = (daemon: ReturnType<typeof fakeDaemon>) =>
+    daemon.sent("PUT", "/api/fs/file").map((call) => call.body?.content);
+
+  /** Changes the drawing in one step, as one stroke does. */
+  const edit = (canvas: HTMLElement, value: string) =>
+    fireEvent.change(canvas, { target: { value } });
+  /** Leaving the tab saves at once, without waiting for the pause. */
+  const leave = () => act(async () => useShell.getState().setActiveMain("terminal"));
+  const comeBack = () => act(async () => useShell.getState().setActiveMain("diagrams"));
+
+  it("saves pending edits when the tab goes behind another one", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    edit(await drawing("auth"), "one");
+    await leave();
+    await waitFor(() => expect(daemon.files.get("auth.excalidraw")?.content).toBe("one"));
+  });
+
+  it("does not write a second save over a version the first one found on disk", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+    const release = daemon.hold(PUT);
+    daemon.editOnDisk("auth.excalidraw", scene("agent"));
+    edit(canvas, "one");
+    await leave();
+    await comeBack();
+    // The first save is still on its way when the next edit is saved.
+    edit(canvas, "one two");
+    await leave();
+    await comeBack();
+    release();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(CONFLICT);
+    expect(puts(daemon)).toEqual(["one"]);
+    expect(daemon.files.get("auth.excalidraw")?.content).toBe(scene("agent"));
+
+    // Overwriting writes what is on screen, not the older text that was refused.
+    await userEvent.click(within(alert).getByRole("button", { name: "Overwrite" }));
+    await waitFor(() => expect(daemon.files.get("auth.excalidraw")?.content).toBe("one two"));
+  });
+
+  it("forgets a save that failed once a newer one went through", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+    const release = daemon.hold(PUT);
+    daemon.overrides[PUT] = (call) =>
+      call.body?.content === "one" ? refused(500, "disk full")() : undefined;
+    edit(canvas, "one");
+    await leave();
+    await comeBack();
+    edit(canvas, "one two");
+    await leave();
+    await comeBack();
+    release();
+    await waitFor(() => expect(daemon.files.get("auth.excalidraw")?.content).toBe("one two"));
+    await waitFor(() => expect(status()).toHaveTextContent("Saved"));
+
+    // Nothing is left to save: the older text must not come back over the newer.
+    delete daemon.overrides[PUT];
+    await leave();
+    expect(puts(daemon)).toEqual(["one", "one two"]);
+    expect(daemon.files.get("auth.excalidraw")?.content).toBe("one two");
+  });
+
+  it("does not send a drawing over the size cap, and says what to do", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    edit(await drawing("auth"), "x".repeat(6 * 1024 * 1024));
+    await leave();
+    await comeBack();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /6\.0 MB.*Embedded images are the usual cause/,
+    );
+    await waitFor(() => expect(status()).toHaveTextContent("Not saved"));
+    expect(puts(daemon)).toEqual([]);
+
+    // Made smaller again, it saves.
+    edit(screen.getByRole("textbox", { name: "Drawing auth" }), "small");
+    await leave();
+    await waitFor(() => expect(puts(daemon)).toEqual(["small"]));
+  });
+
+  it("keeps the open diagram when the next one is chosen and it cannot be saved", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth"), "b.excalidraw": scene("b") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+    daemon.overrides[PUT] = refused(500, "disk full");
+    edit(canvas, "mine");
+    await userEvent.click(screen.getByRole("button", { name: "b" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+    expect(canvas).toHaveValue("mine");
+    expect(screen.queryByRole("textbox", { name: "Drawing b" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["was deleted", (daemon: ReturnType<typeof fakeDaemon>) => daemon.files.clear()],
+    [
+      "is half written",
+      (daemon: ReturnType<typeof fakeDaemon>) => daemon.editOnDisk("auth.excalidraw", "{oops"),
+    ],
+  ])("keeps showing a diagram whose file %s", async (_what, change) => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+    const reads = daemon.sent("GET", "/api/fs/file").length;
+    change(daemon);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(daemon.sent("GET", "/api/fs/file")).toHaveLength(reads + 1));
+    await act(async () => {});
+    expect(screen.getByRole("textbox", { name: "Drawing auth" })).toBe(canvas);
+    expect(canvas).toHaveValue(scene("auth"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says why a diagram could not be made", async () => {
+    const daemon = fakeDaemon();
+    daemon.overrides["POST /api/fs/create"] = refused(500, "read-only file system");
+    render(<DiagramsPanel />);
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "New diagram" })).toHaveLength(2),
+    );
+    await userEvent.click(screen.getAllByRole("button", { name: "New diagram" })[1] as HTMLElement);
+    await waitFor(() => expect(toasts()).toEqual(["Not created: read-only file system"]));
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("makes the first diagram from the empty folder", async () => {
+    const daemon = fakeDaemon();
+    render(<DiagramsPanel />);
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "New diagram" })).toHaveLength(2),
+    );
+    await userEvent.click(screen.getAllByRole("button", { name: "New diagram" })[1] as HTMLElement);
+    expect(await drawing("untitled-1")).toBeInTheDocument();
+    expect([...daemon.files.keys()]).toEqual(["untitled-1.excalidraw"]);
+  });
+
+  it("does not rename a diagram whose edits cannot be saved, or that the daemon refuses", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+    daemon.overrides[PUT] = refused(500, "disk full");
+    daemon.overrides["POST /api/fs/rename"] = refused(500, "permission denied");
+    edit(canvas, "mine");
+    await userEvent.click(screen.getByRole("button", { name: "Rename auth" }));
+    const input = screen.getByRole("textbox", { name: "New name for auth" });
+    await userEvent.clear(input);
+    await userEvent.type(input, "login{Enter}");
+    await waitFor(() => expect(toasts()).toEqual(["Save this diagram before renaming it"]));
+    expect(daemon.sent("POST", "/api/fs/rename")).toHaveLength(0);
+
+    delete daemon.overrides[PUT];
+    await userEvent.type(input, "{Enter}");
+    await waitFor(() => expect(toasts()).toContain("Not renamed: permission denied"));
+    // The field stays with what was typed, and the diagram with its name.
+    expect(input).toHaveValue("login");
+    expect(screen.getByRole("textbox", { name: "Drawing auth" })).toBe(canvas);
+    expect(daemon.files.get("auth.excalidraw")?.content).toBe("mine");
+  });
+
+  it("keeps a diagram, and its unsaved edit, when it could not be deleted", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+    daemon.overrides["DELETE /api/fs/file"] = refused(500, "permission denied");
+    edit(canvas, "mine");
+    await userEvent.click(screen.getByRole("button", { name: "Delete auth" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(toasts()).toEqual(["auth was not deleted: permission denied"]));
+    expect(screen.getByRole("textbox", { name: "Drawing auth" })).toBe(canvas);
+    expect(canvas).toHaveValue("mine");
+
+    await leave();
+    await waitFor(() => expect(daemon.files.get("auth.excalidraw")?.content).toBe("mine"));
+  });
+
+  it("says why an image could not be exported", async () => {
+    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    await drawing("auth");
+    handle.exportAs.mockRejectedValueOnce(new Error("the canvas is too large"));
+    await userEvent.click(screen.getByRole("button", { name: "Export" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export as PNG" }));
+    await waitFor(() => expect(toasts()).toEqual(["Not exported: the canvas is too large"]));
+  });
+
+  it("changes the save status at once when motion is reduced", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    edit(await drawing("auth"), "mine");
+    expect(status()).toHaveTextContent("Edited");
+    expect(status()).toHaveStyle({ opacity: "1" });
   });
 });
 
@@ -721,6 +958,22 @@ describe("the Diagrams tab", () => {
     expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);
   });
 
+  it("finds a diagram that was written a moment ago, and stays put for one that is not there", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    openTab();
+    render(<Tab />);
+    await drawing("auth");
+
+    // The list has not heard of it yet.
+    daemon.editOnDisk("fresh.excalidraw", scene("fresh"));
+    act(() => openDiagram("diagrams/fresh.excalidraw"));
+    expect(await drawing("fresh")).toHaveValue(scene("fresh"));
+
+    act(() => openDiagram("diagrams/nowhere.excalidraw"));
+    await waitFor(() => expect(tabOf()?.ref).toBe("diagrams/fresh.excalidraw"));
+    expect(screen.getByRole("textbox", { name: "Drawing fresh" })).toBeInTheDocument();
+  });
+
   it("reads a ref as a file name inside diagrams/ and nothing else", () => {
     expect(refToFile("diagrams/auth.excalidraw")).toBe("auth.excalidraw");
     expect(refToFile("auth.excalidraw")).toBe("auth.excalidraw");
@@ -758,6 +1011,37 @@ describe("DiagramsPanel without a worktree", () => {
     unmount();
     render(<DiagramsPanel />);
     expect(await drawing("scratch")).toHaveValue(scene("scratch"));
+  });
+
+  it("starts empty when what was stored is not a diagram", async () => {
+    fakeDaemon();
+    localStorage.setItem(SCRATCH_KEY, "{oops");
+    render(<DiagramsPanel />);
+    expect(await drawing("scratch")).toHaveValue("");
+  });
+
+  it("says so when the device's storage is full, and can try again", async () => {
+    fakeDaemon();
+    render(<DiagramsPanel />);
+    const canvas = await drawing("scratch");
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.change(canvas, { target: { value: "mine" } });
+    act(() => vi.advanceTimersByTime(SCRATCH_SAVE_DELAY_MS));
+    // The status word fades over to the new one.
+    act(() => vi.advanceTimersByTime(500));
+    vi.useRealTimers();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("This device's storage is full or unavailable.");
+    await waitFor(() => expect(status()).toHaveTextContent("Not saved"));
+
+    full.mockRestore();
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(localStorage.getItem(SCRATCH_KEY)).toBe("mine");
+    await waitFor(() => expect(status()).toHaveTextContent("On this device"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("writes the last scratch edit when a worktree is selected", async () => {

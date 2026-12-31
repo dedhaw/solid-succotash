@@ -13,6 +13,13 @@ const samples: [name: string, expected: string | null, text: string][] = [
   ["an HTML fragment", "html", '<div class="card">\n  <p>Hello</p>\n</div>'],
   ["SVG", "svg", '<svg viewBox="0 0 10 10"><circle r="4" /></svg>'],
   ["XML", "xml", '<?xml version="1.0"?>\n<note><to>Ann</to></note>'],
+  ["XML without a declaration", "xml", "<note>\n  <to>Ann</to>\n</note>"],
+  ["a Vue component", "vue", "<template>\n  <p>Hi</p>\n</template>\n<script>\n</script>"],
+  ["an SVG with a declaration", "svg", '<?xml version="1.0"?>\n<svg viewBox="0 0 1 1"></svg>'],
+  ["a tag that is never closed", null, "<maybe this is a note"],
+  ["a list of numbers", null, "[1, 2, 3]"],
+  ["a Python script by its first line", "py", "#!/usr/bin/env python3\nx = 1"],
+  ["a Node script by its first line", "js", "#!/usr/bin/env node\nx()"],
   [
     "Python",
     "py",

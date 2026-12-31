@@ -422,6 +422,90 @@ describe("Editor panel", () => {
     );
   });
 
+  it("says why a file could not be created, and lets the name be corrected or dropped", async () => {
+    repo({
+      "POST /api/fs/create": () => ({
+        status: 400,
+        json: { code: "invalid", message: "README.md already exists" },
+      }),
+    });
+    render(<EditorPanel />);
+    await userEvent.click(screen.getByRole("button", { name: "New file" }));
+    const name = screen.getByLabelText("New file path");
+    await userEvent.type(name, "README.md{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("README.md already exists");
+    expect(name).toHaveValue("README.md");
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+    await userEvent.type(name, "{Escape}");
+    expect(screen.queryByLabelText("New file path")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("lists the files again when asked to", async () => {
+    let entries = [file("README.md")];
+    repo({ "GET /api/fs/tree": () => ({ json: { path: "", entries, truncated: false } }) });
+    render(<EditorPanel />);
+    await files().findByRole("button", { name: "README.md" });
+    entries = [file("README.md"), file("new.md")];
+    await userEvent.click(screen.getByRole("button", { name: "Refresh files" }));
+    expect(await files().findByRole("button", { name: "new.md" })).toBeInTheDocument();
+  });
+
+  it("says when a folder is empty, and when it holds too many files to show", async () => {
+    repo({
+      "GET /api/fs/tree": ({ query }) => ({
+        json: { path: query.path, entries: query.path ? [] : [dir("src")], truncated: !query.path },
+      }),
+    });
+    render(<EditorPanel />);
+    await userEvent.click(await files().findByRole("button", { name: "src" }));
+    expect(await files().findByText("Empty folder")).toBeInTheDocument();
+    expect(files().getByText("Too many files to show them all.")).toBeInTheDocument();
+  });
+
+  it("tries again to open a file that could not be read", async () => {
+    let broken = true;
+    repo({
+      "GET /api/fs/file": ({ query }) =>
+        broken
+          ? { status: 500, json: { code: "internal", message: "too many open files" } }
+          : { json: { path: query.path, content: "# Hello", size: 7, modified_ms: 1 } },
+    });
+    render(<EditorPanel />);
+    await userEvent.click(await files().findByRole("button", { name: "README.md" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("too many open files");
+    broken = false;
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Contents of README.md")).toHaveValue("# Hello");
+  });
+
+  it("saves and closes in one step, but stays open when the save fails", async () => {
+    let full = true;
+    const written: unknown[] = [];
+    repo({
+      "PUT /api/fs/file": ({ body }) => {
+        if (full) return { status: 500, json: { code: "internal", message: "disk full" } };
+        written.push(body?.content);
+        return { json: { path: body?.path, size: 1, modified_ms: 9 } };
+      },
+    });
+    render(<EditorPanel />);
+    await userEvent.type(await openMain(), "x");
+    await userEvent.click(screen.getByRole("button", { name: "Close main.rs" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save and close" }));
+    // The question gives way to what went wrong.
+    expect(await screen.findByText("disk full")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save and close" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Contents of src/main.rs")).toHaveValue("fn main() {}\nx");
+
+    full = false;
+    await userEvent.click(screen.getByRole("button", { name: "Close main.rs" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save and close" }));
+    await waitFor(() => expect(screen.queryByRole("tab")).not.toBeInTheDocument());
+    expect(written).toEqual(["fn main() {}\nx"]);
+  });
+
   it("tells two files with the same name in two worktrees apart", async () => {
     const daemon = repo();
     render(<EditorPanel />);
@@ -517,6 +601,10 @@ describe("Editor panel", () => {
     await userEvent.click(within(notice).getByRole("button", { name: "Copy text" }));
     expect(writeText).toHaveBeenCalledWith("# Hello\nmine");
     expect(await within(notice).findByText(/Copied\./)).toBeInTheDocument();
+
+    writeText.mockRejectedValueOnce(new Error("not allowed"));
+    await userEvent.click(within(notice).getByRole("button", { name: "Copy text" }));
+    expect(await within(notice).findByText(/Copying was not allowed/)).toBeInTheDocument();
 
     await userEvent.click(within(notice).getByRole("button", { name: "Discard changes" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
