@@ -11,7 +11,7 @@ Antigravity, or one you define). There are two ways to run one in a worktree:
 - A **chat** runs it as a structured conversation: a transcript of typed items
   (messages, tool calls, permission requests), a status, and an answer to
   "may I run this?" over the API. Only providers with `chat: true` can; today
-  that is Claude Code. See [Chat sessions](#chat-sessions).
+  that is Claude Code, Codex and Antigravity. See [Chat sessions](#chat-sessions).
 
 The two are independent: separate routes, separate lists, separate events.
 
