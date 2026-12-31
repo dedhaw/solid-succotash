@@ -154,7 +154,7 @@ async function showAgent(ctx: VerbContext): Promise<void> {
   await trayAgents(
     ctx,
     "The Environment tray lists the agent",
-    `(value) => value.names.some(${NAMES_AGENT})`,
+    `(value) => value.names.some((name) => name.includes(${JSON.stringify(AGENT)}))`,
   );
   await clickText(
     ctx,
@@ -285,11 +285,37 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; branch: string },
   ): Promise<{ shown: boolean; selected: string; screen: string }> {
-    await clickText(
-      ctx,
-      { within: TOASTS, candidates: "button", text: "Show" },
-      `Show the ${body.branch} workspace from the notice`,
-    );
+    // Other scenarios' agents open worktrees on the same machine, and this
+    // window is told of each: the button is the one in this branch's notice,
+    // and its place among the notices can change before it is pressed.
+    const label = `Show the ${body.branch} workspace from the notice`;
+    const project = `(toasts) => {
+      const tidy = (element) => (element?.textContent ?? "").replace(/\\s+/g, " ").trim();
+      const mine = Array.from(toasts.querySelectorAll(".ov-toast")).find(
+        (toast) => !toast.closest("[inert]") && tidy(toast).includes(${JSON.stringify(`opened ${body.branch}`)}),
+      );
+      const button = Array.from(mine?.querySelectorAll("button") ?? []).find((each) => tidy(each) === "Show");
+      if (!button) return { path: "" };
+      const steps = [];
+      for (let node = button; node && node !== document.body; node = node.parentElement) {
+        const index = Array.prototype.indexOf.call(node.parentElement.children, node) + 1;
+        steps.unshift(node.tagName.toLowerCase() + ":nth-child(" + index + ")");
+      }
+      return { path: ["body", ...steps].join(" > ") };
+    }`;
+    for (let attempt = 1; ; attempt++) {
+      const found = await read<{ path: string }>(ctx, TOASTS, project, label, {
+        done: "(value) => value.path.length > 0",
+        highlight: false,
+      });
+      if (!found?.path) throw new Error(`${label}: the notice has no Show button.`);
+      try {
+        await click(ctx, found.path, label);
+        break;
+      } catch (failure) {
+        if (attempt === 3) throw failure;
+      }
+    }
     const now = await workingIn(ctx, body.repo, body.branch);
     return { shown: now.there, selected: now.selected, screen: now.screen };
   },

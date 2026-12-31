@@ -92,10 +92,18 @@ async function start(
   await daemonCall(ctx, "POST", "/api/fs/create", {
     body: { root: dataDir(ctx), path: "agents", kind: "dir" },
   });
-  const defined = await daemonCall(ctx, "PUT", "/api/fs/file", {
-    body: { root: dataDir(ctx), path: "agents/providers.toml", content: provider },
+  // Every scenario defines the same provider in the one file. Writing it
+  // again while another scenario's window asks for the providers can hand that
+  // window a list without the stand-in, so it is written only when it differs.
+  const have = await daemonCall(ctx, "GET", "/api/fs/file", {
+    query: { root: dataDir(ctx), path: "agents/providers.toml" },
   });
-  if (!defined.ok) return { running: false, status: defined.status };
+  if ((have.json as { content?: string } | null)?.content !== provider) {
+    const defined = await daemonCall(ctx, "PUT", "/api/fs/file", {
+      body: { root: dataDir(ctx), path: "agents/providers.toml", content: provider },
+    });
+    if (!defined.ok) return { running: false, status: defined.status };
+  }
 
   const started = await daemonCall(ctx, "POST", "/api/agents/sessions", {
     body: { provider: PROVIDER, worktree, title: `Tidy ${repo}` },
