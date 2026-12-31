@@ -428,7 +428,13 @@ impl Service {
                 let cwd = &self.ctx.data_dir;
                 let listed = tokio::time::timeout(
                     models::LIST_LIMIT,
-                    models::list(self.runner.as_ref(), &program, &source, cwd),
+                    models::list(
+                        self.runner.as_ref(),
+                        &program,
+                        &source,
+                        &definition.also_offer,
+                        cwd,
+                    ),
                 )
                 .await
                 .ok()
@@ -454,7 +460,8 @@ impl Service {
             }
         };
         let mut models = listing.models;
-        self.model_menu.mark(&definition.id, &mut models);
+        self.model_menu
+            .mark(&definition.id, &mut models, &listing.added);
         Some(ProviderModels {
             chat: self.chat.supports(&definition.id, definition.builtin),
             provider: definition.id,
