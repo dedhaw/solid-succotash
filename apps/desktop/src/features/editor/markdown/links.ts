@@ -8,6 +8,15 @@ export type Destination =
   | { kind: "heading"; slug: string }
   | { kind: "file"; path: string; outside: boolean };
 
+function decode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    // A stray `%`: take it as written.
+    return text;
+  }
+}
+
 /**
  * Reads a link found in the file `path` of `root`. A file inside the root
  * comes back relative to it, any other as an absolute path. Null for what is
@@ -17,14 +26,11 @@ export function destination(target: string, root: string, path: string): Destina
   if (/^https?:\/\/[^\s<>"]+$/i.test(target)) return { kind: "web", url: target };
   if (/^www\.[^\s<>"]+$/i.test(target)) return { kind: "web", url: `https://${target}` };
   if (/^[a-z][a-z\d+.-]*:/i.test(target) || target.startsWith("//")) return null;
-  let decoded = target;
-  try {
-    decoded = decodeURIComponent(target);
-  } catch {
-    // A stray `%`: take it as written.
+  if (target.startsWith("#")) {
+    return { kind: "heading", slug: decode(target.slice(1)).toLowerCase() };
   }
-  if (decoded.startsWith("#")) return { kind: "heading", slug: decoded.slice(1).toLowerCase() };
-  const file = decoded.replace(/[?#].*$/, "");
+  // Cut before decoding: a `%23` is part of the file's name.
+  const file = decode(target.replace(/[?#].*$/, ""));
   if (!file) return null;
   const base = root.replace(/\/+$/, "");
   const parts: string[] = [];

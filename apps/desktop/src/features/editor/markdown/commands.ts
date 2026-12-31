@@ -342,11 +342,12 @@ export const toggleCodeBlock: StateCommand = ({ state, dispatch }) => {
     const open = state.doc.lineAt(fence.from);
     const close = state.doc.lineAt(fence.to);
     const changes: ChangeSpec[] = [];
-    if (close.number > open.number + 1) {
+    // A fence that is still open ends with a line of code.
+    const closed =
+      close.number > open.number && /^\s*(?:>\s?)*(?:`{3,}|~{3,})\s*$/.test(close.text);
+    if (close.number > open.number + (closed ? 1 : 0)) {
       changes.push({ from: open.from, to: open.to + 1 });
-      if (/^\s*(?:>\s?)*(?:`{3,}|~{3,})\s*$/.test(close.text)) {
-        changes.push({ from: close.from - 1, to: close.to });
-      }
+      if (closed) changes.push({ from: close.from - 1, to: close.to });
     } else changes.push({ from: open.from, to: close.to });
     return apply(state, dispatch, changes);
   }
@@ -405,6 +406,8 @@ export interface LinkInfo {
   to: number;
   text: string;
   url: string;
+  /** What follows the address: a title, if there is one, and the `)`. */
+  rest: string;
 }
 
 export function linkOf(state: EditorState, node: SyntaxNode): LinkInfo | null {
@@ -416,6 +419,7 @@ export function linkOf(state: EditorState, node: SyntaxNode): LinkInfo | null {
     to: node.to,
     text: state.sliceDoc(open.to, close.from),
     url: state.sliceDoc(url.from, url.to).replace(/^<|>$/g, ""),
+    rest: state.sliceDoc(url.to, node.to),
   };
 }
 
@@ -437,7 +441,7 @@ export function setLink(address: string): StateCommand {
     if (!url && !link) return false;
     const text = link?.text ?? state.sliceDoc(from, to).replace(/\s*\n\s*/g, " ");
     const target = /[\s()<>]/.test(url) ? `<${url.replace(/[<>\n]/g, "")}>` : url;
-    const insert = url ? `[${text || url}](${target})` : text;
+    const insert = url ? `[${text || url}](${target}${link?.rest ?? ")"}` : text;
     dispatch(
       state.update({
         changes: { from, to, insert },
@@ -503,7 +507,9 @@ export const indentItem: StateCommand = ({ state, dispatch }) => {
   const items = selectedItems(state);
   if (items.length === 0) return false;
   const changes = items.flatMap((item) => {
-    const before = item.prevSibling;
+    let before = item.prevSibling;
+    // In a quote the next line's `>` stands between two items.
+    while (before?.name === "QuoteMark") before = before.prevSibling;
     if (before?.name !== "ListItem") return [];
     const { list } = prefixOf(state.doc.lineAt(before.from).text);
     const marker = /^\S+/.exec(list)?.[0].length ?? 1;

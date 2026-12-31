@@ -34,12 +34,12 @@ function spans(line: string): Span[] {
 
 const decode = (raw: string) => raw.trim().replace(/\\\|/g, "|");
 
-/** Text for a cell: one line, with its pipes escaped. */
+/** Text for a cell: one line, with its pipes escaped: an odd number of backslashes before each. */
 export function encodeCell(text: string): string {
   return text
     .replace(/[\s\u00a0]+/g, " ")
     .trim()
-    .replace(/\\?\|/g, "\\|");
+    .replace(/(\\*)\|/g, (pipe, slashes: string) => (slashes.length % 2 ? pipe : `${slashes}\\|`));
 }
 
 export function parseTable(source: string): TableModel {
@@ -100,7 +100,10 @@ export function cellChange(
     return { from: start + cell.from, to: start + cell.to, insert: insert ? ` ${insert} ` : "  " };
   }
   const from = start + cell.from + raw.indexOf(old);
-  return { from, to: from + old.length, insert };
+  const to = from + old.length;
+  // A backslash right before the cell's edge would make that pipe text.
+  const open = source[to] === "|" && insert.endsWith("\\");
+  return { from, to, insert: open ? `${insert} ` : insert };
 }
 
 /** A copy of `list` with `count` items at `at` replaced by `items`. */

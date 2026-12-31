@@ -74,7 +74,7 @@ export function changeTable(view: EditorView, edit: TableEdit): void {
     userEvent: "input.table",
   });
   if (!next) {
-    view.dispatch({ selection: { anchor: range.from } });
+    view.dispatch({ selection: { anchor: range.from }, effects: setActiveCell.of(null) });
     view.focus();
     return;
   }
@@ -92,6 +92,8 @@ export function deleteTable(view: EditorView): void {
   view.dispatch({
     changes: { from: range.from, to: range.to },
     selection: { anchor: range.from },
+    // Not every browser says that a removed cell lost the focus.
+    effects: setActiveCell.of(null),
     userEvent: "delete.table",
   });
   view.focus();
@@ -212,9 +214,10 @@ class TableWidget extends WidgetType {
         cell.style.textAlign = align[column] ?? "";
         if (cell === document.activeElement) {
           // Typed here, it is there already. After an undo it is not.
-          if (clean(cell.textContent ?? "") === text) return;
-          cell.textContent = text;
-          caretToEnd(cell);
+          if (clean(cell.textContent ?? "") !== text) {
+            cell.textContent = text;
+            caretToEnd(cell);
+          }
         } else if (cell.dataset.text !== text || cell.dataset.raw) {
           delete cell.dataset.raw;
           renderInline(cell, text);
