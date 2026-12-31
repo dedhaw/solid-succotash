@@ -2,9 +2,9 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { formatShortcut, matchesShortcut } from "./shortcuts";
-import { execute, listCommands, useCommandStore } from "./store";
-import type { Command } from "./types";
+import { formatShortcut, leftToTerminal, matchesShortcut, shortcutsOf } from "./shortcuts";
+import { COMMANDS_PREFIX, execute, listCommands, useCommandStore } from "./store";
+import type { PaletteItem, PaletteMode } from "./types";
 import "./palette.css";
 
 /**
@@ -29,21 +29,57 @@ export function score(query: string, text: string): number | null {
   return total - hay.length * 0.01;
 }
 
-function search(commands: Command[], query: string): Command[] {
-  if (!query.trim()) return commands;
-  return commands
-    .map((command) => {
-      const texts = [
-        command.title,
-        `${command.group} ${command.title}`,
-        ...(command.keywords ?? []),
-      ];
-      const best = Math.max(...texts.map((text) => score(query, text) ?? Number.NEGATIVE_INFINITY));
-      return { command, best };
-    })
+/**
+ * `items` that match `query`, best first. `texts` gives what an item is
+ * matched on (its title, a path, keywords); the best of them counts.
+ */
+export function rank<T>(items: T[], query: string, texts: (item: T) => string[]): T[] {
+  if (!query.trim()) return items;
+  return items
+    .map((item) => ({
+      item,
+      best: Math.max(...texts(item).map((text) => score(query, text) ?? Number.NEGATIVE_INFINITY)),
+    }))
     .filter((entry) => Number.isFinite(entry.best))
     .sort((a, b) => b.best - a.best)
-    .map((entry) => entry.command);
+    .map((entry) => entry.item);
+}
+
+/** The built-in mode: every enabled command. Grouped with no search, ranked across groups with one. */
+const commandsMode: PaletteMode = {
+  id: "commands",
+  prefix: COMMANDS_PREFIX,
+  placeholder: "Search commands",
+  empty: "No matching commands.",
+  search: (query) => {
+    const searching = query.trim() !== "";
+    return rank(listCommands(), query, (command) => [
+      command.title,
+      `${command.group} ${command.title}`,
+      ...(command.keywords ?? []),
+    ]).map((command) => ({
+      id: command.id,
+      title: command.title,
+      group: searching ? undefined : command.group,
+      detail: searching ? command.group : undefined,
+      shortcut: shortcutsOf(command)[0],
+      run: () => execute(command),
+    }));
+  },
+};
+
+/**
+ * The mode for the input's text, and the query left once its prefix is off.
+ * The longest prefix wins; text that starts with none is searched as commands.
+ */
+export function modeFor(text: string, modes: PaletteMode[]): { mode: PaletteMode; query: string } {
+  let mode: PaletteMode | null = null;
+  for (const candidate of [commandsMode, ...modes]) {
+    if (!text.startsWith(candidate.prefix)) continue;
+    if (!mode || candidate.prefix.length > mode.prefix.length) mode = candidate;
+  }
+  if (!mode) return { mode: commandsMode, query: text };
+  return { mode, query: text.slice(mode.prefix.length) };
 }
 
 /** Runs the command whose shortcut was pressed, wherever the focus is. */
@@ -52,8 +88,10 @@ export function useShortcuts(): void {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
       if (!event.metaKey && !event.ctrlKey) return;
-      const command = listCommands().find(
-        (candidate) => candidate.shortcut && matchesShortcut(event, candidate.shortcut),
+      const command = listCommands().find((candidate) =>
+        shortcutsOf(candidate).some(
+          (shortcut) => matchesShortcut(event, shortcut) && !leftToTerminal(shortcut, event.target),
+        ),
       );
       if (!command) return;
       event.preventDefault();
@@ -66,23 +104,73 @@ export function useShortcuts(): void {
   }, []);
 }
 
-function PaletteDialog({ onClose }: { onClose: () => void }) {
+/** What a mode found: at once, or once its promise settles. Rows stay while the next answer loads. */
+function useResults(mode: PaletteMode, query: string, version: number) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` says the commands changed.
+  const asked = useMemo(() => {
+    const controller = new AbortController();
+    let out: PaletteItem[] | Promise<PaletteItem[]>;
+    try {
+      out = mode.search(query, controller.signal);
+    } catch (error) {
+      out = Promise.reject(error);
+    }
+    return { out, controller, mode };
+  }, [mode, query, version]);
+  const [loaded, setLoaded] = useState<{
+    mode: PaletteMode;
+    items: PaletteItem[];
+    error: string | null;
+    settled: object;
+  } | null>(null);
+
+  useEffect(() => {
+    const { out, controller } = asked;
+    if (Array.isArray(out)) return;
+    let wanted = true;
+    out.then(
+      (items) => {
+        if (wanted) setLoaded({ mode: asked.mode, items, error: null, settled: asked });
+      },
+      (error: unknown) => {
+        if (!wanted) return;
+        const reason = error instanceof Error ? error.message : String(error);
+        setLoaded({ mode: asked.mode, items: [], error: reason, settled: asked });
+      },
+    );
+    return () => {
+      wanted = false;
+      controller.abort();
+    };
+  }, [asked]);
+
+  if (Array.isArray(asked.out)) return { items: asked.out, loading: false, error: null };
+  const mine = loaded?.mode === mode ? loaded : null;
+  return {
+    items: mine?.items ?? [],
+    loading: mine?.settled !== asked,
+    error: mine?.settled === asked ? mine.error : null,
+  };
+}
+
+function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => void }) {
   // Subscribing to the version redraws the list when commands come and go.
-  useCommandStore((state) => state.version);
-  const [query, setQuery] = useState("");
+  const version = useCommandStore((state) => state.version);
+  const modes = useCommandStore((state) => state.modes);
+  const [text, setText] = useState(initial);
   const [active, setActive] = useState(0);
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const returnTo = useRef(document.activeElement);
 
-  const all = listCommands();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `all` is rebuilt each render.
-  const results = useMemo(() => search(all, query), [query, all.length]);
+  const { mode, query } = modeFor(text, modes);
+  const { items: results, loading, error } = useResults(mode, query, version);
   const current = Math.min(active, Math.max(results.length - 1, 0));
-  // With no search the list is grouped; a search ranks across groups.
-  const grouped = !query.trim();
 
   useEffect(() => {
+    // The caret goes after the prefix the palette opened with.
+    input.current?.setSelectionRange(initial.length, initial.length);
     const previous = returnTo.current;
     return () => {
       // A command that moved the focus itself (to the address bar, say) keeps it.
@@ -90,16 +178,22 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
       const unclaimed = !now || now === document.body;
       if (unclaimed && previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, []);
+  }, [initial]);
 
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   });
 
-  const run = (command: Command | undefined) => {
-    if (!command) return;
+  const run = (item: PaletteItem | undefined) => {
+    if (!item) return;
     onClose();
-    execute(command);
+    void Promise.resolve()
+      .then(() => item.run())
+      .catch((failure: unknown) => {
+        const reason = failure instanceof Error ? failure.message : String(failure);
+        console.error(`palette item ${item.id} failed`, failure);
+        useCommandStore.getState().setFailure(`${item.title}: ${reason}`);
+      });
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -119,7 +213,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  let lastGroup = "";
+  let lastGroup: string | undefined;
   return (
     <motion.div
       className="palette-scrim"
@@ -136,6 +230,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        data-mode={mode.id}
         initial={{ opacity: 0, y: -10, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: -6, scale: 0.98 }}
@@ -145,32 +240,40 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
         <div className="palette-search">
           <MagnifyingGlassIcon size={18} weight="bold" aria-hidden="true" />
           <input
+            ref={input}
             // biome-ignore lint/a11y/noAutofocus: a palette exists to be typed into.
             autoFocus
             role="combobox"
             aria-expanded="true"
             aria-controls={listId}
             aria-activedescendant={results[current] ? `${listId}-${current}` : undefined}
-            aria-label="Search commands"
-            placeholder="Search commands"
-            value={query}
+            aria-label={mode.placeholder}
+            aria-busy={loading || undefined}
+            placeholder={mode.placeholder}
+            value={text}
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
             onChange={(event) => {
-              setQuery(event.target.value);
+              setText(event.target.value);
               setActive(0);
             }}
           />
           <kbd>esc</kbd>
         </div>
-        <div className="palette-list" id={listId} role="listbox" aria-label="Commands" ref={list}>
-          {results.length === 0 ? <p className="palette-empty">No matching commands.</p> : null}
-          {results.map((command, index) => {
-            const heading = grouped && command.group !== lastGroup ? command.group : null;
-            lastGroup = command.group;
+        <div className="palette-list" id={listId} role="listbox" aria-label="Results" ref={list}>
+          {error ? (
+            <p className="palette-empty" role="alert">
+              {error}
+            </p>
+          ) : results.length === 0 && !loading ? (
+            <p className="palette-empty">{mode.empty}</p>
+          ) : null}
+          {results.map((item, index) => {
+            const heading = item.group && item.group !== lastGroup ? item.group : null;
+            lastGroup = item.group;
             return (
-              <div key={command.id} role="presentation">
+              <div key={item.id} role="presentation">
                 {heading ? <div className="palette-group">{heading}</div> : null}
                 {/* biome-ignore lint/a11y/useKeyWithClickEvents: the dialog's key handler runs the active option. */}
                 <div
@@ -181,11 +284,11 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
                   aria-selected={index === current}
                   onMouseMove={() => setActive(index)}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => run(command)}
+                  onClick={() => run(item)}
                 >
-                  <span className="palette-title">{command.title}</span>
-                  {grouped ? null : <span className="palette-where">{command.group}</span>}
-                  {command.shortcut ? <kbd>{formatShortcut(command.shortcut)}</kbd> : null}
+                  <span className="palette-title">{item.title}</span>
+                  {item.detail ? <span className="palette-where">{item.detail}</span> : null}
+                  {item.shortcut ? <kbd>{formatShortcut(item.shortcut)}</kbd> : null}
                 </div>
               </div>
             );
@@ -228,10 +331,14 @@ export function CommandLayer() {
   useShortcuts();
   const open = useCommandStore((state) => state.paletteOpen);
   const setOpen = useCommandStore((state) => state.setPaletteOpen);
+  const text = useCommandStore((state) => state.paletteText);
+  const opened = useCommandStore((state) => state.paletteOpened);
   return (
     <MotionConfig reducedMotion="user">
       <AnimatePresence>
-        {open ? <PaletteDialog key="palette" onClose={() => setOpen(false)} /> : null}
+        {open ? (
+          <PaletteDialog key={`palette-${opened}`} initial={text} onClose={() => setOpen(false)} />
+        ) : null}
       </AnimatePresence>
       <Failure />
     </MotionConfig>

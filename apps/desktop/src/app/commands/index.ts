@@ -1,4 +1,12 @@
-export { CommandLayer } from "./Palette";
-export { formatShortcut, isMac, matchesShortcut } from "./shortcuts";
-export { listCommands, runCommand, useCommandStore, useCommands } from "./store";
-export type { Command } from "./types";
+export { CommandLayer, rank, score } from "./Palette";
+export { formatShortcut, isMac, matchesShortcut, shortcutsOf } from "./shortcuts";
+export {
+  COMMANDS_PREFIX,
+  listCommands,
+  openPalette,
+  runCommand,
+  useCommandStore,
+  useCommands,
+  usePaletteMode,
+} from "./store";
+export type { Command, PaletteItem, PaletteMode } from "./types";

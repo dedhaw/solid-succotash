@@ -1,9 +1,17 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CommandLayer, formatShortcut, matchesShortcut, useCommandStore, useCommands } from ".";
-import { score } from "./Palette";
-import type { Command } from "./types";
+import {
+  CommandLayer,
+  formatShortcut,
+  matchesShortcut,
+  openPalette,
+  useCommandStore,
+  useCommands,
+  usePaletteMode,
+} from ".";
+import { modeFor, score } from "./Palette";
+import type { Command, PaletteMode } from "./types";
 
 function platform(value: string) {
   vi.spyOn(navigator, "platform", "get").mockReturnValue(value);
@@ -41,6 +49,22 @@ describe("shortcuts", () => {
   it("matches punctuation and named keys", () => {
     expect(matchesShortcut(key({ key: ",", metaKey: true }), "Mod+,")).toBe(true);
     expect(matchesShortcut(key({ key: "Enter", metaKey: true }), "Mod+Enter")).toBe(true);
+  });
+
+  it("treats Ctrl as the Control key itself", () => {
+    const control = key({ key: "n", code: "KeyN", ctrlKey: true });
+    const command = key({ key: "n", code: "KeyN", metaKey: true });
+    expect(matchesShortcut(control, "Ctrl+N")).toBe(true);
+    expect(matchesShortcut(command, "Ctrl+N")).toBe(false);
+    expect(matchesShortcut(control, "Mod+N")).toBe(false);
+    expect(
+      matchesShortcut(key({ key: "Tab", ctrlKey: true, shiftKey: true }), "Ctrl+Shift+Tab"),
+    ).toBe(true);
+    expect(formatShortcut("Ctrl+Shift+Tab")).toBe("⌃⇧⇥");
+    platform("Win32");
+    expect(matchesShortcut(control, "Ctrl+N")).toBe(true);
+    expect(matchesShortcut(control, "Mod+N")).toBe(true);
+    expect(formatShortcut("Ctrl+N")).toBe("Ctrl+N");
   });
 
   it("formats for the platform", () => {
@@ -144,5 +168,86 @@ describe("command layer", () => {
     rerender(<CommandLayer />);
     useCommandStore.getState().setPaletteOpen(true);
     expect(await screen.findByText("No matching commands.")).toBeInTheDocument();
+  });
+
+  it("runs a command from any of its shortcuts", async () => {
+    const run = vi.fn();
+    render(
+      <Harness
+        commands={[{ id: "a.new", title: "New", group: "A", shortcut: ["Mod+N", "Ctrl+N"], run }]}
+      />,
+    );
+    await userEvent.keyboard("{Meta>}n{/Meta}");
+    await userEvent.keyboard("{Control>}n{/Control}");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  });
+
+  it("leaves a Control shortcut to a terminal that has the focus", async () => {
+    const run = vi.fn();
+    render(
+      <>
+        <div className="xterm">
+          <textarea aria-label="terminal input" />
+        </div>
+        <Harness
+          commands={[{ id: "a.new", title: "New", group: "A", shortcut: ["Mod+N", "Ctrl+N"], run }]}
+        />
+      </>,
+    );
+    screen.getByLabelText("terminal input").focus();
+    await userEvent.keyboard("{Control>}n{/Control}");
+    await Promise.resolve();
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Meta>}n{/Meta}");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  });
+});
+
+const open = vi.fn();
+const files: PaletteMode = {
+  id: "files",
+  prefix: "",
+  placeholder: "Search files by name",
+  empty: "No matching files.",
+  search: async (query) =>
+    ["src/main.ts", "README.md"]
+      .filter((path) => path.toLowerCase().includes(query.toLowerCase()))
+      .map((path) => ({ id: path, title: path, run: () => open(path) })),
+};
+
+function WithFiles({ commands }: { commands: Command[] }) {
+  usePaletteMode(files);
+  return <Harness commands={commands} />;
+}
+
+describe("palette modes", () => {
+  it("picks the mode by the longest prefix, commands when none fits", () => {
+    expect(modeFor(">save", [files]).mode.id).toBe("commands");
+    expect(modeFor(">save", [files]).query).toBe("save");
+    expect(modeFor("main", [files]).mode.id).toBe("files");
+    expect(modeFor("main", []).mode.id).toBe("commands");
+    expect(modeFor("main", []).query).toBe("main");
+  });
+
+  it("opens in a feature's mode, waits for its results and runs the choice", async () => {
+    open.mockClear();
+    render(<WithFiles commands={[{ id: "a", title: "Alpha", group: "A", run: () => {} }]} />);
+    openPalette("");
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox", { name: "Search files by name" });
+    expect(await within(dialog).findAllByRole("option")).toHaveLength(2);
+    await userEvent.type(input, "read");
+    await vi.waitFor(() => expect(within(dialog).getAllByRole("option")).toHaveLength(1));
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith("README.md"));
+  });
+
+  it("switches to the commands when the text starts with >", async () => {
+    render(<WithFiles commands={[{ id: "a", title: "Alpha", group: "A", run: () => {} }]} />);
+    openPalette("");
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    await userEvent.type(within(dialog).getByRole("combobox"), ">al");
+    expect(await within(dialog).findByRole("option", { name: /Alpha/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("combobox", { name: "Search commands" })).toHaveValue(">al");
   });
 });

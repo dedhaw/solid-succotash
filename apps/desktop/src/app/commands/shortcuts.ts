@@ -3,7 +3,11 @@
  *
  *   Mod+K   Mod+Shift+N   Mod+,   Mod+1   Mod+Alt+ArrowRight   Mod+Enter
  *
- * Modifiers: `Mod` (Command on a Mac, Control elsewhere), `Shift`, `Alt`.
+ * Modifiers: `Mod` (Command on a Mac, Control elsewhere), `Shift`, `Alt`, and
+ * `Ctrl`: the Control key itself, on every platform (`Ctrl+Tab`, `Ctrl+N`).
+ * Outside a Mac `Ctrl` and `Mod` are the same key. A shortcut with `Ctrl` and
+ * no `Mod` is left to a terminal that has the focus: there Control keys
+ * belong to the shell (see `leftToTerminal`).
  * The key is a letter, a digit, a punctuation character, or a
  * `KeyboardEvent.key` name such as `Enter`, `Escape`, `ArrowLeft`, `Backspace`.
  */
@@ -14,6 +18,7 @@ export function isMac(): boolean {
 
 interface Parsed {
   mod: boolean;
+  ctrl: boolean;
   shift: boolean;
   alt: boolean;
   key: string;
@@ -26,6 +31,7 @@ function parse(shortcut: string): Parsed {
   const modifiers = new Set(parts.map((part) => part.toLowerCase()));
   return {
     mod: modifiers.has("mod"),
+    ctrl: modifiers.has("ctrl"),
     shift: modifiers.has("shift"),
     alt: modifiers.has("alt"),
     key: key.toLowerCase(),
@@ -58,14 +64,31 @@ function codeOf(key: string): string | null {
 
 export function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
   const wanted = parse(shortcut);
-  const mod = isMac() ? event.metaKey : event.ctrlKey;
-  // The other platform's modifier must be up, or Ctrl+Cmd+K would also match.
-  const other = isMac() ? event.ctrlKey : event.metaKey;
-  if (mod !== wanted.mod || other) return false;
+  if (isMac()) {
+    // Exactly the keys named: Ctrl+Cmd+K is neither Mod+K nor Ctrl+K.
+    if (event.metaKey !== wanted.mod || event.ctrlKey !== wanted.ctrl) return false;
+  } else if (event.ctrlKey !== (wanted.mod || wanted.ctrl) || event.metaKey) return false;
   if (event.shiftKey !== wanted.shift || event.altKey !== wanted.alt) return false;
   const code = codeOf(wanted.key);
   if (code && event.code) return event.code === code;
   return event.key.toLowerCase() === wanted.key;
+}
+
+/** A command's shortcuts as a list: it may have none, one or several. */
+export function shortcutsOf(command: { shortcut?: string | string[] }): string[] {
+  if (!command.shortcut) return [];
+  return Array.isArray(command.shortcut) ? command.shortcut : [command.shortcut];
+}
+
+/**
+ * True for a shortcut that a focused terminal keeps for itself: one made with
+ * the Control key and no `Mod`. Control+N, Control+R and the like are the
+ * shell's and the agent CLIs' own keys.
+ */
+export function leftToTerminal(shortcut: string, target: EventTarget | null): boolean {
+  const { mod, ctrl } = parse(shortcut);
+  if (!ctrl || mod) return false;
+  return target instanceof Element && target.closest(".xterm") !== null;
 }
 
 const MAC_KEYS: Record<string, string> = {
@@ -79,12 +102,13 @@ const MAC_KEYS: Record<string, string> = {
   tab: "⇥",
 };
 
-/** How a shortcut is shown: `⌘⇧N` on a Mac, `Ctrl+Shift+N` elsewhere. */
+/** How a shortcut is shown: `⇧⌘N` on a Mac, `Ctrl+Shift+N` elsewhere. */
 export function formatShortcut(shortcut: string): string {
-  const { mod, shift, alt, key } = parse(shortcut);
+  const { mod, ctrl, shift, alt, key } = parse(shortcut);
   const name = key.length === 1 ? key.toUpperCase() : key[0]?.toUpperCase() + key.slice(1);
   if (isMac()) {
-    return `${alt ? "⌥" : ""}${shift ? "⇧" : ""}${mod ? "⌘" : ""}${MAC_KEYS[key] ?? name}`;
+    const marks = `${ctrl ? "⌃" : ""}${alt ? "⌥" : ""}${shift ? "⇧" : ""}${mod ? "⌘" : ""}`;
+    return `${marks}${MAC_KEYS[key] ?? name}`;
   }
-  return [mod && "Ctrl", alt && "Alt", shift && "Shift", name].filter(Boolean).join("+");
+  return [(mod || ctrl) && "Ctrl", alt && "Alt", shift && "Shift", name].filter(Boolean).join("+");
 }

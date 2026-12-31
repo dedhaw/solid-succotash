@@ -2,7 +2,7 @@
 import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
 import { featuresIn } from "../../features/registry";
 import { tabKinds } from "../../features/tabKinds";
-import { type Command, useCommandStore, useCommands } from "../commands";
+import { COMMANDS_PREFIX, type Command, useCommandStore, useCommands } from "../commands";
 import { useShell } from "../store";
 import { focusedPane, LAYOUT_IDS, LAYOUT_LABELS } from "../workspace/model";
 import { useWorkspace } from "../workspace/store";
@@ -21,9 +21,14 @@ export function ShellCommands() {
       id: "palette.open",
       title: "Show all commands",
       group: "Workspace",
-      shortcut: "Mod+K",
+      // Mod+Shift+P as in VS Code; Mod+K is the older key and stays.
+      shortcut: ["Mod+Shift+P", "Mod+K"],
       keywords: ["command palette", "search"],
-      run: () => useCommandStore.getState().setPaletteOpen(!useCommandStore.getState().paletteOpen),
+      run: () => {
+        // From another mode (files, search) the keys switch to the commands.
+        const { paletteOpen, paletteText, setPaletteOpen } = useCommandStore.getState();
+        setPaletteOpen(!(paletteOpen && paletteText === COMMANDS_PREFIX));
+      },
     },
     {
       id: "repo.open",

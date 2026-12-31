@@ -2,7 +2,7 @@
 
 Every action a person can take has a command: a named entry in the command
 palette, optionally with a keyboard shortcut. The palette opens with
-Command+K (Control+K outside macOS).
+Command+Shift+P or Command+K (Control outside macOS).
 
 The system lives in `apps/desktop/src/app/commands/`. It is UI-only: no daemon
 route and no native code.
@@ -30,9 +30,41 @@ Pass a fresh array every render, so `run` sees current props and state.
 | `id` | `<feature>.<action>`. Unique and stable. |
 | `title` | The action, in sentence case: "New terminal". |
 | `group` | Palette heading, usually the feature's title. |
-| `shortcut` | Optional. `Mod+Shift+N`; `Mod` is Command on a Mac, Control elsewhere. Must include `Mod`. |
+| `shortcut` | Optional. `Mod+Shift+N`, or a list when several keys run it (the palette shows the first). `Mod` is Command on a Mac, Control elsewhere; `Ctrl` is the Control key itself on every platform. Must include `Mod` or `Ctrl`. |
 | `keywords` | Optional extra words for the palette search. |
 | `enabled` | `false` hides the command and turns its shortcut off. |
+
+## Palette modes
+
+The palette lists more than commands. What it lists is decided by how the
+text in its input begins, as in VS Code: `>` is the built-in commands mode;
+a feature adds a mode with its own prefix.
+
+    import { openPalette, usePaletteMode, type PaletteMode } from "../../app/commands";
+
+    const files: PaletteMode = {
+      id: "files",
+      prefix: "",                       // the mode for text with no prefix
+      placeholder: "Search files by name",
+      empty: "No matching files.",
+      search: async (query, signal) => [{ id, title, detail, run }],
+    };
+
+    usePaletteMode(files);              // in the feature's Background
+    openPalette("");                    // from its command: opens in that mode
+
+- The longest matching prefix wins. Text that matches no prefix is searched
+  as commands, so the palette works with no extra mode registered.
+- `search` runs on every keystroke. Return an array when the answer is at
+  hand, a promise when it is fetched; the rows on screen stay until the
+  promise settles. `signal` aborts when the text has moved on: a mode that
+  calls the daemon waits about 150 ms first and checks it.
+- `rank(items, query, texts)` and `score(query, text)` are the palette's own
+  fuzzy match, exported for modes.
+- Keep the mode object stable (a module constant, or memoised).
+
+Prefixes are assigned here: `>` commands (shell), `""` files (editor), `%`
+text search (search), `:` go to line (editor).
 
 ## Where to register
 
@@ -46,7 +78,9 @@ Pass a fresh array every render, so `run` sees current props and state.
 ## Shortcuts
 
 Shortcuts are matched in a capture-phase `keydown` listener, so they work while
-a terminal or editor has the focus. Two commands may share a shortcut only if
+a terminal or editor has the focus. The exception is a shortcut written with
+`Ctrl` and no `Mod` (`Ctrl+N`, `Ctrl+Tab`): a terminal that has the focus keeps
+it, because Control keys there belong to the shell and the agent CLIs. Two commands may share a shortcut only if
 at most one is enabled at a time: "close the active tab" is registered by
 Terminal, Editor and Browser, each enabled only while its own tab is showing.
 
@@ -54,7 +88,7 @@ The keymap is assigned here, so features do not collide:
 
 | Keys | Command | Owner |
 |---|---|---|
-| `Mod+K` | Show all commands | shell |
+| `Mod+Shift+P`, `Mod+K` | Show all commands | shell |
 | `Mod+,` | Open settings | shell |
 | `Mod+B` | Show or hide the sidebar | shell |
 | `Mod+1`…`9` | Go to the nth workspace | shell |
