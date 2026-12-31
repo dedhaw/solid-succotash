@@ -5,7 +5,9 @@
  * ("Ran 3 commands, read 2 files") that opens to the rows. What folds is
  * decided in `./tools`.
  *
- *     {runRows({ units: block.units, active: block.active, isFresh, permission })}
+ *     {runRows({ units: block.units, active: block.active, isFresh, permission, onAgent })}
+ *
+ * With `onAgent` a sub-agent's row is a button that shows the sub-agent.
  */
 import { type ReactNode, useRef, useState } from "react";
 import type { PermissionItem, SubagentItem, ToolItem, ToolKind, ToolStatus } from "./chat";
@@ -113,8 +115,22 @@ function ToolRow({ item, fresh, sub = false }: RowProps & { item: ToolItem }) {
   );
 }
 
-function SubagentRow({ item, fresh, sub = false }: RowProps & { item: SubagentItem }) {
+function SubagentRow({
+  item,
+  fresh,
+  sub = false,
+  onAgent,
+}: RowProps & { item: SubagentItem; onAgent?: (id: string) => void }) {
   const live = item.status === "running";
+  const said = (
+    <>
+      <span className="ag-verb">
+        <span className="ag-verb-t">{item.name}</span>
+        {live ? <Ellipsis /> : null}
+      </span>
+      {item.description ? <span className="ag-what">{item.description}</span> : null}
+    </>
+  );
   return (
     <div
       className={rowClass(
@@ -123,17 +139,25 @@ function SubagentRow({ item, fresh, sub = false }: RowProps & { item: SubagentIt
         [live && "ag-live", sub && "ag-sub"].filter(Boolean).join(" "),
       )}
       data-status={item.status}
+      title={item.description ?? undefined}
     >
       <span className="ag-dot" />
-      <span className="ag-verb">
-        <span className="ag-verb-t">{item.name}</span>
-        {live ? <Ellipsis /> : null}
-      </span>
-      {item.description ? (
-        <span className="ag-what" title={item.description}>
-          {item.description}
-        </span>
-      ) : null}
+      {onAgent ? (
+        // The row opens the sub-agent: what it was asked, what it says and does.
+        <button
+          type="button"
+          className="ag-agent-open"
+          aria-label={
+            item.description ? `Show ${item.name}: ${item.description}` : `Show ${item.name}`
+          }
+          onClick={() => onAgent(item.id)}
+        >
+          {said}
+          <span className="ag-go" aria-hidden="true" />
+        </button>
+      ) : (
+        said
+      )}
     </div>
   );
 }
@@ -147,6 +171,8 @@ export interface RunProps {
   isFresh: (id: string) => boolean;
   /** Draws an answered request. */
   permission: (item: PermissionItem, fresh: boolean) => ReactNode;
+  /** Shows a sub-agent. Given, a sub-agent's row is a button. */
+  onAgent?: (id: string) => void;
   /** These are a sub-agent's own calls. */
   sub?: boolean;
   /** False: every unit is a row. For the inside of an open fold. */
@@ -164,6 +190,7 @@ export function runRows({
   active,
   isFresh,
   permission,
+  onAgent,
   sub = false,
   cut = true,
 }: RunProps): ReactNode[] {
@@ -172,7 +199,13 @@ export function runRows({
   const rows: ReactNode[] = [];
   if (first) {
     rows.push(
-      <Fold key={`fold-${first.item.id}`} units={folded} permission={permission} sub={sub} />,
+      <Fold
+        key={`fold-${first.item.id}`}
+        units={folded}
+        permission={permission}
+        onAgent={onAgent}
+        sub={sub}
+      />,
     );
   }
   for (const { item, children } of shown) {
@@ -180,10 +213,18 @@ export function runRows({
     else if (item.type === "tool") {
       rows.push(<ToolRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} />);
     } else {
-      rows.push(<SubagentRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} />);
+      rows.push(
+        <SubagentRow
+          key={item.id}
+          item={item}
+          fresh={isFresh(item.id)}
+          sub={sub}
+          onAgent={onAgent}
+        />,
+      );
       // Its own calls, under it.
       const active = item.status === "running";
-      rows.push(...runRows({ units: children, active, isFresh, permission, sub: true }));
+      rows.push(...runRows({ units: children, active, isFresh, permission, onAgent, sub: true }));
     }
   }
   return rows;
@@ -192,7 +233,12 @@ export function runRows({
 const never = () => false;
 
 /** The summary row of calls that are over. It opens to their rows. */
-function Fold({ units, permission, sub }: Pick<RunProps, "units" | "permission" | "sub">) {
+function Fold({
+  units,
+  permission,
+  onAgent,
+  sub,
+}: Pick<RunProps, "units" | "permission" | "onAgent" | "sub">) {
   const [open, setOpen] = useState(false);
   const summary = summarize(units);
   const bad = [
@@ -221,7 +267,7 @@ function Fold({ units, permission, sub }: Pick<RunProps, "units" | "permission" 
       </button>
       {open ? (
         <div className="ag-group-rows">
-          {runRows({ units, active: false, isFresh: never, permission, cut: false })}
+          {runRows({ units, active: false, isFresh: never, permission, onAgent, cut: false })}
         </div>
       ) : null}
     </div>

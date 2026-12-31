@@ -514,7 +514,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(
         done["items"][3],
         json!({ "id": "i4", "at_ms": done["items"][3]["at_ms"], "type": "assistant",
-                "text": "Installed", "streaming": false })
+                "text": "Installed", "streaming": false, "subagent": null })
     );
     assert_eq!(
         done["items"][4],

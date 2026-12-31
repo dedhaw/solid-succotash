@@ -57,6 +57,8 @@ use super::{ChatAdapter, ChatCodec, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
+/// How much of a sub-agent's task, and of one thing it says, is kept.
+const MAX_SUBAGENT_TEXT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 2000;
 /// Longest notice kept, in characters.
 const MAX_NOTICE_CHARS: usize = 2000;
@@ -282,7 +284,7 @@ impl ClaudeCodec {
     }
 
     fn on_stream_event(&mut self, message: &Value, updates: &mut Vec<Update>) {
-        // A sub-agent's own text is not part of this transcript.
+        // A sub-agent's text comes whole, in its `assistant` lines.
         if !message["parent_tool_use_id"].is_null() {
             return;
         }
@@ -330,10 +332,20 @@ impl ClaudeCodec {
         };
         for block in blocks {
             match block["type"].as_str() {
-                Some("text") if parent.is_none() => {
+                Some("text") => {
                     let Some(text) = block["text"].as_str() else {
                         continue;
                     };
+                    if let Some(parent) = &parent {
+                        // A sub-agent's words: whole blocks, kept with it.
+                        if self.subagents.contains(parent) && !text.trim().is_empty() {
+                            updates.push(Update::SubagentText {
+                                parent: parent.clone(),
+                                text: bounded_text(text),
+                            });
+                        }
+                        continue;
+                    }
                     // The full text of the block that was just streamed, or of
                     // one that was not streamed at all.
                     let key = self
@@ -365,6 +377,10 @@ impl ClaudeCodec {
                                 .unwrap_or(name)
                                 .to_string(),
                             description: input["description"].as_str().map(bounded_target),
+                            prompt: input["prompt"]
+                                .as_str()
+                                .filter(|prompt| !prompt.trim().is_empty())
+                                .map(bounded_text),
                         });
                     } else {
                         updates.push(Update::Tool {
@@ -792,6 +808,11 @@ fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
 
 fn bounded_target(text: &str) -> String {
     text.chars().take(MAX_TARGET_CHARS).collect()
+}
+
+/// A sub-agent's task or words, cut at [`MAX_SUBAGENT_TEXT_CHARS`].
+fn bounded_text(text: &str) -> String {
+    text.chars().take(MAX_SUBAGENT_TEXT_CHARS).collect()
 }
 
 /// Lines added and removed by a file tool, from its structured result.
@@ -1287,7 +1308,8 @@ mod tests {
             &mut codec,
             json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [
                 { "type": "tool_use", "id": "a1", "name": "Agent",
-                  "input": { "subagent_type": "Explore", "description": "List files" } }] } }),
+                  "input": { "subagent_type": "Explore", "description": "List files",
+                             "prompt": "List every file under src" } }] } }),
         );
         assert_eq!(
             started,
@@ -1295,6 +1317,7 @@ mod tests {
                 key: "a1".into(),
                 name: "Explore".into(),
                 description: Some("List files".into()),
+                prompt: Some("List every file under src".into()),
             }]
         );
         let inner = decode(
@@ -1306,8 +1329,16 @@ mod tests {
         );
         assert!(matches!(
             inner.as_slice(),
-            [Update::Tool { parent: Some(parent), .. }] if parent == "a1"
+            [Update::SubagentText { parent: said_by, text }, Update::Tool { parent: Some(parent), .. }]
+                if said_by == "a1" && text == "the sub-agent thinking aloud" && parent == "a1"
         ));
+        // Text under a call that is not a sub-agent is nobody's.
+        let stray = decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": "t7", "message": { "content": [
+                { "type": "text", "text": "not a sub-agent" }] } }),
+        );
+        assert_eq!(stray, vec![]);
         // Sent to the background: not finished until the notification.
         let launched = decode(
             &mut codec,

@@ -11,6 +11,7 @@ import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
+import { showSubagent, useSubagentView } from "../agents/subagent";
 import { type AgentRow, type AgentStatus, agentRows, busyCount, type SubRow, useEnv } from "./data";
 import { Fold, Tick, useLingering } from "./motion";
 
@@ -49,18 +50,45 @@ export function AgentsBadge() {
 const rowKey = (row: AgentRow) => row.key;
 const subKey = (sub: SubRow) => sub.id;
 
-function Subs({ row, open }: { row: AgentRow; open: boolean }) {
+function Subs({
+  row,
+  open,
+  selected,
+  onShow,
+}: {
+  row: AgentRow;
+  open: boolean;
+  /** The agent's tab is in front. */
+  selected: boolean;
+  /** Shows the agent's tab. */
+  onShow: () => void;
+}) {
   const subs = useLingering(row.subs, subKey, row.key);
+  /** The sub-agent the agent's tab shows. */
+  const shown = useSubagentView((state) => state.open[row.id]);
   return (
     <Fold className="env-subs" open={open}>
       <ul className="env-sublist" aria-label={`Sub-agents of ${row.name}`}>
         {subs.map(({ item: sub, gone, fresh }) => (
           <li key={sub.id} className={`env-subwrap${gone ? " is-gone" : ""}`}>
             <Fold open={!gone} appear={fresh}>
-              <div className="env-sub" data-status={sub.status}>
+              {/* A click shows what it is doing, in the agent's tab. */}
+              <button
+                type="button"
+                className={`env-sub${selected && shown === sub.id ? " is-sel" : ""}`}
+                data-status={sub.status}
+                title={sub.description ?? undefined}
+                aria-label={sub.status === "working" ? `${sub.name}, working` : sub.name}
+                aria-current={selected && shown === sub.id ? "true" : undefined}
+                disabled={gone}
+                onClick={() => {
+                  onShow();
+                  showSubagent(row.id, sub.id);
+                }}
+              >
                 <span className="env-subdot" aria-hidden="true" />
                 <span className="env-subname">{sub.name}</span>
-              </div>
+              </button>
             </Fold>
           </li>
         ))}
@@ -181,7 +209,12 @@ export function AgentsTab() {
                 ) : null}
               </div>
               <Ask row={row} />
-              <Subs row={row} open={open} />
+              <Subs
+                row={row}
+                open={open}
+                selected={selected}
+                onShow={() => workspace && showAgentTab(workspace.id, row)}
+              />
             </div>
           </Fold>
         );

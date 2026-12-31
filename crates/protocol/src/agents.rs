@@ -282,9 +282,17 @@ pub struct ChatItem {
 pub enum ChatItemBody {
     /// Something the person said.
     User { text: String },
-    /// Text from the agent. While `streaming` is true more text follows in
-    /// `delta` events.
-    Assistant { text: String, streaming: bool },
+    /// Text from the agent, or from one of its sub-agents. While `streaming`
+    /// is true more text follows in `delta` events.
+    Assistant {
+        text: String,
+        streaming: bool,
+        /// Id of the `subagent` item that said this. Null: the agent itself.
+        /// A client keeps a sub-agent's text out of the conversation and
+        /// shows it with that sub-agent.
+        #[serde(default)]
+        subagent: Option<String>,
+    },
     /// One tool call.
     Tool {
         /// The provider's own name for the tool, e.g. `Bash`.
@@ -311,6 +319,10 @@ pub enum ChatItemBody {
         name: String,
         /// The short task description the agent gave it.
         description: Option<String>,
+        /// The task as the agent wrote it for the sub-agent. Null when the
+        /// provider gave none.
+        #[serde(default)]
+        prompt: Option<String>,
         status: ToolStatus,
     },
     /// The agent asks to be allowed to do something. Answer with

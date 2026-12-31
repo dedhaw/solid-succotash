@@ -592,6 +592,127 @@
   }
 }
 
+/* A sub-agent's row is a button: it opens what the sub-agent says and does. */
+.ag-agent-open {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* An arrow to the right: it shows when the row is pointed at. */
+.ag-go {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-top: 1px solid currentcolor;
+  border-right: 1px solid currentcolor;
+  opacity: 0;
+  transform: rotate(45deg);
+  transition: opacity var(--fast) ease;
+}
+
+.ag-agent-open:hover .ag-go,
+.ag-agent-open:focus-visible .ag-go {
+  opacity: 0.7;
+}
+
+.ag-agent-open:hover .ag-verb,
+.ag-agent-open:hover .ag-what,
+.ag-agent-open:focus-visible .ag-verb,
+.ag-agent-open:focus-visible .ag-what {
+  color: var(--text);
+}
+
+/* A sub-agent on show: its transcript covers the chat's, which keeps its place. */
+.ag-body[data-sub] > .ag-scroll:first-child {
+  visibility: hidden;
+}
+
+/* Who it is and the way back. It stays at the top while its transcript scrolls. */
+.ag-subhead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  margin: -22px -24px 0;
+  padding: 14px 24px 10px;
+  background: var(--ag-ring);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.ag-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  margin-left: -6px;
+  padding: 3px 8px 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color var(--fast) ease,
+    background-color var(--fast) ease;
+}
+
+.ag-back:hover {
+  background: var(--ag-chip);
+  color: var(--text);
+}
+
+.ag-subhead-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.ag-subhead[data-status="running"] .ag-subhead-dot {
+  background: var(--pop);
+  animation: ws-pulse 1.2s ease-in-out infinite;
+}
+
+.ag-subhead[data-status="failed"] .ag-subhead-dot,
+.ag-subhead[data-status="denied"] .ag-subhead-dot {
+  background: var(--danger);
+}
+
+.ag-subhead-name {
+  flex: none;
+  color: var(--text);
+}
+
+.ag-subhead-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+}
+
+.ag-agent-open:focus-visible,
+.ag-back:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
 /* A command's row says what it is for; a click shows the command. */
 .ag-more {
   padding: 0;

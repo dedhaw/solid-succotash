@@ -9,6 +9,7 @@ import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
+import { useSubagentView } from "./subagent";
 import tabKind from "./tab";
 import type { AgentModel, Provider, ProviderModels, Session } from "./types";
 
@@ -271,6 +272,7 @@ vi.mock("../../lib/drops", async (original) => ({
 
 beforeEach(() => {
   handlers.clear();
+  useSubagentView.setState({ open: {} });
   api.mockReset();
   pills.mockReset();
   localStorage.clear();
@@ -378,7 +380,16 @@ describe("a running chat", () => {
       type: "subagent",
       name: "Explore",
       description: "Find the callers",
+      prompt: "Find every caller of redirect()",
       status: "running",
+    },
+    {
+      id: "i5b",
+      at_ms: 5,
+      type: "assistant",
+      text: "Searching the tree first.",
+      streaming: false,
+      subagent: "i5",
     },
     {
       id: "i6",
@@ -444,6 +455,47 @@ describe("a running chat", () => {
     expect(document.querySelector(".ag-tool.ag-sub")).toHaveTextContent("Searching");
   });
 
+  it("shows what a sub-agent is doing when its row is clicked, and the way back", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    // What the sub-agent says is no part of the chat.
+    expect(screen.queryByText("Searching the tree first.")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    const log = screen.getByRole("log", { name: "Explore sub-agent" });
+    const rows = [...log.querySelectorAll(".ag-msg")].map((row) => row.textContent);
+    expect(rows).toEqual([
+      "Find every caller of redirect()",
+      "Searching the tree first.",
+      "Searching...redirect(",
+    ]);
+    // Its call is a plain row here, and the chat's own rows are out of the way.
+    expect(log.querySelector(".ag-sub")).toBeNull();
+    expect(within(log).queryByText("Fix the redirect after login.")).toBeNull();
+    expect(document.querySelector(".ag-body")).toHaveAttribute("data-sub", "true");
+
+    // It follows the sub-agent as it goes on.
+    emit("item", {
+      session_id: "c1",
+      seq: 9,
+      item: {
+        id: "i9",
+        at_ms: 9,
+        type: "assistant",
+        text: "Two callers.",
+        streaming: false,
+        subagent: "i5",
+      },
+    });
+    expect(within(log).getByText("Two callers.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back to Claude Code" }));
+    expect(screen.queryByRole("log", { name: "Explore sub-agent" })).toBeNull();
+    expect(document.querySelector(".ag-body")).not.toHaveAttribute("data-sub");
+    expect(screen.getByRole("log", { name: "Chat" })).toBeInTheDocument();
+  });
+
   it("asks for approval inline, and answers through the daemon", async () => {
     const user = userEvent.setup();
     await show();
@@ -459,7 +511,7 @@ describe("a running chat", () => {
       body: { decision: "allow" },
     });
 
-    emit("item", { session_id: "c1", seq: 9, item: { ...items[7], status: "allowed" } });
+    emit("item", { session_id: "c1", seq: 9, item: { ...items[8], status: "allowed" } });
     expect(card).toHaveClass("ag-done");
     expect(within(card).getByText("Allowed")).toBeInTheDocument();
     // Once allowed, the command runs under its answered request.
