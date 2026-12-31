@@ -172,7 +172,8 @@ export function FilesTab({ active }: { active: boolean }) {
       next.delete(path);
     } else {
       next.add(path);
-      if (!dirs[path]) void load(path);
+      // One that could not be listed is tried again.
+      if (!dirs[path] || dirs[path].error) void load(path);
     }
     expandedNow.current = next;
     setExpanded(next);
