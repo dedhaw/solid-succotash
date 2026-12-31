@@ -190,8 +190,9 @@
     flex-direction: row;
     align-items: center;
     gap: var(--space-1);
-    /* Leaves room on the right for the close button. */
-    padding: var(--space-1) 52px var(--space-1) var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    /* The close button's place: a border, as the names scroll through padding. */
+    border-right: 52px solid var(--bg-raised);
     overflow-x: auto;
     scrollbar-width: none;
   }

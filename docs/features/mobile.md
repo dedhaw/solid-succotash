@@ -44,7 +44,7 @@ In that layout:
 - The main tabs (Terminal, Editor, Browser) are a bar at the bottom. The
   pop-out button is hidden.
 - Settings covers everything below the top bar, which says "Settings", with its
-  sections in a scrolling row.
+  sections in a scrolling row that ends before the close button.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
   so iOS does not zoom the page on focus.
 - Safe-area insets (notch, home indicator) are padded on every edge.
