@@ -2407,6 +2407,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   model without),
   `/mcp` opens the list of the chat's MCP servers (below; with words after
   it, or in a chat without servers, it goes to the agent),
+  `/auto-continue [on|off]` switches going on after a usage limit
+  (below; the list has it once there is a chat),
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`
@@ -2829,6 +2831,20 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   "Weekly limit reached, resets Fri 9:00 AM". With several, the one reached
   shows and the tooltip has them all. It goes away once the window has
   started over.
+- **After a limit** (`ContinueNote.tsx`): when a limit has stopped the agent
+  and the provider said when it resets, a line over the text bar says so:
+  "Usage limit reached. Resets at 3:40 PM", with "Continue then". That switches
+  on, for this chat, that it
+  [goes on by itself](#going-on-after-a-usage-limit), and the line becomes
+  "Usage limit reached. Continues at 3:41 PM" with "Cancel". While it is on and
+  no limit holds, the line says so and has "Turn off"; without a reset time
+  from the provider it says that the chat does not go on. Messages in the
+  queue do not go out by themselves after a limit, also when the agent went on by
+  itself: "Usage limit: 2 messages are waiting", and Send sends them,
+  one per turn (`limit_stops`). The command
+  `/auto-continue [on|off]` and "Continue by itself after a usage limit" in
+  the palette switch it at any time, once there is a chat. Stop while the agent
+  waits, and any message, end the wait.
 - **MCP servers** (`McpList.tsx`): `/mcp` and the command "Show MCP servers"
   open a list over the text bar: each server, its state in words (how many
   tools, why it failed) and its scope, with a button that connects again to
