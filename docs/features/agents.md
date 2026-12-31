@@ -2116,8 +2116,13 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   choice. What the command prints is not stored or logged. Checked once with a
   Google sign-in: it used no turn and no tokens. That a limit refused a turn is
   not told apart, so a chat does not go on by itself at the reset.
-- Pictures and the context meter work. Not there: cost,
-  slash commands, agy's list of steps as a plan, forking and rewinding.
+- **Slash commands** are those agy says it has (`available_commands_update`),
+  the person's skills among them; agy runs them from the text of a message.
+  Of `/compact` it says nothing but the end of the turn, so the notice that the
+  conversation was compacted is the daemon's.
+- **Its list of steps** (`update_steps`) is a plan like those of the others,
+  with skipped and failed steps marked.
+- Pictures and the context meter work. Not there: cost, forking and rewinding.
 
 ### Adding a provider
 

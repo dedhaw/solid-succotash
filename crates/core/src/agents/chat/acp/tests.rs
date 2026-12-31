@@ -962,3 +962,72 @@ fn no_line_makes_it_panic() {
         codec.decode_cut(line);
     }
 }
+
+#[test]
+fn its_steps_are_shown_as_the_plans_of_the_others() {
+    let (mut codec, _) = working();
+    let step = |title: &str, status: &str| json!({ "title": title, "status": status });
+    let input = json!({ "steps": [step("Write the test", "done"), step("Ask", "skipped"),
+        step("Fix it", "in_progress"), step("Clean up", "pending")] });
+    let steps = |status: &str| {
+        json!({ "toolCallId": "s", "name": "update_steps", "kind": "other", "status": status,
+            "title": "Run update_steps", "rawInput": input })
+    };
+    let mut begins = steps("in_progress");
+    begins["sessionUpdate"] = json!("tool_call");
+    let updates = codec.decode(&news(begins));
+    let Update::Tool { call, .. } = &updates[0] else {
+        panic!("{updates:?}")
+    };
+    assert_eq!(call.tool, "Plan");
+    assert_eq!(call.summary.as_deref(), Some("1 of 4 done: Fix it"));
+    let updates = codec.decode(&over(steps("in_progress"), "completed", json!({})));
+    let Update::ToolEnd { output, .. } = &updates[0] else {
+        panic!("{updates:?}")
+    };
+    assert_eq!(
+        output.as_deref(),
+        Some("[x] Write the test\n[-] Skipped: Ask\n[>] Fix it\n[ ] Clean up")
+    );
+}
+
+#[test]
+fn it_says_which_slash_commands_it_has() {
+    let (mut codec, _) = working();
+    let updates = codec.decode(&news(json!({
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [{ "name": "compact", "description": "Compact\nnow" }],
+    })));
+    let [Update::Commands(list)] = &updates[..] else {
+        panic!("{updates:?}")
+    };
+    assert_eq!(
+        (&*list[0].name, &*list[0].description),
+        ("compact", "Compact now")
+    );
+}
+
+#[test]
+fn a_compacted_conversation_is_said() {
+    let said = |updates: &[Update]| {
+        let notice = |update: &Update| matches!(update, Update::Notice { text, .. } if text.contains("compacted"));
+        updates.iter().any(notice)
+    };
+    let ends = |id: u64, why: &str| reply(id, json!({ "stopReason": why }));
+    let (mut codec, id) = working();
+    assert!(!said(&codec.decode(&ends(id, "end_turn"))));
+    for (text, why, expected) in [
+        ("/compact", "end_turn", true),
+        ("/compact keep the names", "end_turn", true),
+        ("/compactor", "end_turn", false),
+        ("/compact", "refusal", false),
+        ("Go on", "end_turn", false),
+    ] {
+        let id = sent(&codec.user_message(text))["id"].as_u64().unwrap();
+        assert_eq!(
+            said(&codec.decode(&ends(id, why))),
+            expected,
+            "{text} {why}"
+        );
+    }
+}

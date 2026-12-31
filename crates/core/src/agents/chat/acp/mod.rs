@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::super::antigravity;
+use super::claude::commands;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
 use workspace_protocol::agents::{
     ChatMode, ContextUsage, PermissionDecision, PermissionDetail, RateLimit, ToolKind, ToolStatus,
@@ -143,6 +144,8 @@ struct AcpCodec {
     /// A turn runs.
     busy: bool,
     interrupted: bool,
+    /// The turn is `/compact`, of which agy says nothing but its end.
+    compacting: bool,
     /// The text that is being streamed: the agent's id for it, and ours.
     text: Option<(Option<String>, String)>,
     /// The text has had something to show.
@@ -183,6 +186,7 @@ impl AcpCodec {
             waiting: VecDeque::new(),
             busy: false,
             interrupted: false,
+            compacting: false,
             text: None,
             said: false,
             calls: HashMap::new(),
@@ -277,6 +281,9 @@ impl AcpCodec {
         }
         let prompt = self.waiting.pop_front()?;
         self.interrupted = false;
+        let text = prompt.iter().find_map(|part| part["text"].as_str());
+        let command = text.and_then(|text| text.split_whitespace().next());
+        self.compacting = command == Some("/compact");
         Some(self.prompt(prompt))
     }
 
@@ -469,6 +476,13 @@ impl AcpCodec {
         } else {
             self.calls.clear();
         }
+        if std::mem::take(&mut self.compacting) && ok {
+            updates.push(Update::Notice {
+                text: "The conversation was compacted, as asked.".into(),
+                level: NoticeLevel::Info,
+                once: false,
+            });
+        }
         updates.push(end);
         self.busy = false;
         self.interrupted = false;
@@ -504,6 +518,10 @@ impl AcpCodec {
                 self.open().map(Update::Send).into_iter().collect()
             }
             Some("usage_update") => context(update).into_iter().collect(),
+            Some("available_commands_update") => {
+                let list = commands(&update["availableCommands"]);
+                list.map(Update::Commands).into_iter().collect()
+            }
             _ => Vec::new(),
         }
     }
