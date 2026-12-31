@@ -10,9 +10,17 @@ import { QUIET_POLL_MS, resetEnv } from "../environment/data";
 import { parseDiff } from "../environment/diff";
 import type { CodeEditorProps } from "./CodeEditor";
 import { EditorTabLabel, EditorTabView } from "./EditorTab";
-import { fileRef, isUntitled, openFile, openReview, parseReviewRef, reviewRef } from "./open";
+import {
+  fileRef,
+  isUntitled,
+  openFile,
+  openReview,
+  parseReviewRef,
+  reviewRef,
+  useReviewAgainst,
+} from "./open";
 import { LARGE_CHANGE, ROW_LIMIT } from "./ReviewView";
-import { MAX_FLIGHTS } from "./reviewData";
+import { MAX_FLIGHTS, useBranchChanges } from "./reviewData";
 import "./tab";
 
 // CodeMirror needs real layout, and no test here looks at a file's text.
@@ -45,6 +53,8 @@ const WT = "/code/app";
 let calls: Call[] = [];
 let files: FileChange[] = [];
 let listTruncated = false;
+/** What the list answers for a whole branch. */
+let branch: Partial<Changes> | null = null;
 /** What `/api/changes` answers with instead of the list, when set. */
 let listFails: { status: number; message: string } | null = null;
 /** What `/api/changes/diff` answers for a path; anything else gets a one-line diff. */
@@ -145,6 +155,9 @@ beforeEach(() => {
   vi.unstubAllGlobals();
   resetWorkspace();
   resetEnv();
+  useReviewAgainst.setState({}, true);
+  useBranchChanges.setState({ changes: {} });
+  branch = null;
   setDaemon({ url: "http://host:1", token: "secret" });
   vi.stubGlobal(
     "fetch",
@@ -156,7 +169,7 @@ beforeEach(() => {
       if (call.path === "/api/changes") {
         if (listFails)
           return reply({ code: "not_found", message: listFails.message }, listFails.status);
-        return reply(changes());
+        return reply(call.query.against === "branch" ? { ...changes(), ...branch } : changes());
       }
       if (call.path === "/api/changes/diff") {
         const path = call.query.path ?? "";
@@ -534,6 +547,45 @@ describe("the review tab", () => {
     await userEvent.click(nav().getByRole("button", { name: /b\.ts/ }));
     expect(menu).not.toHaveAttribute("data-open");
     expect(section("src/b.ts").getByRole("button", { name: "src/b.ts" })).toHaveFocus();
+  });
+
+  it("shows the whole branch instead, with its own list and diffs", async () => {
+    const base = { name: "main", commit: "c".repeat(40) };
+    branch = { files: [file("src/a.ts", { added: 5 }), file("done.ts")], base };
+    await review();
+    await section("src/a.ts").findByRole("table");
+    const choose = (name: string) =>
+      userEvent.click(
+        within(screen.getByRole("group", { name: "Compare with" })).getByRole("button", { name }),
+      );
+
+    diffs["src/a.ts"] = answer("src/a.ts", "@@ -1 +1 @@\n-before\n+committed\n");
+    await choose("Branch");
+    expect(await screen.findByText("main since main")).toBeInTheDocument();
+    expect(nav().getAllByRole("button")).toHaveLength(2);
+    expect(await section("src/a.ts").findByText(line("committed"))).toBeInTheDocument();
+    await section("done.ts").findByRole("table");
+    expect(diffCalls("done.ts")[0]?.query.base).toBe(base.commit);
+
+    // Back: the uncommitted list, diffed against HEAD again.
+    diffs["src/a.ts"] = answer("src/a.ts", MODIFIED);
+    await choose("Uncommitted");
+    expect(await section("src/a.ts").findByText(line("old line"))).toBeInTheDocument();
+    expect(diffCalls("src/a.ts").at(-1)?.query.base).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "done.ts" })).toBeNull();
+  });
+
+  it("leads from an empty list to the branch, and says when there is no base", async () => {
+    files = [];
+    branch = { files: [file("done.ts")] };
+    render(<View at={reviewTab()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show the whole branch" }));
+    expect(await screen.findByRole("region", { name: "done.ts" })).toBeInTheDocument();
+    expect(screen.getByText(/no other branch to compare/)).toBeInTheDocument();
+
+    branch = { files: [], base: { name: "origin/main", commit: "d".repeat(40) } };
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("main has no changes since origin/main.")).toBeInTheDocument();
   });
 
   it("asks for a few diffs at a time", async () => {
