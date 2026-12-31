@@ -5596,6 +5596,7 @@ dependencies = [
  "futures-util",
  "hostname",
  "ignore",
+ "libc",
  "notify",
  "portable-pty",
  "rand 0.10.5",

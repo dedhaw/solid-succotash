@@ -101,12 +101,17 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
 | `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `activity` | `{ id, command, live_cwd }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
   through this API, the terminal was removed, or a signal ended it.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
+- `activity` says that `command` or `live_cwd` of a running terminal changed
+  (see "What runs in a terminal" below) and carries the new values, `null`
+  for one that is not known. It is published only on a change, never for a
+  terminal that has ended.
 
 ## HTTP API
 
@@ -114,8 +119,8 @@ All under `/api/terminal`, with the daemon token like every `/api` route.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /` | | `200` `[{ id, title, cwd, running, exit_code, shell }]`, oldest first |
-| `POST /` | `CreateTerminal`, see below | `201` `{ id, title, cwd, running, exit_code, shell }` |
+| `GET /` | | `200` `[{ id, title, cwd, running, exit_code, shell, command?, live_cwd? }]`, oldest first |
+| `POST /` | `CreateTerminal`, see below | `201` `{ id, title, cwd, running, exit_code, shell, command?, live_cwd? }` |
 | `DELETE /{id}` | | `204`. Kills the process if running, then forgets the terminal |
 | `POST /{id}/kill` | | `204`. Ends the process; the terminal stays listed with its scrollback. Fine to repeat |
 | `POST /{id}/resize` | `{ cols, rows }` | `204` |
@@ -130,6 +135,29 @@ valid JSON.
 an exit: a shell the user left just "ended", whatever its status (on macOS a
 plain `exit` in a fresh shell reports 1), while a command that exits non-zero
 is shown as a warning.
+
+### What runs in a terminal
+
+So that a tab can name itself after what it is doing, each terminal says:
+
+- `command`: the command line of the job in the pty's foreground, as one line
+  (`npm run dev`): the program's name without its folder, then its arguments,
+  cut at 120 characters. It is left out while the terminal's own process is in
+  front, which is a shell waiting at its prompt, or the command a terminal was
+  started for (its `title` already names that). It is also left out once the
+  process has ended and when the daemon cannot read the process (another
+  user's, as under `sudo`).
+- `live_cwd`: the folder the foreground process is in now. It follows `cd`,
+  unlike `cwd`, which stays where the terminal started. After the process has
+  ended it is where the process last was.
+
+The daemon samples every running terminal twice a second from one thread
+(`terminal/activity.rs`: the foreground process group of the pty, then
+`sysctl` and `proc_pidinfo` on macOS, `/proc` on Linux). A command is reported
+once two samples in a row saw it, so it shows after about a second and what a
+prompt runs for a moment never shows; going back to the prompt shows at the
+next sample. A change publishes `terminal` / `activity`. On Windows, and on a
+daemon older than these fields, both are left out: use `title` and `cwd`.
 
 Killing (through either route) sends a hang-up to the process and everything
 in its process group, then force-kills the group if the process is still there

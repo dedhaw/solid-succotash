@@ -32,5 +32,10 @@ url.workspace = true
 uuid.workspace = true
 which.workspace = true
 
+# The terminal service asks the system what runs in a pty (macOS: sysctl,
+# proc_pidinfo). Already in the tree through portable-pty.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

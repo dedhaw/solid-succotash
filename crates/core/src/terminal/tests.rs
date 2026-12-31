@@ -642,6 +642,7 @@ fn options(dir: &tempfile::TempDir) -> Options {
     Options {
         save_debounce: None,
         restored_shell_env: shell_env(dir),
+        ..Options::default()
     }
 }
 
@@ -1183,4 +1184,191 @@ fn the_restored_note_follows_old_output_once() {
         with_note(line.as_bytes().to_vec(), note, true),
         line.as_bytes()
     );
+}
+
+// ---------- what runs in a terminal ----------
+
+/// The system can say what runs in a pty here. Elsewhere these tests have
+/// nothing to check.
+fn can_tell() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
+/// A service that samples often, so the tests do not wait on the real pace.
+fn sampled() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let events = ctx.events.subscribe();
+    Fixture {
+        service: Service::with_options(
+            ctx,
+            Options {
+                activity_poll: Some(Duration::from_millis(40)),
+                ..Options::default()
+            },
+        ),
+        events,
+        dir,
+    }
+}
+
+impl Fixture {
+    /// An interactive `sh` with job control, nothing of the developer's own.
+    fn plain_shell(&self) -> CreateTerminal {
+        CreateTerminal {
+            cwd: Some(self.cwd()),
+            program: Some("/bin/sh".into()),
+            env: BTreeMap::from([
+                ("HOME".into(), self.cwd()),
+                ("ENV".into(), String::new()),
+                ("PS1".into(), "ready> ".into()),
+            ]),
+            ..Default::default()
+        }
+    }
+
+    /// Waits until the listed terminal satisfies `done`.
+    async fn info_when(&self, id: &str, done: impl Fn(&TerminalInfo) -> bool) -> TerminalInfo {
+        let wait = async {
+            loop {
+                let info = self.service.get(id).unwrap();
+                if done(&info) {
+                    return info;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(PATIENCE, wait).await.unwrap_or_else(|_| {
+            panic!(
+                "terminal {id} never got there within {PATIENCE:?}: {:?}",
+                self.service.get(id)
+            )
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_says_what_runs_in_its_foreground_and_stops_saying_it_after() {
+    if !can_tell() {
+        return;
+    }
+    let mut fx = sampled();
+    let created = fx.service.create(fx.plain_shell()).unwrap();
+    assert_eq!(created.command, None);
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("ready> ")).await;
+
+    fx.service.write(&created.id, b"sleep 30\n").unwrap();
+    let event = fx.event("activity", &created.id).await;
+    assert_eq!(event.payload["command"], "sleep 30", "{event:?}");
+    let busy = fx.service.get(&created.id).unwrap();
+    assert_eq!(busy.command.as_deref(), Some("sleep 30"));
+    assert!(fx.service.list()[0].command.is_some());
+
+    // Ctrl-C: the shell is back at its prompt.
+    fx.service.write(&created.id, b"\x03").unwrap();
+    let idle = fx
+        .info_when(&created.id, |info| info.command.is_none())
+        .await;
+    assert!(idle.running);
+    let event = fx.event("activity", &created.id).await;
+    assert!(event.payload["command"].is_null(), "{event:?}");
+
+    fx.service.write(&created.id, b"exit\n").unwrap();
+    fx.exit_code(&created.id).await;
+}
+
+#[tokio::test]
+async fn a_terminal_follows_its_shell_into_another_folder() {
+    if !can_tell() {
+        return;
+    }
+    let mut fx = sampled();
+    let inner = fx.dir.path().join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let inner = inner.canonicalize().unwrap();
+    let created = fx.service.create(fx.plain_shell()).unwrap();
+    // Known from the start, without waiting for a sample.
+    assert_eq!(created.live_cwd.as_deref(), Some(fx.cwd().as_str()));
+    assert_eq!(created.cwd, fx.cwd());
+
+    fx.service.write(&created.id, b"cd inner\n").unwrap();
+    let event = fx.event("activity", &created.id).await;
+    assert_eq!(event.payload["live_cwd"], inner.to_string_lossy().as_ref());
+    assert!(event.payload["command"].is_null());
+    let moved = fx.service.get(&created.id).unwrap();
+    assert_eq!(moved.live_cwd.as_deref(), inner.to_str());
+    // Where it started does not change.
+    assert_eq!(moved.cwd, fx.cwd());
+
+    fx.service.write(&created.id, b"exit\n").unwrap();
+    fx.exit_code(&created.id).await;
+    // Ended: where it last was is still known, and nothing runs.
+    let ended = fx.service.get(&created.id).unwrap();
+    assert_eq!(ended.live_cwd.as_deref(), inner.to_str());
+    assert_eq!(ended.command, None);
+}
+
+#[tokio::test]
+async fn nothing_is_said_while_nothing_changes() {
+    if !can_tell() {
+        return;
+    }
+    let mut fx = sampled();
+    // A command the terminal was started for is its own process: the title
+    // names it, and it is not repeated as a command.
+    let created = fx.service.create(fx.sh("exec sleep 600")).unwrap();
+    let shell = fx.service.create(fx.plain_shell()).unwrap();
+    let mut attachment = fx.service.attach(&shell.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("ready> ")).await;
+
+    // Many samples' worth of time.
+    let quiet = timeout(Duration::from_millis(600), async {
+        loop {
+            let event = fx.events.recv().await.expect("event bus stays open");
+            if event.topic == "terminal" && event.kind == "activity" {
+                return event;
+            }
+        }
+    })
+    .await;
+    assert!(
+        quiet.is_err(),
+        "an activity event with no change: {quiet:?}"
+    );
+    assert_eq!(fx.service.get(&created.id).unwrap().command, None);
+    assert_eq!(fx.service.get(&shell.id).unwrap().command, None);
+
+    fx.service.remove(&created.id).unwrap();
+    fx.exit_code(&created.id).await;
+    fx.service.remove(&shell.id).unwrap();
+    fx.exit_code(&shell.id).await;
+}
+
+#[tokio::test]
+async fn nobody_asks_when_sampling_is_off() {
+    if !can_tell() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let mut fx = Fixture {
+        events: ctx.events.subscribe(),
+        service: Service::with_options(
+            ctx,
+            Options {
+                activity_poll: None,
+                ..Options::default()
+            },
+        ),
+        dir,
+    };
+    let created = fx.service.create(fx.plain_shell()).unwrap();
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("ready> ")).await;
+    fx.service.write(&created.id, b"sleep 30\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fx.service.get(&created.id).unwrap().command, None);
+    fx.service.remove(&created.id).unwrap();
+    fx.exit_code(&created.id).await;
 }

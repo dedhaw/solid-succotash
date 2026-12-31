@@ -27,6 +27,19 @@ pub struct TerminalInfo {
     /// than this field, which reads as false.
     #[serde(default)]
     pub shell: bool,
+    /// Command line of what runs in the terminal's foreground right now
+    /// (`npm run dev`): the program's name without its folder, then its
+    /// arguments, at most 120 characters. Absent while the terminal's own
+    /// process is in front (a shell waiting at its prompt, or the command the
+    /// terminal was started for), once the process has ended, and where the
+    /// daemon cannot tell (Windows, another user's process, older daemons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Absolute directory the foreground process is in now, which follows
+    /// `cd`. After the process has ended, where it last was. Absent where the
+    /// daemon cannot tell; `cwd` is then the best there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_cwd: Option<String>,
 }
 
 /// Body of `POST /api/terminal`. Every field is optional: `{}` opens the
@@ -88,6 +101,17 @@ pub struct TerminalCreated {
     pub cwd: String,
 }
 
+/// Payload of the `terminal` / `activity` event: `command` or `live_cwd` of a
+/// running terminal changed. Both are the new values, as in [`TerminalInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalActivity {
+    pub id: String,
+    /// `None` (JSON `null`): nothing but the terminal's own process runs.
+    pub command: Option<String>,
+    /// `None` (JSON `null`) when the daemon cannot tell.
+    pub live_cwd: Option<String>,
+}
+
 /// Payload of the `terminal` / `exited` event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalExited {
@@ -135,6 +159,34 @@ mod tests {
         }))
         .unwrap();
         assert!(!info.shell);
+        assert_eq!(info.command, None);
+        assert_eq!(info.live_cwd, None);
+    }
+
+    #[test]
+    fn terminal_info_leaves_out_what_it_cannot_tell() {
+        let info = TerminalInfo {
+            id: "t1".into(),
+            title: "zsh".into(),
+            cwd: "/".into(),
+            running: true,
+            exit_code: None,
+            shell: true,
+            command: None,
+            live_cwd: None,
+        };
+        let value = serde_json::to_value(&info).unwrap();
+        assert!(value.get("command").is_none());
+        assert!(value.get("live_cwd").is_none());
+        let busy = TerminalInfo {
+            command: Some("npm run dev".into()),
+            live_cwd: Some("/src".into()),
+            ..info
+        };
+        assert_eq!(
+            serde_json::to_value(busy).unwrap()["command"],
+            json!("npm run dev")
+        );
     }
 
     #[test]
