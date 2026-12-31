@@ -4,6 +4,7 @@
  * sidebar is closed. The menu lists every repository the daemon knows: the
  * one on screen is ticked, the others that are open carry a dot. "Close
  * repository" goes to the open one used before it, else the welcome screen.
+ * Settings has the bar's centre to itself: both are away while it is open.
  *
  * Label and switcher are both always in the DOM (the hidden one inert), so
  * they cross-slide when a repository opens or closes; the menu stays mounted
@@ -21,6 +22,7 @@ import {
 import { formatShortcut } from "../../app/commands";
 import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
+import { useShell } from "../../app/store";
 import {
   type RepoRef,
   selectSidebarShown,
@@ -279,12 +281,13 @@ export function RepoSwitcher() {
   const workspace = useSelectedWorkspace();
   const prompt = useRepoPrompt((state) => state.open);
   const setPrompt = useRepoPrompt((state) => state.setOpen);
+  const inSettings = useShell((state) => state.settings !== null);
   const [menu, setMenu] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   // Mod+O with a repository open and no folder dialog: the menu, with its path field.
-  const open = repo !== null && (menu || prompt);
+  const open = repo !== null && !inSettings && (menu || prompt);
   const close = (refocus = false) => {
     // Hand the keyboard back before the menu goes inert, or focus is lost.
     if (refocus && wrap.current?.contains(document.activeElement)) {
@@ -293,6 +296,13 @@ export function RepoSwitcher() {
     setMenu(false);
     setPrompt(false);
   };
+  // Settings opened by key over the menu: closed for good, not just for now.
+  // With no repository the prompt is the welcome screen's, which keeps it.
+  useEffect(() => {
+    if (!inSettings) return;
+    setMenu(false);
+    if (useWorkspace.getState().repo) setPrompt(false);
+  }, [inSettings, setPrompt]);
   useDismiss(open, () => close(true), wrap);
   const menuPresent = useLinger(open, MENU_LEAVE_MS);
 
@@ -304,14 +314,14 @@ export function RepoSwitcher() {
 
   return (
     <>
-      <span className="tb-label" aria-hidden={repo !== null}>
+      <span className="tb-label" aria-hidden={repo !== null || inSettings}>
         Workspace
       </span>
       <div
         className="tb-anchor tb-switch-wrap"
         ref={wrap}
-        aria-hidden={repo === null}
-        inert={repo === null}
+        aria-hidden={repo === null || inSettings}
+        inert={repo === null || inSettings}
       >
         <button
           type="button"

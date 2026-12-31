@@ -59,6 +59,18 @@
   transition-delay: 0s;
 }
 
+/* Settings covers the window below the bar, and takes the bar's middle. What
+   the bell drops down has to come over it (.settings is 10). */
+.tb-bar.tb-in-settings {
+  z-index: 11;
+}
+
+.tb-in-settings .tb-side.tb-repo-only {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+}
+
 /* The sidebar toggle keeps the icon button's own colour and press timing. */
 .tb-side.tb-repo-only {
   transition:

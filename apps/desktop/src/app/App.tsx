@@ -127,6 +127,9 @@ function Shell() {
   const drawer = useDrawer();
   const opening = useRepoOpening((state) => state.opening);
   const trayShown = tray.open && !welcome;
+  // Settings covers it where it is. Out of use meanwhile, so the keys and
+  // presses meant for Settings do not close it.
+  const inSettings = useShell((state) => state.settings !== null);
   // "shown": over a full agent view, which keeps clear of it. "menu": dropped
   // down from the top bar's Environment button over whatever else is there.
   const trayAttr = !trayShown ? "hidden" : tray.place === "menu" ? "menu" : "shown";
@@ -162,7 +165,11 @@ function Shell() {
         ) : null}
       </div>
       <Sidebar open={sidebarShown} drawer={drawer} />
-      <EnvTray shown={trayShown} menu={tray.place === "menu"} onToggle={tray.toggle} />
+      <EnvTray
+        shown={trayShown && !inSettings}
+        menu={tray.place === "menu"}
+        onToggle={tray.toggle}
+      />
 
       <DrawerScrim />
       <SettingsView />

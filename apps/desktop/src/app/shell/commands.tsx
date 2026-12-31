@@ -2,6 +2,7 @@
 import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
 import { featuresIn } from "../../features/registry";
 import { tabKinds } from "../../features/tabKinds";
+import { canPickFolder } from "../../lib/native";
 import { COMMANDS_PREFIX, type Command, isMac, useCommandStore, useCommands } from "../commands";
 import { useShell } from "../store";
 import {
@@ -59,6 +60,9 @@ export function ShellCommands() {
   );
   const frontNamed = useWorkspace((state) => Boolean(focusedTab(state)?.name));
   const trayFits = useTrayFits();
+  // Settings covers the sidebar and the tray: their commands would change
+  // them unseen, for the person to find on the way out.
+  const inSettings = useShell((state) => state.settings !== null);
 
   // `Mod+W`. Outside a Mac that is Control+W, which deletes a word in a shell:
   // written with `Ctrl` there, the key is left to a terminal that has the focus.
@@ -84,7 +88,11 @@ export function ShellCommands() {
       group: "Workspace",
       shortcut: "Mod+O",
       keywords: ["add", "repo", "folder", "project", "switch"],
-      run: () => askForRepository(),
+      run: () => {
+        // The path is typed on the welcome screen or in the switcher's menu: behind Settings.
+        if (!canPickFolder()) useShell.getState().closeSettings();
+        return askForRepository();
+      },
     },
     ...repos
       .filter((candidate) => candidate.id !== repo?.id)
@@ -112,6 +120,7 @@ export function ShellCommands() {
       group: "Workspace",
       shortcut: "Mod+B",
       keywords: ["toggle"],
+      enabled: !inSettings,
       run: () => {
         // On a phone the sidebar is a drawer with its own open state.
         if (window.matchMedia?.(NARROW_QUERY).matches) {
@@ -127,7 +136,7 @@ export function ShellCommands() {
       group: "Workspace",
       shortcut: "Mod+Alt+B",
       keywords: ["toggle", "tray", "files", "changes", "agents", "right bar", "panel"],
-      enabled: tray.place !== null,
+      enabled: tray.place !== null && !inSettings,
       run: tray.toggle,
     },
     ...workspaces.map(
@@ -273,7 +282,7 @@ export function ShellCommands() {
         group: "Workspace",
         shortcut: key,
         keywords: [...keywords],
-        enabled: tray.place !== null,
+        enabled: tray.place !== null && !inSettings,
         run: () => {
           const state = useWorkspace.getState();
           state.setTrayTab(page);

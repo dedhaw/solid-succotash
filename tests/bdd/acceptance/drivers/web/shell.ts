@@ -41,6 +41,8 @@ interface ShellState {
   name: string;
   /** The welcome screen is showing its path field and the known repositories. */
   asking: boolean;
+  /** Settings is open: the top bar is its own, with no repository switcher. */
+  settings: boolean;
 }
 
 const SHELL_STATE = `(shell) => {
@@ -51,6 +53,7 @@ const SHELL_STATE = `(shell) => {
     open: shell.dataset.repo === "open",
     name: reachable(switcher) ? (switcher.textContent ?? "").trim() : "",
     asking: !!reachable(field),
+    settings: !!shell.querySelector('[role="dialog"][aria-label="Settings"]'),
   };
 }`;
 
@@ -88,7 +91,11 @@ async function repositoryOpen(ctx: VerbContext, name: string): Promise<void> {
 export async function openRepository(ctx: VerbContext, repo: string): Promise<void> {
   const path = repoPath(ctx, repo);
   const name = nameOf(path);
-  const state = await shellState(ctx, "See which repository is open");
+  let state = await shellState(ctx, "See which repository is open");
+  if (state.settings) {
+    await closeSettings(ctx);
+    state = await shellState(ctx, "See which repository is open", "(value) => !value.settings");
+  }
   if (state.open && state.name === name) return;
   if (state.open) {
     await click(ctx, SWITCHER, "Open the repository switcher");

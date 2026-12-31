@@ -42,7 +42,8 @@ In that layout:
   or anything that switches the main tab closes it. While closed it is `inert`.
 - The main tabs (Terminal, Editor, Browser) are a bar at the bottom. The
   pop-out button is hidden.
-- Settings covers the whole screen, with its sections in a scrolling row.
+- Settings covers everything below the top bar, which says "Settings", with its
+  sections in a scrolling row.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
   so iOS does not zoom the page on focus.
 - Safe-area insets (notch, home indicator) are padded on every edge.

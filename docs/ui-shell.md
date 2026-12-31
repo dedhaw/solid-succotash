@@ -1148,6 +1148,14 @@ docs/features/commands.md.
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
   menu is open over it.
+- While Settings is open the top bar is its own (`.tb-in-settings`): the
+  centre says "Settings" in place of the repository switcher, and there is no
+  sidebar toggle, drawer button or Environment button. Their commands and keys
+  (`shell.sidebar`, `shell.tray`, `shell.tray.files`, `shell.tray.changes`)
+  are off, so nothing changes unseen behind it: closing Settings brings back
+  the sidebar and the tray as they were. The bell stays, and drops down over
+  Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
+  when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray goes over the right side of a full agent view, a single
