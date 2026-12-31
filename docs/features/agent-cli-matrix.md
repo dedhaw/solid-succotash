@@ -62,10 +62,11 @@ Codex in a terminal. The chat, with the real CLI:
 | A second try without the sandbox | asks, allowed and denied. Every request for a command says that it may run outside the sandbox, since Codex does not tell |
 | Network | off in the sandbox (`curl` failed). A request for the network by itself was not seen: Codex sends it only with a proxy that is off by default |
 | An MCP server's tool | asks, allowed and denied. A server's own question is refused, also one that copies Codex's words [^forge], except when Codex is set to call that tool without asking (see [agents.md](agents.md)) |
-| A sub-agent's command | asks, allowed and denied, also after the chat's own turn ended. Interrupt ends it during the chat's own turn; after that only Stop does |
+| A sub-agent's command | asks, allowed and denied, also after the chat's own turn ended. Interrupt ends it, with #445 also after that turn [^later] |
 | Codex's own questions | yes, with #421 |
-| Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model |
+| Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model. For a model that takes none, the app says so before sending and keeps the picture, with #471 [^later]; not for the first message of a chat on Codex's own default model |
 | Context meter | yes, with #423 |
+| Its plan | yes, with #468: a row says how far it is, and a sub-agent's plan is under the sub-agent [^later]. Codex makes plans only with `tools.update_plan.enabled = true` in its own settings |
 | Usage and limits | no: #389 |
 | Slash commands | no: Codex has them in its terminal screen only |
 | Message during a turn | the app keeps it and sends it after the turn [^web]; the daemon refuses it (400) |
@@ -82,6 +83,7 @@ session status was right in every row above unless it says otherwise.
     trust a folder they do not know.
 [^auto]: Started with `--permission-mode manual`. In the owner's "auto" mode it
     did not ask.
+[^later]: Seen with Codex 0.180.0, with a stand-in for the model.
 [^says]: From the CLI's own reports over OSC 7501, see
     "What a terminal agent says it is doing" in agents.md once #322 is merged.
     Seen in the daemon's answers, for a permission and for a question. Codex
