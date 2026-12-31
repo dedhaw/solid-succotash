@@ -166,11 +166,7 @@ mod tests {
         let ui = include_str!("../../../src/features/mobile/Scanner.tsx");
         for failure in [Failure::Denied, Failure::Cancelled, Failure::Unavailable] {
             assert!(
-                ui.contains(&format!(
-                    "
-  {}:",
-                    failure.code()
-                )),
+                ui.contains(&format!("\n  {}:", failure.code())),
                 "{failure:?}"
             );
         }
