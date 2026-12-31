@@ -325,6 +325,27 @@ describe("TerminalView", () => {
     stop();
   });
 
+  it("leaves a connection that died in silence when the daemon is back and reads were missed", () => {
+    vi.useFakeTimers();
+    const stop = subscribe(() => {});
+    const stopWatching = onStreamClosed(() => {});
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    const terminals = () => FakeSocket.instances.filter((one) => one.url.includes("/terminal/"));
+    const events = () => FakeSocket.instances.filter((one) => one.url.includes("/api/events"));
+    act(() => events()[0]?.accept());
+    act(() => terminals()[0]?.accept());
+
+    // Both still look open. The stream is replaced, so its silence tells nobody.
+    act(() => dialAgain(true));
+    expect(events()).toHaveLength(2);
+    expect(terminals()).toHaveLength(2);
+    expect(terminals()[0]?.readyState).toBe(3);
+    act(() => vi.advanceTimersByTime(4000));
+    expect(terminals()).toHaveLength(2);
+    stopWatching();
+    stop();
+  });
+
   it("gives up on a dial that is never answered", () => {
     vi.useFakeTimers();
     render(<TerminalView id="t1" title="zsh" active={false} />);

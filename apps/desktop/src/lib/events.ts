@@ -98,7 +98,12 @@ export function onConnectionBack(listener: () => void): () => void {
  * dialled again too, so that everybody reads again what they missed.
  */
 export function dialAgain(anew = false) {
-  if (anew && socket && !dialled) disconnect();
+  if (anew && socket && !dialled) {
+    disconnect();
+    // Where reads hung, the other connections may be dead as well, and the new
+    // stream will not go silent to say so.
+    for (const lost of [...lostListeners]) lost();
+  }
   away = false;
   connect();
   for (const back of [...backListeners]) back();
