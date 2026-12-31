@@ -24,7 +24,7 @@ All paths are under `apps/desktop/src/`.
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, Environment button (unless the tray is over a full agent view), <Bell/>
+│   └─ .tb-right                   daemon status, Environment button (unless the tray is open beside a single pane's agent or file), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left --stage-left: 272px, 0 when the sidebar is a pill or a drawer   app/shell/Stage.tsx
@@ -131,7 +131,7 @@ stylesheet with its component, `mobile.css` last.
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it (a feature that read the list itself hands it over with `offerWorktrees(list)` from `sync.ts`). `fresh: false` marks a list that may be older than what the window knows (asked for before the active worktree was selected, or read elsewhere): it cannot say a worktree is gone. A fresh list also lets go of what pointed at a worktree that is gone: tabs pinned to it (`ws` and `ref` cleared: they follow the selection, empty) and its status override. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayPlace` (`over`
-a full agent view: one pane, an agent in front; `menu` for anything else; or
+a single pane with an agent or a file in front; `menu` for anything else; or
 `null` with no repository), `selectTrayVisible` (there is a tray, open or not),
 `selectCanReopen` (a tab closed in
 the selected workspace can be brought back),
@@ -1250,7 +1250,7 @@ Moving around the window, with VS Code's keys:
 | `Mod+Alt+ArrowRight` / `ArrowLeft`, `Ctrl+Tab` / `Ctrl+Shift+Tab` | `shell.nextTab` / `shell.previousTab` | `cycleTab`: the focused pane's tabs, wrapping. The features' `Mod+Shift+]` / `[` step through tabs of one kind across panes. |
 | `Mod+Alt+ArrowDown` / `ArrowUp` | `shell.nextPane` / `shell.previousPane` | `cyclePane`. Listed only in a split layout. |
 | `Mod+J`, ``Ctrl+` `` | `shell.show.terminal` Show Terminal | The open terminal tab, else a new one. New terminal is the terminal feature's `Mod+T` / ``Ctrl+Shift+` ``. |
-| `Mod+Shift+E` / `Mod+Shift+G` | `shell.tray.files` / `shell.tray.changes` Show files / changes | Sets `trayTab` and opens the tray when it is pushed away. Without a full agent view it drops the Environment menu down on that page. Not listed with no repository. |
+| `Mod+Shift+E` / `Mod+Shift+G` | `shell.tray.files` / `shell.tray.changes` Show files / changes | Sets `trayTab` and opens the tray when it is pushed away. Where the tray is a menu it drops the Environment menu down on that page. Not listed with no repository. |
 | none | `shell.closeOtherTabs`, `shell.closeAllTabs` | `closeOtherTabs` (the focused pane) and `closeAllTabs`. Close guards apply: a file with unsaved changes stays and asks. |
 
 Closing and stepping are off while the welcome screen covers the panes.
@@ -1300,12 +1300,15 @@ docs/features/commands.md.
   Environment tray is always the menu, as wide as the screen, and its button is
   an icon; it closes when something chosen in it comes to the front
   (`useTrayGivesWay`). Panes keep their tab strips.
-- The Environment tray goes over the right side of a full agent view, a single
-  pane with an agent in front (`data-tray="shown"`: the view keeps clear of
-  it). The top bar's **Environment** button, left of the bell, or
+- The Environment tray goes over the right side of a single pane with an agent
+  or a file in front (`data-tray="shown"`: the view keeps clear of
+  it; an editor's ends 12px to its left, level with its top edge and tabs).
+  It turns to Files when a file or an untitled tab comes to the front, and back
+  to the page it showed when something else does
+  (`app/shell/useFilesForEditor.ts`). The top bar's **Environment** button, left of the bell, or
   `Mod+Alt+B`, pushes it away and brings it back. Until the person chooses, it is open in
   a window with room for it (900px wide) and pushed away in a smaller one.
-- When something else has the main screen or shares it (a terminal, an editor,
+- When something else has the main screen or shares it (a terminal, a review,
   a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
@@ -1315,7 +1318,7 @@ docs/features/commands.md.
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Between the two the tray flies (`app/shell/trayFlight.ts`, run by
   `EnvTray`): an open tray shrinks up into the Environment button, which
-  lights up as it arrives, and grows out of it back on the full agent view. A
+  lights up as it arrives, and grows out of it back over an agent or a file. A
   flight turned round starts from where the card is. No flight with reduced
   motion, for a tray that was pushed away, or for the menu opening and
   closing, which only drops down. What measures the tray uses the region's

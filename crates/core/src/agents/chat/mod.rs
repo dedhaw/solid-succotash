@@ -20,6 +20,7 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+pub mod acp;
 mod awake;
 pub mod claude;
 pub mod codex;
@@ -30,6 +31,7 @@ mod images;
 #[cfg(unix)]
 mod leftovers;
 mod limit;
+mod line_diff;
 mod mcp;
 mod plan;
 mod shell;
@@ -315,6 +317,9 @@ pub enum Update {
     /// The agent says it is in a mode the app does not offer, named in the
     /// provider's word. [`Update::Mode`] says it is in a known one again.
     OtherMode(String),
+    /// Whether the person's own settings have the agent act without asking,
+    /// in every mode.
+    NeverAsks(bool),
     /// The conversation now ends with the message the provider calls this:
     /// what [`ChatAdapter::fork_args`] takes to copy it up to here. Comes
     /// after the updates of the line it was read from.
@@ -355,6 +360,11 @@ pub trait ChatAdapter: Send + Sync {
     /// cannot be forked or rewound.
     fn fork_args(&self, _session_id: &str, _at: Option<&str>) -> Option<Vec<String>> {
         None
+    }
+    /// Whether the person's own settings for the CLI have it act without
+    /// asking, in every mode, as they are now.
+    fn never_asks(&self) -> bool {
+        false
     }
     /// The mode a chat starts in. `None`: this provider has no modes.
     fn default_mode(&self) -> Option<ChatMode> {
@@ -512,6 +522,7 @@ pub fn builtin_adapters() -> HashMap<String, Arc<dyn ChatAdapter>> {
     let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
     adapters.insert("claude".to_string(), Arc::new(claude::ClaudeAdapter));
     adapters.insert("codex".to_string(), Arc::new(codex::CodexAdapter));
+    adapters.insert("agy".to_string(), Arc::new(acp::AntigravityAdapter));
     adapters
 }
 
@@ -1086,6 +1097,12 @@ impl Service {
             .is_some_and(|adapter| adapter.takes_images())
     }
 
+    /// Whether the person's settings for this provider have it never ask.
+    pub fn never_asks(&self, provider_id: &str, builtin: bool) -> bool {
+        self.adapter(provider_id, builtin)
+            .is_some_and(|adapter| adapter.never_asks())
+    }
+
     /// Whether chats with this provider have a mode.
     pub fn has_modes(&self, provider_id: &str, builtin: bool) -> bool {
         self.adapter(provider_id, builtin)
@@ -1278,6 +1295,7 @@ impl Service {
                     limit_stops: 0,
                     continue_at_reset: false,
                     other_mode: None,
+                    never_asks: false,
                     effort: effort.clone(),
                     effort_in_use: None,
                     can_fork: can_fork(adapter.as_ref()),
@@ -2724,6 +2742,7 @@ impl State {
                 self.session.other_mode = None;
             }
             Update::OtherMode(name) => self.session.other_mode = Some(name),
+            Update::NeverAsks(never) => self.session.never_asks = never,
             Update::Activity(activity) => self.session.activity = activity,
             Update::Context(usage) => self.session.context = Some(usage),
             Update::Limits(limits) => {

@@ -24,8 +24,9 @@ and a remote one.
   their tabs are still open, only hidden.
 - A header over the code: the folders and the file name, a status word
   (**Saved**, **Edited**, **Saving…**, **Not saved**, **Updated from disk**)
-  and the language. The Environment tray is in the top bar's Environment
-  button while an editor is in front.
+  and the language. In a single pane the Environment tray is beside the file,
+  open on **Files**, and the header and text end where it begins. In split
+  panes it is in the top bar's Environment button.
 - A CodeMirror editor with syntax highlighting chosen by extension (JS/TS/
   JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python, Rust; anything else
   is plain text), in Geist Mono with the prototype's colours.
@@ -66,9 +67,9 @@ and a remote one.
 - Binary files, files that are not UTF-8, and files over 5 MB are not opened;
   the tab says why.
 - **An editor tab with no file** (the new-tab menu's "Editor", or the **New
-  file** command) is an empty buffer called **Untitled**, with the selected
-  worktree's file tree beside it (see "The untitled tab" below). Pick a file
-  in the tree to open it, or type: the language is detected from the text, and
+  file** command) is an empty buffer called **Untitled** (see "The untitled
+  tab" below). Pick a file in the Environment tray to open it in the tab's
+  place, or type: the language is detected from the text, and
   saving (Mod+Shift+S, or Mod+S) asks for a path and makes the tab that
   file's tab.
 - **Go to file** (Mod+P): the command palette lists the files of the selected
@@ -139,12 +140,10 @@ untitled text stay in the code editor. All of it is in `markdown/`.
 
 An editor tab whose `ref` names no file (`UntitledView.tsx`).
 
-- **Files.** The left column is `FileTree` on the selected worktree (ignored
-  files hidden), listed again each time the tab comes back into view. A file
-  picked there opens through `openFile`: it takes the tab's place while the
-  buffer is empty, and opens in a tab beside it once something was typed. The
-  column is left out when the pane is narrower than 520px, and when no
-  worktree is selected.
+- **Files.** The tab has no file list of its own: the Environment tray turns
+  to Files when the tab comes to the front. A file picked there takes the
+  tab's place while the buffer is empty, and opens in a tab beside it once
+  something was typed.
 - **The buffer** starts empty and as plain text. The header says "Untitled"
   and the language. Its text is kept in `untitled.ts` by workspace tab id,
   and in `localStorage["editor.untitled"]` (texts up to 1 MB, the 20 newest),
@@ -316,8 +315,8 @@ Details worth knowing:
 
 ## Adding files
 
-Drop files on a file tree (the Environment tray's Files tab, or the one beside
-an untitled buffer) to copy them into the worktree. `fileDrop.ts` does it for
+Drop files on a file tree (the Environment tray's Files tab, or the one in an
+editor window of its own) to copy them into the worktree. `fileDrop.ts` does it for
 both.
 
 - A drop on a folder goes into it, a drop on a file goes beside it, and a drop

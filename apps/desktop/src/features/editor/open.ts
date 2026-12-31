@@ -7,7 +7,7 @@
  */
 import { create } from "zustand";
 import { useShell } from "../../app/store";
-import { findTab } from "../../app/workspace/model";
+import { findTab, REVIEW_REF } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import type { Against } from "../environment/changes";
 import { locate } from "./api";
@@ -28,19 +28,16 @@ export function parseFileRef(ref: string | undefined): { root: string; path: str
   return { root: ref.slice(0, cut), path: ref.slice(cut + 1) };
 }
 
-/** What a review tab's `ref` starts with; the worktree's path follows. */
-const REVIEW = "review:";
-
 /** The `ref` of the editor tab that reviews a worktree's uncommitted changes. */
 export function reviewRef(worktree: string): string {
-  return `${REVIEW}${trimRoot(worktree)}`;
+  return `${REVIEW_REF}${trimRoot(worktree)}`;
 }
 
 /** The worktree a review tab's `ref` names, or null for any other tab. */
 export function parseReviewRef(ref: string | undefined): string | null {
   // A file's ref has a newline in it (and a root, which is absolute).
-  if (!ref?.startsWith(REVIEW) || ref.includes("\n")) return null;
-  return ref.slice(REVIEW.length) || null;
+  if (!ref?.startsWith(REVIEW_REF) || ref.includes("\n")) return null;
+  return ref.slice(REVIEW_REF.length) || null;
 }
 
 /** True for an editor tab with nothing in it yet: no file, and not a review. */
@@ -71,12 +68,17 @@ export function openReview(worktree: string, against?: Against): void {
 /**
  * Shows a file in an editor tab: the tab that already has it, else a new one
  * in `paneId` or the focused pane. An editor tab with no file is used up,
- * unless something was typed into it.
+ * unless something was typed into it. A new tab works in the workspace's
+ * current worktree, or in `wt`.
  */
-export function openFile(root: string, path: string, paneId?: string): void {
+export function openFile(root: string, path: string, paneId?: string, wt?: string): void {
   const workspace = useWorkspace.getState();
   const blank = findTab(workspace, (tab) => isUntitled(tab) && untitledText(tab.id) === "");
-  workspace.openTab("editor", { ref: fileRef(root, path), paneId: paneId ?? blank?.pane.id });
+  const ref = fileRef(root, path);
+  // Whichever worktree its tab works in: a file has one tab.
+  const open = findTab(workspace, (tab) => tab.kind === "editor" && tab.ref === ref);
+  if (open) workspace.activateTab(open.pane.id, open.tab.id);
+  else workspace.openTab("editor", { ref, wt, paneId: paneId ?? blank?.pane.id });
   if (blank) useWorkspace.getState().closeTab(blank.pane.id, blank.tab.id, true);
 }
 

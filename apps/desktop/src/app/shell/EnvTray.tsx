@@ -1,6 +1,6 @@
 /**
  * The Environment tray on the right: a row of tabs and their pages. It goes
- * over a full agent view (one pane, an agent in front), where the top bar's
+ * over a single pane with an agent or a file in front, where the top bar's
  * Environment button (TopBar.tsx) brings it back once pushed away. With
  * anything else on the stage it is a menu instead: the same button drops it
  * down over the panes, and Escape or a press anywhere else closes it. From
@@ -30,7 +30,7 @@ const reducedMotion = () =>
 interface EnvTrayProps {
   /** The tray is open and on screen. */
   shown: boolean;
-  /** No full agent view: the tray is the menu of the top bar's Environment button. */
+  /** Not over a single pane's agent or file: the tray is the menu of the top bar's Environment button. */
   menu?: boolean;
   onToggle?: () => void;
 }

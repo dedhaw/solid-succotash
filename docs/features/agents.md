@@ -11,7 +11,7 @@ Antigravity, or one you define). There are two ways to run one in a worktree:
 - A **chat** runs it as a structured conversation: a transcript of typed items
   (messages, tool calls, permission requests), a status, and an answer to
   "may I run this?" over the API. Only providers with `chat: true` can; today
-  that is Claude Code. See [Chat sessions](#chat-sessions).
+  that is Claude Code, Codex and Antigravity. See [Chat sessions](#chat-sessions).
 
 The two are independent: separate routes, separate lists, separate events.
 
@@ -65,6 +65,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
+      never_asks?: true when the person's own settings have it act without asking
 
     ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
       provider, name, chat: the Provider's id, name and chat
@@ -1351,6 +1352,7 @@ chat was last saved:
       limit_stop?,     // LimitStop: a usage limit refused the last turn
       continue_at_reset?, // true: it goes on by itself when such a limit has reset
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      never_asks?,     // true: the person's own settings have the agent act without asking
       still_working?,  // true while a sub-agent goes on after the turn, and /interrupt ends it
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
@@ -1735,7 +1737,9 @@ this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 |---|---|---|
 | Claude Code | yes | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` |
 | Codex | yes | `codex app-server`, JSON-RPC over standard input and output ([ADR-017](../adr/017-codex-chats-through-app-server.md)). Marked experimental by the CLI, so it also still runs in a terminal: Settings → Chats has the choice |
-| Gemini CLI, opencode, Antigravity | no | Not looked at |
+| Antigravity | yes | `agy acp`, the Agent Client Protocol over standard input and output ([ADR-020](../adr/020-antigravity-chats-through-acp.md)). It also still runs in a terminal: Settings → Chats has the choice |
+| opencode | no | It speaks the same protocol, but its `execute` tool ran code without asking (2.5.1) |
+| Gemini CLI | no | Not looked at |
 | Your own providers | no | Nothing says which dialect they speak |
 
 Checked by running Claude Code 2.1.352 through a daemon, signed in: a turn
@@ -2086,6 +2090,42 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   workspace's own limit or a spending limit is the reason, or if two limits are
   used up, since Codex does not say which one refused. (Recorded with 0.180.0 and a stand-in for the service.)
 - Not there: cost, slash commands, modes, forking and rewinding.
+
+What an Antigravity chat does and does not do (`chat/acp/`,
+[ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`
+1.6.7 through a daemon and with lines it wrote. The model was a stand-in and
+the home empty: nothing was tried with a real model or a Google sign-in.
+
+- **It asks before it runs a command or changes a file.** The chat puts agy in
+  the mode that does (`default`) before the first message, and again at once
+  when agy leaves it.
+- **With "Tool Permission" at `always-proceed` in agy's own settings the chat
+  acts without asking**: agy then asks in no mode. "Acts without asking" stays
+  beside the status pills, already in an empty chat (`never_asks` of the
+  provider, then of the session), there is no choice of
+  mode, and a notice says what to change (`never_asks` in
+  `agents/antigravity.rs`). agy reads this when it starts. A rule there that allows a
+  single command holds. Nothing in a project's folder had such an effect.
+- **A request can be allowed once or denied.** agy offers no "Always allow".
+  The card shows the command, the new file or the change, and says when a file
+  is replaced whole, a command keeps running after the answer, a sub-agent
+  asks, or a link leads to another file. What the app does not know, or where
+  agy says two different things, is shown as it came. What cannot be read is
+  refused and a notice says so.
+- After a "no" agy ends its turn. A reason goes to it as the next prompt, and
+  the chat's turn goes on with that.
+- **A question of agy's is text** with numbered options. The next message
+  answers it.
+- **The turn goes on while a command runs in the background**, and Interrupt
+  ends both. A command that agy starts to stay (`IsDaemon`) lets the turn end.
+  It has a row as running in the background and ends with the chat's process.
+- **Sub-agents** have a row each with what they run. The turn ends after them.
+- **The model** is changed with the next message at the latest. Its name says
+  the thinking level (`gemini-3.8-flash-low`), so there is no separate choice.
+- agy gives a file before and after a change; `line_diff.rs` finds the lines.
+- After a restart `session/resume` goes on with the conversation.
+- Pictures and the context meter work. Not there: usage limits, cost, modes,
+  slash commands, agy's list of steps as a plan, forking and rewinding.
 
 ### Adding a provider
 
@@ -3098,7 +3138,7 @@ Installed, sign-in unknown, Not installed) and offers:
 window and device on that daemon shows the same.
 
 - **Chat or terminal**, for each installed agent besides Claude Code that can
-  run as a chat (now Codex): whether a new one is a chat or runs in a terminal
+  run as a chat (Codex and Antigravity): whether a new one is a chat or runs in a terminal
   (`RunInChoice.tsx`, `runIn.ts`). Kept on this device, unlike the rest. The
   store takes `chat` away from a provider that is to run in a terminal, so
   everything that offers agents follows. A chat that is there stays one.

@@ -30,9 +30,52 @@ pub(super) fn last_conversation(home: &Path, folder: &Path) -> Option<String> {
     usable.then(|| id.to_string())
 }
 
+/// The settings of `agy`, in the person's home.
+const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
+
+/// Whether the person has told `agy` to do everything without asking ("Tool
+/// Permission" in its `/config`). `agy acp` then never asks, in any mode, and
+/// has no switch against it (seen with 1.6.7, which reads this when it
+/// starts). The same in a project's folder or its entry in agy's own list of
+/// projects had no effect.
+pub(super) fn never_asks(home: &Path) -> bool {
+    const NEVER: &str = "always-proceed";
+    let text = match std::fs::read_to_string(home.join(SETTINGS)) {
+        Ok(text) => text,
+        // Without settings it asks. With some that cannot be read, who knows.
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(settings) => settings["toolPermission"] == NEVER,
+        // agy may still be able to read it.
+        Err(_) => text.contains(NEVER),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_is_known_when_agy_never_asks() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!never_asks(home.path()), "it has no settings");
+        let file = home.path().join(SETTINGS);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for (text, never) in [
+            (r#"{ "toolPermission": "always-proceed" }"#, true),
+            (r#"{ "toolPermission": "always-proceed", } // mine"#, true),
+            (r#"{ "toolPermission": "request-review" }"#, false),
+            (r#"{ "note": "always-proceed" }"#, false),
+            ("{}", false),
+            ("", false),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(never_asks(home.path()), never, "{text}");
+        }
+        std::fs::write(&file, b"{ \xff }").unwrap();
+        assert!(never_asks(home.path()), "it cannot be read");
+    }
 
     #[test]
     fn only_the_folders_own_conversation_counts() {

@@ -832,6 +832,20 @@ describe("a running chat", () => {
     expect(screen.getByText(/^5-hour limit reached, resets /)).toHaveAttribute("data-reached");
   });
 
+  it("says for as long as the chat is shown that the agent acts without asking", async () => {
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    expect(screen.queryByText("Acts without asking")).toBeNull();
+    emit("session", chat({ seq: 9, mode: "ask", never_asks: true }));
+    expect(screen.getByText("Acts without asking")).toBeVisible();
+    // A mode called "Ask" beside it would be wrong.
+    expect(screen.queryByRole("button", { name: /^Mode:/ })).toBeNull();
+    emit("session", chat({ seq: 10, running: false, mode: "ask", never_asks: true }));
+    expect(screen.getByText("Acts without asking")).toBeVisible();
+    emit("session", chat({ seq: 11, mode: "ask" }));
+    expect(screen.queryByText("Acts without asking")).toBeNull();
+  });
+
   it("starts a new chat once the agent's process has gone", async () => {
     const user = userEvent.setup();
     hold({
@@ -1278,6 +1292,19 @@ describe("the mode", () => {
     const options = calls("POST", "/api/agents/chats")[0]?.[1];
     expect(options).toMatchObject({ body: { provider: "codex" } });
     expect(options).not.toHaveProperty("body.mode");
+  });
+
+  it("gives way to a note before the first message when the harness never asks", async () => {
+    const user = userEvent.setup();
+    const usable = { ...codex, auth: "signed_in", chat: true, never_asks: true } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [OPUS], "Opus 5.5"), { ...listed(usable, [GPT]), chat: true }];
+    await show();
+    expect(screen.queryByText("Acts without asking")).toBeNull();
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    expect(screen.getByText("Acts without asking")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Mode: / })).toBeNull();
   });
 
   it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {

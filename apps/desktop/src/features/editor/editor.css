@@ -494,6 +494,12 @@
   padding: 0 10px 0 12px;
 }
 
+/* On its own beside the Environment tray, the header is as tall as the tray's
+   row of tabs, so the text and the tray's panel start on one line. */
+.shell[data-tray-place="over"] .st-solo .ed-head {
+  height: 40px;
+}
+
 /* Saving without a keyboard. With one, Cmd+S or Ctrl+S does it. */
 .ed-btn.ed-save {
   display: none;
@@ -714,30 +720,7 @@
   color: var(--text-faint);
 }
 
-/* ---------- a tab with no file yet: the files beside an untitled buffer ---------- */
-.ed-split {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
-.ed-tree {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  width: clamp(160px, 28%, 240px);
-  min-height: 0;
-  padding-bottom: var(--ed-pad-bottom);
-  border-right: 1px solid var(--border);
-  font-size: 12.5px;
-}
-
-.ed-tree .tree {
-  scrollbar-width: thin;
-  scrollbar-color: var(--bg-active) transparent;
-}
-
+/* ---------- a tab with no file yet ---------- */
 /* The header's path field, while a save asks where to. */
 .ed-saveas {
   display: flex;

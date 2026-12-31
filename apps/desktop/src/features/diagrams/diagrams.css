@@ -370,6 +370,12 @@
   transform-origin: top right;
 }
 
+/* Two lines, in a pane too narrow for one. */
+.dg-menu .ws-menu-item {
+  height: auto;
+  min-height: 32px;
+}
+
 .dg-menu .ws-menu-item svg {
   flex: none;
   color: var(--text-faint);

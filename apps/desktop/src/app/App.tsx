@@ -12,6 +12,7 @@ import { EnvTray } from "./shell/EnvTray";
 import { Sidebar } from "./shell/Sidebar";
 import { Stage } from "./shell/Stage";
 import { TopBar } from "./shell/TopBar";
+import { useFilesForEditor } from "./shell/useFilesForEditor";
 import { useTray } from "./shell/useTray";
 import { WorktreeCommands } from "./shell/worktreeCommands";
 import { useShell } from "./store";
@@ -121,6 +122,7 @@ function Shell() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const sidebarShown = useWorkspace(selectSidebarShown);
   const tray = useTray();
+  useFilesForEditor();
   // No repository: the welcome screen, until something asks for a panel
   // anyway (a terminal in the home folder).
   const welcome = useShell((state) => !hasRepo && !state.welcomeDismissed);
@@ -136,10 +138,10 @@ function Shell() {
   // Settings covers it where it is. Out of use meanwhile, so the keys and
   // presses meant for Settings do not close it.
   const inSettings = useShell((state) => state.settings !== null);
-  // "shown": over a full agent view, which keeps clear of it. "menu": dropped
+  // "shown": over an agent or a file, which keeps clear of it. "menu": dropped
   // down from the top bar's Environment button over whatever else is there.
   const trayAttr = !trayShown ? "hidden" : tray.place === "menu" ? "menu" : "shown";
-  // Back on a full agent view the menu is closed, so the next time the tray is
+  // Back over a single pane the menu is closed, so the next time the tray is
   // a menu it starts closed.
   const setTrayMenuOpen = useWorkspace((state) => state.setTrayMenuOpen);
   useEffect(() => {

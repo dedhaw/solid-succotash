@@ -481,8 +481,8 @@ describe("an editor tab with no file", () => {
     return { blank, paneId, buffer, ...view };
   }
 
-  it("shows the worktree's files beside an empty plain-text buffer", async () => {
-    const daemon = repo(tree);
+  it("is an empty plain-text buffer, with no file list of its own", () => {
+    repo(tree);
     const { blank, buffer, container } = renderBlank();
     expect(buffer).toHaveValue("");
     expect(buffer).toHaveAttribute("data-language", "plain");
@@ -490,13 +490,8 @@ describe("an editor tab with no file", () => {
     expect(screen.getByText("Plain text")).toBeInTheDocument();
     expect(blank.dirty).toBeFalsy();
 
-    const files = screen.getByRole("navigation", { name: "Files" });
-    expect(files).toBeInTheDocument();
-    expect(daemon.sent("GET", "/api/fs/tree")[0]?.query).toMatchObject({ root: "/repo" });
-
-    // A file picked from the tree takes the empty tab's place.
-    await userEvent.click(await screen.findByRole("button", { name: "README.md" }));
-    expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "README.md")]);
+    // That is the Environment tray's.
+    expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
   });
 
   it("names the tab Untitled", () => {
@@ -744,11 +739,10 @@ describe("an editor tab with no file", () => {
     expect(localStorage.getItem("editor.untitled")).toBeNull();
   });
 
-  it("has no file tree and nothing to save to without a worktree", () => {
+  it("has nothing to save to without a worktree", () => {
     repo();
     act(() => useShell.setState({ activeWorktree: null }));
     renderBlank();
-    expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save as…" })).toBeNull();
     expect(listCommands().some((command) => command.id === "editor.saveAs")).toBe(false);
   });
