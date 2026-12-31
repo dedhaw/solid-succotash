@@ -697,7 +697,7 @@ export function WorktreesPanel() {
       }, "agent_chat"),
       // Events sent while the stream was down are lost for good.
       subscribe((event) => {
-        if (event.kind !== "open") return;
+        if (event.kind !== "open" && event.kind !== "lagged") return;
         refresh(true);
         loadActivity();
       }, "connection"),

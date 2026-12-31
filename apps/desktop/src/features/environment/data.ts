@@ -200,7 +200,10 @@ export function useEnvFeed(shown: boolean): void {
     void refreshAgents();
     const stopChats = watchChats((chats) => useEnv.setState({ chats }));
     const stopEvents = subscribe((event) => {
-      if (event.topic === "agents" || (event.topic === "connection" && event.kind === "open")) {
+      if (
+        event.topic === "agents" ||
+        (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+      ) {
         void refreshAgents();
       }
     });
@@ -241,7 +244,7 @@ export function useEnvFeed(shown: boolean): void {
     const stopEvents = subscribe((event) => {
       const here = names(event.payload, worktree);
       if (
-        (event.topic === "connection" && event.kind === "open") ||
+        (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged")) ||
         (event.topic === "worktrees" && event.kind === "changed") ||
         (event.topic === "terminal" && event.kind === "exited") ||
         // An agent started or finished here: also when to poll faster or slower.
