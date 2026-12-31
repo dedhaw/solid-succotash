@@ -30,12 +30,7 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=warn".into()),
-        )
-        .init();
+    workspace_daemon::logging::init();
 
     let args = Args::parse();
     let token = args.token.filter(|t| !t.is_empty());
@@ -53,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
             .context("no platform data directory; pass --data-dir")?
             .join("workspace"),
     };
+    workspace_daemon::logging::open_file(&data_dir);
     let core = Arc::new(Core::new(&data_dir)?);
 
     let addr = SocketAddr::new(args.host, args.port);

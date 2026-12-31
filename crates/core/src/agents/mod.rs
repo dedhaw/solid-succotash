@@ -746,16 +746,26 @@ impl Shared {
             || self.chats.has_spawned(&created.path)
             || self.has_spawned(&created.path);
         if already_known {
+            tracing::info!(
+                worktree = %created.path,
+                branch = created.branch.as_deref().unwrap_or("-"),
+                "new worktree credited to nobody: already known as an agent's"
+            );
             return;
         }
 
         // Agents that are running in another worktree of the same repository.
         let now = now_ms();
         let mut candidates = Vec::new();
+        // Running agents of other repositories, for the log.
+        let mut elsewhere = 0;
         for session in sessions.iter() {
-            if session.status == SessionStatus::Running
-                && siblings.contains(&canonical(&session.worktree).await)
-            {
+            if session.status != SessionStatus::Running {
+                continue;
+            }
+            if !siblings.contains(&canonical(&session.worktree).await) {
+                elsewhere += 1;
+            } else {
                 // An agent started again with the daemon prints as it comes
                 // back; that is not it doing anything.
                 let settled_ms = match self.resumed.contains(&session.terminal_id) {
@@ -775,13 +785,16 @@ impl Shared {
                         provider: session.provider.clone(),
                         worktree: session.worktree.clone(),
                     },
+                    home: session.home.clone(),
                     evidence: active.then_some(Evidence::Active),
                     working: false,
                 });
             }
         }
         for chat in self.chats.running(&created.path, created.branch.as_deref()) {
-            if siblings.contains(&canonical(&chat.worktree).await) {
+            if !siblings.contains(&canonical(&chat.worktree).await) {
+                elsewhere += 1;
+            } else {
                 candidates.push(Candidate {
                     agent: SpawningAgent {
                         kind: AgentKind::Chat,
@@ -789,6 +802,7 @@ impl Shared {
                         provider: chat.provider,
                         worktree: chat.worktree,
                     },
+                    home: chat.home,
                     evidence: chat.evidence.map(|evidence| match evidence {
                         chat::WorktreeEvidence::Named => Evidence::Named,
                         chat::WorktreeEvidence::NamedEarlier => Evidence::NamedEarlier,
@@ -798,8 +812,19 @@ impl Shared {
                 });
             }
         }
-        let Some(agent) = pick(candidates) else {
-            return;
+        let considered = describe(&candidates);
+        let agent = match pick(candidates) {
+            Ok(agent) => agent,
+            Err(why) => {
+                tracing::info!(
+                    worktree = %created.path,
+                    branch = created.branch.as_deref().unwrap_or("-"),
+                    candidates = %considered,
+                    elsewhere,
+                    "new worktree credited to nobody: {why}"
+                );
+                return;
+            }
         };
 
         // Where an agent goes when the place a burst would put it back in
@@ -811,6 +836,8 @@ impl Shared {
         // The home before and after. Both are settled before the event
         // below: a client that hears it finds the session already changed.
         let mut terminal_moved = None;
+        // Why it went where it did, as `settle` says.
+        let mut why = "the agent is gone meanwhile";
         let (from, home) = match agent.kind {
             AgentKind::Terminal => {
                 let mut places = None;
@@ -821,7 +848,9 @@ impl Shared {
                         awaited: false,
                         for_subagent: false,
                     };
-                    let home = self.settle(&agent.id, &created.path, standing, &fallback, now);
+                    let (home, reason) =
+                        self.settle(&agent.id, &created.path, standing, &fallback, now);
+                    why = reason;
                     session.spawned.push(created.path.clone());
                     if home != from {
                         session.home = home.clone();
@@ -842,12 +871,33 @@ impl Shared {
                 &agent.id,
                 &created.path,
                 created.branch.as_deref(),
-                |chat| self.settle(&agent.id, &created.path, chat, &fallback, now),
+                |chat| {
+                    let (home, reason) =
+                        self.settle(&agent.id, &created.path, chat, &fallback, now);
+                    why = reason;
+                    home
+                },
             ),
         }
         // The agent is gone meanwhile: nobody moved.
         .unwrap_or_else(|| (agent.worktree.clone(), agent.worktree.clone()));
         let moved = home == created.path && from != created.path;
+        tracing::info!(
+            worktree = %created.path,
+            branch = created.branch.as_deref().unwrap_or("-"),
+            candidates = %considered,
+            elsewhere,
+            kind = ?agent.kind,
+            agent = %agent.id,
+            provider = %agent.provider,
+            moved,
+            from = %from,
+            home = %home,
+            why,
+            "new worktree credited to {:?} {}",
+            agent.kind,
+            agent.id
+        );
         self.remember_spawned(SpawnedWorktree {
             path: created.path.clone(),
             provider: agent.provider.clone(),
@@ -886,7 +936,7 @@ impl Shared {
     /// from before the burst has been removed meanwhile, the agent goes to
     /// `fallback`. The first worktree of a chat that was waiting for one
     /// (`awaited`) is its home whatever it is for, and a burst that follows
-    /// leaves the chat there.
+    /// leaves the chat there. Also says why, for the log.
     fn settle(
         &self,
         id: &str,
@@ -894,7 +944,7 @@ impl Shared {
         agent: chat::Gaining,
         fallback: &str,
         now: u64,
-    ) -> String {
+    ) -> (String, &'static str) {
         let chat::Gaining {
             home: from,
             awaited,
@@ -905,18 +955,36 @@ impl Shared {
             .get(id)
             .filter(|last| now.saturating_sub(last.at_ms) < FAN_OUT_WINDOW_MS)
             .map(|last| last.before.clone());
-        let (before, home) = match burst {
+        let (before, home, why) = match burst {
             // What a burst right after puts back is this worktree itself.
-            _ if awaited => (Some(path.to_string()), path.to_string()),
-            Some(before) => {
-                let home = before.clone().unwrap_or_else(|| fallback.to_string());
-                (before, home)
-            }
-            None if for_subagent => (Some(from.to_string()), from.to_string()),
-            None => (Some(from.to_string()), path.to_string()),
+            _ if awaited => (
+                Some(path.to_string()),
+                path.to_string(),
+                "the chat was waiting for its first worktree",
+            ),
+            Some(Some(before)) => (
+                Some(before.clone()),
+                before,
+                "one of a burst: back in its home from before the burst",
+            ),
+            Some(None) => (
+                None,
+                fallback.to_string(),
+                "one of a burst, and its home from before the burst is gone",
+            ),
+            None if for_subagent => (
+                Some(from.to_string()),
+                from.to_string(),
+                "made for a sub-agent",
+            ),
+            None => (
+                Some(from.to_string()),
+                path.to_string(),
+                "it made the worktree to work in",
+            ),
         };
         linked.insert(id.to_string(), Linked { at_ms: now, before });
-        home
+        (home, why)
     }
 
     /// No burst puts an agent back into a worktree for which `gone` holds.
@@ -964,6 +1032,13 @@ impl Shared {
                 .then(|| session.worktree.clone());
                 let home = started_in.or_else(|| repo.map(str::to_string));
                 if let Some(home) = home.filter(|home| *home != session.home) {
+                    tracing::info!(
+                        kind = "Terminal",
+                        agent = %session.id,
+                        removed = %path,
+                        home = %home,
+                        "agent's home was removed; it is at home in {home} again"
+                    );
                     session.home = home;
                     changed = true;
                     moved.push(SessionMoved {
@@ -1032,10 +1107,19 @@ impl Shared {
             changed |= !gone.is_empty();
             dropped.extend(gone);
             if !is_listed(&session.home) {
+                let gone = std::mem::take(&mut session.home);
                 session.home = match is_listed(&session.worktree) {
                     true => session.worktree.clone(),
                     false => repo.to_string(),
                 };
+                tracing::info!(
+                    kind = "Terminal",
+                    agent = %session.id,
+                    gone = %gone,
+                    home = %session.home,
+                    "agent's home is no longer a worktree of {repo}; it is at home in {} again",
+                    session.home
+                );
                 changed = true;
                 moved.push(SessionMoved {
                     id: session.id.clone(),
@@ -1210,6 +1294,8 @@ struct WorktreesListed {
 /// An agent that could have made a new worktree.
 struct Candidate {
     agent: SpawningAgent,
+    /// Where it belongs now (for the log).
+    home: String,
     /// What says it did, if anything does.
     evidence: Option<Evidence>,
     /// A chat in the middle of a turn: it could be making a worktree in a
@@ -1218,7 +1304,7 @@ struct Candidate {
 }
 
 /// What says an agent made a new worktree, strongest first.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Evidence {
     /// A chat: a recent call of its that creates worktrees names this one,
     /// and no worktree has been put down to that call yet.
@@ -1238,8 +1324,11 @@ enum Evidence {
 /// only chat that was creating worktrees, else the only agent in a terminal
 /// that was active, if no chat is in the middle of a turn. Running there is
 /// not enough, and with any doubt left it is nobody: a person may have made
-/// it by hand.
-fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
+/// it by hand. The error says why it is nobody, for the log.
+fn pick(candidates: Vec<Candidate>) -> std::result::Result<SpawningAgent, String> {
+    if candidates.is_empty() {
+        return Err("no agent is running in another worktree of this repository".into());
+    }
     // Agents that sit idle are no rivals of the one active terminal.
     let alone = !candidates.iter().any(|candidate| candidate.working);
     for evidence in [
@@ -1255,12 +1344,49 @@ fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
         match with.len() {
             0 => continue,
             1 if evidence != Evidence::Active || alone => {
-                return with.pop().map(|candidate| candidate.agent.clone())
+                return Ok(with.pop().unwrap().agent.clone());
             }
-            _ => return None,
+            1 => {
+                return Err(
+                    "the only active terminal has a chat in the middle of a turn beside it".into(),
+                )
+            }
+            several => {
+                return Err(format!(
+                    "{several} agents have the same evidence ({evidence:?})"
+                ))
+            }
         }
     }
-    None
+    Err("no agent has evidence of making it".into())
+}
+
+/// The candidates as one log field: `kind:id(provider, worktree -> home,
+/// evidence, working)`, `;`-separated. Ids and paths only.
+fn describe(candidates: &[Candidate]) -> String {
+    if candidates.is_empty() {
+        return "none".into();
+    }
+    candidates
+        .iter()
+        .map(|candidate| {
+            let agent = &candidate.agent;
+            let evidence = match candidate.evidence {
+                Some(evidence) => format!("{evidence:?}"),
+                None => "no evidence".into(),
+            };
+            format!(
+                "{:?}:{}({}, {} -> {}, {evidence}{})",
+                agent.kind,
+                agent.id,
+                agent.provider,
+                agent.worktree,
+                candidate.home,
+                if candidate.working { ", working" } else { "" },
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A path in the form two spellings of the same directory share, so `/tmp/w`

@@ -407,6 +407,39 @@ resolve symlinks, `.` and trailing slashes, and saved sessions and chats are
 brought to that form when the daemon starts (where the directory exists). A
 path inside a worktree is kept as it is, not mapped to the worktree's root.
 
+### Diagnosing attribution
+
+Every decision above is one `info` line of `workspace_core::agents` in the
+log (`<data dir>/logs/workspace.log`; on macOS
+`~/Library/Application Support/app.workspace.desktop/logs/workspace.log`;
+see "Logs" in docs/architecture.md). Lines hold ids, provider ids and paths
+only. For each worktree made outside the app:
+
+- `new worktree credited to nobody: <why>`, where why is one of:
+  `already known as an agent's`, `no agent is running in another worktree
+  of this repository`, `no agent has evidence of making it`,
+  `<n> agents have the same evidence (<evidence>)`, or `the only active
+  terminal has a chat in the middle of a turn beside it`.
+- `new worktree credited to <Terminal|Chat> <id>`, with `agent`, `provider`,
+  `moved`, `from`, `home` and `why` (where it went: `it made the worktree to
+  work in`, `made for a sub-agent`, `one of a burst: back in its home from
+  before the burst`, `one of a burst, and its home from before the burst is
+  gone`, `the chat was waiting for its first worktree`, or `the agent is
+  gone meanwhile`).
+
+Both have `worktree`, `branch`, `elsewhere` (running agents of other
+repositories, not considered) and `candidates`, every agent considered as
+`Kind:id(provider, worktree -> home, evidence[, working])`, where evidence
+is `Named`, `NamedEarlier`, `Made`, `Active` or `no evidence`.
+
+Other changes of `home` are logged too: `agent's home was removed`, `agent's
+home is no longer a worktree of <repo>` (a `listed` or catch-up),
+`worktree handed to the chat`, `saved chat's home is gone` (at startup), and,
+when a chat whose work moved is started again, `moved chat resumed in
+<place>` with `worktree`, `home` and `why` (`its work moved there`, or why
+not: `its home is not a directory`, `no provider conversation id yet`, `the
+provider cannot resume it from another directory`).
+
 ## Chat sessions
 
 A chat is one run of a provider's CLI as a child process of the daemon (no

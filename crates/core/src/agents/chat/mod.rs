@@ -462,6 +462,8 @@ struct Prepared {
     /// the conversation from there and the home is a directory, else the
     /// worktree the chat was started in.
     place: String,
+    /// Why `place`, for the log.
+    why: &'static str,
 }
 
 impl Launcher {
@@ -492,7 +494,7 @@ impl Launcher {
             Path::new(path).is_absolute()
                 && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
         };
-        let place = resume_place(adapter.as_ref(), worktree, home, provider_session);
+        let (place, why) = resume_choice(adapter.as_ref(), worktree, home, provider_session);
         if !is_directory(place) {
             return Err(format!(
                 "worktree \"{place}\" is not a directory on this machine"
@@ -518,6 +520,7 @@ impl Launcher {
             program,
             resume_args,
             place: place.to_string(),
+            why,
         })
     }
 
@@ -536,6 +539,7 @@ impl Launcher {
             program,
             resume_args,
             place,
+            why: _,
         } = prepared;
         let mode = adapter
             .default_mode()
@@ -600,6 +604,8 @@ pub(super) struct RunningChat {
     pub id: String,
     pub provider: String,
     pub worktree: String,
+    /// Where it belongs now (for the log).
+    pub home: String,
     /// It is in the middle of a turn.
     pub working: bool,
     /// What says it made the worktree asked about, if anything does.
@@ -1039,6 +1045,13 @@ impl Service {
                 .iter()
                 .any(|made| same_place(made, real));
         if !has {
+            tracing::info!(
+                kind = "Chat",
+                agent = %id,
+                from = %state.session.home,
+                home = %path,
+                "worktree handed to the chat; it is its home from now on"
+            );
             // The agent is told to work there: that is where it belongs.
             state.gain(path, path.to_string());
             // A chat that has ended is told if it is continued.
@@ -1324,6 +1337,7 @@ impl Chats {
                     id: state.session.id.clone(),
                     provider: state.session.provider.clone(),
                     worktree: state.session.worktree.clone(),
+                    home: state.session.home.clone(),
                     working: state.turn_active,
                     evidence: worktree_evidence(&state.worktree_calls, now, path, branch)
                         .map(|(evidence, _)| evidence),
@@ -1417,10 +1431,19 @@ impl Chats {
             session.spawned = kept;
             dropped.extend(gone);
             if !is_listed(&session.home) {
+                let gone = std::mem::take(&mut session.home);
                 session.home = match is_listed(&session.worktree) {
                     true => session.worktree.clone(),
                     false => repo.to_string(),
                 };
+                tracing::info!(
+                    kind = "Chat",
+                    agent = %session.id,
+                    gone = %gone,
+                    home = %session.home,
+                    "agent's home is no longer a worktree of {repo}; it is at home in {} again",
+                    session.home
+                );
             }
             state.publish_session();
         }
@@ -1463,6 +1486,13 @@ impl Chats {
                     && Path::new(&session.worktree).is_dir())
                 .then(|| session.worktree.clone());
                 if let Some(home) = started_in.or_else(|| repo.map(str::to_string)) {
+                    tracing::info!(
+                        kind = "Chat",
+                        agent = %session.id,
+                        removed = %real.display(),
+                        home = %home,
+                        "agent's home was removed; it is at home in {home} again"
+                    );
                     session.home = home;
                 }
             }
@@ -1506,13 +1536,44 @@ fn resume_place<'a>(
     home: &'a str,
     provider_session: Option<&str>,
 ) -> &'a str {
+    resume_choice(adapter, worktree, home, provider_session).0
+}
+
+/// [`resume_place`], and why, for the log.
+fn resume_choice<'a>(
+    adapter: &dyn ChatAdapter,
+    worktree: &'a str,
+    home: &'a str,
+    provider_session: Option<&str>,
+) -> (&'a str, &'static str) {
     let moved = !home.is_empty() && !same_place(home, Path::new(worktree));
     let there = Path::new(home).is_absolute()
         && std::fs::metadata(home).is_ok_and(|metadata| metadata.is_dir());
-    if moved && there && provider_session.is_some() && adapter.resumes_anywhere() {
-        home
-    } else {
-        worktree
+    match () {
+        _ if !moved => (worktree, "it never moved"),
+        _ if !there => (worktree, "its home is not a directory"),
+        _ if provider_session.is_none() => (worktree, "no provider conversation id yet"),
+        _ if !adapter.resumes_anywhere() => (
+            worktree,
+            "the provider cannot resume it from another directory",
+        ),
+        _ => (home, "its work moved there"),
+    }
+}
+
+/// Logs where the agent of chat `id` was started again, when its work had
+/// moved out of the worktree it began in.
+fn log_resume_place(id: &str, worktree: &str, home: &str, place: &str, why: &str) {
+    if !home.is_empty() && !same_place(home, Path::new(worktree)) {
+        tracing::info!(
+            kind = "Chat",
+            agent = %id,
+            worktree = %worktree,
+            home = %home,
+            place = %place,
+            why,
+            "moved chat resumed in {place}"
+        );
     }
 }
 
@@ -2738,6 +2799,13 @@ fn tidy_session(session: &mut ChatSession) {
     // Back where it started, if that is still there. If neither is, the
     // repository is not known here: it stays as it is.
     if !Path::new(&session.home).is_dir() && Path::new(&session.worktree).is_dir() {
+        tracing::info!(
+            kind = "Chat",
+            agent = %session.id,
+            gone = %session.home,
+            home = %session.worktree,
+            "saved chat's home is gone; it is at home where it started again"
+        );
         session.home = session.worktree.clone();
     }
 }
@@ -2783,6 +2851,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         });
     let agent = match started {
         Ok((agent, mode, prepared)) => {
+            log_resume_place(&entry.id, &worktree, &home, &prepared.place, prepared.why);
             let mut state = entry.state.lock().unwrap();
             state.unproven = provider_session.is_some();
             // `restore` told it where it works, and reads its lines as from
@@ -2840,6 +2909,13 @@ fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Re
             return Err(ended_for_good(why));
         }
     };
+    log_resume_place(
+        &entry.id,
+        &state.session.worktree,
+        &state.session.home,
+        &prepared.place,
+        prepared.why,
+    );
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
     state.stdin = Some(lines);
     // The new process knows nothing of the old one's keys and requests.

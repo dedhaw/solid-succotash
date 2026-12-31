@@ -1010,6 +1010,133 @@ async fn a_worktree_made_while_the_only_agent_sat_idle_is_linked_to_nobody() {
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
 }
 
+/// What is logged on this thread (and so by the service's tasks, which a
+/// `#[tokio::test]` runs on it) while the guard lives: one line per event,
+/// its message then `name=value` for each other field.
+struct Logs {
+    lines: Arc<StdMutex<Vec<String>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+impl Logs {
+    fn capture() -> Self {
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let subscriber = Capture(lines.clone());
+        Self {
+            lines,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    /// The lines logged so far that contain `needle`.
+    fn with(&self, needle: &str) -> Vec<String> {
+        let lines = self.lines.lock().unwrap();
+        lines
+            .iter()
+            .filter(|line| line.contains(needle))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A subscriber that keeps `info` events and up as text. No spans.
+struct Capture(Arc<StdMutex<Vec<String>>>);
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::INFO
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Line(String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                match field.name() {
+                    "message" => self.0.insert_str(0, &format!("{value:?}")),
+                    name => self.0.push_str(&format!(" {name}={value:?}")),
+                }
+            }
+        }
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        self.0.lock().unwrap().push(line.0);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Each worktree made outside the app is one line in the log: who was
+/// considered, who it went to, and whether the agent moved and why.
+#[tokio::test]
+async fn crediting_a_new_worktree_is_logged_with_why() {
+    let logs = Logs::capture();
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    let session = fx.start_active_in("claude", "wt-a").await;
+
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+
+    let lines = logs.with("new worktree credited");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.contains("new worktree credited to Terminal"), "{line}");
+    assert!(line.contains(&format!("agent={}", session.id)), "{line}");
+    assert!(line.contains("provider=claude"), "{line}");
+    assert!(line.contains("moved=true"), "{line}");
+    assert!(
+        line.contains(&format!("from={}", fx.worktree("wt-a"))),
+        "{line}"
+    );
+    assert!(line.contains("it made the worktree to work in"), "{line}");
+    assert!(
+        line.contains(&format!("Terminal:{}(claude", session.id)),
+        "{line}"
+    );
+    assert!(line.contains("Active"), "{line}");
+}
+
+/// When nobody gets it, the line says why.
+#[tokio::test]
+async fn crediting_nobody_is_logged_with_why() {
+    let logs = Logs::capture();
+    let fx = Fixture::new(all_installed());
+    let idle = fx.start_in("claude", "wt-a").await;
+
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+    let lines = logs.with("new worktree credited to nobody");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("no agent has evidence of making it"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains(&format!("Terminal:{}(claude", idle.id)),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("no evidence"), "{}", lines[0]);
+
+    fx.spawner.active_now(&idle.terminal_id);
+    fx.start_active_in("codex", "wt-b").await;
+    fx.worktree_created("wt-other");
+    settle(&fx.events).await;
+    let lines = logs.with("2 agents have the same evidence (Active)");
+    assert_eq!(lines.len(), 1, "{:?}", logs.with("credited"));
+}
+
 #[tokio::test]
 async fn a_worktree_the_app_made_is_linked_to_nobody() {
     let fx = Fixture::new(all_installed());
