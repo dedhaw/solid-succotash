@@ -8,6 +8,7 @@ import { Bell as BellIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useDismiss } from "../../app/shell/useDismiss";
+import { useWorkspace } from "../../app/workspace/store";
 import { AttentionList } from "../attention/AttentionList";
 import { attentionItems, useAttention } from "../attention/store";
 import { useAttentionSync } from "../attention/sync";
@@ -20,6 +21,7 @@ export function Bell() {
   const items = useMemo(() => attentionItems(chats), [chats]);
   const count = items.length;
 
+  const hasRepo = useWorkspace((state) => state.repo !== null);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -56,6 +58,8 @@ export function Bell() {
       title: "Show what needs your attention",
       group: "Agents",
       keywords: ["bell", "approval", "allow", "deny", "permission", "waiting", "needs you"],
+      // The top bar shows the bell only while a repository is open.
+      enabled: hasRepo,
       run: () => setOpen(true),
     },
   ];

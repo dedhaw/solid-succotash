@@ -1,26 +1,108 @@
 /**
  * The top bar's centre: "Workspace" with no repository; otherwise the open
  * repository's name with a menu to switch, and "/ branch" beside it while the
- * sidebar is closed. A simple working version: the top bar pull request owns
- * this file.
+ * sidebar is closed.
+ *
+ * Label and switcher are both always in the DOM (the hidden one inert), so
+ * they cross-slide when a repository opens or closes; the menu stays mounted
+ * for a moment after it closes so that it animates out too.
  */
-import { Check, ChevronsUpDown } from "lucide-react";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { Check, ChevronsUpDown, FolderOpen, X } from "lucide-react";
+import {
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import { formatShortcut } from "../../app/commands";
 import { useDismiss } from "../../app/shell/useDismiss";
-import { selectSidebarShown, useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
+import {
+  type RepoRef,
+  selectSidebarShown,
+  useSelectedWorkspace,
+  useWorkspace,
+} from "../../app/workspace/store";
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import { canPickFolder } from "../../lib/native";
 import "./topbar.css";
+
+/** The menu's close animation (`--fast`). */
+export const MENU_LEAVE_MS = 160;
+/** Half of the branch name's swap: the old name fades out, then the new one in. */
+export const BRANCH_SWAP_MS = 150;
+
+function reducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/** True while `open`, and for `ms` after it turns false: time to animate out. */
+function useLinger(open: boolean, ms: number): boolean {
+  const [present, setPresent] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setPresent(true);
+      return;
+    }
+    if (reducedMotion()) {
+      setPresent(false);
+      return;
+    }
+    const timer = setTimeout(() => setPresent(false), ms);
+    return () => clearTimeout(timer);
+  }, [open, ms]);
+  return open || present;
+}
+
+/** The last non-null value: what a region keeps showing while it fades out. */
+function useLast<T>(value: T | null): T | null {
+  const last = useRef<T | null>(value);
+  if (value !== null) last.current = value;
+  return last.current;
+}
+
+/**
+ * The branch name to draw. A change while it is on screen fades the old name
+ * out, then the new one in; hidden, it just changes.
+ */
+function useBranchSwap(branch: string | null, visible: boolean) {
+  const [shown, setShown] = useState(branch);
+  const [swapping, setSwapping] = useState(false);
+  const wasVisible = useRef(visible);
+
+  useEffect(() => {
+    const was = wasVisible.current;
+    wasVisible.current = visible;
+    if (branch === null || branch === shown) {
+      setSwapping(false);
+      return;
+    }
+    if (!was || !visible || reducedMotion()) {
+      setShown(branch);
+      setSwapping(false);
+      return;
+    }
+    setSwapping(true);
+    const timer = setTimeout(() => {
+      setShown(branch);
+      setSwapping(false);
+    }, BRANCH_SWAP_MS);
+    return () => clearTimeout(timer);
+  }, [branch, visible, shown]);
+
+  return { name: shown ?? branch ?? "", swapping };
+}
 
 /** A path field that registers and opens a repository on the daemon's machine. */
 function OpenByPath({ onOpened }: { onOpened: () => void }) {
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const errorId = useId();
-
-  useEffect(() => input.current?.focus(), []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -39,9 +121,8 @@ function OpenByPath({ onOpened }: { onOpened: () => void }) {
   };
 
   return (
-    <form className="tb-open" onSubmit={submit}>
+    <form className="tb-path" onSubmit={submit}>
       <input
-        ref={input}
         value={path}
         onChange={(event) => setPath(event.target.value)}
         placeholder="/path/to/repository"
@@ -53,7 +134,7 @@ function OpenByPath({ onOpened }: { onOpened: () => void }) {
         autoCorrect="off"
       />
       {error ? (
-        <p className="tb-open-error" id={errorId} role="alert">
+        <p className="tb-path-error" id={errorId} role="alert">
           {error}
         </p>
       ) : null}
@@ -61,100 +142,198 @@ function OpenByPath({ onOpened }: { onOpened: () => void }) {
   );
 }
 
+interface MenuProps {
+  repo: RepoRef;
+  repos: RepoRef[];
+  open: boolean;
+  /** Put the keyboard in the path field (Mod+O) instead of on the open repository. */
+  wantPath: boolean;
+  close: (refocus?: boolean) => void;
+}
+
+function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
+  const openRepo = useWorkspace((state) => state.openRepo);
+  const closeRepo = useWorkspace((state) => state.closeRepo);
+  const menu = useRef<HTMLDivElement>(null);
+  const picker = canPickFolder();
+
+  // Opening puts the keyboard in the menu: on the path field when that was
+  // asked for, else on the open repository's row.
+  useEffect(() => {
+    if (!open) return;
+    const root = menu.current;
+    if (!root) return;
+    const target =
+      (wantPath ? root.querySelector<HTMLElement>("input") : null) ??
+      root.querySelector<HTMLElement>('[aria-checked="true"]') ??
+      root.querySelector<HTMLElement>("button, input");
+    target?.focus({ preventScroll: true });
+  }, [open, wantPath]);
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const root = menu.current;
+    if (!root) return;
+    if (event.key === "Tab") {
+      // A menu is one stop: Tab leaves it.
+      close(true);
+      return;
+    }
+    const stops = [...root.querySelectorAll<HTMLElement>("button, input")];
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    let next: number;
+    if (event.key === "ArrowDown") next = at === -1 ? 0 : (at + 1) % stops.length;
+    else if (event.key === "ArrowUp") next = at <= 0 ? stops.length - 1 : at - 1;
+    else if (event.key === "Home" && !(event.target instanceof HTMLInputElement)) next = 0;
+    else if (event.key === "End" && !(event.target instanceof HTMLInputElement))
+      next = stops.length - 1;
+    else return;
+    event.preventDefault();
+    stops[next]?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div
+      ref={menu}
+      className={open ? "ws-menu tb-menu tb-repo-menu" : "ws-menu tb-menu tb-repo-menu tb-closing"}
+      role="menu"
+      aria-label="Repositories"
+      aria-hidden={!open}
+      inert={!open}
+      onKeyDown={onKeyDown}
+    >
+      <div className="tb-repo-list">
+        {repos.map((candidate) => (
+          <button
+            key={candidate.id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={candidate.id === repo.id}
+            className="ws-menu-item tb-repo-item"
+            onClick={() => {
+              close(true);
+              openRepo(candidate.id);
+            }}
+          >
+            <span className="tb-repo-text">
+              <span className="tb-repo-name">{candidate.name}</span>
+              <span className="tb-repo-path ws-mono">{candidate.path}</span>
+            </span>
+            <span className="tb-check">
+              {candidate.id === repo.id ? <Check size={14} aria-hidden="true" /> : null}
+            </span>
+          </button>
+        ))}
+      </div>
+      {repos.length > 0 ? <div className="tb-divider" /> : null}
+      {picker ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="ws-menu-item"
+          onClick={() => {
+            close(true);
+            void askForRepository();
+          }}
+        >
+          <FolderOpen size={14} aria-hidden="true" />
+          <span>Open a repository…</span>
+          <span className="tb-key" aria-hidden="true">
+            {formatShortcut("Mod+O")}
+          </span>
+        </button>
+      ) : (
+        <OpenByPath onOpened={() => close(true)} />
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        className="ws-menu-item"
+        onClick={() => {
+          close();
+          closeRepo();
+        }}
+      >
+        <X size={14} aria-hidden="true" />
+        <span>Close repository</span>
+      </button>
+    </div>
+  );
+}
+
 export function RepoSwitcher() {
   const repo = useWorkspace((state) => state.repo);
   const repos = useWorkspace((state) => state.repos);
-  const openRepo = useWorkspace((state) => state.openRepo);
-  const closeRepo = useWorkspace((state) => state.closeRepo);
   const sidebarShown = useWorkspace(selectSidebarShown);
   const workspace = useSelectedWorkspace();
   const prompt = useRepoPrompt((state) => state.open);
   const setPrompt = useRepoPrompt((state) => state.setOpen);
   const [menu, setMenu] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
-  // Mod+O with a repository open: the menu, with its path field.
+  // Mod+O with a repository open and no folder dialog: the menu, with its path field.
   const open = repo !== null && (menu || prompt);
-  const close = () => {
+  const close = (refocus = false) => {
+    // Hand the keyboard back before the menu goes inert, or focus is lost.
+    if (refocus && wrap.current?.contains(document.activeElement)) {
+      trigger.current?.focus({ preventScroll: true });
+    }
     setMenu(false);
     setPrompt(false);
   };
-  useDismiss(open, close, wrap);
+  useDismiss(open, () => close(true), wrap);
+  const menuPresent = useLinger(open, MENU_LEAVE_MS);
 
-  if (!repo) return <span className="tb-label">Workspace</span>;
+  // Everything keeps its last content while the bar fades back to the label.
+  const drawn = useLast(repo);
+  const drawnRepos = useLast(repo ? repos : null) ?? repos;
+  const branchOn = repo !== null && !sidebarShown && workspace !== null;
+  const branch = useBranchSwap(repo ? (workspace?.branch ?? null) : null, branchOn);
 
   return (
-    <div className="tb-switch-wrap" ref={wrap}>
-      <button
-        type="button"
-        className="tb-switch"
-        aria-label="Switch repository"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => (open ? close() : setMenu(true))}
+    <>
+      <span className="tb-label" aria-hidden={repo !== null}>
+        Workspace
+      </span>
+      <div
+        className="tb-anchor tb-switch-wrap"
+        ref={wrap}
+        aria-hidden={repo === null}
+        inert={repo === null}
       >
-        {repo.name}
-        <ChevronsUpDown size={12} aria-hidden="true" />
-      </button>
-      {sidebarShown || !workspace ? null : (
-        <span className="tb-branch">
-          <span className="tb-branch-slash">/</span>
-          <span className="tb-branch-name">{workspace.branch}</span>
+        <button
+          type="button"
+          ref={trigger}
+          className="tb-switch"
+          aria-label="Switch repository"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          title={`Switch repository (${formatShortcut("Mod+O")})`}
+          onClick={() => (open ? close() : setMenu(true))}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" || open) return;
+            event.preventDefault();
+            setMenu(true);
+          }}
+        >
+          <span className="tb-switch-name">{drawn?.name}</span>
+          <ChevronsUpDown size={13} aria-hidden="true" />
+        </button>
+        <span
+          className={branchOn ? "tb-branch ws-mono tb-on" : "tb-branch ws-mono"}
+          aria-hidden={!branchOn}
+        >
+          <span className="tb-branch-slash" aria-hidden="true">
+            /
+          </span>
+          <span className={branch.swapping ? "tb-branch-name tb-swap" : "tb-branch-name"}>
+            {branch.name}
+          </span>
         </span>
-      )}
-      {open ? (
-        <div className="ws-menu tb-menu tb-repo-menu" role="menu" aria-label="Repositories">
-          {repos.map((candidate) => (
-            <button
-              key={candidate.id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={candidate.id === repo.id}
-              className="ws-menu-item tb-repo-item"
-              onClick={() => {
-                openRepo(candidate.id);
-                close();
-              }}
-            >
-              <span className="tb-repo-text">
-                <span className="tb-repo-name">{candidate.name}</span>
-                <span className="tb-repo-path">{candidate.path}</span>
-              </span>
-              <span className="tb-check">
-                {candidate.id === repo.id ? <Check size={13} aria-hidden="true" /> : null}
-              </span>
-            </button>
-          ))}
-          {repos.length > 0 ? <div className="tb-divider" /> : null}
-          {canPickFolder() ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="ws-menu-item"
-              onClick={() => {
-                close();
-                void askForRepository();
-              }}
-            >
-              Open a repository…
-            </button>
-          ) : (
-            <OpenByPath onOpened={close} />
-          )}
-          <div className="tb-divider" />
-          <button
-            type="button"
-            role="menuitem"
-            className="ws-menu-item"
-            onClick={() => {
-              close();
-              closeRepo();
-            }}
-          >
-            Close repository
-          </button>
-        </div>
-      ) : null}
-    </div>
+        {menuPresent && drawn ? (
+          <RepoMenu repo={drawn} repos={drawnRepos} open={open} wantPath={prompt} close={close} />
+        ) : null}
+      </div>
+    </>
   );
 }
