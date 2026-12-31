@@ -16,6 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useUnderTray } from "../../app/shell/useUnderTray";
 import { paneRects, type Tab } from "../../app/workspace/model";
 import { tabWorkspace, useSolo, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
@@ -263,6 +264,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     updateTab(tab.id, { ref: undefined });
   };
 
+  const foot = useRef<HTMLDivElement>(null);
+  const underTray = useUnderTray(foot);
+
   return (
     <div
       className={focus ? "ag-root ag-focus" : "ag-root"}
@@ -295,7 +299,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           />
         ) : null}
       </div>
-      <div className="ag-foot">
+      <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
         <div className="ag-row">
           <div className="ag-selwrap">
             <button

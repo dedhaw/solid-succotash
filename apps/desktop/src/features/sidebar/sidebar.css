@@ -60,6 +60,15 @@
   list-style: none;
 }
 
+/* Workspaces can be many. The list stops growing and scrolls, so Terminals
+   and Browsers below it stay in view. */
+.sb-ws-list {
+  max-height: 40vh;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
+}
+
 .sb-label {
   margin: 0;
   color: var(--text-faint);
