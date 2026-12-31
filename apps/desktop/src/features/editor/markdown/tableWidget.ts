@@ -11,7 +11,7 @@ import { isMac } from "../../../app/commands";
 import type { InlineMark } from "./commands";
 import { frontMatterEnd } from "./frontMatter";
 import { renderInline } from "./inline";
-import { cellChange, editTable, parseTable, type TableEdit, writeTable } from "./tables";
+import { cellChange, editTable, parseTable, type TableEdit } from "./tables";
 
 /** The cell with the keyboard: its table's position in the text, and where in the table. */
 export interface ActiveCell {
@@ -67,10 +67,10 @@ export function changeTable(view: EditorView, edit: TableEdit): void {
   const active = view.state.field(activeCell, false);
   const range = active && tableAt(view.state, active.table);
   if (!active || !range) return;
-  const model = parseTable(view.state.sliceDoc(range.from, range.to));
-  const next = editTable(model, edit, active.row, active.column);
+  const source = view.state.sliceDoc(range.from, range.to);
+  const next = editTable(source, edit, active.row, active.column);
   view.dispatch({
-    changes: { from: range.from, to: range.to, insert: next ? writeTable(next) : "" },
+    changes: { from: range.from, to: range.to, insert: next ?? "" },
     userEvent: "input.table",
   });
   if (!next) {
@@ -78,9 +78,10 @@ export function changeTable(view: EditorView, edit: TableEdit): void {
     view.focus();
     return;
   }
-  const row = edit === "rowBelow" ? active.row + 1 : Math.min(active.row, next.rows.length - 1);
+  const { rows, align } = parseTable(next);
+  const row = edit === "rowBelow" ? active.row + 1 : Math.min(active.row, rows.length - 1);
   const column =
-    edit === "columnRight" ? active.column + 1 : Math.min(active.column, next.align.length - 1);
+    edit === "columnRight" ? active.column + 1 : Math.min(active.column, align.length - 1);
   focusCell(view, { table: range.from, row, column });
 }
 
@@ -300,7 +301,8 @@ function listen(box: HTMLElement, view: EditorView): void {
     const at = place(cell);
     const range = tableAt(view.state, at.table);
     if (!range) return;
-    const { rows, align } = parseTable(view.state.sliceDoc(range.from, range.to));
+    const source = view.state.sliceDoc(range.from, range.to);
+    const { rows, align } = parseTable(source);
     const mod = isMac() ? event.metaKey : event.ctrlKey;
     const go = (row: number, column: number) => focusCell(view, { table: range.from, row, column });
     /** Back to the text above or below the table. */
@@ -331,9 +333,9 @@ function listen(box: HTMLElement, view: EditorView): void {
       else if (next < rows.length * align.length) {
         go(Math.floor(next / align.length), next % align.length);
       } else {
-        const longer = { align, rows: [...rows, align.map(() => "")] };
+        const longer = editTable(source, "rowBelow", rows.length - 1, 0) ?? source;
         view.dispatch({
-          changes: { from: range.from, to: range.to, insert: writeTable(longer) },
+          changes: { from: range.from, to: range.to, insert: longer },
           userEvent: "input.table",
         });
         go(rows.length, 0);

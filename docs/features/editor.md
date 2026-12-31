@@ -112,8 +112,10 @@ untitled text stay in the code editor. All of it is in `markdown/`.
 - **Tables** (`tableWidget.ts`, `tables.ts`) are typed in cell by cell; each
   key is written to that cell's place in the text. Tab goes to the next cell
   (past the last, a new row), Enter and the arrows to the row below or above.
-  With the keyboard in a cell the bar adds and deletes rows and columns. A
-  table inside a list or a quote is shown as text.
+  With the keyboard in a cell the bar adds and deletes rows and columns; the
+  spacing of the rest stays as written, and so do cells a row has beyond the
+  header's columns, which are not shown. A table inside a list or a quote is
+  shown as text.
 - **Links** open with Command/Control+click: a web address in a browser tab, a
   file in an editor tab, `#heading` by going there.
 - **Rendered / Source** on the bar switches to the markdown itself, with line

@@ -86,9 +86,7 @@ describe("typing in a table", () => {
     act(() => view.dispatch({ changes: { from: 0, insert: "New\n\n" } }));
     typeIn(cell, "3");
     await userEvent.click(await button("Delete row"));
-    expect(doc()).toBe(
-      "New\n\nAbove  \n\n| Name | Use |\n| :--- | ---: |\n| a \\| b | 1 |\n\n* Below\n",
-    );
+    expect(doc()).toBe(`New\n\n${TEXT.replace("\n|c|2|", "")}`);
   });
 });
 
@@ -143,9 +141,7 @@ describe("keys in a table", () => {
     await enterCell(2, 1);
     press("Tab");
     expect(focused()).toEqual([3, 0]);
-    expect(doc()).toBe(
-      "Above  \n\n| Name | Use |\n| :--- | ---: |\n| a \\| b | 1 |\n| c | 2 |\n|  |  |\n\n* Below\n",
-    );
+    expect(doc()).toBe(TEXT.replace("|c|2|", "|c|2|\n|  |  |"));
     act(() => void undo(view));
     expect(doc()).toBe(TEXT);
     // The row with the keyboard is gone: the one before it has it.
@@ -192,6 +188,24 @@ describe("keys in a table", () => {
     await enterCell(1, 0);
     press("Enter", { isComposing: true });
     expect(focused()).toEqual([1, 0]);
+  });
+});
+
+describe("cells beyond the header's columns", () => {
+  const LONG = "| a | b |\n|-|-|\n|1|2| hidden |\n";
+
+  it("stay in the file and out of sight through every edit", async () => {
+    const { doc, enterCell, container } = openMarkdown(LONG);
+    const shown = () => container.querySelector(".md-table")?.textContent;
+    await enterCell(1, 1);
+    press("Tab");
+    expect(doc()).toBe(`${LONG}|  |  |\n`);
+    await enterCell(1, 1);
+    await userEvent.click(await button("Add column"));
+    expect(doc()).toBe("| a | b |  |\n|-|-| --- |\n|1|2|  | hidden |\n|  |  |  |\n");
+    await userEvent.click(await button("Delete column"));
+    expect(doc()).toBe(`${LONG}|  |  |\n`);
+    expect(shown()).not.toContain("hidden");
   });
 });
 
