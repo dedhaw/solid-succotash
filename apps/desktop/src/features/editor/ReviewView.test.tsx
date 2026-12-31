@@ -1,0 +1,601 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Tab } from "../../app/workspace/model";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { setDaemon } from "../../lib/daemon";
+import type { DaemonEvent } from "../../lib/events";
+import type { Changes, FileChange } from "../environment/changes";
+import { resetEnv } from "../environment/data";
+import { parseDiff } from "../environment/diff";
+import type { CodeEditorProps } from "./CodeEditor";
+import { EditorTabLabel, EditorTabView } from "./EditorTab";
+import { fileRef, isUntitled, openFile, openReview, parseReviewRef, reviewRef } from "./open";
+import { LARGE_CHANGE, ROW_LIMIT } from "./ReviewView";
+import { MAX_FLIGHTS } from "./reviewData";
+import "./tab";
+
+// CodeMirror needs real layout, and no test here looks at a file's text.
+vi.mock("./CodeEditor", () => ({
+  CodeEditor: ({ path }: CodeEditorProps) => <textarea aria-label={`Contents of ${path}`} />,
+}));
+
+const handlers = new Set<(event: DaemonEvent) => void>();
+
+// The real stream opens a WebSocket; tests never touch the network.
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: (event: DaemonEvent) => void) => {
+    handlers.add(handler);
+    return () => handlers.delete(handler);
+  },
+}));
+
+function emit(topic: string, kind: string, payload: unknown = {}) {
+  act(() => {
+    for (const handler of [...handlers]) handler({ topic, kind, payload, ts_ms: 1 });
+  });
+}
+
+interface Call {
+  path: string;
+  query: Record<string, string>;
+}
+
+const WT = "/code/app";
+let calls: Call[] = [];
+let files: FileChange[] = [];
+let listTruncated = false;
+/** What `/api/changes` answers with instead of the list, when set. */
+let listFails: { status: number; message: string } | null = null;
+/** What `/api/changes/diff` answers for a path; anything else gets a one-line diff. */
+let diffs: Record<string, unknown | (() => unknown)> = {};
+
+function file(path: string, more: Partial<FileChange> = {}): FileChange {
+  return { path, old_path: null, status: "modified", added: 1, removed: 1, binary: false, ...more };
+}
+
+function changes(): Changes {
+  return {
+    worktree: WT,
+    files,
+    totals: {
+      files: files.length,
+      added: files.reduce((sum, each) => sum + each.added, 0),
+      removed: files.reduce((sum, each) => sum + each.removed, 0),
+    },
+    truncated: listTruncated,
+  };
+}
+
+const answer = (path: string, diff: string, more: object = {}) => ({
+  path,
+  diff,
+  binary: false,
+  truncated: false,
+  ...more,
+});
+
+const MODIFIED = [
+  "diff --git a/src/a.ts b/src/a.ts",
+  "index 1..2 100644",
+  "--- a/src/a.ts",
+  "+++ b/src/a.ts",
+  "@@ -10,3 +10,3 @@ function a() {",
+  " keep",
+  "-old line",
+  "+new line",
+  " tail",
+  "\\ No newline at end of file",
+  "",
+].join("\n");
+
+const diffCalls = (path?: string) =>
+  calls.filter(
+    (call) => call.path === "/api/changes/diff" && (path === undefined || call.query.path === path),
+  );
+const listCalls = () => calls.filter((call) => call.path === "/api/changes");
+
+/** Stands in for the browser's: nothing is near until a test says so. */
+class FakeObserver {
+  static all: FakeObserver[] = [];
+  seen = new Set<Element>();
+  constructor(
+    readonly notify: (entries: { isIntersecting: boolean; target: Element }[]) => void,
+    readonly options: { root?: Element | null; rootMargin?: string },
+  ) {
+    FakeObserver.all.push(this);
+  }
+  observe(element: Element) {
+    this.seen.add(element);
+  }
+  unobserve(element: Element) {
+    this.seen.delete(element);
+  }
+  disconnect() {
+    this.seen.clear();
+  }
+}
+
+/** The section of `path` scrolls near the page. */
+function reveal(path: string) {
+  act(() => {
+    for (const observer of FakeObserver.all) {
+      for (const target of observer.seen) {
+        if ((target as HTMLElement).dataset.path === path) {
+          observer.notify([{ isIntersecting: true, target }]);
+        }
+      }
+    }
+  });
+}
+
+beforeEach(() => {
+  handlers.clear();
+  calls = [];
+  files = [file("src/a.ts"), file("src/b.ts", { added: 2, removed: 0 })];
+  listTruncated = false;
+  listFails = null;
+  diffs = { "src/a.ts": answer("src/a.ts", MODIFIED) };
+  FakeObserver.all = [];
+  // jsdom has no IntersectionObserver; the test that stubs one must not leak it.
+  vi.unstubAllGlobals();
+  resetWorkspace();
+  resetEnv();
+  setDaemon({ url: "http://host:1", token: "secret" });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const call: Call = { path: url.pathname, query: Object.fromEntries(url.searchParams) };
+      calls.push(call);
+      const reply = (json: unknown, status = 200) => new Response(JSON.stringify(json), { status });
+      if (call.path === "/api/changes") {
+        if (listFails)
+          return reply({ code: "not_found", message: listFails.message }, listFails.status);
+        return reply(changes());
+      }
+      if (call.path === "/api/changes/diff") {
+        const path = call.query.path ?? "";
+        const made = diffs[path];
+        const json = await (typeof made === "function" ? made() : made);
+        if (json instanceof Error) return reply({ code: "invalid", message: json.message }, 400);
+        return reply(json ?? answer(path, `@@ -1 +1 @@\n-was ${path}\n+is ${path}\n`));
+      }
+      if (call.path === "/api/fs/file") {
+        return reply({ path: call.query.path, content: "", size: 0, modified_ms: 1 });
+      }
+      return reply({ code: "not_found", message: "no such route" }, 404);
+    }),
+  );
+  useWorkspace.setState({
+    repo: { id: "r1", name: "app", path: WT },
+    workspaces: [
+      { id: WT, path: WT, branch: "main", harness: null, status: "idle", main: true },
+      {
+        id: "/code/app-feature",
+        path: "/code/app-feature",
+        branch: "feat/login",
+        harness: null,
+        status: "idle",
+        main: false,
+      },
+    ],
+    workspaceId: WT,
+  });
+});
+
+const editorTabs = () =>
+  useWorkspace
+    .getState()
+    .panes.flatMap((pane) => pane.tabs)
+    .filter((tab) => tab.kind === "editor");
+
+function reviewTab(worktree = WT): { paneId: string; tab: Tab } {
+  act(() => openReview(worktree));
+  for (const pane of useWorkspace.getState().panes) {
+    const tab = pane.tabs.find((candidate) => candidate.ref === reviewRef(worktree));
+    if (tab) return { paneId: pane.id, tab };
+  }
+  throw new Error("no review tab");
+}
+
+function View({ at, visible = true }: { at: { paneId: string; tab: Tab }; visible?: boolean }) {
+  return <EditorTabView tab={at.tab} paneId={at.paneId} visible={visible} focused={visible} />;
+}
+
+/** Opens the review of the worktree and waits for its list. */
+async function review() {
+  const at = reviewTab();
+  const view = render(<View at={at} />);
+  await screen.findByRole("heading", { level: 2, name: /changed$/ });
+  return { at, ...view };
+}
+
+const section = (path: string) => within(screen.getByRole("region", { name: path }));
+const nav = () => within(screen.getByRole("navigation", { name: "Changed files" }));
+
+describe("the review ref", () => {
+  it("names a worktree, and is neither a file nor an empty tab", () => {
+    expect(reviewRef("/code/app/")).toBe("review:/code/app");
+    expect(parseReviewRef("review:/code/app")).toBe("/code/app");
+    expect(parseReviewRef(fileRef("/code/app", "src/a.ts"))).toBeNull();
+    expect(parseReviewRef(undefined)).toBeNull();
+    expect(isUntitled({ kind: "editor", ref: "review:/code/app" })).toBe(false);
+    expect(isUntitled({ kind: "editor" })).toBe(true);
+  });
+
+  it("opens one tab per worktree, in front", () => {
+    const first = reviewTab();
+    expect(editorTabs()).toHaveLength(1);
+    act(() => useWorkspace.getState().openTab("term", { fresh: true }));
+    act(() => openReview(WT));
+    expect(editorTabs()).toHaveLength(1);
+    const pane = useWorkspace.getState().panes.find((each) => each.id === first.paneId);
+    expect(pane?.active).toBe(first.tab.id);
+    // Another worktree has a review of its own.
+    reviewTab("/code/app-feature");
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([
+      "review:/code/app",
+      "review:/code/app-feature",
+    ]);
+  });
+
+  it("is not used up as an empty editor tab when a file opens", () => {
+    reviewTab();
+    act(() => openFile(WT, "src/a.ts"));
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([
+      "review:/code/app",
+      fileRef(WT, "src/a.ts"),
+    ]);
+  });
+});
+
+describe("the review tab", () => {
+  it("says what changed, where, and lists the files to jump from", async () => {
+    await review();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("2 files changed");
+    const head = within(screen.getByRole("heading", { level: 2 }).parentElement as HTMLElement);
+    expect(head.getByText("+3")).toHaveClass("rv-add");
+    expect(head.getByText("\u22121")).toHaveClass("rv-del");
+    expect(head.getByText("main")).toHaveAttribute("title", WT);
+    expect(listCalls()[0]?.query.worktree).toBe(WT);
+
+    const rows = nav().getAllByRole("button");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("a.ts");
+    expect(rows[0]).toHaveTextContent("src");
+    expect(rows[0]).toHaveAccessibleName(/Modified/);
+    expect(rows[1]).toHaveTextContent("+2");
+    // Every file is a section with a heading and a real button.
+    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(2);
+    expect(section("src/a.ts").getByRole("button", { name: "src/a.ts" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  it("names its tab", async () => {
+    const { at } = await review();
+    const tab = editorTabs().find((each) => each.id === at.tab.id);
+    expect(tab).toMatchObject({ title: "Changes", sub: "main" });
+    render(<EditorTabLabel tab={at.tab} active />);
+    expect(screen.getByTitle("Changes in /code/app")).toHaveTextContent("Changesmain");
+  });
+
+  it("draws a diff with both line numbers, its signs and its colours", async () => {
+    await review();
+    const table = await section("src/a.ts").findByRole("table", { name: "Diff of src/a.ts" });
+    const rows = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => ({
+        cells: within(row)
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent),
+        kind: row.className,
+      }));
+    expect(rows).toEqual([
+      { cells: ["", "@@ -10,3 +10,3  function a() {"], kind: "rv-row is-hunk" },
+      { cells: ["10", "10", " ", "keep"], kind: "rv-row is-ctx" },
+      { cells: ["11", "", "-", "old line"], kind: "rv-row is-del" },
+      { cells: ["", "11", "+", "new line"], kind: "rv-row is-add" },
+      { cells: ["12", "12", " ", "tail"], kind: "rv-row is-ctx" },
+      { cells: ["", "", "\\", "No newline at end of file"], kind: "rv-row is-note" },
+    ]);
+    expect(within(table).queryByText(/diff --git/)).not.toBeInTheDocument();
+    expect(diffCalls("src/a.ts")[0]?.query).toMatchObject({ worktree: WT, path: "src/a.ts" });
+  });
+
+  it("shows each kind of change in its own way", async () => {
+    files = [
+      file("docs/new.md", { status: "renamed", old_path: "docs/old.md", added: 1, removed: 0 }),
+      file("gone.ts", { status: "deleted", added: 0, removed: 9 }),
+      file("img/logo.png", { binary: true, added: 0, removed: 0 }),
+      file("merge.ts", { status: "conflicted" }),
+      file("notes.txt", { status: "untracked", added: 2, removed: 0 }),
+      file("staged.ts", { status: "added", added: 0, removed: 0 }),
+      file("vendor/lib/", { status: "untracked", added: 0, removed: 0 }),
+    ];
+    diffs = {
+      "notes.txt": answer(
+        "notes.txt",
+        "--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n",
+      ),
+      "staged.ts": answer("staged.ts", ""),
+      "gone.ts": answer("gone.ts", "@@ -1,2 +0,0 @@\n-first\n-second\n"),
+    };
+    await review();
+
+    // A rename: both paths, and the old one goes to the daemon.
+    const renamed = section("docs/new.md");
+    expect(renamed.getByRole("button", { name: "docs/old.md → docs/new.md" })).toBeInTheDocument();
+    expect(renamed.getByText("Renamed")).toBeInTheDocument();
+    await renamed.findByRole("table");
+    expect(diffCalls("docs/new.md")[0]?.query.old_path).toBe("docs/old.md");
+
+    // A binary file and a nested repository have no diff, and none is asked for.
+    const binary = section("img/logo.png");
+    expect(binary.getByText("binary")).toBeInTheDocument();
+    expect(binary.getByText(/Binary file/)).toBeInTheDocument();
+    expect(section("vendor/lib/").getByText(/repository of its own/)).toBeInTheDocument();
+    expect(section("vendor/lib/").queryByRole("button", { name: /Open file/ })).toBeNull();
+    expect(diffCalls("img/logo.png")).toHaveLength(0);
+    expect(diffCalls("vendor/lib/")).toHaveLength(0);
+
+    expect(section("merge.ts").getByText("Conflict")).toBeInTheDocument();
+    await section("merge.ts").findByRole("table");
+
+    // An untracked file is all additions, numbered in the new file only.
+    const untracked = section("notes.txt");
+    expect(untracked.getByText("Untracked")).toBeInTheDocument();
+    const added = await untracked.findByText("two");
+    expect(within(added.closest("tr") as HTMLElement).getAllByRole("cell")[1]).toHaveTextContent(
+      "2",
+    );
+    expect(await section("staged.ts").findByText("Empty file.")).toBeInTheDocument();
+    expect(section("staged.ts").getByText("Added")).toBeInTheDocument();
+
+    // A deleted file says so; its lines come when asked for, and it cannot be opened.
+    const deleted = section("gone.ts");
+    expect(deleted.getByText("Deleted")).toBeInTheDocument();
+    expect(deleted.getByText("This file was deleted.")).toBeInTheDocument();
+    expect(deleted.queryByRole("button", { name: /Open file/ })).toBeNull();
+    expect(diffCalls("gone.ts")).toHaveLength(0);
+    await userEvent.click(deleted.getByRole("button", { name: "Load diff of gone.ts" }));
+    expect(await deleted.findByText("second")).toBeInTheDocument();
+    expect(deleted.getByText("second").closest("tr")).toHaveClass("is-del");
+  });
+
+  it("says when the list or a diff was cut short", async () => {
+    listTruncated = true;
+    diffs = { "src/a.ts": answer("src/a.ts", MODIFIED, { truncated: true }) };
+    await review();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("2+ files changed");
+    expect(screen.getByText(/^Truncated: more files changed/)).toHaveTextContent("the first 2");
+    expect(await section("src/a.ts").findByText(/^Truncated: this diff/)).toBeInTheDocument();
+    await section("src/b.ts").findByRole("table");
+    expect(section("src/b.ts").queryByText(/^Truncated/)).toBeNull();
+  });
+
+  it("keeps a very large diff behind Load diff, and a long one behind Show more", async () => {
+    const long = Array.from({ length: ROW_LIMIT + 50 }, (_, index) => `+line ${index}`);
+    files = [
+      file("big.ts", { added: LARGE_CHANGE + 1, removed: 0 }),
+      file("long.ts", { added: 10, removed: 0 }),
+    ];
+    diffs = {
+      "big.ts": answer("big.ts", "@@ -0,0 +1 @@\n+huge\n"),
+      "long.ts": answer("long.ts", `@@ -0,0 +1,${long.length} @@\n${long.join("\n")}\n`),
+    };
+    await review();
+    const big = section("big.ts");
+    expect(big.getByText(`Large diff: ${LARGE_CHANGE + 1} lines changed.`)).toBeInTheDocument();
+    const lines = section("long.ts");
+    await lines.findByRole("table");
+    expect(diffCalls("big.ts")).toHaveLength(0);
+    await userEvent.click(big.getByRole("button", { name: /Load diff/ }));
+    expect(await big.findByText("huge")).toBeInTheDocument();
+
+    // The hunk row and the first rows; the rest on request.
+    expect(lines.getAllByRole("row")).toHaveLength(ROW_LIMIT + 1);
+    await userEvent.click(lines.getByRole("button", { name: /Show 51 more lines/ }));
+    expect(lines.getAllByRole("row")).toHaveLength(ROW_LIMIT + 52);
+    expect(lines.queryByRole("button", { name: /more lines/ })).toBeNull();
+  });
+
+  it("asks for a diff only when its section comes near the page", async () => {
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
+    await review();
+    expect(FakeObserver.all).toHaveLength(1);
+    expect(FakeObserver.all[0]?.seen.size).toBe(2);
+    expect(FakeObserver.all[0]?.options.root).toHaveClass("rv-scroll");
+    expect(diffCalls()).toHaveLength(0);
+    expect(section("src/a.ts").getByRole("status")).toHaveTextContent("Loading diff…");
+
+    reveal("src/b.ts");
+    await section("src/b.ts").findByRole("table");
+    expect(diffCalls().map((call) => call.query.path)).toEqual(["src/b.ts"]);
+
+    // Jumping to a file from the list loads it too, and moves the keyboard there.
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    await userEvent.click(nav().getByRole("button", { name: /a\.ts/ }));
+    expect(scrolled).toHaveBeenCalledWith({ block: "start" });
+    expect(scrolled.mock.contexts[0]).toBe(screen.getByRole("region", { name: "src/a.ts" }));
+    expect(section("src/a.ts").getByRole("button", { name: "src/a.ts" })).toHaveFocus();
+    await section("src/a.ts").findByRole("table");
+    expect(diffCalls()).toHaveLength(2);
+  });
+
+  it("asks for a few diffs at a time", async () => {
+    const waiting: (() => void)[] = [];
+    let flying = 0;
+    let most = 0;
+    files = Array.from({ length: 11 }, (_, index) => file(`f${String(index).padStart(2, "0")}.ts`));
+    diffs = Object.fromEntries(
+      files.map((each) => [
+        each.path,
+        () => {
+          flying += 1;
+          most = Math.max(most, flying);
+          return new Promise((resolve) => {
+            waiting.push(() => {
+              flying -= 1;
+              resolve(answer(each.path, "@@ -1 +1 @@\n-a\n+b\n"));
+            });
+          });
+        },
+      ]),
+    );
+    await review();
+    await waitFor(() => expect(waiting).toHaveLength(MAX_FLIGHTS));
+    expect(diffCalls().map((call) => call.query.path)).toEqual([
+      "f00.ts",
+      "f01.ts",
+      "f02.ts",
+      "f03.ts",
+    ]);
+    // Each answer lets the next one go, until every file has its diff.
+    for (let done = 0; done < files.length; done += 1) {
+      await waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+      await act(async () => waiting.shift()?.());
+    }
+    await waitFor(() => expect(screen.getAllByRole("table")).toHaveLength(11));
+    expect(most).toBe(MAX_FLIGHTS);
+    expect(diffCalls()).toHaveLength(11);
+  });
+
+  it("stays current without losing what is folded, loaded or on screen", async () => {
+    files = [file("src/a.ts"), file("src/b.ts"), file("src/c.ts", { status: "deleted" })];
+    diffs["src/c.ts"] = answer("src/c.ts", "@@ -1 +0,0 @@\n-bye\n");
+    await review();
+    await section("src/a.ts").findByRole("table");
+    await section("src/b.ts").findByText("is src/b.ts");
+    await userEvent.click(section("src/a.ts").getByRole("button", { name: "src/a.ts" }));
+    expect(section("src/a.ts").queryByRole("table")).toBeNull();
+    await userEvent.click(section("src/c.ts").getByRole("button", { name: /Load diff/ }));
+    await section("src/c.ts").findByText("bye");
+    const before = screen.getByRole("region", { name: "src/b.ts" });
+    const asked = { list: listCalls().length, a: diffCalls("src/a.ts").length };
+
+    // An agent's turn ends: b.ts changed again, and a new file appeared.
+    files = [
+      file("src/a.ts"),
+      file("src/b.ts", { added: 5 }),
+      file("src/c.ts", { status: "deleted" }),
+      file("src/d.ts", { status: "untracked" }),
+    ];
+    diffs["src/b.ts"] = answer("src/b.ts", "@@ -1 +1,5 @@\n-was\n+newer text\n");
+    emit("agent_chat", "session", { worktree: WT });
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "4 files changed" }),
+    ).toBeInTheDocument();
+    expect(listCalls().length).toBe(asked.list + 1);
+
+    // The changed file's diff is asked for again; the old one shows until it comes.
+    expect(await section("src/b.ts").findByText("newer text")).toBeInTheDocument();
+    expect(diffCalls("src/b.ts")).toHaveLength(2);
+    expect(await section("src/d.ts").findByRole("table")).toBeInTheDocument();
+    // The same element, so the page did not jump; the rest is as it was left.
+    expect(screen.getByRole("region", { name: "src/b.ts" })).toBe(before);
+    expect(section("src/a.ts").getByRole("button", { name: "src/a.ts" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(diffCalls("src/a.ts")).toHaveLength(asked.a);
+    expect(section("src/c.ts").getByText("bye")).toBeInTheDocument();
+    expect(diffCalls("src/c.ts")).toHaveLength(1);
+
+    // Refresh asks for the list and for every diff on the page again.
+    diffs["src/c.ts"] = answer("src/c.ts", "@@ -1 +0,0 @@\n-farewell\n");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await section("src/c.ts").findByText("farewell")).toBeInTheDocument();
+    expect(listCalls().length).toBe(asked.list + 2);
+    expect(diffCalls("src/b.ts")).toHaveLength(3);
+    // Folded: nothing to ask for until it is opened.
+    expect(diffCalls("src/a.ts")).toHaveLength(asked.a);
+    await userEvent.click(section("src/a.ts").getByRole("button", { name: "src/a.ts" }));
+    await section("src/a.ts").findByRole("table");
+    expect(diffCalls("src/a.ts")).toHaveLength(asked.a + 1);
+  });
+
+  it("folds and unfolds every file at once", async () => {
+    await review();
+    await section("src/a.ts").findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(screen.queryAllByRole("table")).toHaveLength(0);
+    for (const path of ["src/a.ts", "src/b.ts"]) {
+      expect(section(path).getByRole("button", { name: path })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Expand all" }));
+    expect(screen.getAllByRole("table")).toHaveLength(2);
+  });
+
+  it("opens a file in an editor tab of its own", async () => {
+    const { at } = await review();
+    await userEvent.click(section("src/b.ts").getByRole("button", { name: "Open file src/b.ts" }));
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([
+      "review:/code/app",
+      fileRef(WT, "src/b.ts"),
+    ]);
+    const pane = useWorkspace.getState().panes.find((each) => each.id === at.paneId);
+    expect(pane?.active).not.toBe(at.tab.id);
+  });
+
+  it("says when one diff failed, and tries it again", async () => {
+    diffs["src/b.ts"] = new Error("git refused");
+    await review();
+    const failed = section("src/b.ts");
+    expect(await failed.findByRole("alert")).toHaveTextContent(
+      "The diff could not be loaded: git refused",
+    );
+    await section("src/a.ts").findByRole("table");
+    diffs["src/b.ts"] = undefined;
+    await userEvent.click(failed.getByRole("button", { name: /Try again/ }));
+    expect(await failed.findByText("is src/b.ts")).toBeInTheDocument();
+    expect(failed.queryByRole("alert")).toBeNull();
+  });
+
+  it("says when the worktree's changes cannot be read, and when there are none", async () => {
+    listFails = { status: 404, message: "not a worktree of a registered repository" };
+    render(<View at={reviewTab()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The changes of main could not be read: not a worktree of a registered repository",
+    );
+    expect(screen.queryByRole("navigation")).toBeNull();
+    listFails = null;
+    files = [];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("No uncommitted changes in main.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("0 files changed");
+    expect(screen.getByRole("button", { name: "Collapse all" })).toBeDisabled();
+  });
+
+  it("asks for nothing while its tab is hidden", async () => {
+    const at = reviewTab();
+    render(<View at={at} visible={false} />);
+    await act(async () => {});
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("parseDiff", () => {
+  it("numbers the lines of each hunk in the old and the new file", () => {
+    const rows = parseDiff(
+      "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3 +3,2 @@\n-a\n+b\n+c\n@@ -20,2 +21,1 @@ tail\n x\n-y\n",
+    );
+    expect(rows.map((row) => [row.kind, row.old, row.new, row.text])).toEqual([
+      ["hunk", null, null, "-3 +3,2"],
+      ["del", 3, null, "a"],
+      ["add", null, 3, "b"],
+      ["add", null, 4, "c"],
+      ["hunk", null, null, "-20,2 +21,1  tail"],
+      ["ctx", 20, 21, "x"],
+      ["del", 21, null, "y"],
+    ]);
+    expect(parseDiff("")).toEqual([]);
+  });
+});

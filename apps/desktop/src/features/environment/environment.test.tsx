@@ -340,25 +340,38 @@ describe("Changes", () => {
     });
   });
 
-  it("opens every diff with Review changes, and closes them again", async () => {
+  it("opens the review of the worktree in a tab with Review changes, once", async () => {
     render(<EnvTray shown />);
     const changes = page("changes");
     const review = await changes.findByRole("button", { name: "Review changes" });
+    const reviews = () =>
+      useWorkspace
+        .getState()
+        .panes.flatMap((pane) => pane.tabs.map((tab) => ({ tab, pane })))
+        .filter(({ tab }) => tab.kind === "editor");
     await userEvent.click(review);
-    expect(changes.getByRole("button", { name: /page\.tsx/ })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(changes.getByRole("button", { name: /logo\.png/ })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(await changes.findByText("Binary file")).toBeInTheDocument();
-    await userEvent.click(review);
+    expect(reviews().map(({ tab }) => tab.ref)).toEqual(["review:/code/app"]);
+    expect(reviews()[0]?.pane.active).toBe(reviews()[0]?.tab.id);
+    // The tray's rows stay as they were: the diffs are in the tab.
     expect(changes.getByRole("button", { name: /page\.tsx/ })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
+    expect(review).not.toHaveAttribute("aria-pressed");
+
+    // Again, with another tab in front: the same tab comes back, not a second one.
+    act(() => useWorkspace.getState().openTab("term", { fresh: true }));
+    await userEvent.click(review);
+    expect(reviews()).toHaveLength(1);
+    expect(reviews()[0]?.pane.active).toBe(reviews()[0]?.tab.id);
+
+    // Another workspace has a review of its own.
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
+    await userEvent.click(await changes.findByRole("button", { name: "Review changes" }));
+    expect(reviews().map(({ tab }) => tab.ref)).toEqual([
+      "review:/code/app",
+      "review:/code/app-feature",
+    ]);
   });
 
   it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {

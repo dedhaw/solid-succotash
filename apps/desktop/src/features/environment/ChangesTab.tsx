@@ -1,49 +1,19 @@
 /**
  * Environment > Changes: what is uncommitted in the selected workspace. One
  * row per file; a row opens a short view of its diff, and "Review changes"
- * opens them all.
+ * opens them all in a tab of the stage (`features/editor/ReviewView.tsx`).
  */
 import { useEffect, useState } from "react";
 import { Loader } from "../../app/ui/Loader";
 import { useSelectedWorkspace } from "../../app/workspace/store";
+import { openReview } from "../editor/open";
 import { type FileChange, fileDiff, splitPath } from "./changes";
 import { useEnv } from "./data";
+import { type DiffLine, diffLines } from "./diff";
 import { FileIcon } from "./FilesTab";
 import { Fold, Tick, useLingering } from "./motion";
 
-/** Lines of a diff shown in the tray before "more". */
-export const PEEK_LINES = 60;
-
-export interface DiffLine {
-  sign: "+" | "-" | " " | "@";
-  text: string;
-}
-
-/**
- * The lines of a unified diff worth showing in a narrow column: the hunks,
- * without git's file header. `more` counts the lines left out past `limit`.
- */
-export function diffLines(diff: string, limit = PEEK_LINES): { lines: DiffLine[]; more: number } {
-  const all: DiffLine[] = [];
-  let inHunk = false;
-  for (const raw of diff.split("\n")) {
-    if (raw.startsWith("@@")) {
-      inHunk = true;
-      // "@@ -1,4 +1,6 @@ fn main()" → the place, without the markers.
-      all.push({ sign: "@", text: raw.replace(/^@@\s*(.*?)\s*@@\s?/, "$1  ").trimEnd() });
-    } else if (raw.startsWith("diff --git")) {
-      inHunk = false;
-    } else if (inHunk && raw.startsWith("+")) {
-      all.push({ sign: "+", text: raw.slice(1) });
-    } else if (inHunk && raw.startsWith("-")) {
-      all.push({ sign: "-", text: raw.slice(1) });
-    } else if (inHunk && raw.startsWith(" ")) {
-      all.push({ sign: " ", text: raw.slice(1) });
-    }
-    // Anything else is a header line or "\ No newline at end of file".
-  }
-  return { lines: all.slice(0, limit), more: Math.max(0, all.length - limit) };
-}
+export { type DiffLine, diffLines, PEEK_LINES } from "./diff";
 
 type Peeked =
   | { state: "loading" }
@@ -145,15 +115,6 @@ export function ChangesTab({ active }: { active: boolean }) {
   const count = files.length;
   const added = changes?.totals?.added ?? files.reduce((sum, file) => sum + file.added, 0);
   const removed = changes?.totals?.removed ?? files.reduce((sum, file) => sum + file.removed, 0);
-  const allOpen = count > 0 && files.every((file) => peeks[peekKey(file.path)]);
-
-  const reviewAll = () => {
-    setPeeks((all) => {
-      const next = { ...all };
-      for (const file of files) next[peekKey(file.path)] = !allOpen;
-      return next;
-    });
-  };
 
   return (
     <>
@@ -209,7 +170,7 @@ export function ChangesTab({ active }: { active: boolean }) {
         })}
       </div>
       <Fold className="env-review-fold" open={count > 0}>
-        <button type="button" className="env-review" aria-pressed={allOpen} onClick={reviewAll}>
+        <button type="button" className="env-review" onClick={() => openReview(worktree)}>
           Review changes
         </button>
       </Fold>
