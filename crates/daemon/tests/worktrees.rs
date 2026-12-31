@@ -957,7 +957,10 @@ async fn setup_is_read_and_changed_per_repository() {
     let before: Value = fx.ok(Method::GET, &uri, None).await;
     assert_eq!(
         before,
-        json!({ "copy": "", "include": null, "matches": [], "matches_total": 0, "problems": [] })
+        json!({
+            "copy": "", "include": null, "command": "", "script": null,
+            "script_approved": false, "matches": [], "matches_total": 0, "problems": []
+        })
     );
     let after: Value = fx
         .ok(Method::PATCH, &uri, Some(json!({ "copy": ".env" })))
@@ -987,4 +990,97 @@ async fn setup_is_read_and_changed_per_repository() {
         StatusCode::NOT_FOUND,
     )
     .await;
+}
+
+/// The next word on how a setup command stands.
+async fn next_setup(
+    events: &mut tokio::sync::broadcast::Receiver<workspace_protocol::Event>,
+) -> Value {
+    next_event(events, "setup").await.payload["setup"].clone()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_repositorys_setup_command_runs_in_a_terminal_once_approved() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let script = "echo made > made.txt\nfalse\necho never > never.txt\n";
+    std::fs::write(dir.join(".worktreesetup"), script).unwrap();
+    let repo = fx.add_repo(&dir).await;
+    let mut events = fx.core.ctx.events.subscribe();
+    let made: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "feature" })),
+        )
+        .await;
+    assert_eq!(next_setup(&mut events).await["state"], "waiting");
+    let made = Path::new(&made.path);
+    assert!(!made.join("made.txt").exists());
+
+    let run = "/api/worktrees/setup/run";
+    let started: Value = fx
+        .ok(
+            Method::POST,
+            run,
+            Some(json!({ "path": made, "approve": script })),
+        )
+        .await;
+    assert_eq!(started["state"], "running");
+    assert_eq!(next_setup(&mut events).await["state"], "running");
+    // It stops at the line that fails.
+    let ended = next_setup(&mut events).await;
+    assert_eq!(
+        (&ended["state"], &ended["exit_code"]),
+        (&json!("failed"), &json!(1))
+    );
+    assert!(made.join("made.txt").exists() && !made.join("never.txt").exists());
+    let terminals = fx.core.terminal.list();
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(terminals[0].id, ended["terminal_id"]);
+    assert_eq!(terminals[0].title, "Setup: alpha-feature");
+
+    // Again, in the terminal it had.
+    let again: Value = fx
+        .ok(Method::POST, run, Some(json!({ "path": made })))
+        .await;
+    assert_eq!(again["terminal_id"], ended["terminal_id"]);
+    assert_eq!(next_setup(&mut events).await["state"], "running");
+    assert_eq!(next_setup(&mut events).await["state"], "failed");
+    let (status, _) = fx
+        .send(
+            Method::POST,
+            "/api/worktrees/setup/dismiss",
+            Some(json!({ "path": made })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // One that still runs ends with its worktree.
+    let uri = format!("/api/worktrees/repos/{}/setup", repo.id);
+    let sleeps = json!({ "command": "exec sleep 600" });
+    let _: Value = fx.ok(Method::PATCH, &uri, Some(sleeps)).await;
+    let started: Value = fx
+        .ok(Method::POST, run, Some(json!({ "path": made })))
+        .await;
+    assert_eq!(started["state"], "running");
+    let terminal = started["terminal_id"].as_str().unwrap();
+    let running = || fx.core.terminal.get(terminal).unwrap().running;
+    assert!(running());
+    let uri = format!(
+        "/api/worktrees?repo={}&path={}&force=true",
+        repo.id,
+        made.display()
+    );
+    let (status, _) = fx.send(Method::DELETE, &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while running() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command ends with its worktree");
 }

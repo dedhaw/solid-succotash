@@ -48,6 +48,20 @@ pub trait Spawner: Send + Sync {
         )))
     }
 
+    /// Ends the process of terminal `id`, if it still runs. Its end is
+    /// published like any other.
+    fn end(&self, id: &str) {
+        let _ = id;
+    }
+
+    /// Whether the process of terminal `id` has ended, and with which exit
+    /// code (`None` within: a signal, or a terminal nobody knows). `None`
+    /// while it runs, or when this spawner cannot tell.
+    fn ended(&self, id: &str) -> Option<Option<i32>> {
+        let _ = id;
+        None
+    }
+
     /// When the terminal `id` last printed something or was typed into, in
     /// milliseconds since the Unix epoch. `None` when the terminal is not
     /// known or has done neither since it started.

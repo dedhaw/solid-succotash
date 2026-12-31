@@ -15,10 +15,13 @@ function messageOf(failure: unknown): string {
 export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }) {
   const [setup, setSetup] = useState<RepoSetup | null>(null);
   const [copy, setCopy] = useState("");
+  const [command, setCommand] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const copyId = useId();
   const hintId = useId();
+  const commandId = useId();
+  const commandHintId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -28,6 +31,7 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
         if (!shown) return;
         setSetup(found);
         setCopy(found.copy);
+        setCommand(found.command ?? "");
       },
       (failure) => {
         if (shown) setError(messageOf(failure));
@@ -49,7 +53,7 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
     setBusy(true);
     setError(null);
     try {
-      setSetup(await changeRepoSetup(repo.id, { copy }));
+      setSetup(await changeRepoSetup(repo.id, { copy, command }));
     } catch (failure) {
       setError(messageOf(failure));
     }
@@ -57,7 +61,8 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
   };
 
   const more = setup ? setup.matches_total - setup.matches.length : 0;
-  const changed = setup !== null && copy !== setup.copy;
+  const patterns = setup !== null && copy !== setup.copy;
+  const changed = patterns || (setup !== null && command !== (setup.command ?? ""));
 
   return (
     <form className="wt-form" onSubmit={save} aria-label={`New worktree setup for ${repo.name}`}>
@@ -93,13 +98,13 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
             </p>
           ))}
           <p className="wt-label">
-            {changed
+            {patterns
               ? "Save to see what these patterns match."
               : setup.matches_total === 0
                 ? "Nothing in the main worktree matches, so nothing is copied."
                 : "Copied from the main worktree as it is now:"}
           </p>
-          {!changed && setup.matches.length > 0 ? (
+          {!patterns && setup.matches.length > 0 ? (
             <ul className="wt-matches">
               {setup.matches.map((match) => (
                 <li key={match.path}>
@@ -109,6 +114,36 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
               ))}
               {more > 0 ? <li>and {more} more</li> : null}
             </ul>
+          ) : null}
+          <label htmlFor={commandId}>Command to run in new worktrees</label>
+          <textarea
+            id={commandId}
+            className="wt-text"
+            rows={2}
+            value={command}
+            onChange={(event) => setCommand(event.target.value)}
+            placeholder={setup.script ? "The repository's own, below" : "npm ci"}
+            aria-describedby={commandHintId}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <p className="wt-hint" id={commandHintId}>
+            Runs in a terminal of the new worktree, after the files are copied. Only you use it. To
+            share one, put it in a <code>.worktreesetup</code> file: everyone approves it once, and
+            again when it changes.
+          </p>
+          {setup.script ? (
+            <>
+              <p className="wt-label">
+                From .worktreesetup:{" "}
+                {command.trim()
+                  ? "not used, because of your command"
+                  : setup.script_approved
+                    ? "you approved it"
+                    : "you are asked before it runs"}
+              </p>
+              <pre className="wt-text wt-pre">{setup.script}</pre>
+            </>
           ) : null}
         </>
       ) : error ? null : (
