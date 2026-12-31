@@ -20,7 +20,7 @@
 .st-pane.st-enter { animation: st-pane-in var(--med) var(--ease) backwards; }
 .st-pane.st-leaving { opacity: 0; transform: scale(0.985); pointer-events: none; z-index: 0; }
 .st-pane.st-has-menu { z-index: 4; }
-.st-dragging .st-pane, .st-dragging .st-handle { transition: none; }
+.st-dragging .st-pane, .st-dragging .st-handle, .st-dragging .st-hl { transition: none; }
 .st-dragging { user-select: none; }
 @keyframes st-pane-in { from { opacity: 0; transform: scale(0.97); } }
 
@@ -117,5 +117,42 @@
 .st-handle:focus-visible::before { box-shadow: 0 0 0 2px var(--accent); }
 
 /* integration: keep tabs clear of the Environment tray, which floats over the stage's right side */
-.st-strip { transition: padding-right var(--med) var(--ease); }
+.st-strip { transition: height var(--med) var(--ease), opacity var(--med) var(--ease), visibility 0s, padding-right var(--med) var(--ease); }
 #app[data-tray="shown"] .st-strip { padding-right: 256px; }
+
+/* an editor tab with unsaved changes: a dot stands in for the close x until the tab is hovered */
+.st-tab-x { position: relative; }
+.st-tab-dirty { position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--accent); opacity: 0; transform: scale(0.4); transition: opacity var(--fast) ease, transform var(--fast) var(--ease); pointer-events: none; }
+.st-tab-x svg { transition: opacity var(--fast) ease; }
+.st-tab.st-dirty .st-tab-dirty { opacity: 1; transform: none; }
+.st-tab.st-dirty .st-tab-x svg { opacity: 0; }
+.st-tab.st-dirty:hover .st-tab-dirty, .st-tab.st-dirty .st-tab-x:focus-visible .st-tab-dirty { opacity: 0; transform: scale(0.4); }
+.st-tab.st-dirty:hover .st-tab-x svg, .st-tab.st-dirty .st-tab-x:focus-visible svg { opacity: 1; }
+.st-tab.st-dirty:not(.st-active) { padding-right: 24px; }
+.st-tab.st-dirty:not(.st-active) .st-tab-x { opacity: 1; background: none; box-shadow: none; }
+.st-tab.st-dirty:not(.st-active):hover .st-tab-x { background: var(--hover); }
+
+/* ---------- tab drag and drop ---------- */
+.st-tab { user-select: none; -webkit-user-select: none; touch-action: none; transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) var(--ease); }
+.st-add { transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) var(--ease); }
+.st-tab.st-src { pointer-events: none; }
+.st-src-active .st-hl { opacity: 0; }
+.st-hl { transition: left var(--med) var(--ease), width var(--med) var(--ease), opacity var(--fast) ease; }
+.st-dnd, .st-dnd * { cursor: grabbing !important; }
+.st-dnd .st-view, .st-dnd .st-handle { pointer-events: none; }
+.st-dnd .st-tab:hover { background: none; color: var(--muted); }
+.st-dnd .st-tab.st-active:hover { color: var(--text-soft); }
+.st-mark { position: absolute; bottom: 7px; left: 0; width: 2px; height: 18px; border-radius: 2px; background: var(--accent); opacity: 0; transform: scaleY(0.3); pointer-events: none; transition: left var(--fast) var(--ease), opacity var(--fast) ease, transform var(--fast) var(--ease); }
+.st-mark.st-on { opacity: 1; transform: none; }
+.st-drop { position: absolute; z-index: 5; border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: 0 0 0 1px rgba(5, 4, 3, 0.55), inset 0 0 0 1px rgba(5, 4, 3, 0.25); opacity: 0; transform: scale(0.97); pointer-events: none;
+  transition: left 200ms var(--ease), top 200ms var(--ease), width 200ms var(--ease), height 200ms var(--ease), opacity var(--fast) ease, transform var(--fast) var(--ease); }
+.st-drop.st-on { opacity: 1; transform: none; }
+.st-drop.st-noanim { transition: none; }
+.st-ghost { position: absolute; left: 0; top: 0; z-index: 8; width: max-content; max-width: 240px; height: 30px; pointer-events: none; transition: opacity 140ms ease; }
+.st-ghost.st-gone { opacity: 0; }
+.st-ghost-in { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--raised); color: var(--text); font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; box-shadow: 0 14px 30px rgba(5, 4, 3, 0.55);
+  transform: rotate(-1.5deg) scale(1.04); transform-origin: 30% 50%; animation: st-lift var(--fast) var(--ease); transition: transform var(--med) var(--ease), box-shadow var(--med) ease; }
+.st-ghost.st-landing .st-ghost-in { transform: none; box-shadow: 0 4px 10px rgba(5, 4, 3, 0.3); }
+.st-ghost-in .st-tab-btn { display: none; }
+.st-ghost-in .st-tab-main { pointer-events: none; }
+@keyframes st-lift { from { transform: none; box-shadow: none; } }
