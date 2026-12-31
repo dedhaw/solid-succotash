@@ -501,18 +501,28 @@ staggered rise.
   (`removeWorktree`), asks once more before forcing when git refuses
   (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
   refreshes the list.
-- **Agents**, **Terminals**, **Browsers**: one row per open pane tab of that
-  kind (click: `activateTab`; `+`: `newAgentTab()` for an agent,
-  `newTerminalTab()` for a terminal, `openTab("browser", { fresh: true })` for
-  a browser). The Agents `+` is "New agent" and says its key (`Mod+N`). An
-  agent row shows the harness name and its status dot (`AgentName`,
-  features/agents/tab.tsx), not the tab's whole `Label`: that one holds the
-  model menu's button, and a row is a button. The row of the tab in front in the focused
-  pane is lit (`.sb-active`, `aria-current`). A row shows the tab's `title`
-  and, quieter on the right, its `sub` (both kept by the tab's feature with
-  `updateTab`); a tab with no `title` yet shows the kind's `Label` (in
-  `span.sb-tab`), else its icon and `label`. There is no close button on these
-  rows (the prototype has none).
+- **Agents**, **Terminals**, **Browsers**, **Editors**, **Drawings**: what is
+  open in the selected workspace, one row per tab of that kind in its stage
+  (`panes`), so the lists change with the selection. A list with nothing open
+  is its heading and `+` only. Click: `activateTab`; `+`: `newAgentTab()` for
+  an agent, `newTerminalTab()` for a terminal, `openTab(kind, { fresh: true })`
+  for the others. The Agents `+` is "New agent" and says its key (`Mod+N`).
+  The row of the tab in front in the focused pane is lit (`.sb-active`,
+  `aria-current`).
+  - **What a row says**: `tabTitle(tab)` (the name the user typed, else the
+    feature's `title`) and, quieter on the right, `sub`. A tab with neither
+    shows the kind's `Label` (in `span.sb-tab`; an agent row shows `AgentName`,
+    the harness and its status dot, because the tab's whole `Label` holds a
+    button and a row is one), else its icon and `label`; a drawing falls back
+    to its file's name. A typed name wins over all of them.
+  - **Close**: on hover or focus a `×` (`.sb-acts > .sb-act-close`, "Close
+    <name>") lies over the row's right edge and calls `closeTab`, so a kind's
+    close guard still asks. A tab with unsaved changes (`tab.dirty`) shows a
+    dot (`.sb-unsaved`) there until then.
+  - **Rename**: double-click a row, or F2 on it: the name becomes a field
+    (`RenameField`, app/shell/rename.tsx). Enter or leaving the field keeps
+    it (`renameTab`), Escape does not, an empty name goes back to the
+    automatic one.
 - `rows.tsx`: `usePresence(items)` + `<Row>` keep a removed row in place
   while it collapses (`.sb-leaving`, `ROW_MS`) and grow an added one in
   (`.sb-entering`). The lists are keyed by repository, so switching
@@ -651,7 +661,15 @@ tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
 buttons of its own (the agent tab's model menu): a press on any `button`,
 `a`, `input` or `[role=menu]` inside a tab neither drags it nor is swallowed.
 Without a `Label` the title is `tab.title`, else the file name of an editor
-tab's `ref`, else the kind's `label`. `tab.dirty` (set with
+tab's `ref`, else the kind's `label`. **Renaming**: a double-click on the
+tab's name, or F2 on the focused tab, puts a field (`.st-tab-name`) in place
+of the label, whatever the kind: the strip draws it, so a kind's `Label` does
+not have to know. `app/shell/rename.tsx` has `startRename(tabId, place?)`
+(`"strip"`, or `"sidebar"` for the tab's sidebar row: the default when the
+pane is alone and has no strip; the sidebar is opened for it), `useIsRenaming`
+and the field. The commands "Rename tab" (`shell.renameTab`) and "Reset tab
+name" (`shell.resetTabName`) act on the tab in front. A kind with its own
+`Label` must print `tabTitle(tab)` for a typed name to show in the strip. `tab.dirty` (set with
 `setTabDirty(tabId, dirty)`, not remembered) shows a dot in place of the
 close x. Enter/Space show a tab, Left/Right move between tabs.
 

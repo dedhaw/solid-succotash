@@ -88,7 +88,7 @@
 }
 
 .sb-head-add {
-  padding: 13px 2px 1px 10px;
+  padding: 10px 2px 0 10px;
 }
 
 /* The first heading has no list above it to keep clear of. */
@@ -325,6 +325,77 @@
 
 .sb-act-close:hover {
   color: var(--danger);
+}
+
+/* A tab's row: the close button lies over its right edge on hover. */
+.sb-tool {
+  position: relative;
+  border-radius: 10px;
+}
+
+.sb-acts-tab {
+  top: 4px;
+  right: 4px;
+}
+
+.sb-tool:hover .sb-acts,
+.sb-tool:focus-within .sb-acts {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* Unsaved changes. */
+.sb-unsaved {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+/* The second line and the unsaved dot give way to the close button. */
+.sb-tool .sb-row > .sb-sub,
+.sb-unsaved {
+  transition: opacity var(--fast) ease;
+}
+
+.sb-tool:hover .sb-row > .sb-sub,
+.sb-tool:focus-within .sb-row > .sb-sub,
+.sb-tool:hover .sb-unsaved,
+.sb-tool:focus-within .sb-unsaved {
+  opacity: 0;
+}
+
+.sb-tool:hover .sb-title,
+.sb-tool:focus-within .sb-title,
+.sb-tool:hover .sb-tab,
+.sb-tool:focus-within .sb-tab {
+  -webkit-mask-image: linear-gradient(to left, transparent 14px, #000 34px);
+  mask-image: linear-gradient(to left, transparent 14px, #000 34px);
+}
+
+/* The field a tab's name is typed in (double-click, F2). */
+.sb-renaming {
+  cursor: default;
+}
+
+.sb-renaming:active {
+  transform: none;
+}
+
+.sb-tab-name {
+  flex: 1;
+  height: 22px;
+  color: var(--text);
+  font: inherit;
+  line-height: 22px;
+}
+
+.sb-tool .sb-tab-name {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 /* A draft: a workspace with no worktree yet. Its name is a field in the row. */

@@ -332,6 +332,23 @@
   text-overflow: ellipsis;
 }
 
+/* The field a tab's name is typed in (double-click, F2). */
+.st-tab-name {
+  flex: 1 1 auto;
+  width: 14ch;
+  min-width: 6ch;
+  height: 20px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
 .st-tab-btn {
   position: relative;
   display: grid;

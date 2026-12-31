@@ -1,7 +1,8 @@
 /**
  * What the sidebar tray lists: Workspaces (one per git worktree, main first,
- * then the drafts: workspaces that have no worktree yet), Agents, Terminals
- * and Browsers (the open tabs of those kinds). The box around it (pill <->
+ * then the drafts: workspaces that have no worktree yet), then what is open
+ * in the selected one: Agents, Terminals, Browsers, Editors and Drawings (its
+ * tabs of those kinds, each with a close button and a name that can be typed). The box around it (pill <->
  * tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
@@ -23,8 +24,9 @@ import {
 } from "react";
 import { type Command, formatShortcut, useCommands } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
+import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
 import { LoaderMark } from "../../app/ui/Loader";
-import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
+import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { canReveal, fileManagerName } from "../../lib/native";
@@ -477,7 +479,134 @@ interface ToolTab {
   paneId: string;
 }
 
-/** The open tabs of one kind, and a button to open another. */
+/** What a row says for a drawing that has no name of its own: its file's. */
+function fallbackTitle(tab: Tab): string | undefined {
+  if (tab.kind !== "draw" || !tab.ref) return undefined;
+  return (
+    tab.ref
+      .split("/")
+      .pop()
+      ?.replace(/\.excalidraw$/, "") || undefined
+  );
+}
+
+/**
+ * One open tab: a button that shows it, and a close button laid over the
+ * row's right edge on hover. Double-click (or F2) turns the name into a field.
+ */
+function ToolRow({
+  row,
+  at,
+  active,
+  RowLabel,
+}: {
+  row: Presence<ToolTab>;
+  at: number;
+  active: boolean;
+  RowLabel?: ComponentType<{ tab: Tab }>;
+}) {
+  const { tab, paneId } = row.item;
+  const activateTab = useWorkspace((state) => state.activateTab);
+  const closeTab = useWorkspace((state) => state.closeTab);
+  const renaming = useIsRenaming(tab.id, "sidebar") && !row.leaving;
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const { Icon, Label, label } = tabKind(tab.kind);
+  const title = tabTitle(tab) ?? fallbackTitle(tab);
+  const called = title ?? label;
+
+  // Back on the row once the name was typed with the keyboard.
+  useEffect(() => {
+    if (renaming || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  }, [renaming]);
+
+  return (
+    <Row
+      entering={row.entering}
+      leaving={row.leaving}
+      order={at}
+      className={tab.dirty ? "sb-tool sb-tool-dirty" : "sb-tool"}
+    >
+      {renaming ? (
+        <div className={active ? "sb-row sb-active sb-renaming" : "sb-row sb-renaming"}>
+          <span className="sb-ico">
+            <Icon size={14} />
+          </span>
+          <RenameField
+            tab={tab}
+            className="sb-title sb-name sb-tab-name"
+            placeholder={tab.title ?? fallbackTitle(tab) ?? label}
+            onDone={(byKey) => {
+              refocus.current = byKey;
+            }}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          ref={button}
+          className={active ? "sb-row sb-active" : "sb-row"}
+          aria-current={active ? "true" : undefined}
+          onClick={() => activateTab(paneId, tab.id)}
+          onDoubleClick={() => startRename(tab.id, "sidebar")}
+          onKeyDown={(event) => {
+            if (event.key !== "F2") return;
+            event.preventDefault();
+            startRename(tab.id, "sidebar");
+          }}
+        >
+          {title ? (
+            <>
+              <span className="sb-ico">
+                <Icon size={14} />
+              </span>
+              <span className="sb-title">{title}</span>
+              {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
+            </>
+          ) : RowLabel ? (
+            <span className="sb-tab">
+              <RowLabel tab={tab} />
+            </span>
+          ) : Label ? (
+            <span className="sb-tab">
+              <Label tab={tab} active={active} />
+            </span>
+          ) : (
+            <>
+              <span className="sb-ico">
+                <Icon size={14} />
+              </span>
+              <span className="sb-title">{label}</span>
+            </>
+          )}
+          {tab.dirty ? (
+            <>
+              <span className="sb-unsaved" aria-hidden="true" />
+              <span className="sr-only">, unsaved changes</span>
+            </>
+          ) : null}
+        </button>
+      )}
+      {renaming ? null : (
+        <div className="sb-acts sb-acts-tab">
+          <button
+            type="button"
+            className="ws-iconbtn sb-act sb-act-close"
+            aria-label={`Close ${called}${tab.dirty ? " (unsaved changes)" : ""}`}
+            title="Close"
+            onClick={() => closeTab(paneId, tab.id)}
+          >
+            <XIcon size={13} />
+          </button>
+        </div>
+      )}
+    </Row>
+  );
+}
+
+/** The open tabs of one kind in the selected workspace, and a button to open another. */
 function ToolList({
   kind,
   title,
@@ -496,7 +625,7 @@ function ToolList({
   /** What the "+" does. Default: opens a new tab of the kind. */
   onAdd?: () => void;
   /**
-   * What a row shows for a tab without a `title`, in place of the kind's
+   * What a row shows for a tab without a name, in place of the kind's
    * `Label`. A row is a button: a `Label` that holds a button needs this.
    */
   RowLabel?: ComponentType<{ tab: Tab }>;
@@ -505,9 +634,7 @@ function ToolList({
 }) {
   // The tab in front in the focused pane: its row is lit.
   const front = useWorkspace((state) => (state.repo ? focusedTab(state)?.id : undefined));
-  const activateTab = useWorkspace((state) => state.activateTab);
   const openTab = useWorkspace((state) => state.openTab);
-  const { Icon, Label, label } = tabKind(kind);
 
   return (
     <section aria-label={title}>
@@ -524,50 +651,15 @@ function ToolList({
         </button>
       </div>
       <ul className="sb-list">
-        {rows.map((row, index) => {
-          const { tab, paneId } = row.item;
-          const active = !row.leaving && front === tab.id;
-          return (
-            <Row
-              key={tab.id}
-              entering={row.entering}
-              leaving={row.leaving}
-              order={from + 1 + index}
-            >
-              <button
-                type="button"
-                className={active ? "sb-row sb-active" : "sb-row"}
-                aria-current={active ? "true" : undefined}
-                onClick={() => activateTab(paneId, tab.id)}
-              >
-                {tab.title ? (
-                  <>
-                    <span className="sb-ico">
-                      <Icon size={14} />
-                    </span>
-                    <span className="sb-title">{tab.title}</span>
-                    {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
-                  </>
-                ) : RowLabel ? (
-                  <span className="sb-tab">
-                    <RowLabel tab={tab} />
-                  </span>
-                ) : Label ? (
-                  <span className="sb-tab">
-                    <Label tab={tab} active={active} />
-                  </span>
-                ) : (
-                  <>
-                    <span className="sb-ico">
-                      <Icon size={14} />
-                    </span>
-                    <span className="sb-title">{label}</span>
-                  </>
-                )}
-              </button>
-            </Row>
-          );
-        })}
+        {rows.map((row, index) => (
+          <ToolRow
+            key={row.item.id}
+            row={row}
+            at={from + 1 + index}
+            active={!row.leaving && front === row.item.tab.id}
+            RowLabel={RowLabel}
+          />
+        ))}
       </ul>
     </section>
   );
@@ -599,8 +691,12 @@ function Lists() {
   const agents = useToolTabs("agent");
   const terminals = useToolTabs("term");
   const browsers = useToolTabs("browser");
+  const editors = useToolTabs("editor");
+  const drawings = useToolTabs("draw");
   const afterWorkspaces = 1 + workspaces.length;
   const afterAgents = afterWorkspaces + 1 + agents.length;
+  const afterTerminals = afterAgents + 1 + terminals.length;
+  const afterBrowsers = afterTerminals + 1 + browsers.length;
   // A draft needs the repository's main worktree to stand on: not before the daemon has listed it.
   const canAdd = useWorkspace((state) => state.repo !== null && !state.repo.provisional);
   const newDraft = useWorkspace((state) => state.newDraft);
@@ -656,7 +752,21 @@ function Lists() {
         title="Browsers"
         add="New browser tab"
         rows={browsers}
-        from={afterAgents + 1 + terminals.length}
+        from={afterTerminals}
+      />
+      <ToolList
+        kind="editor"
+        title="Editors"
+        add="New editor tab"
+        rows={editors}
+        from={afterBrowsers}
+      />
+      <ToolList
+        kind="draw"
+        title="Drawings"
+        add="New drawing"
+        rows={drawings}
+        from={afterBrowsers + 1 + editors.length}
       />
     </>
   );
