@@ -31,6 +31,16 @@ export function startLogin(providerId: string): Promise<LoginStarted> {
 }
 
 /**
+ * Starts the provider's own sign-out command in a terminal on the daemon's
+ * machine. The app deletes nothing itself.
+ */
+export function startLogout(providerId: string): Promise<LoginStarted> {
+  return api<LoginStarted>(`/api/agents/providers/${encodeURIComponent(providerId)}/logout`, {
+    method: "POST",
+  });
+}
+
+/**
  * Stops a running agent by ending its process. The terminal stays, so what the
  * agent printed can still be read. That route belongs to the terminal feature;
  * the agents service notices the exit by itself.

@@ -5,7 +5,8 @@ and remove worktrees, and pick the one you are working in.
 
 ## What the user sees
 
-The **Worktrees** section of the sidebar lists each registered repository with
+The **Worktrees** page of Settings (it was a sidebar section before the
+workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
 its worktrees underneath.
 
 - Type a path into the box at the bottom and press **Add** to register a
@@ -144,8 +145,10 @@ read at the moment.
   listed, however it went away.
 - **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
   `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
-  `remove(request)` and `repo_root(path)` (the repository containing a path, or
-  an `Invalid` error saying why it is not one).
+  `remove(request)`, `repo_root(path)` (the repository containing a path, or
+  an `Invalid` error saying why it is not one) and `worktree_root(path)` (the
+  path, if it is the root of a worktree of a registered repository; the gate
+  for features that run git in a directory a client names).
 - **Agent badges** come from `GET /api/agents/sessions`: sessions whose
   `status` is `running` are counted by their `worktree` path, and re-read on
   every `agents` event. If that endpoint is missing or fails, no badges are

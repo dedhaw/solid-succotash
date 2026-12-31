@@ -1,0 +1,268 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Session } from "../../features/agents/types";
+import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
+import { useShell } from "../store";
+import {
+  attention,
+  forgetDaemon,
+  resetWorkspace,
+  selectSidebarShown,
+  selectSolo,
+  selectTrayVisible,
+  tabWorkspace,
+  useWorkspace,
+} from "./store";
+
+const worktree = (path: string, branch: string, main = false): Worktree => ({
+  repo: "r1",
+  path,
+  branch,
+  head: "abc1234def",
+  detached: false,
+  bare: false,
+  locked: false,
+  prunable: false,
+  main,
+  dirty: false,
+});
+
+const APP: RepoWorktrees = {
+  repo: { id: "r1", path: "/code/app", name: "app" },
+  // Listed out of order: main still comes first.
+  worktrees: [worktree("/code/app-login", "feat/login"), worktree("/code/app", "main", true)],
+  error: null,
+};
+
+const SITE: RepoWorktrees = {
+  repo: { id: "r2", path: "/code/site", name: "site" },
+  worktrees: [{ ...worktree("/code/site", "main", true), repo: "r2" }],
+  error: null,
+};
+
+const session = (worktreePath: string, status: Session["status"], at = 1): Session => ({
+  id: `s${at}`,
+  provider: "claude",
+  worktree: worktreePath,
+  terminal_id: `t${at}`,
+  title: "",
+  status,
+  exit_code: status === "running" ? null : 0,
+  started_at_ms: at,
+});
+
+const workspace = () => useWorkspace.getState();
+
+beforeEach(() => {
+  useShell.setState({ activeWorktree: null, welcomeDismissed: false });
+  resetWorkspace();
+  workspace().syncDaemon([APP, SITE], []);
+});
+
+describe("opening and closing a repository", () => {
+  it("starts on the welcome screen: no repository, the sidebar a pill, no tray", () => {
+    expect(workspace().repo).toBeNull();
+    expect(workspace().repos.map((repo) => repo.name)).toEqual(["app", "site"]);
+    expect(selectSidebarShown(workspace())).toBe(false);
+    expect(selectTrayVisible(workspace())).toBe(false);
+  });
+
+  it("opens a repository in its main worktree, with one workspace per worktree", () => {
+    workspace().openRepo("r1");
+    expect(workspace().repo).toMatchObject({ id: "r1", name: "app" });
+    expect(workspace().workspaces.map((ws) => [ws.branch, ws.main])).toEqual([
+      ["main", true],
+      ["feat/login", false],
+    ]);
+    expect(workspace().workspaceId).toBe("/code/app");
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+    expect(selectSolo(workspace())).toBe(true);
+    expect(selectSidebarShown(workspace())).toBe(true);
+    expect(selectTrayVisible(workspace())).toBe(true);
+  });
+
+  it("closes back to the welcome screen and deselects the worktree", () => {
+    workspace().openRepo("r1");
+    useShell.getState().dismissWelcome();
+    workspace().closeRepo();
+    expect(workspace().repo).toBeNull();
+    expect(workspace().workspaces).toEqual([]);
+    expect(useShell.getState()).toMatchObject({ activeWorktree: null, welcomeDismissed: false });
+  });
+
+  it("follows a worktree selected elsewhere, switching repository if need be", () => {
+    workspace().openRepo("r1");
+    useShell.getState().setActiveWorktree("/code/site");
+    expect(workspace().repo?.id).toBe("r2");
+    expect(workspace().workspaceId).toBe("/code/site");
+    useShell.getState().setActiveWorktree(null);
+    expect(workspace().repo).toBeNull();
+  });
+
+  it("stands a worktree in for its repository until the daemon has listed it", () => {
+    resetWorkspace();
+    useShell.getState().setActiveWorktree("/code/app-login");
+    expect(workspace().repo).toMatchObject({ name: "app-login", provisional: true });
+    expect(workspace().workspaceId).toBe("/code/app-login");
+
+    workspace().syncDaemon([APP], []);
+    expect(workspace().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().workspaces).toHaveLength(2);
+  });
+
+  it("keeps the repository on screen, unconfirmed, when the window switches daemon", () => {
+    workspace().openRepo("r1");
+    workspace().openTab("term");
+    const panes = workspace().panes;
+    forgetDaemon();
+    expect(workspace().repos).toEqual([]);
+    expect(workspace().repo).toMatchObject({ id: "r1", provisional: true });
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+
+    workspace().syncDaemon([APP], []);
+    expect(workspace().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
+    expect(workspace().panes).toEqual(panes);
+  });
+
+  it("falls back to main when the selected worktree is removed, and closes with its repository", () => {
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().syncDaemon([{ ...APP, worktrees: APP.worktrees.slice(1) }, SITE], null);
+    expect(workspace().workspaceId).toBe("/code/app");
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+
+    workspace().syncDaemon([SITE], null);
+    expect(workspace().repo).toBeNull();
+    expect(useShell.getState().activeWorktree).toBeNull();
+  });
+});
+
+describe("workspaces", () => {
+  beforeEach(() => workspace().openRepo("r1"));
+
+  it("selecting one makes it the active worktree", () => {
+    workspace().selectWorkspace("/code/app-login");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+    workspace().selectWorkspace("/nowhere");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+  });
+
+  it("take their harness and status from the agent sessions", () => {
+    workspace().syncDaemon(null, [
+      session("/code/app-login", "finished", 1),
+      session("/code/app-login/", "running", 2),
+      session("/code/app", "failed", 3),
+    ]);
+    expect(workspace().workspaces).toMatchObject([
+      { branch: "main", harness: "claude", status: "done" },
+      { branch: "feat/login", harness: "claude", status: "working" },
+    ]);
+    workspace().syncDaemon(null, []);
+    expect(workspace().workspaces.map((ws) => ws.status)).toEqual(["idle", "idle"]);
+  });
+
+  it("can be marked as needing a person, which is what attention lists", () => {
+    expect(attention(workspace())).toEqual([]);
+    workspace().setWorkspaceStatus("/code/app-login", "needs");
+    expect(attention(workspace()).map((ws) => ws.branch)).toEqual(["feat/login"]);
+    // The daemon's own view does not undo it.
+    workspace().syncDaemon(null, [session("/code/app-login", "running")]);
+    expect(attention(workspace())).toHaveLength(1);
+    workspace().setWorkspaceStatus("/code/app-login", null);
+    expect(workspace().workspaces[1]?.status).toBe("working");
+  });
+
+  it("an agent tab shows its pinned workspace, else the selected one", () => {
+    const state = workspace();
+    expect(tabWorkspace(state, { ws: null })?.branch).toBe("main");
+    expect(tabWorkspace(state, { ws: "/code/app-login" })?.branch).toBe("feat/login");
+  });
+});
+
+describe("panes, tabs and trays", () => {
+  beforeEach(() => workspace().openRepo("r1"));
+
+  it("shows the Environment tray only for a single pane whose visible tab is an agent", () => {
+    expect(selectTrayVisible(workspace())).toBe(true);
+    workspace().openTab("term");
+    expect(selectSolo(workspace())).toBe(false);
+    expect(selectTrayVisible(workspace())).toBe(false);
+    workspace().openTab("agent");
+    expect(selectTrayVisible(workspace())).toBe(true);
+    workspace().setLayout("cols2");
+    expect(selectTrayVisible(workspace())).toBe(false);
+    workspace().setTrayTab("changes");
+    expect(workspace().trayTab).toBe("changes");
+  });
+
+  it("keeps useShell's active feature in step with the focused tab, both ways", () => {
+    expect(useShell.getState().activeMain).toBe("agents");
+    workspace().openTab("browser");
+    expect(useShell.getState().activeMain).toBe("browser");
+    // What a feature does to show its own panel.
+    useShell.getState().setActiveMain("editor");
+    const pane = workspace().panes[0];
+    expect(pane?.tabs.map((tab) => tab.kind)).toEqual(["agent", "browser", "editor"]);
+    expect(pane?.tabs.find((tab) => tab.id === pane.active)?.kind).toBe("editor");
+    // Closing it brings the tab before it, and its feature, to the front.
+    if (pane) workspace().closeTab(pane.id, pane.active);
+    expect(useShell.getState().activeMain).toBe("browser");
+  });
+
+  it("moves a tab between panes, splits a pane with one, and resizes the split", () => {
+    workspace().setLayout("cols2");
+    const [left, right] = workspace().panes;
+    const tab = right?.tabs[0];
+    if (!left || !tab) throw new Error("expected two panes");
+    workspace().moveTab(tab.id, left.id);
+    expect(workspace().layout).toBe("single");
+    expect(workspace().panes[0]?.tabs).toHaveLength(2);
+
+    workspace().splitPane(left.id, "bottom", tab.id);
+    expect(workspace().panes).toHaveLength(2);
+    expect(workspace().layout).toBe("custom");
+    const { tree } = workspace();
+    if (tree.type !== "split") throw new Error("expected a split");
+    expect(tree).toMatchObject({ dir: "col", ratio: 0.5, a: { id: left.id } });
+    workspace().setSplitRatio(tree.id, 0.05);
+    expect(workspace().tree).toMatchObject({ ratio: 0.2 });
+  });
+
+  it("keeps the Environment tray beside a lone editor too", () => {
+    workspace().openTab("editor");
+    expect(selectTrayVisible(workspace())).toBe(true);
+    workspace().openTab("draw");
+    expect(selectTrayVisible(workspace())).toBe(false);
+  });
+
+  it("toggles the sidebar, in step with useShell, and only with a repository open", () => {
+    workspace().toggleSidebar();
+    expect(selectSidebarShown(workspace())).toBe(false);
+    expect(useShell.getState().sidebarHidden).toBe(true);
+    // What `revealSidebar` does.
+    useShell.getState().toggleSidebar();
+    expect(workspace().sidebarOpen).toBe(true);
+
+    workspace().closeRepo();
+    workspace().toggleSidebar();
+    expect(workspace().sidebarOpen).toBe(true);
+    expect(selectSidebarShown(workspace())).toBe(false);
+  });
+
+  it("remembers each repository's tabs and layout", () => {
+    workspace().openTab("draw");
+    workspace().setLayout("rows2");
+    const saved = workspace().panes;
+    const tree = workspace().tree;
+
+    workspace().openRepo("r2");
+    expect(workspace().layout).toBe("single");
+    expect(selectSolo(workspace())).toBe(true);
+
+    workspace().openRepo("r1");
+    expect(workspace().layout).toBe("rows2");
+    expect(workspace().panes).toEqual(saved);
+    expect(workspace().tree).toEqual(tree);
+  });
+});

@@ -1,5 +1,5 @@
-//! Agent providers (Claude Code, Codex, Gemini, opencode, user-defined) and
-//! the sessions started with them.
+//! Agent providers (Claude Code, Codex, Gemini, opencode, Antigravity,
+//! user-defined) and the sessions started with them.
 //!
 //! - **Providers** are data ([`providers::ProviderDef`]): detection, sign-in
 //!   and session start are all "run this binary with these arguments".
@@ -8,15 +8,23 @@
 //!   `terminal`/`exited` on the event bus and turns that into a session status
 //!   and an `agents`/`finished` event.
 //!
+//! - **Chat sessions** ([`chat`]) run a provider as a structured conversation
+//!   instead: a plain child process speaking JSON lines, with a transcript,
+//!   permission requests and a status. Only some providers can.
+//!
 //! Credentials: this module never reads, stores, logs or returns a provider
-//! credential. Sign-in runs the provider's own login command in a terminal the
-//! user completes it in, and sign-in status is the exit code of the provider's
-//! own status command with its output discarded.
+//! credential. Sign-in and sign-out run the provider's own login and logout
+//! commands in a terminal the user completes them in, and sign-in status is the
+//! exit code of the provider's own status command with its output discarded.
+//! Signing out deletes nothing itself: whatever is removed, the provider's own
+//! command removes.
 
+pub mod chat;
 pub mod providers;
 pub mod runner;
 pub mod testing;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -56,6 +64,8 @@ pub struct Service {
     runner: Arc<dyn CommandRunner>,
     shared: Arc<Shared>,
     listener: JoinHandle<()>,
+    /// Chat sessions: providers run as structured conversations.
+    pub chat: chat::Service,
 }
 
 impl Service {
@@ -71,6 +81,17 @@ impl Service {
         ctx: Context,
         spawner: Arc<dyn Spawner>,
         runner: Arc<dyn CommandRunner>,
+    ) -> Self {
+        Self::with_chat_adapters(ctx, spawner, runner, chat::builtin_adapters())
+    }
+
+    /// Like [`Service::with_runner`] with the chat dialects replaced too, by
+    /// provider id. Tests use it to run a script in place of a real CLI.
+    pub fn with_chat_adapters(
+        ctx: Context,
+        spawner: Arc<dyn Spawner>,
+        runner: Arc<dyn CommandRunner>,
+        chat_adapters: HashMap<String, Arc<dyn chat::ChatAdapter>>,
     ) -> Self {
         let shared = Arc::new(Shared {
             events: ctx.events.clone(),
@@ -96,6 +117,7 @@ impl Service {
             }
         });
         Self {
+            chat: chat::Service::new(ctx.clone(), runner.clone(), chat_adapters),
             ctx,
             spawner,
             runner,
@@ -113,20 +135,11 @@ impl Service {
     }
 
     fn definition(&self, id: &str) -> Result<ProviderDef> {
-        self.definitions()
-            .into_iter()
-            .find(|provider| provider.id == id)
-            .ok_or_else(|| Error::NotFound(format!("agent provider \"{id}\"")))
+        find_definition(&self.agents_dir(), id)
     }
 
     fn installed_program(&self, provider: &ProviderDef) -> Result<String> {
-        let path = self.runner.locate(&provider.program).ok_or_else(|| {
-            Error::Invalid(format!(
-                "{} is not installed on this machine (looked for \"{}\")",
-                provider.name, provider.program
-            ))
-        })?;
-        Ok(path.to_string_lossy().into_owned())
+        locate_installed(self.runner.as_ref(), provider)
     }
 
     /// Every known provider with whether it is installed and signed in.
@@ -155,7 +168,9 @@ impl Service {
             version,
             auth,
             can_login: definition.login_args.is_some(),
+            can_logout: definition.logout_args.is_some(),
             builtin: definition.builtin,
+            chat: self.chat.supports(&definition.id, definition.builtin),
             id: definition.id,
             name: definition.name,
         }
@@ -176,21 +191,45 @@ impl Service {
     /// completes it. Nothing about the result passes through this service.
     pub async fn login(&self, provider_id: &str) -> Result<LoginStarted> {
         let provider = self.definition(provider_id)?;
-        let Some(login_args) = provider.login_args.clone() else {
+        let args = provider.login_args.clone();
+        self.account_command(&provider, args, "sign-in", "Sign in to")
+            .await
+    }
+
+    /// Starts the provider's own sign-out command in a terminal. This service
+    /// deletes nothing itself and never opens a credential file: whatever is
+    /// removed, the provider's command removes.
+    pub async fn logout(&self, provider_id: &str) -> Result<LoginStarted> {
+        let provider = self.definition(provider_id)?;
+        let args = provider.logout_args.clone();
+        self.account_command(&provider, args, "sign-out", "Sign out of")
+            .await
+    }
+
+    /// Runs one of the provider's own account commands in a terminal titled
+    /// `<title_prefix> <provider name>`, started in the home directory.
+    async fn account_command(
+        &self,
+        provider: &ProviderDef,
+        args: Option<Vec<String>>,
+        what: &str,
+        title_prefix: &str,
+    ) -> Result<LoginStarted> {
+        let Some(args) = args else {
             return Err(Error::Invalid(format!(
-                "{} has no sign-in command configured",
+                "{} has no {what} command configured",
                 provider.name
             )));
         };
-        let program = self.installed_program(&provider)?;
+        let program = self.installed_program(provider)?;
         let terminal_id = self
             .spawner
             .spawn(SpawnRequest {
                 cwd: dirs::home_dir().unwrap_or_else(|| self.ctx.data_dir.clone()),
                 program,
-                args: login_args,
+                args,
                 env: self.runner.env(),
-                title: Some(format!("Sign in to {}", provider.name)),
+                title: Some(format!("{title_prefix} {}", provider.name)),
             })
             .await?;
         Ok(LoginStarted { terminal_id })
@@ -307,6 +346,23 @@ impl Shared {
         };
         self.events.publish("agents", "finished", finished);
     }
+}
+
+fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
+    providers::load(agents_dir)
+        .into_iter()
+        .find(|provider| provider.id == id)
+        .ok_or_else(|| Error::NotFound(format!("agent provider \"{id}\"")))
+}
+
+fn locate_installed(runner: &dyn CommandRunner, provider: &ProviderDef) -> Result<String> {
+    let path = runner.locate(&provider.program).ok_or_else(|| {
+        Error::Invalid(format!(
+            "{} is not installed on this machine (looked for \"{}\")",
+            provider.name, provider.program
+        ))
+    })?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn now_ms() -> u64 {

@@ -76,6 +76,7 @@ fn all_installed() -> FakeRunner {
         .with("claude", Some("2.1.0 (Claude Code)"), Some(0))
         .with("codex", Some("codex-cli 0.179.0"), Some(1))
         .with("opencode", Some("opencode v2.5.1"), Some(0))
+        .with("agy", Some("1.6.6"), Some(0))
 }
 
 /// The next `agents` event of `kind`, or a panic after two seconds.
@@ -107,7 +108,7 @@ async fn providers_report_install_version_and_sign_in_state() {
     let by_id = |id: &str| providers.iter().find(|p| p.id == id).unwrap().clone();
 
     let claude = by_id("claude");
-    assert!(claude.installed && claude.builtin && claude.can_login);
+    assert!(claude.installed && claude.builtin && claude.can_login && claude.can_logout);
     assert_eq!(claude.name, "Claude Code");
     assert_eq!(claude.version.as_deref(), Some("2.1.0 (Claude Code)"));
     assert_eq!(claude.auth, AuthStatus::SignedIn);
@@ -119,8 +120,16 @@ async fn providers_report_install_version_and_sign_in_state() {
     assert!(opencode.installed);
     assert_eq!(opencode.auth, AuthStatus::Unknown);
 
+    let agy = by_id("agy");
+    assert!(agy.installed && agy.builtin && agy.can_login);
+    assert_eq!(agy.name, "Antigravity");
+    assert_eq!(agy.version.as_deref(), Some("1.6.6"));
+    assert_eq!(agy.auth, AuthStatus::SignedIn);
+
     let gemini = by_id("gemini");
     assert!(!gemini.installed);
+    // Gemini CLI has no sign-out command.
+    assert!(gemini.can_login && !gemini.can_logout);
     assert_eq!(gemini.version, None);
     assert_eq!(gemini.auth, AuthStatus::Unknown);
 
@@ -129,6 +138,8 @@ async fn providers_report_install_version_and_sign_in_state() {
     assert_eq!(
         calls,
         [
+            "/fake/bin/agy --version",
+            "/fake/bin/agy login --status",
             "/fake/bin/claude --version",
             "/fake/bin/claude auth status",
             "/fake/bin/codex --version",
@@ -163,7 +174,7 @@ async fn user_defined_providers_are_listed_and_can_start_sessions() {
 
     let providers = fx.service.providers().await;
     let aider = providers.iter().find(|p| p.id == "aider").unwrap();
-    assert!(aider.installed && !aider.builtin && !aider.can_login);
+    assert!(aider.installed && !aider.builtin && !aider.can_login && !aider.can_logout);
     assert_eq!(aider.version.as_deref(), Some("aider 1.0"));
     assert_eq!(aider.auth, AuthStatus::Unknown);
 
@@ -215,6 +226,27 @@ async fn starting_a_session_spawns_the_agent_in_the_worktree_and_announces_it() 
         })
     );
     assert_eq!(fx.service.sessions().await, [session]);
+}
+
+#[tokio::test]
+async fn antigravity_starts_with_its_interactive_prompt_flag() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("agy");
+    request.prompt = Some("Fix the flaky test".into());
+
+    let session = fx.service.start(request).await.unwrap();
+
+    assert_eq!(session.provider, "agy");
+    let requests = fx.spawner.requests();
+    assert_eq!(requests[0].program, "/fake/bin/agy");
+    assert_eq!(
+        requests[0].args,
+        ["--prompt-interactive", "Fix the flaky test"]
+    );
+
+    let idle = fx.service.start(fx.request("agy")).await.unwrap();
+    assert_eq!(idle.title, "Antigravity");
+    assert!(fx.spawner.requests()[1].args.is_empty());
 }
 
 #[tokio::test]
@@ -477,6 +509,79 @@ async fn login_is_refused_when_impossible() {
     match fx.service.login("aider").await {
         Err(Error::Invalid(message)) => assert!(message.contains("no sign-in command")),
         other => panic!("expected Invalid, got {other:?}"),
+    }
+    assert!(fx.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn logout_starts_the_providers_own_sign_out_command_in_a_terminal() {
+    let fx = Fixture::new(all_installed());
+    let logout = fx.service.logout("claude").await.unwrap();
+    assert_eq!(logout.terminal_id, "t1");
+    fx.service.logout("agy").await.unwrap();
+
+    let requests = fx.spawner.requests();
+    assert_eq!(requests[0].program, "/fake/bin/claude");
+    assert_eq!(requests[0].args, ["auth", "logout"]);
+    assert_eq!(
+        requests[0].title.as_deref(),
+        Some("Sign out of Claude Code")
+    );
+    assert_eq!(requests[0].env, [("PATH".into(), "/fake/bin".into())]);
+    assert_eq!(requests[1].program, "/fake/bin/agy");
+    assert_eq!(requests[1].args, ["logout"]);
+    assert_eq!(
+        requests[1].title.as_deref(),
+        Some("Sign out of Antigravity")
+    );
+    // A sign-out is not an agent session.
+    assert!(fx.service.sessions().await.is_empty());
+    // Starting sign-out runs nothing on its own: no status or version command.
+    assert!(fx.runner.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_user_provider_signs_out_with_its_logout_args() {
+    let fx = Fixture::new(FakeRunner::default().with("aider", Some("aider 1.0"), Some(0)));
+    fx.write_user_providers(
+        "[[provider]]\nname = \"Aider\"\nprogram = \"aider\"\nlogout_args = [\"--logout\"]\n",
+    );
+
+    let providers = fx.service.providers().await;
+    let aider = providers.iter().find(|p| p.id == "aider").unwrap();
+    assert!(aider.can_logout && !aider.can_login);
+
+    fx.service.logout("aider").await.unwrap();
+    let requests = fx.spawner.requests();
+    assert_eq!(requests[0].args, ["--logout"]);
+    assert_eq!(requests[0].title.as_deref(), Some("Sign out of Aider"));
+}
+
+#[tokio::test]
+async fn logout_is_refused_when_impossible() {
+    let fx = Fixture::new(
+        FakeRunner::default()
+            .with("aider", None, None)
+            .with("gemini", None, None),
+    );
+    fx.write_user_providers("[[provider]]\nname = \"Aider\"\nprogram = \"aider\"\n");
+
+    assert!(matches!(
+        fx.service.logout("nope").await,
+        Err(Error::NotFound(_))
+    ));
+    match fx.service.logout("claude").await {
+        Err(Error::Invalid(message)) => assert!(message.contains("not installed")),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    // Installed, but with no sign-out command: a built-in and a user provider.
+    for id in ["gemini", "aider"] {
+        match fx.service.logout(id).await {
+            Err(Error::Invalid(message)) => {
+                assert!(message.contains("no sign-out command"), "{id}: {message:?}")
+            }
+            other => panic!("expected Invalid for {id}, got {other:?}"),
+        }
     }
     assert!(fx.spawner.requests().is_empty());
 }

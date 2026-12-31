@@ -171,6 +171,7 @@ if VIEW!="single":
         if kind=="agent": return '<span style="width: 7px; height: 7px; flex: none; border-radius: 50%; background: #ffb3c1"></span>'
         if kind=="agent2": return '<span style="width: 7px; height: 7px; flex: none; border-radius: 50%; background: #d0a868"></span>'
         if kind=="draw": return ico(I["shapes"],13,"#aea698")
+        if kind=="edit": return ico(I["code"],13,"#7fb7c9")
         return ico(I["term" if kind=="term" else "globe"],13,"#aea698")
     def vtab(kind,label,active,first):
         if active:
@@ -285,17 +286,64 @@ if VIEW!="single":
           f'<div style="position: absolute; inset: 58px 24px 24px">{DSVG}</div>'
           f'<div style="position: absolute; left: 10px; bottom: 10px; display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 10px; border-radius: 9px; background: #1e1c19; color: #aea698; font-size: 12px"><span>−</span><span>100%</span><span>+</span></div></div>')
         return f'<div style="display: flex; flex: 1; min-height: 0">{lst}<div style="display: flex; flex-direction: column; flex: 1; min-width: 0">{head}{ban}{canvas}</div></div>'
+
+    K="#ffb3c1"; S_="#a9c08f"; N="#d0a868"; C="#6f685c"; T="#7fb7c9"; F="#ecdcbd"; P="#d8d0c2"
+    def sp(c,t): return f'<span style="color: {c}">{t}</span>'
+    CODE=[
+     (sp(K,"import")+" { "+sp(T,"CartTotals")+" } "+sp(K,"from")+" "+sp(S_,"'@/components/cart/totals'"),""),
+     (sp(K,"import")+" { "+sp(F,"getCart")+" } "+sp(K,"from")+" "+sp(S_,"'@/lib/cart'"),""),
+     (sp(K,"import")+" { "+sp(F,"createPaymentIntent")+" } "+sp(K,"from")+" "+sp(S_,"'@/lib/stripe'"),""),
+     ("",""),
+     (sp(K,"export default async function")+" "+sp(F,"CheckoutPage")+"() {",""),
+     ("  "+sp(K,"const")+" cart = "+sp(K,"await")+" "+sp(F,"getCart")+"()",""),
+     ("  "+sp(K,"const")+" subtotal = cart.items."+sp(F,"reduce")+"((sum, item) =&gt; sum + item.price * item.qty, "+sp(N,"0")+")","add"),
+     ("  "+sp(K,"const")+" shipping = subtotal &gt; "+sp(N,"7500")+" ? "+sp(N,"0")+" : "+sp(N,"600"),"add"),
+     ("  "+sp(K,"const")+" intent = "+sp(K,"await")+" "+sp(F,"createPaymentIntent")+"(subtotal + shipping)","mod"),
+     ("",""),
+     ("  "+sp(K,"return")+" (",""),
+     ("    &lt;"+sp(T,"main")+" "+sp(F,"className")+"="+sp(S_,'"checkout"')+"&gt;",""),
+     ("      &lt;"+sp(T,"h1")+"&gt;Checkout&lt;/"+sp(T,"h1")+"&gt;",""),
+     ("      "+sp(C,"{/* order summary */}"),""),
+     ("      &lt;"+sp(T,"OrderSummary")+" "+sp(F,"items")+"={cart.items} /&gt;",""),
+     ("      &lt;"+sp(T,"CartTotals")+" "+sp(F,"subtotal")+"={subtotal} "+sp(F,"shipping")+"={shipping} /&gt;","add"),
+     ("      &lt;"+sp(T,"PayButton")+" "+sp(F,"clientSecret")+"={intent.client_secret} /&gt;",""),
+     ("    &lt;/"+sp(T,"main")+"&gt;",""),
+     ("  )",""),
+     ("}",""),
+    ]
+    def editor(state="Saved",conflict=False,pad=False,cur=8):
+        scol={"Saved":"#918979","Edited":"#aea698","Not saved":"#d0a868"}[state]
+        head=(f'<div style="display: flex; align-items: center; justify-content: space-between; flex: none; height: 36px; padding: 0 {"280px" if pad else "16px"} 0 16px; font-size: 12px"><div style="display: flex; align-items: center; gap: 6px; color: #918979"><span>app</span><span style="color: #6f685c">/</span><span>checkout</span><span style="color: #6f685c">/</span><span style="color: #f1ece3; font-weight: 500">page.tsx</span></div>'
+          f'<div style="display: flex; align-items: baseline; gap: 12px"><span style="color: {scol}; font-size: 11.5px">{state}</span><span style="color: #6f685c; font: 11px \'Geist Mono\', ui-monospace, monospace">TypeScript JSX</span></div></div>')
+        ban=(f'<div style="display: flex; align-items: center; justify-content: space-between; gap: 14px; flex: none; margin: 0 {"276px" if pad else "12px"} 8px 12px; padding: 10px 12px 10px 14px; border: 1px solid rgba(208, 168, 104, 0.35); border-radius: 12px; background: rgba(208, 168, 104, 0.06)"><span>This file changed on disk while you were editing.</span>'
+          '<div style="display: flex; gap: 6px; flex: none"><button type="button" class="tap" style="height: 28px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: #aea698; font: 500 12.5px \'Geist\', system-ui, sans-serif">Overwrite</button><button type="button" class="key" style="height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: #ecdcbd; color: #2a2212; font: 600 12.5px \'Geist\', system-ui, sans-serif">Reload from disk</button></div></div>') if conflict else ''
+        CARET='<span style="display: inline-block; width: 1.5px; height: 15px; margin-left: 1px; vertical-align: -3px; background: #ecdcbd"></span>'
+        rows=""
+        for i,(code,mark) in enumerate(CODE):
+            on=i==cur
+            bar={"add":"#8fcf9b","mod":"#d0a868","":"transparent"}[mark]
+            rows+=(f'<div style="display: flex; height: 20px; background: {"rgba(241, 236, 227, 0.045)" if on else "none"}">'
+              f'<span style="width: 3px; flex: none; background: {bar}"></span><span style="width: 38px; flex: none; padding-right: 12px; text-align: right; color: {"#aea698" if on else "#6f685c"}">{i+1}</span>'
+              f'<span style="white-space: pre; color: {P}">{code}{CARET if on else ""}</span></div>')
+        body=f'<div style="flex: 1; min-height: 0; padding: 4px 0 12px; overflow: hidden; font: 12.5px/20px \'Geist Mono\', ui-monospace, monospace">{rows}</div>'
+        return f'<div style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0">{head}{ban}{body}</div>'
     ALL=[("agent","Claude Code"),("term","Terminal 1"),("globe","localhost:3000")]
     if VIEW=="tabs":
         MAINPAD="0 0 0 280px"
         if WT=="fix": ALL=[("agent2","Codex"),("term","Terminal 1")]
         center=f'<div style="display: flex; flex: 1; min-width: 0; padding: 8px 12px 12px">{pane(ALL,agentc)}</div>'
+    elif VIEW in ("edit","editconflict"):
+        MAINPAD="0 0 0 280px"
+        _d='<span aria-label="Unsaved" style="width: 6px; height: 6px; margin-left: 2px; border-radius: 50%; background: #ecdcbd"></span>' if VIEW=="editconflict" else ''
+        center=f'<div style="display: flex; flex: 1; min-width: 0; padding: 8px 12px 12px">{pane([("agent","Claude Code"),("edit","page.tsx"+_d),("edit","totals.tsx"),("term","Terminal 1")],editor("Not saved" if VIEW=="editconflict" else "Saved",VIEW=="editconflict",True),1)}</div>'
     elif VIEW in ("draw","drawconflict"):
         MAINPAD="0 0 0 280px"; right=""
         center=f'<div style="display: flex; flex: 1; min-width: 0; padding: 8px 12px 12px">{pane(ALL+[("draw","Diagrams")],diag(True,"Not saved" if VIEW=="drawconflict" else "Saved",VIEW=="drawconflict"),3)}</div>'
     elif VIEW.startswith("solo"):
+        _right_keep=right
         MAINPAD="0 0 0 280px"; right=""
-        body_={"soloterm":termc,"solobrowser":browserc,"solodraw":diag(True,"Saved")}[VIEW]
+        if VIEW=="soloedit": right=_right_keep
+        body_={"soloedit":editor("Saved",False,True),"soloterm":termc,"solobrowser":browserc,"solodraw":diag(True,"Saved")}[VIEW]
         center=f'<div style="display: flex; flex: 1; min-width: 0; min-height: 0; padding: 12px"><div style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; border-radius: 14px; background: {PB}; overflow: hidden">{body_}</div></div>'
     elif VIEW in ("term","browser"):
         MAINPAD="0 0 0 280px"; right=""
@@ -314,6 +362,8 @@ if VIEW!="single":
            "splitwt": lambda: row(pane([("agent",'Claude Code')],agentp("working")),pane([("agent2",'Codex')],agentp("approval"))),
            "splitwt3": lambda: row(pane([("agent",'Claude Code')],agentp("working")),col(pane([("agent2",'Codex')],agentp("approval")),pB())),
            "splitdraw": lambda: row(pane([("agent","Claude Code")],chat("drawing")+'<div style="flex: 1"></div>\n'+comp),pane([("draw","Diagrams")],diag(False,"Saved"))),
+           "splitedit": lambda: row(pane([("agent","Claude Code")],agentp("working")),pane([("edit","page.tsx"),("edit","totals.tsx")],editor("Saved"))),
+           "splitedit3": lambda: row(pane([("edit","page.tsx"),("edit","totals.tsx")],editor("Saved")),col(pane([("agent","Claude Code")],agentp("working")),pT())),
            "splitv": lambda: col(pA(),pT()),
            "splitl": lambda: row(pA(),col(pB(),pT())),
            "splitb": lambda: col(row(pA(),pB()),pT()),

@@ -233,6 +233,46 @@
    "h": 800,
    "title": "Sidebar closed: terminal",
    "is_interactive": true
+  },
+  "EditTab.dc.html": {
+   "x": 1360,
+   "y": 6440,
+   "w": 1280,
+   "h": 800,
+   "title": "Editor: tab",
+   "is_interactive": true
+  },
+  "EditConflict.dc.html": {
+   "x": 2720,
+   "y": 6440,
+   "w": 1280,
+   "h": 800,
+   "title": "Editor: changed on disk",
+   "is_interactive": true
+  },
+  "SoloEdit.dc.html": {
+   "x": 4080,
+   "y": 6440,
+   "w": 1280,
+   "h": 800,
+   "title": "Editor: on its own",
+   "is_interactive": true
+  },
+  "EditSplit.dc.html": {
+   "x": 5440,
+   "y": 6440,
+   "w": 1280,
+   "h": 800,
+   "title": "Editor: beside the agent",
+   "is_interactive": true
+  },
+  "EditSplit3.dc.html": {
+   "x": 6800,
+   "y": 6440,
+   "w": 1280,
+   "h": 800,
+   "title": "Editor: with agent and terminal",
+   "is_interactive": true
   }
  },
  "order": [
@@ -263,7 +303,12 @@
   "ClosedAgent.dc.html",
   "ClosedTabs.dc.html",
   "ClosedSplit.dc.html",
-  "ClosedTerminal.dc.html"
+  "ClosedTerminal.dc.html",
+  "EditTab.dc.html",
+  "EditConflict.dc.html",
+  "SoloEdit.dc.html",
+  "EditSplit.dc.html",
+  "EditSplit3.dc.html"
  ],
  "notes": {},
  "designSystems": []

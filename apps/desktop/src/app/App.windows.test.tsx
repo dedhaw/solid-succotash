@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeBroadcastChannel } from "../test/fakeBroadcastChannel";
 
@@ -113,36 +113,62 @@ describe("main window top bar", () => {
     );
   });
 
-  it("keeps the worktree's own name visible and the full path in the tooltip", async () => {
+  it("names the repository in the centre, and just the app when there is none", async () => {
     const { App, shell } = await openWindow();
-    const path = "/private/tmp/claude-501/s/checkouts/fix-login";
-    shell.getState().setActiveWorktree(path);
-    const { container } = render(<App />);
-
-    const label = container.querySelector(".topbar-worktree");
-    expect(label).toHaveAttribute("title", path);
-    expect(label).toHaveTextContent(path);
-    // The name is its own element, which the stylesheet never shrinks.
-    expect(label?.querySelector(".topbar-worktree-name")).toHaveTextContent(/^fix-login$/);
-    expect(label?.querySelector(".topbar-worktree-parent")).toHaveTextContent(
-      "/private/tmp/claude-501/s/checkouts/",
-    );
-  });
-
-  it("says so when no worktree is selected", async () => {
-    const { App } = await openWindow();
     render(<App />);
-    expect(screen.getByText("No worktree selected")).toBeInTheDocument();
+    expect(screen.getByText("Workspace")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch repository" })).not.toBeInTheDocument();
+
+    // Before the daemon has listed it, a worktree stands in for its repository.
+    act(() => shell.getState().setActiveWorktree("/private/tmp/checkouts/fix-login"));
+    expect(screen.getByRole("button", { name: "Switch repository" })).toHaveTextContent(
+      "fix-login",
+    );
+    expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
   });
 
-  it("restores the tab and worktree from before a reload", async () => {
+  it("restores the repository's tabs and layout from before a reload", async () => {
+    const repo = { id: "r1", path: "/repo", name: "repo" };
+    const worktree = {
+      repo: "r1",
+      path: "/repo",
+      branch: "main",
+      head: "abc",
+      detached: false,
+      bare: false,
+      locked: false,
+      prunable: false,
+      main: true,
+      dirty: false,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const { pathname } = new URL(String(input instanceof Request ? input.url : input));
+        let body: unknown = {};
+        if (pathname === "/api/fs/tree") body = { path: "", entries: [], truncated: false };
+        if (pathname === "/api/worktrees") body = [{ repo, worktrees: [worktree], error: null }];
+        return new Response(JSON.stringify(body), { status: 200 });
+      }),
+    );
+
     const before = await openWindow();
-    before.shell.getState().setActiveWorktree("/repo/feature");
-    before.shell.getState().setActiveMain("editor");
+    before.shell.getState().setActiveWorktree("/repo");
+    const first = render(<before.App />);
+    const { useWorkspace: workspaceBefore } = await import("./workspace/store");
+    await waitFor(() => expect(workspaceBefore.getState().repo?.id).toBe("r1"));
+    act(() => {
+      workspaceBefore.getState().openTab("editor");
+      workspaceBefore.getState().setLayout("cols2");
+    });
+    first.unmount();
 
     const { App } = await openWindow();
     const { container } = render(<App />);
+    const { useWorkspace } = await import("./workspace/store");
+    await waitFor(() => expect(useWorkspace.getState().repo?.id).toBe("r1"));
+    expect(useWorkspace.getState().layout).toBe("cols2");
+    expect(container.querySelectorAll(".st-pane")).toHaveLength(2);
     expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
-    expect(container.querySelector(".topbar-worktree")).toHaveAttribute("title", "/repo/feature");
   });
 });

@@ -5,12 +5,14 @@
 //! `apps/desktop/src/features/<feature>/`.
 
 pub mod agents;
+pub mod changes;
 pub mod event;
 pub mod fs;
 pub mod models;
 pub mod network;
 pub mod notify;
 pub mod relay;
+pub mod statusline;
 pub mod terminal;
 pub mod worktrees;
 

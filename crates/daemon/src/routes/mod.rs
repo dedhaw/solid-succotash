@@ -4,12 +4,14 @@
 //! `State<AppState>` and return `ApiResult<Json<T>>`.
 
 pub mod agents;
+pub mod changes;
 pub mod events;
 pub mod fs;
 pub mod models;
 pub mod network;
 pub mod notify;
 pub mod relay;
+pub mod statusline;
 pub mod terminal;
 pub mod worktrees;
 
@@ -28,4 +30,6 @@ pub fn router() -> Router<AppState> {
         .nest("/notify", notify::router())
         .nest("/models", models::router())
         .nest("/relay", relay::router())
+        .nest("/changes", changes::router())
+        .nest("/statusline", statusline::router())
 }

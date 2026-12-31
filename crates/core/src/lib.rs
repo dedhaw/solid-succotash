@@ -10,11 +10,13 @@ pub mod events;
 mod path;
 
 pub mod agents;
+pub mod changes;
 pub mod fs;
 pub mod models;
 pub mod network;
 pub mod notify;
 pub mod relay;
+pub mod statusline;
 pub mod terminal;
 pub mod worktrees;
 
@@ -36,6 +38,8 @@ pub struct Core {
     pub notify: Arc<notify::Service>,
     pub models: Arc<models::Service>,
     pub relay: Arc<relay::Service>,
+    pub changes: Arc<changes::Service>,
+    pub statusline: Arc<statusline::Service>,
 }
 
 impl Core {
@@ -52,8 +56,11 @@ impl Core {
         };
         let terminal = Arc::new(terminal::Service::new(ctx.clone()));
         let spawner: Arc<dyn Spawner> = terminal.clone();
+        let worktrees = Arc::new(worktrees::Service::new(ctx.clone()));
         Ok(Self {
-            worktrees: Arc::new(worktrees::Service::new(ctx.clone())),
+            changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
+            statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
+            worktrees,
             agents: Arc::new(agents::Service::new(ctx.clone(), spawner)),
             fs: Arc::new(fs::Service::new(ctx.clone())),
             network: Arc::new(network::Service::new(ctx.clone())),

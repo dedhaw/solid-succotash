@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::{Error, Result};
@@ -16,13 +17,14 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) struct Output {
     pub success: bool,
+    /// The exit code; `None` when a signal ended git.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
 
-/// Runs `git -C <dir> <args...>` and returns whatever it printed, whether it
-/// succeeded or not. Fails only if git could not be run at all.
-pub(crate) async fn output<I, S>(dir: &Path, args: I) -> Result<Output>
+/// `git -C <dir> <args...>`, set up to run unattended.
+fn command<I, S>(dir: &Path, args: I) -> Command
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -51,14 +53,25 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    command
+}
 
-    let child = command.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Error::other("git is not installed, or not on the daemon's PATH")
-        } else {
-            Error::other(format!("could not run git: {error}"))
-        }
-    })?;
+fn spawn_error(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Error::other("git is not installed, or not on the daemon's PATH")
+    } else {
+        Error::other(format!("could not run git: {error}"))
+    }
+}
+
+/// Runs `git -C <dir> <args...>` and returns whatever it printed, whether it
+/// succeeded or not. Fails only if git could not be run at all.
+pub(crate) async fn output<I, S>(dir: &Path, args: I) -> Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let child = command(dir, args).spawn().map_err(spawn_error)?;
 
     let finished = tokio::time::timeout(TIMEOUT, child.wait_with_output())
         .await
@@ -66,9 +79,79 @@ where
 
     Ok(Output {
         success: finished.status.success(),
+        code: finished.status.code(),
         stdout: String::from_utf8_lossy(&finished.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&finished.stderr).into_owned(),
     })
+}
+
+/// Like [`output`], but keeps at most `max_bytes` of stdout and stops git as
+/// soon as it has printed more, so a huge diff is never held in memory.
+///
+/// The second value is true when output was cut. Cut output ends at the end
+/// of a line, and `success` and `code` then say nothing (git was killed).
+pub(crate) async fn output_capped<I, S>(
+    dir: &Path,
+    args: I,
+    max_bytes: usize,
+) -> Result<(Output, bool)>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    /// Enough for any explanation git gives; more is noise.
+    const MAX_STDERR_BYTES: u64 = 64 * 1024;
+
+    let mut child = command(dir, args).spawn().map_err(spawn_error)?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+
+    let work = async {
+        // Read on its own task, so git never blocks on a full stderr pipe
+        // while stdout is being read.
+        let errors = tokio::spawn(async move {
+            let mut text = Vec::new();
+            let _ = (&mut stderr)
+                .take(MAX_STDERR_BYTES)
+                .read_to_end(&mut text)
+                .await;
+            // Keep draining so git is never stuck writing.
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            text
+        });
+
+        let mut bytes = Vec::new();
+        (&mut stdout)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        let truncated = bytes.len() > max_bytes;
+        if truncated {
+            bytes.truncate(max_bytes);
+            let end = bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index + 1);
+            bytes.truncate(end);
+            let _ = child.start_kill();
+        }
+        drop(stdout);
+        let status = child.wait().await?;
+        let errors = errors.await.unwrap_or_default();
+        Ok::<_, std::io::Error>((
+            Output {
+                success: truncated || status.success(),
+                code: status.code(),
+                stdout: String::from_utf8_lossy(&bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&errors).into_owned(),
+            },
+            truncated,
+        ))
+    };
+
+    Ok(tokio::time::timeout(TIMEOUT, work)
+        .await
+        .map_err(|_| Error::other("git did not finish in time"))??)
 }
 
 /// Runs git and returns its stdout. A git failure becomes [`Error::Invalid`]
@@ -158,6 +241,23 @@ mod tests {
             ),
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn capped_output_is_cut_at_a_line_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        // `git help -a` prints far more than 200 bytes and needs no repository.
+        let (cut, truncated) = output_capped(tmp.path(), ["help", "-a"], 200)
+            .await
+            .unwrap();
+        assert!(truncated);
+        assert!(cut.stdout.len() <= 200);
+        assert!(cut.stdout.ends_with('\n'), "{:?}", cut.stdout);
+
+        let (whole, truncated) = output_capped(tmp.path(), ["version"], 200).await.unwrap();
+        assert!(!truncated);
+        assert!(whole.success);
+        assert!(whole.stdout.starts_with("git version"));
     }
 
     #[tokio::test]

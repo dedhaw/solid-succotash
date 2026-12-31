@@ -39,8 +39,10 @@ too.
 | Native | `apps/desktop/src-tauri/src/features/<feature>.rs` | `<feature>_cmd(action, args)` |
 
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
-`notify` (UI: `notifications`), `models`, `relay`, plus UI/native-only
-`browser`, `windows`, `mobile`, `diagrams`.
+`notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
+`features/environment/changes.ts`), `statusline` (client:
+`features/statusline/api.ts`), plus UI/native-only `browser`, `windows`,
+`mobile`, `diagrams`.
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,
 `Cargo.toml`, `package.json`) already wire every slot. A feature should not
@@ -52,13 +54,18 @@ unchanged.
 
 - **Starting a process**: `core::Spawner::spawn(SpawnRequest)` returns a
   terminal id. `terminal::Service` implements it; `agents::Service` receives it.
+  (Agent chats are the exception: they are plain child processes of the agents
+  service, with no terminal. See [features/agents.md](features/agents.md).)
 - **Stopping a process**: `POST /api/terminal/{id}/kill` ends it and keeps the
   terminal listed with its output (`running: false`, null `exit_code`).
   `DELETE /api/terminal/{id}` also removes the terminal.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
-  `activeMain`, settings).
+  `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
+  in `src/app/workspace/store.ts` (open repository, workspaces, split layout,
+  panes and tabs, trays). The window's regions, the tab-kind registry and
+  which files each piece of UI work owns: [ui-shell.md](ui-shell.md).
 - **Pop-out windows**: load `index.html?view=<featureId>[&widget=1]`; `App`
   renders that as a single panel.
 - **Commands**: `useCommands([...])` from `src/app/commands` adds entries to the
@@ -73,6 +80,10 @@ unchanged.
 | `terminal` | `exited` | `{ id, exit_code }` (`exit_code` null if killed) |
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
+| `agent_chat` | `session` | a whole `ChatSession`: started, or its status, pending permission requests or sub-agents changed |
+| `agent_chat` | `item` | `{ session_id, seq, item }`: a transcript item was added or replaced |
+| `agent_chat` | `delta` | `{ session_id, seq, item_id, text }`: more streamed text |
+| `agent_chat` | `removed` | `{ id }` |
 | `worktrees` | `changed` | `{ repo }` |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
