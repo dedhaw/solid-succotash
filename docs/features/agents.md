@@ -565,6 +565,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
+| `GET /chats/{id}/workflows/{item_id}/agents/{index}` | | What one agent of a workflow said and did, see [its transcript](#the-transcript-of-an-agent-in-a-workflow) | `WorkflowTranscript` |
 | `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
 | `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
@@ -1039,6 +1040,40 @@ Checked with Claude Code 2.1.352, by running it with `stream-json` input:
   rightly; output not yet told, and a command cut off, across a restart; an
   ended chat; a chat of commands only; and an output that gave an order, which
   the agent did not follow.
+
+### The transcript of an agent in a workflow
+
+`GET /chats/{id}/workflows/{item_id}/agents/{index}` answers with a
+`WorkflowTranscript`:
+
+```ts
+{
+  items: ChatItem[],     // user (its task), assistant, tool, subagent, notice; at_ms is 0: not known
+  truncated?: true,      // what came before `items` was left out
+  missing?: "not_recorded" | "no_file" | "not_understood" // then `items` is empty
+}
+```
+
+Claude Code does not print what these agents say. It writes it to a file for
+each, in a folder that it names, and **neither the files' names nor their lines
+are documented**: its documentation says that they change between versions. They
+were read with 2.1.352. So this is an extra that any release can take away
+([ADR-018](../adr/018-a-clis-own-files-are-an-extra.md)):
+
+- `not_recorded`: the CLI named no folder, or no id for this agent (also a
+  workflow that ran before the daemon kept the folder). `no_file`: there is no
+  file (yet, or any more: the CLI deletes old ones). `not_understood`: there is
+  one, and nothing in it makes sense to the daemon. All are answered with
+  `200`; an unknown chat, workflow or agent is a `404`.
+- Lines that are not understood are skipped, and so is a last one that is still
+  being written.
+- Files are only read, and only as plain files in Claude Code's own `projects`
+  folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`), links followed. The folder is
+  kept with the saved chat and never sent to a client.
+- Of a file the last 16 MiB are read, and the last 500 items or 2 MiB answered.
+  Texts and outputs are cut as in a chat.
+- Nothing is published when it grows. A client asks again when the agent's entry
+  in the `workflow` item changes.
 
 ### Agents that sleep
 
@@ -1518,7 +1553,7 @@ null, an empty list or false); a daemon from before the field never sends it:
   has ended, until the provider reports its end. `phases` is `{ index, title
   }[]`, every phase the script names. `agents` is what the script has started
   or asked for so far, at most 200 (`agents_omitted` counts the others): how
-  many there will be nobody knows. Each is `{ index, label, status, phase?,
+  many there will be nobody knows. Each is `{ index, id?, label, status, phase?,
   model?, prompt?, tool?, activity?, started_at_ms?, tool_uses?, tokens?,
   duration_ms?, result?, error? }`. `phase` is the `index` of its phase.
   `status` is `waiting` (for a free place), `running`, `done`, `failed` or
@@ -1526,8 +1561,10 @@ null, an empty list or false); a daemon from before the field never sends it:
   it used last and on what, while it runs. `prompt`, `result` and `error` are
   how these begin, on one line of at most 240 characters; they count towards
   the 4 MiB of detail. The numbers are the provider's: one that is absent was
-  not reported, so a client shows none. What the agents of a workflow say and
-  call is not in the transcript.
+  not reported, so a client shows none. `id` is the provider's own id for it:
+  with one, what the agent said and called can be
+  [asked for](#the-transcript-of-an-agent-in-a-workflow). It is not in the
+  chat's transcript.
 - A permission request or question outlives a turn while a sub-agent goes on
   after it, since it may be that sub-agent's. The chat stays `needs` until it is
   answered, the CLI withdraws it, or the chat is interrupted. An interrupt then
@@ -1894,7 +1931,10 @@ What a Claude Code chat does and does not do:
   of the whole and either `workflow_progress` (every phase and agent) or
   `workflow_agent_tool_calls` (only counts); `task_notification` ends it.
   An agent in `state: "start"` without `startedAt` waits; `error` with
-  `endedWithRun` was stopped, not failed.
+  `endedWithRun` was stopped, not failed. `transcriptDir` in the call's result
+  and each agent's `agentId` say where its transcript is, which
+  `chat/workflow_transcript.rs` reads
+  ([ADR-018](../adr/018-a-clis-own-files-are-an-extra.md)).
 - **Commands in the background**: one (`Bash` with `run_in_background`) is a
   task too: `task_started` with `task_type: "local_bash"` and
   `is_backgrounded: true`, a result at once with

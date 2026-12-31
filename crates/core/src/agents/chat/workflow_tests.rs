@@ -251,3 +251,60 @@ async fn a_long_list_is_cut_and_the_rest_counted() {
     assert_eq!((agents.len(), agents_omitted), (200, 49));
     assert!(agents.iter().all(|agent| agent.index != 3), "no guess");
 }
+
+/// Asks for an agent of the workflow, with the files under `projects`.
+async fn ask(
+    bench: &Bench,
+    id: &str,
+    projects: &std::path::Path,
+    index: u32,
+) -> Result<WorkflowTranscript> {
+    let items = bench.transcript(id).items;
+    let workflow = |item: &&ChatItem| matches!(item.body, ChatItemBody::Workflow { .. });
+    let item = items.iter().find(workflow).unwrap().id.clone();
+    bench
+        .chat
+        .workflow_transcript_in(Some(projects.to_path_buf()), id, &item, index)
+        .await
+}
+
+#[tokio::test]
+async fn an_agents_transcript_is_found_by_what_the_cli_said_also_after_a_restart() {
+    let mut told = Told::new().await;
+    let projects = told.bench.dir("projects");
+    let dir = told.bench.dir("projects/p/wf");
+    let lines = DONE.replace("/never/read", dir.to_str().unwrap());
+    told.read(&lines, "async_launched");
+    told.read(&lines, "\"state\":\"done\"");
+    let missing = |answer: WorkflowTranscript| answer.missing;
+    let answer = ask(&told.bench, &told.id, &projects, 1).await.unwrap();
+    assert_eq!(missing(answer), Some(TranscriptMissing::NoFile));
+
+    let agent = told.agents()[0].id.clone().expect("the CLI's id");
+    let said = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#;
+    std::fs::write(dir.join(format!("agent-{agent}.jsonl")), said).unwrap();
+    let answer = ask(&told.bench, &told.id, &projects, 1).await.unwrap();
+    assert_eq!((answer.items.len(), answer.missing), (1, None));
+
+    let unknown = ask(&told.bench, &told.id, &projects, 99).await;
+    assert!(matches!(unknown, Err(Error::NotFound(_))));
+    let chat = &told.bench.chat;
+    let unknown = chat.workflow_transcript(&told.id, "i999", 1).await;
+    assert!(matches!(unknown, Err(Error::NotFound(_))));
+
+    told.bench.chat.shutdown();
+    let again = told.bench.restarted(Some(resuming(SILENT)));
+    let answer = ask(&again, &told.id, &projects, 1).await.unwrap();
+    assert_eq!((answer.items.len(), answer.missing), (1, None));
+}
+
+#[tokio::test]
+async fn without_the_folder_there_is_no_transcript() {
+    let mut told = Told::new().await;
+    let lines = DONE.replace("transcriptDir", "elsewhere");
+    told.read(&lines, "\"state\":\"done\"");
+    let projects = told.bench.dir("projects");
+    let answer = ask(&told.bench, &told.id, &projects, 1).await.unwrap();
+    assert_eq!(answer.missing, Some(TranscriptMissing::NotRecorded));
+    assert!(answer.items.is_empty());
+}

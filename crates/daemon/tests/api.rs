@@ -392,6 +392,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/agents/chats/x/title", &["POST"]),
     ("/api/agents/chats/x/permissions/y", &["GET", "POST"]),
     ("/api/agents/chats/x/questions/y", &["POST"]),
+    ("/api/agents/chats/x/workflows/y/agents/z", &["GET"]),
     ("/api/fs/tree", &["GET"]),
     ("/api/fs/files", &["GET"]),
     ("/api/fs/file", &["GET", "PUT", "DELETE"]),
