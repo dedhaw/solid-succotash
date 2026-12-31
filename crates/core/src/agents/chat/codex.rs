@@ -21,6 +21,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -271,8 +272,8 @@ struct CodexCodec {
     defaults: Option<Defaults>,
     /// The sub-agents, by conversation.
     subagents: HashMap<String, SubagentTurn>,
-    /// The last plan of each conversation.
-    plans: HashMap<String, Value>,
+    /// The last plan of each conversation, as a hash: only to see a repeat.
+    plans: HashMap<String, u64>,
     /// The last turn was cut short and nothing new was started: a sub-agent
     /// that starts now is a late one of that turn.
     cut_short: bool,
@@ -634,8 +635,10 @@ impl CodexCodec {
         else {
             return Vec::new();
         };
-        let before = self.plans.insert(thread.into(), params["plan"].clone());
-        if steps.is_empty() || before.as_ref() == Some(&params["plan"]) {
+        let mut hash = DefaultHasher::new();
+        params["plan"].hash(&mut hash);
+        let hash = hash.finish();
+        if self.plans.insert(thread.into(), hash) == Some(hash) || steps.is_empty() {
             return Vec::new();
         }
         let now = short_line(&plan::progress(steps, "step"), MAX_SUMMARY_CHARS);
