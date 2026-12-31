@@ -448,6 +448,130 @@ async fn the_daemon_ends_after_its_agents_have_ended_their_commands() {
     assert_eq!(bench.saved(&id)["session"]["running"], true);
 }
 
+/// Its agent works until it is asked to leave.
+const WORKS: &str = "read -r line; echo Heard; while read -r line; do :; done";
+
+fn continued(transcript: &ChatTranscript) -> usize {
+    let asked = |item: &&ChatItem| matches!(&item.body, ChatItemBody::User { text, .. } if text == CONTINUE_MESSAGE);
+    transcript.items.iter().filter(asked).count()
+}
+
+/// Told to quit just as it carries a chat on: the agent is not started any
+/// more, which is no reason to give the chat up.
+#[tokio::test]
+async fn a_chat_that_was_about_to_be_carried_on_is_carried_on_by_the_next_daemon() {
+    let bench = Bench::new(resuming(WORKS));
+    let id = bench.start(Some("go")).await;
+    bench.until(&id, |it| said(it) == ["Heard"]).await;
+    bench.tell(&id, [Update::ProviderSession("one".into())]);
+    bench.chat.shutdown();
+    bench.chat.gone().await;
+
+    let closing = bench.restarted(Some(resuming(WORKS)));
+    closing.chat.launcher.closing.store(true, Ordering::Release);
+    // It is refused in this time.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    closing.chat.flush();
+    let saved = |bench: &Bench| {
+        let session = &bench.saved(&id)["session"];
+        (session["status"].clone(), session["running"].clone())
+    };
+    let cut_off = ("working".into(), true.into());
+    assert_eq!(saved(&closing), cut_off, "written before the end");
+    closing.chat.shutdown();
+    closing.chat.gone().await;
+    assert_eq!(saved(&closing), cut_off);
+    assert_eq!(continued(&closing.transcript(&id)), 0);
+
+    let next = bench.restarted(Some(resuming(WORKS)));
+    let transcript = next.until(&id, |it| said(it).len() == 2).await;
+    assert_eq!(continued(&transcript), 1);
+    assert!(transcript.session.running);
+}
+
+/// A start that hangs holds its chat's lock for as long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_that_is_stuck_does_not_hold_up_the_end_of_the_others() {
+    let bench = Bench::new(resuming(WORKS));
+    let (stuck, other) = (bench.start(Some("go")).await, bench.start(Some("go")).await);
+    for id in [&stuck, &other] {
+        bench.until(id, |it| said(it) == ["Heard"]).await;
+    }
+    bench.chat.flush();
+    let entry = bench.chat.entry(&stuck).unwrap();
+    let mut held = entry.state.lock().unwrap();
+    held.session.title = "Changed while stuck".into();
+    held.store.mark(&stuck);
+    bench.tell(&other, [Update::ProviderSession("changed".into())]);
+
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| bench.chat.shutdown());
+        let left = Instant::now() + Duration::from_secs(60);
+        while bench.session(&other).running || !bench.saved(&other).to_string().contains("changed")
+        {
+            assert!(Instant::now() < left, "it waited for the stuck one");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!ending.is_finished());
+        // In time after all: its change is not lost either.
+        drop(held);
+    });
+    let saved = &bench.saved(&stuck)["session"];
+    assert_eq!(saved["title"], "Changed while stuck");
+    assert_eq!(saved["status"], "working");
+}
+
+/// A pipe nobody reads is a disk that hangs.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_hangs_does_not_keep_the_agents_from_leaving() {
+    let bench = Bench::new(resuming(WORKS));
+    let ids = [bench.start(Some("go")).await, bench.start(Some("go")).await];
+    for id in &ids {
+        bench.until(id, |it| said(it) == ["Heard"]).await;
+    }
+    bench.chat.flush();
+    let pipe = bench.chats_dir().join(format!("{}.json.tmp", ids[0]));
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&pipe)
+        .status();
+    assert!(made.unwrap().success());
+    for id in &ids {
+        bench.tell(id, [Update::ProviderSession("changed".into())]);
+    }
+
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| bench.chat.shutdown());
+        let left = Instant::now() + Duration::from_secs(60);
+        while ids.iter().any(|id| bench.session(id).running) {
+            if Instant::now() > left {
+                let _ = std::fs::read(&pipe);
+                panic!("the agents waited for the disk");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!ending.is_finished());
+        // The disk is back in time: every reader lets one write go on.
+        while !ending.is_finished() {
+            if let Ok(meta) = std::fs::symlink_metadata(&pipe) {
+                use std::os::unix::fs::FileTypeExt;
+                if meta.file_type().is_fifo() {
+                    let mut open = std::fs::OpenOptions::new();
+                    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
+                    let _ = open
+                        .read(true)
+                        .open(&pipe)
+                        .map(|mut from| std::io::Read::read_to_end(&mut from, &mut Vec::new()));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let saved = bench.saved(&ids[1]);
+    assert!(saved.to_string().contains("changed"));
+    assert_eq!(saved["session"]["status"], "working");
+}
+
 #[tokio::test]
 async fn the_last_line_counts_even_without_its_line_end() {
     let bench = Bench::new(plain("read -r line; printf 'First\\nLast words'; exit 3"));
@@ -1713,10 +1837,16 @@ async fn shutting_down_tries_a_failed_chat_at_once_and_then_no_more() {
         if works {
             s.unblock();
         }
-        s.save(Save::Last, now);
+        s.store.freeze();
+        let last = s
+            .bench
+            .with_state(&s.bad, |state| last_copy(state, &s.store));
+        write_last(&s.store, &s.bench.chat.sessions, last);
         assert_eq!(s.is_saved(&s.bad), works);
-        // A try left over would keep the writing task busy for nothing.
-        assert!(s.store.retries(None).is_empty());
+        assert!(!s.store.unsaved(&s.bad));
+        s.store.mark(&s.good);
+        s.save(Save::All, now);
+        assert!(!s.is_saved(&s.good), "nothing but last copies any more");
     }
 }
 
