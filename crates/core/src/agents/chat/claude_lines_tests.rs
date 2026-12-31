@@ -502,3 +502,25 @@ fn work_that_would_end_with_the_process_is_known() {
     );
     assert!(codec.has_work());
 }
+
+#[test]
+fn a_line_cut_short_ends_the_turn_only_if_it_was_its_end() {
+    let ends = |start: &str| !codec().decode_cut(start).is_empty();
+    assert!(ends(
+        r#"{"total_cost_usd":0.1,"is_error":false,"result":"xxx"#
+    ));
+    // Cut in the denials already, or with the type first.
+    assert!(ends(
+        r#"{"total_cost_usd":0.1,"permission_denials":[{"tool_input":{"a":"x"#
+    ));
+    assert!(ends(r#"{"type":"result","result":"xxx"#));
+    // Another kind of line, whatever it quotes or holds.
+    for other in [
+        r#"{"type":"user","message":{"content":[{"type":"result","total_cost_usd":1},"x"#,
+        r#"{"type":"assistant","text":"{\"type\":\"result\",\"total_cost_usd\":1","x":"x"#,
+        r#"xxxxxx"#,
+        "",
+    ] {
+        assert!(!ends(other), "{other}");
+    }
+}
