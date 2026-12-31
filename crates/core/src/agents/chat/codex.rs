@@ -1621,6 +1621,14 @@ const SIGNS: [char; 5] = [' ', '+', '-', '@', '\\'];
 const QUESTIONS: &str = "default_mode_request_user_input";
 const UNFINISHED: &str = "Under-development features enabled: ";
 
+const ABOUT_QUESTIONS: [&str; 6] = [
+    "threadId",
+    "turnId",
+    "itemId",
+    "questions",
+    "isBlocking",
+    "autoResolutionMs",
+];
 const ABOUT_A_QUESTION: [&str; 6] = ["id", "header", "question", "isOther", "isSecret", "options"];
 
 /// How much of a server's name is said in a sentence.
@@ -1845,19 +1853,26 @@ fn questions_asked(params: &Value) -> Option<Ask> {
         let fits = text.chars().count() <= limit;
         fits.then(|| (!text.is_empty()).then_some(text))
     };
-    let mut ids = Vec::new();
+    if !only(params, &ABOUT_QUESTIONS) {
+        return None;
+    }
+    let mut ids: Vec<String> = Vec::new();
     let mut questions: Vec<ChatQuestion> = Vec::new();
     for asked in params["questions"].as_array()? {
         let mut options = Vec::new();
         for option in asked["options"].as_array().into_iter().flatten() {
+            if !only(option, &["label", "description"]) {
+                return None;
+            }
             options.push(QuestionOption {
                 label: text(option, "label", MAX_OPTION_LABEL_CHARS)??,
                 description: text(option, "description", MAX_OPTION_DESCRIPTION_CHARS)?,
             });
         }
         let question = text(asked, "question", MAX_QUESTION_CHARS)??;
-        // The chat tells questions apart by their words.
-        let twice = questions.iter().any(|known| known.question == question);
+        let id = asked["id"].as_str()?.to_string();
+        // The chat tells questions apart by their words, Codex by their ids.
+        let twice = questions.iter().any(|known| known.question == question) || ids.contains(&id);
         if !only(asked, &ABOUT_A_QUESTION)
             || asked["isSecret"] == true
             || twice
@@ -1865,7 +1880,7 @@ fn questions_asked(params: &Value) -> Option<Ask> {
         {
             return None;
         }
-        ids.push(asked["id"].as_str()?.to_string());
+        ids.push(id);
         questions.push(ChatQuestion {
             question,
             header: text(asked, "header", MAX_QUESTION_HEADER_CHARS)?,
