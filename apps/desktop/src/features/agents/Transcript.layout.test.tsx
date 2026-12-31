@@ -29,6 +29,7 @@ const props = {
 
 const scroller = () => document.querySelector(".ag-scroll") as HTMLElement;
 let height = 1000;
+let view = 200;
 
 /** Calls every live observer, as the browser does when a watched box changes size. */
 let watching: Set<() => void>;
@@ -58,10 +59,11 @@ const motion = (reduced: boolean) =>
 
 beforeEach(() => {
   height = 1000;
+  view = 200;
   watching = new Set();
   vi.stubGlobal("ResizeObserver", FakeResizeObserver);
   vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => height);
-  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => 200);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => view);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -80,6 +82,24 @@ describe("the end of the transcript", () => {
     height = 1600;
     resized();
     expect(scroller().scrollTop).toBe(400);
+  });
+
+  it("is reached without a scroll when the view gets taller, as a phone's keyboard closes", () => {
+    render(<Transcript {...props} items={[user("u1")]} />);
+    scrollTo(800);
+    scrollTo(500);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+    view = 0; // hidden: it says nothing about where the reader is
+    resized();
+    view = 300;
+    resized();
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+    expect(scroller().scrollTop).toBe(500);
+
+    view = 480;
+    resized();
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    expect(scroller().scrollTop).toBe(1000);
   });
 
   it("is not watched any more once the transcript is gone", () => {
