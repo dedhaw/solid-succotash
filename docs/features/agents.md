@@ -2249,6 +2249,28 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the reader was. The text bar stays the agent's: sending a message goes
   back to the chat. `mainItems(items)` is the chat without what sub-agents
   said. A sub-agent whose item the daemon no longer keeps shows the chat.
+- **The swarm panel** (`SwarmPanel.tsx`, its rules in `swarm.ts`) is above the
+  composer, in the chat and in a sub-agent's view. It has a line for each
+  sub-agent and workflow that runs, and for those that ended since the last
+  message of the person. A lone sub-agent the agent waits for has no panel: its
+  row says it all. The head counts every agent, those inside a workflow too
+  ("6 agents, 5 running, 1 done"). A line has the state, the description, what
+  it does now, and the tools, tokens and time.
+  - Only what the provider reported is shown. Of a running one the time counts
+    on from `started_at_ms`; one that is over shows its `duration_ms`, or no
+    time. A sub-agent with no `started_at_ms` and no sign of life is "Waiting".
+  - A sub-agent started by another is indented under it. Of a long list those
+    that are done fold into one line. When all is over the panel folds to its
+    head, and the next message takes it away.
+  - A click on a line shows that sub-agent or workflow; a second click goes back.
+  - A narrow pane leaves out the tokens, then the tools.
+- **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
+  phases in order, also those not started or not reached, each with its agents.
+  A click on an agent shows its task, its model, and its answer or error, as
+  far as the CLI reports them. What such an agent says and does is not in the
+  CLI's stream, so there is no transcript of it.
+- Agents that run in a terminal have no panel: their own screen shows what they
+  start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
   pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
