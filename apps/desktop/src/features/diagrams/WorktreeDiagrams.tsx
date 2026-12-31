@@ -53,6 +53,8 @@ interface Doc {
   modifiedMs: number;
   /** Returns the unsaved drawing, or null when everything is saved. */
   read: (() => string) | null;
+  /** How many times `read` was taken, so a write that failed knows whether its text is still the newest. */
+  taken: number;
   timer: ReturnType<typeof setTimeout> | null;
   /** Writes run one at a time, so each sees the modification time the last one produced. */
   chain: Promise<void>;
@@ -377,11 +379,13 @@ export function WorktreeDiagrams({
         return Promise.resolve(false);
       }
       target.read = null;
+      target.taken += 1;
+      const turn = target.taken;
 
       const write = async (): Promise<boolean> => {
         const keep = () => {
-          // A newer edit, if there is one, already replaced this text.
-          target.read ??= () => text;
+          // Not over a newer edit, whether it is still waiting or its own write is queued.
+          if (target.taken === turn) target.read ??= () => text;
         };
         if (target.conflict && !force) {
           keep();
@@ -508,6 +512,7 @@ export function WorktreeDiagrams({
             name: file,
             modifiedMs: data.modified_ms,
             read: null,
+            taken: 0,
             timer: null,
             chain: Promise.resolve(),
             conflict: false,
@@ -701,19 +706,25 @@ export function WorktreeDiagrams({
     const target = current.current?.name === file ? current.current : null;
     const shown = shownRef.current === file;
     const index = list.entries.findIndex((entry) => entry.name === file);
+    const unsaved = target?.read ?? null;
     removing.current = true;
     setMode(null);
     try {
       if (target) {
         if (target.timer !== null) clearTimeout(target.timer);
         target.timer = null;
-        target.read = null;
+        if (unsaved) {
+          target.read = null;
+          target.taken += 1;
+        }
         // A write still in flight would bring the file back after the delete.
         await target.chain;
       }
       await deleteDiagram(root, file);
     } catch (error) {
       removing.current = false;
+      // The diagram is still there, so what was not saved yet still has to be.
+      if (target && unsaved && target.read === null) onEdit(target, unsaved);
       toast(`${displayName(file)} was not deleted: ${errorMessage(error)}`);
       void refresh();
       return;
