@@ -343,10 +343,15 @@ impl Inner {
                     return;
                 }
                 let code = exit_code(&event.payload);
-                let (title, body, level) = agent_finished(text("provider"), text("worktree"), code);
-                // No exit code means the agent was stopped, which the user
-                // did themselves: keep it in the history without announcing.
-                let announce = code.is_some();
+                let name = text("provider_name").filter(|name| !name.is_empty());
+                let name = name.or(text("provider"));
+                let crashed = event.payload.get("crashed").and_then(Value::as_bool);
+                let crashed = crashed.unwrap_or(false);
+                let (title, body, level) = agent_finished(name, text("worktree"), code, crashed);
+                // Otherwise no exit code means the agent was stopped, which
+                // the user did themselves: keep it in the history without
+                // announcing.
+                let announce = code.is_some() || crashed;
                 let origin = Origin {
                     source: SOURCE_AGENTS,
                     provider: text("provider").map(str::to_string),
@@ -435,6 +440,7 @@ fn agent_finished(
     provider: Option<&str>,
     worktree: Option<&str>,
     code: Option<i64>,
+    crashed: bool,
 ) -> (String, String, Level) {
     let provider = provider.map(|p| clean(p, false)).unwrap_or_default();
     let provider = if provider.is_empty() {
@@ -458,6 +464,11 @@ fn agent_finished(
         Some(code) => (
             format!("{provider} failed{place}"),
             Some(format!("Exit code {code}")),
+            Level::Error,
+        ),
+        None if crashed => (
+            format!("{provider} ended unexpectedly{place}"),
+            Some("It crashed, or was killed from outside the app".to_string()),
             Level::Error,
         ),
         None => (format!("{provider} stopped{place}"), None, Level::Info),

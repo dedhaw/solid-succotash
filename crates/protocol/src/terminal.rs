@@ -128,6 +128,10 @@ pub struct TerminalExited {
     pub id: String,
     /// `None` (JSON `null`) when the process was killed.
     pub exit_code: Option<i32>,
+    /// A signal ended it and nobody asked for that here: it crashed, or was
+    /// killed from outside. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
 }
 
 #[cfg(test)]
@@ -204,6 +208,7 @@ mod tests {
         let payload = TerminalExited {
             id: "t1".into(),
             exit_code: None,
+            crashed: false,
         };
         assert_eq!(
             serde_json::to_value(payload).unwrap(),
