@@ -153,6 +153,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 45-48 | daemon-restart |
 | 51-56 | approvals |
 | 57-58 | review-comments |
+| 59 | attention |
 
 ## A worked example
 

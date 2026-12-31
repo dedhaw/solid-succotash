@@ -45,6 +45,31 @@ function worktreeMakerBody(repo: string): string {
 }
 
 /**
+ * A stand-in that says it waits for a person when it is told to, with the
+ * sequence the coding agents use for it (OSC 7501, docs/features/agents.md,
+ * "What a terminal agent says it is doing"). The cue file holds its question,
+ * as the sequence wants it: in base64.
+ */
+function askerBody(repo: string): string {
+  return [
+    `echo standin agent tidied ${repo}`,
+    `until [ -s ${CUE} ]; do sleep 0.2; done`,
+    `read -r question < ${CUE}`,
+    `printf '\\033]7501;state=blocked:kind=permission:msg=%s\\033\\\\' "$question"`,
+    "exec sleep 600",
+    "",
+  ].join("\n");
+}
+
+/** Leaves a word for the stand-in in the file it waits for. */
+async function cue(ctx: VerbContext, repo: string, word: string): Promise<boolean> {
+  const left = await daemonCall(ctx, "PUT", "/api/fs/file", {
+    body: { root: repoPath(ctx, repo), path: CUE, content: `${word}\n` },
+  });
+  return left.ok;
+}
+
+/**
  * The daemon's data dir. scripts/bdd.sh keeps it beside the fixture
  * repositories (`$WORK/data` and `$WORK/repos`); the run facts name only the
  * latter.
@@ -177,6 +202,23 @@ export const verbs = {
     return start(ctx, body.repo, worktreeMakerBody(body.repo));
   },
 
+  /** Starts a stand-in agent that waits for a person once `needPerson` tells it to. */
+  async startAsker(
+    ctx: VerbContext,
+    body: { repo: string },
+  ): Promise<{ running: boolean; status: number }> {
+    return start(ctx, body.repo, askerBody(body.repo));
+  },
+
+  /** Has the stand-in started by `startAsker` say that it waits for an answer to `question`. */
+  async needPerson(
+    ctx: VerbContext,
+    body: { repo: string; question: string },
+  ): Promise<{ told: boolean }> {
+    const question = Buffer.from(body.question).toString("base64");
+    return { told: await cue(ctx, body.repo, question) };
+  },
+
   /**
    * Tells the stand-in started by `startWorktreeMaker` to create a worktree
    * for a new branch, and waits until git lists it. The agent does the work:
@@ -191,10 +233,7 @@ export const verbs = {
     if (!/^[a-z0-9]+$/.test(body.branch)) {
       throw new Error(`"${body.branch}": use lowercase letters and digits for the branch.`);
     }
-    const cue = await daemonCall(ctx, "PUT", "/api/fs/file", {
-      body: { root: repoPath(ctx, body.repo), path: CUE, content: `${body.branch}\n` },
-    });
-    if (!cue.ok) return { created: false, worktrees: [] };
+    if (!(await cue(ctx, body.repo, body.branch))) return { created: false, worktrees: [] };
     // Nothing on screen is asked: the Then steps are about what the window
     // does by itself. Git is, until the agent's worktree is there.
     let worktrees: string[] = [];
@@ -211,5 +250,7 @@ export const verbsMeta = {
   heardComment: { title: "Read what the agent was sent" },
   startStandIn: { title: "Start a stand-in agent in a repository" },
   startWorktreeMaker: { title: "Start a stand-in agent that creates a worktree when told to" },
+  startAsker: { title: "Start a stand-in agent that asks when told to" },
+  needPerson: { title: "Have the stand-in agent wait for a person" },
   makeWorktree: { title: "Tell the stand-in agent to create a worktree" },
 };
