@@ -197,8 +197,15 @@ fn an_interrupted_turn_takes_its_sub_agents_along() {
     assert_eq!(sent(&codec.decode(&late))[0]["method"], "turn/interrupt");
     // Those of the next turn are wanted.
     codec.user_message("next");
-    let wanted = sub_said("sub-d", "turn/started", turn("t-d", "inProgress"));
-    assert_eq!(codec.decode(&wanted), []);
+    let started = |thread: &str, root: &str| {
+        let turn = json!({ "id": "t-d", "status": "inProgress", "rootTurnId": root });
+        sub_said(thread, "turn/started", json!({ "turn": turn }))
+    };
+    assert_eq!(codec.decode(&started("sub-d", "turn-2")), []);
+    // Not one that is even later.
+    let lines = sent(&codec.decode(&started("sub-e", "turn-1")));
+    assert_eq!(lines[0]["method"], "turn/interrupt");
+    assert_eq!(lines[0]["params"]["threadId"], "sub-e");
 }
 
 #[test]
