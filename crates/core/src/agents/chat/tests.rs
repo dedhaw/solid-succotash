@@ -3329,7 +3329,7 @@ async fn a_moved_chat_is_resumed_in_its_home_after_a_restart_and_told_so() {
     // The transcript keeps the person's words only.
     assert!(transcript.items.iter().all(|item| !matches!(
         &item.body,
-        ChatItemBody::User { text } if text.contains("Keep working there")
+        ChatItemBody::User { text, .. } if text.contains("Keep working there")
     )));
 }
 
@@ -3350,7 +3350,8 @@ async fn a_moved_chat_cut_short_is_continued_in_its_home_after_a_restart() {
     assert_eq!(texts(&transcript).last(), Some(&"Told it works in wt-new"));
     assert!(transcript.items.iter().any(|item| item.body
         == ChatItemBody::User {
-            text: CONTINUE_MESSAGE.into()
+            text: CONTINUE_MESSAGE.into(),
+            images: Vec::new(),
         }));
     assert_eq!(transcript.session.home, h.new_worktree());
 }

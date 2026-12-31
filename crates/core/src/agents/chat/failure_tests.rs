@@ -1013,6 +1013,7 @@ fn makes_worktree(key: &str, names: Option<&str>) -> Update {
     Update::MakesWorktree {
         key: key.into(),
         names: names.map(str::to_string),
+        for_subagent: false,
     }
 }
 
@@ -1063,8 +1064,20 @@ async fn chats_keep_only_the_worktrees_git_still_lists() {
     let id = bench.try_start(None, true).await.unwrap().id;
     let chats = bench.chat.chats();
     // The first worktree a chat like this gets is its home.
-    chats.add_spawned(&id, &gone, None);
-    chats.add_spawned(&id, &kept, None);
+    // As the service settles it for a chat waiting for its first worktree:
+    // that one is its home; a later one leaves it there.
+    let settle = |path: &str| {
+        let path = path.to_string();
+        move |chat: Gaining| {
+            if chat.awaited {
+                path
+            } else {
+                chat.home.to_string()
+            }
+        }
+    };
+    chats.add_spawned(&id, &gone, None, settle(&gone));
+    chats.add_spawned(&id, &kept, None, settle(&kept));
     assert_eq!(bench.session(&id).home, gone);
     assert_eq!(chats.homes(), vec![wt.clone(), gone.clone()]);
 

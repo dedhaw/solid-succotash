@@ -906,13 +906,20 @@ describe("who is told of a new worktree", () => {
 
   it("follows a chat that made a worktree to work in itself, from where it was started", async () => {
     await openWindow();
+    // The person watches the chat: its tab is in front where it was started.
+    knowChat(chatIn("/code/app-login"));
+    act(() => store().updateTab(agentTab().id, { ref: "c1" }));
     listed = [app(MAIN, LOGIN, CART)];
     // The daemon already says the chat belongs to the worktree it made.
     act(() =>
       store().syncChats([chatSession({ worktree: "/code/app-login", home: "/code/app-cart" })]),
     );
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    emit(
+      "agents",
+      "worktree_spawned",
+      moving(byChat("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login"),
+    );
     await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
     vi.useRealTimers();
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
@@ -926,9 +933,16 @@ describe("who is told of a new worktree", () => {
       store().openRepo("r1");
       store().selectWorkspace("/code/app-login");
     });
+    // Watched, so the window waits before it follows.
+    knowChat(chatIn("/code/app-login"));
+    act(() => store().updateTab(agentTab().id, { ref: "c1" }));
     listed = [app(MAIN, LOGIN, CART)];
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    emit(
+      "agents",
+      "worktree_spawned",
+      moving(byChat("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login"),
+    );
     unmount();
     await vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS * 2);
     expect(store().workspaceId).toBe("/code/app-login");
