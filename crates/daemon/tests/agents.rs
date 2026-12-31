@@ -463,8 +463,8 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(
         items[1],
         json!({ "id": "i2", "at_ms": items[1]["at_ms"], "type": "tool", "tool": "Bash",
-                "kind": "command", "target": "npm install", "status": "running",
-                "added": null, "removed": null, "subagent": null })
+                "kind": "command", "target": "npm install", "description": null,
+                "status": "running", "added": null, "removed": null, "subagent": null })
     );
     assert_eq!(
         items[2],

@@ -395,7 +395,7 @@ updated in place), `at_ms`, and `type` with these fields:
 |---|---|---|
 | `user` | `text` | A message a person sent |
 | `assistant` | `text`, `streaming` | The agent's text. While `streaming` is true more arrives as `delta` events |
-| `tool` | `tool`, `kind`, `target`, `status`, `added`, `removed`, `subagent` | One tool call |
+| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent` | One tool call |
 | `subagent` | `name`, `description`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore` |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
@@ -416,6 +416,11 @@ updated in place), `at_ms`, and `type` with these fields:
 
   A path inside the worktree is relative to it (`lib/auth.ts`); any other path
   is absolute. `target` is cut at 2000 characters.
+- `description` on a `tool` item is what the call is for in the agent's own
+  words ("Run the unit tests"), when the provider gives one: Claude Code does
+  for `Bash`. Null otherwise, and absent from a transcript saved before the
+  field existed (read it as null). It is cut at 2000 characters. A
+  `permission` item has none: a person who answers sees the command itself.
 - Tool and sub-agent `status`: `running`, `done`, `failed` (it reported an
   error, was interrupted while running, or the agent died first) or `denied`
   (a person or a permission rule refused it; it did not run).
@@ -684,11 +689,42 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   terminal.
 - **Transcript**: user bubbles, the agent's text as modest markdown
   (paragraphs, headings, lists, tables, code, bold, italic, `http(s)` links; built as
-  elements, never as HTML), one row per tool call worded from `kind` and
-  `status` ("Read lib/auth.ts", "Running npm test", "Edited lib/auth.ts +9
-  −4"), sub-agents by name with their calls indented, "Done 1m 12s" /
-  "Stopped" / the error at the end of a turn. It follows the end unless the
-  reader has scrolled more than 48px up; sending brings the end back.
+  elements, never as HTML), tool activity (below), "Done 1m 12s" /
+  "Stopped" / the error at the end of a turn. It follows the end until the
+  reader scrolls up, more than 48px from it; sending brings the end back.
+  (Only scrolling up lets go: content that grows, or a smooth scroll still
+  on its way, does not.)
+- **Tool activity** (`tools.ts`, `ToolRows.tsx`): the agent's words are the
+  content; what it does is one quiet line.
+  - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
+    "Running npm test", "Edited lib/auth.ts +9 −4". A command with a
+    `description` shows that and no verb ("Run the unit tests"). One without
+    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. In
+    both cases the row is then a button that opens the command under it, and
+    its tooltip is the stored `target`. Nothing stored is changed.
+  - A run is tool calls, sub-agents and allowed requests with nothing else
+    between them. In a run, everything before the first call that is still
+    `running` folds into one row, "Ran 3 commands, read 2 files, edited 1
+    file +12 −4": counts by kind in the order they first came, and the lines
+    changed. It is a button (`aria-expanded`) that opens to the rows. Fewer
+    than two calls never fold.
+  - Calls that are `running` stay rows. In the run that ends the transcript,
+    when nothing is running, the last call stays a row too: the next call
+    takes its place, so the transcript keeps its height while the agent works
+    through one call after another. The run folds whole once text or the end
+    of the turn follows it.
+  - Failed and denied calls fold with the rest and are counted in red on the
+    folded row ("2 failed"), whose dot is red too. A request that is pending,
+    denied or withdrawn is never folded: it ends the run.
+  - A sub-agent's calls are drawn under its row and fold there by the same
+    rules while it works. Once it is over it folds with the calls around it
+    as "ran 1 agent"; opened, its row is followed by its own folded calls.
+    Calls that failed inside it count on every fold above them.
+- **Width, and the Environment tray**: rows run the pane's whole width, with
+  24px of padding at the sides and no cap. Where the tray floats over the
+  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  what is level with the tray ends 24px to its left, what is under its
+  bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
   (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
@@ -709,6 +745,46 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, model and cost.
   Context and plan usage are not known to the chat API and are not passed.
+
+#### Wrapping around the tray
+
+The tray is fixed in the window, only as tall as its content, and the
+transcript scrolls past it. So "level with the tray" is a band of the pane,
+not of the content (`trayExclusion.ts`, `useTrayExclusion.ts`).
+
+- **The unit is a block**, not a line: a row, or one paragraph, heading, list
+  item or code block of a message. A block keeps clear of the tray while its
+  top edge is above the tray's bottom edge (plus 12px). So text is wrapped
+  again only when a block crosses that one line, not line by line during a
+  scroll, and a block that changes never moves anything above it: the
+  reader's place holds without correcting the scroll position. The cost: one
+  very tall block (a long code block) stays narrow until its top has passed.
+- **Any row is covered**, with no list of row kinds. The hook marks
+  containers and CSS does the rest: the children of a `[data-tray-wrap]`
+  (`.ag-chat` first) get `margin-right: var(--ag-tray-clear)` and a matching
+  `max-width`, up to the one child marked `[data-tray-free]`; it and all
+  after it are left alone. Two attributes change per crossing, however long
+  the transcript is. The row that the edge cuts becomes a `[data-tray-wrap]`
+  itself if it is a plain stack of blocks (block layout, no text of its own,
+  no border, background or clipping), and so on into a list: three levels.
+  A row that must stay whole can say `data-tray-whole`. A row with its own
+  `max-width` needs a rule like `.ag-user`'s to keep it while level with the
+  tray.
+- **Measured, not assumed**: `exclusion(tray, scroller, content)` gives the
+  edge and how much to leave free (`--ag-tray-clear`, on `.ag-scroll`) from
+  the tray's real box, so the tray's height, `--tray-w` and the window can
+  change. It is null, and nothing is marked, when the tray is hidden, a menu
+  over split panes, or gone (the narrow layout). Text is never squeezed under 200px.
+- **When**: on scroll (a binary search over the rows' tops; nothing is
+  written unless a block crossed), when the tray, the pane or the content
+  changes size (`ResizeObserver`), and after each draw. All in viewport
+  coordinates, so there is no scroll offset to track.
+- **While the agent writes** the end stays in view as before: a block that
+  steps aside gets taller, the content's size changes, and the transcript's
+  own observer scrolls to the end again. Stepping aside never moves the
+  block's own top, so this settles and cannot loop.
+- The text bar is separate: `useUnderTray` ends it left of the tray once the
+  tray has grown down onto it. A terminal agent's panel ends at the tray.
 
 `agentData.ts` holds what the tabs share (providers, the chat list from
 `watchChats`, terminal sessions, each tab's picked harness, the open menu),

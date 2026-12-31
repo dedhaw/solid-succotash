@@ -45,19 +45,30 @@
 .ag-scroll {
   position: absolute;
   inset: 0;
-  padding-right: 0;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
-  transition:
-    opacity var(--fast) ease,
-    padding-right var(--med) var(--ease);
+  transition: opacity var(--fast) ease;
 }
 
-/* The Environment tray floats over the stage's right side. */
-.shell[data-tray="shown"] .ag-scroll {
-  padding-right: 264px;
+/* The Environment tray floats over the pane's top-right corner. The blocks
+   level with it end to its left; the ones under it run the whole width.
+   useTrayExclusion.ts marks them: the children of a [data-tray-wrap] keep
+   clear, up to the one marked [data-tray-free]. A row that the tray's bottom
+   edge cuts is a [data-tray-wrap] itself, so its own blocks are told apart.
+   This covers any row, whatever its kind. */
+.ag-scroll [data-tray-wrap] > :not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  /* biome-ignore lint/complexity/noImportantStyles: must beat every row's own margin. */
+  margin-right: var(--ag-tray-clear, 0px) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: a block with a set width has to shrink too. */
+  max-width: calc(100% - var(--ag-tray-clear, 0px)) !important;
+}
+
+/* A block steps aside, and back, in one short move. No specificity: a row
+   with a transition of its own keeps it. */
+:where(.ag-chat *) {
+  transition: margin-right var(--fast) var(--ease);
 }
 
 .ag-scroll.ag-layer-in {
@@ -103,6 +114,14 @@
   background: var(--ag-bubble);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* Level with the Environment tray: left of it, and still no wider than 80%. */
+.ag-scroll
+  [data-tray-wrap]
+  > .ag-user:not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  /* biome-ignore lint/complexity/noImportantStyles: beats the rule for every block level with the tray. */
+  max-width: min(80%, calc(100% - var(--ag-tray-clear, 0px))) !important;
 }
 
 .ag-say {
@@ -298,6 +317,132 @@
 
 .ag-counts {
   flex: none;
+}
+
+/* Calls that are over, folded into one row that opens to them. */
+.ag-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ag-group.ag-sub {
+  padding-left: 15px;
+}
+
+.ag-tool + .ag-group,
+.ag-group + .ag-tool,
+.ag-group + .ag-group,
+.ag-tool + .ag-cmd,
+.ag-cmd + .ag-tool,
+.ag-cmd + .ag-group,
+.ag-group-rows .ag-msg {
+  margin-top: 0;
+}
+
+.ag-fold {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ag-fold-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  transition: color var(--fast) ease;
+}
+
+.ag-fold:hover .ag-fold-t,
+.ag-fold:focus-visible .ag-fold-t,
+.ag-fold.ag-open .ag-fold-t {
+  color: var(--text-soft);
+}
+
+.ag-fold:focus-visible,
+.ag-more:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-fold-bad {
+  flex: none;
+  color: var(--danger);
+}
+
+/* A small arrow: right when shut, down when open. */
+.ag-chev {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid currentcolor;
+  border-bottom: 1px solid currentcolor;
+  opacity: 0.7;
+  transform: rotate(-45deg);
+  transition: transform var(--fast) ease;
+}
+
+.ag-fold.ag-open .ag-chev {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.ag-group-rows {
+  padding-left: 15px;
+  animation: ag-unfold var(--fast) ease;
+}
+
+/* Inside a sub-agent's fold the fold is what is indented. */
+.ag-group.ag-sub .ag-group-rows .ag-sub {
+  padding-left: 0;
+}
+
+@keyframes ag-unfold {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A command's row says what it is for; a click shows the command. */
+.ag-more {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ag-more:hover,
+.ag-more[aria-expanded="true"] {
+  color: var(--text);
+}
+
+.ag-cmd {
+  max-height: 132px;
+  margin-bottom: 4px;
+  margin-left: 15px;
+  padding: 6px 9px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--ag-bubble);
+  color: var(--text-soft);
+  font: 12px / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  animation: ag-unfold var(--fast) ease;
+}
+
+.ag-cmd.ag-sub {
+  margin-left: 30px;
 }
 
 .ag-result[data-state="done"] .ag-dot {
@@ -1085,10 +1230,6 @@
   }
 
   /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
-  .shell[data-tray="shown"] .ag-scroll {
-    padding-right: 0;
-  }
-
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }

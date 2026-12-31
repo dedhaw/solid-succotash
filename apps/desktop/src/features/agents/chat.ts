@@ -70,6 +70,11 @@ export interface ToolItem extends ItemBase {
   kind: ToolKind;
   /** Paths inside the worktree are relative to it. */
   target: string | null;
+  /**
+   * What the call is for, in the agent's own words ("Run the unit tests").
+   * Null when it gave none; missing in a transcript saved by an older daemon.
+   */
+  description?: string | null;
   status: ToolStatus;
   /** Lines added and removed, for a finished `edit` or `write`. */
   added: number | null;

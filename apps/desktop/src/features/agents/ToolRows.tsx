@@ -1,0 +1,229 @@
+/**
+ * Tool activity in a chat's transcript. A call is one quiet row: a dot, a
+ * verb and what it is about. A command says what it is for, and shows its
+ * shell line on demand. Calls that are over fold into one summary row
+ * ("Ran 3 commands, read 2 files") that opens to the rows. What folds is
+ * decided in `./tools`.
+ *
+ *     {runRows({ units: block.units, active: block.active, isFresh, permission })}
+ */
+import { type ReactNode, useRef, useState } from "react";
+import type { PermissionItem, SubagentItem, ToolItem, ToolKind, ToolStatus } from "./chat";
+import { fold, summarize, toolLabel, type Unit } from "./tools";
+
+const VERBS: Record<ToolKind, [running: string, done: string]> = {
+  read: ["Reading", "Read"],
+  edit: ["Editing", "Edited"],
+  write: ["Writing", "Wrote"],
+  command: ["Running", "Ran"],
+  search: ["Searching", "Searched"],
+  fetch: ["Fetching", "Fetched"],
+  other: ["Using", "Used"],
+};
+
+/** "Read lib/auth.ts", "Running npm test": the verb says what the call does and how far it is. */
+export function toolVerb(kind: ToolKind, status: ToolStatus): string {
+  if (status === "denied") return "Denied";
+  const [running, done] = VERBS[kind] ?? VERBS.other;
+  // A failed call keeps its verb; its dot says how it went.
+  return status === "running" ? running : done;
+}
+
+function Ellipsis() {
+  return (
+    <span className="ag-ell" aria-hidden="true">
+      <i>.</i>
+      <i>.</i>
+      <i>.</i>
+    </span>
+  );
+}
+
+/** The verb of a row. It rises in again when the call moves on ("Running" → "Ran"). */
+function Verb({ text }: { text: string }) {
+  const first = useRef(text);
+  const swapped = first.current !== text;
+  return (
+    <span className={swapped ? "ag-verb ag-swap" : "ag-verb"} key={text}>
+      <span className="ag-verb-t">{text}</span>
+      <Ellipsis />
+    </span>
+  );
+}
+
+export function rowClass(base: string, fresh: boolean, more?: string | false): string {
+  return ["ag-msg", base, fresh && "ag-new", more].filter(Boolean).join(" ");
+}
+
+interface RowProps {
+  fresh: boolean;
+  /** Drawn under a sub-agent's row, or inside its fold. */
+  sub?: boolean;
+}
+
+function ToolRow({ item, fresh, sub = false }: RowProps & { item: ToolItem }) {
+  const [open, setOpen] = useState(false);
+  const live = item.status === "running";
+  const counted = item.added !== null || item.removed !== null;
+  const label = toolLabel(item);
+  // The agent's own words need no verb, unless the call did not run.
+  const verb = !label.described || item.status === "denied";
+  return (
+    <>
+      <div
+        className={rowClass(
+          "ag-tool",
+          fresh,
+          [live && "ag-live", (sub || item.subagent) && "ag-sub"].filter(Boolean).join(" "),
+        )}
+        data-status={item.status}
+      >
+        <span className="ag-dot" />
+        {verb ? <Verb text={toolVerb(item.kind, item.status)} /> : null}
+        {label.command === null ? (
+          <span className="ag-what" title={label.title}>
+            {label.text}
+          </span>
+        ) : (
+          // The row says what the command is for; the command opens under it.
+          <button
+            type="button"
+            className="ag-what ag-more"
+            title={label.title}
+            aria-expanded={open}
+            onClick={() => setOpen((was) => !was)}
+          >
+            {label.text}
+          </button>
+        )}
+        {verb ? null : <Ellipsis />}
+        {counted ? (
+          <span className="ag-counts">
+            <span className="ag-add">+{item.added ?? 0}</span>{" "}
+            <span className="ag-del">−{item.removed ?? 0}</span>
+          </span>
+        ) : null}
+      </div>
+      {open && label.command !== null ? (
+        <pre className={sub || item.subagent ? "ag-msg ag-cmd ag-sub" : "ag-msg ag-cmd"}>
+          {label.command}
+        </pre>
+      ) : null}
+    </>
+  );
+}
+
+function SubagentRow({ item, fresh, sub = false }: RowProps & { item: SubagentItem }) {
+  const live = item.status === "running";
+  return (
+    <div
+      className={rowClass(
+        "ag-tool ag-agent",
+        fresh,
+        [live && "ag-live", sub && "ag-sub"].filter(Boolean).join(" "),
+      )}
+      data-status={item.status}
+    >
+      <span className="ag-dot" />
+      <span className="ag-verb">
+        <span className="ag-verb-t">{item.name}</span>
+        {live ? <Ellipsis /> : null}
+      </span>
+      {item.description ? (
+        <span className="ag-what" title={item.description}>
+          {item.description}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export interface RunProps {
+  /** Tool activity with nothing else in between, from `blocks` in `./tools`. */
+  units: Unit[];
+  /** The agent may still add to it: its last call stays a row. */
+  active: boolean;
+  /** Whether an item's row rises in. Rows inside a fold never do. */
+  isFresh: (id: string) => boolean;
+  /** Draws an answered request. */
+  permission: (item: PermissionItem, fresh: boolean) => ReactNode;
+  /** These are a sub-agent's own calls. */
+  sub?: boolean;
+  /** False: every unit is a row. For the inside of an open fold. */
+  cut?: boolean;
+}
+
+/**
+ * The rows of a run of tool activity: one summary row for what is over, then
+ * the rows that are not. A flat list of keyed rows, to be drawn among the
+ * transcript's other rows: a row then stays the same element when the run
+ * around it changes (an approval card that was just answered, say).
+ */
+export function runRows({
+  units,
+  active,
+  isFresh,
+  permission,
+  sub = false,
+  cut = true,
+}: RunProps): ReactNode[] {
+  const { folded, shown } = cut ? fold(units, active) : { folded: [], shown: units };
+  const first = folded[0];
+  const rows: ReactNode[] = [];
+  if (first) {
+    rows.push(
+      <Fold key={`fold-${first.item.id}`} units={folded} permission={permission} sub={sub} />,
+    );
+  }
+  for (const { item, children } of shown) {
+    if (item.type === "permission") rows.push(permission(item, isFresh(item.id)));
+    else if (item.type === "tool") {
+      rows.push(<ToolRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} />);
+    } else {
+      rows.push(<SubagentRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} />);
+      // Its own calls, under it.
+      const active = item.status === "running";
+      rows.push(...runRows({ units: children, active, isFresh, permission, sub: true }));
+    }
+  }
+  return rows;
+}
+
+const never = () => false;
+
+/** The summary row of calls that are over. It opens to their rows. */
+function Fold({ units, permission, sub }: Pick<RunProps, "units" | "permission" | "sub">) {
+  const [open, setOpen] = useState(false);
+  const summary = summarize(units);
+  const bad = [
+    summary.failed > 0 && `${summary.failed} failed`,
+    summary.denied > 0 && `${summary.denied} denied`,
+  ].filter(Boolean);
+  return (
+    <div className={sub ? "ag-msg ag-group ag-sub" : "ag-msg ag-group"}>
+      <button
+        type="button"
+        className={open ? "ag-tool ag-fold ag-open" : "ag-tool ag-fold"}
+        data-status={bad.length > 0 ? "failed" : "done"}
+        aria-expanded={open}
+        onClick={() => setOpen((was) => !was)}
+      >
+        <span className="ag-dot" />
+        <span className="ag-fold-t">{summary.text}</span>
+        {bad.length > 0 ? <span className="ag-fold-bad">{bad.join(", ")}</span> : null}
+        {summary.added !== null || summary.removed !== null ? (
+          <span className="ag-counts">
+            <span className="ag-add">+{summary.added ?? 0}</span>{" "}
+            <span className="ag-del">−{summary.removed ?? 0}</span>
+          </span>
+        ) : null}
+        <span className="ag-chev" aria-hidden="true" />
+      </button>
+      {open ? (
+        <div className="ag-group-rows">
+          {runRows({ units, active: false, isFresh: never, permission, cut: false })}
+        </div>
+      ) : null}
+    </div>
+  );
+}

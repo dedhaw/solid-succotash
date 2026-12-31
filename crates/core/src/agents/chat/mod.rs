@@ -80,6 +80,8 @@ pub struct ToolCall {
     pub tool: String,
     pub kind: ToolKind,
     pub target: Option<String>,
+    /// What the call is for, in the agent's own words. None if it did not say.
+    pub description: Option<String>,
 }
 
 /// What one line from an agent means. `key` is the provider's id for a text
@@ -1102,6 +1104,7 @@ impl State {
                     tool: call.tool,
                     kind: call.kind,
                     target: call.target,
+                    description: call.description,
                     status: ToolStatus::Running,
                     added: None,
                     removed: None,

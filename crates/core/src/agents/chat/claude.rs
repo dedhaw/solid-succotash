@@ -232,10 +232,16 @@ impl ClaudeCodec {
             "WebFetch" => (ToolKind::Fetch, text("url")),
             _ => (ToolKind::Other, None),
         };
+        // Only a command says what it is for; a file call's path already does.
+        let description = match kind {
+            ToolKind::Command => text("description").filter(|text| !text.trim().is_empty()),
+            _ => None,
+        };
         ToolCall {
             tool: name.to_string(),
             kind,
             target,
+            description,
         }
     }
 
@@ -882,7 +888,17 @@ mod tests {
             (call.kind, call.target.as_deref()),
             (ToolKind::Command, Some("npm test"))
         );
-        let call = codec.tool_call("mcp__x__y", &json!({ "anything": 1 }));
+        assert_eq!(call.description, None);
+        let call = codec.tool_call(
+            "Bash",
+            &json!({ "command": "cd /repo/wt && npm test", "description": "Run the tests" }),
+        );
+        assert_eq!(call.target.as_deref(), Some("cd /repo/wt && npm test"));
+        assert_eq!(call.description.as_deref(), Some("Run the tests"));
+        let call = codec.tool_call("Bash", &json!({ "command": "ls", "description": " " }));
+        assert_eq!(call.description, None);
+        let call = codec.tool_call("mcp__x__y", &json!({ "anything": 1, "description": "x" }));
+        assert_eq!(call.description, None);
         assert_eq!((call.kind, call.target), (ToolKind::Other, None));
         assert_eq!(call.tool, "mcp__x__y");
     }
@@ -960,6 +976,7 @@ mod tests {
                     tool: "Bash".into(),
                     kind: ToolKind::Command,
                     target: Some("npm install".into()),
+                    description: Some("Install".into()),
                 },
             }]
         );
