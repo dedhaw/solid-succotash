@@ -471,7 +471,8 @@
 /* Hangs from the pane, under the "+": the strip clips what is inside it. */
 .st-menu {
   z-index: 6;
-  min-width: 200px;
+  /* `menuPlace` leaves 8px to its left and 12px to its right. */
+  min-width: min(200px, calc(100% - 20px));
   transform-origin: top left;
 }
 
