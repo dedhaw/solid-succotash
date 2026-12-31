@@ -20,7 +20,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatShortcut } from "../../app/commands";
+import { formatShortcut, isComposing } from "../../app/commands";
+import { useCover } from "../../app/covers";
 import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
 import { useShell } from "../../app/store";
@@ -195,7 +196,7 @@ interface MenuProps {
   open: boolean;
   /** Put the keyboard in the path field (Mod+O) instead of on the open repository. */
   wantPath: boolean;
-  close: (refocus?: boolean) => void;
+  close: () => void;
 }
 
 function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
@@ -207,6 +208,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
   const isOpen = (candidate: RepoRef) =>
     candidate.id === repo.id || openRepos.some((path) => samePath(path, candidate.path));
 
+  useCover("menu", open, menu);
   // Opening puts the keyboard in the menu: on the path field when that was
   // asked for, else on the open repository's row.
   useEffect(() => {
@@ -222,10 +224,10 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const root = menu.current;
-    if (!root) return;
+    if (!root || isComposing(event)) return;
     if (event.key === "Tab") {
       // A menu is one stop: Tab leaves it.
-      close(true);
+      close();
       return;
     }
     const stops = [...root.querySelectorAll<HTMLElement>("button, input")];
@@ -260,7 +262,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
             aria-checked={candidate.id === repo.id}
             className="ws-menu-item tb-repo-item"
             onClick={() => {
-              close(true);
+              close();
               openRepo(candidate.id);
             }}
           >
@@ -278,7 +280,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
           role="menuitem"
           className="ws-menu-item"
           onClick={() => {
-            close(true);
+            close();
             void askForRepository();
           }}
         >
@@ -291,7 +293,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
       ) : (
         <OpenByPath
           closed={repos.filter((candidate) => !isOpen(candidate))}
-          onOpened={() => close(true)}
+          onOpened={() => close()}
         />
       )}
       <button
@@ -320,15 +322,10 @@ export function RepoSwitcher() {
   const inSettings = useShell((state) => state.settings !== null);
   const [menu, setMenu] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
 
   // Mod+O with a repository open and no folder dialog: the menu, with its path field.
   const open = repo !== null && !inSettings && (menu || prompt);
-  const close = (refocus = false) => {
-    // Hand the keyboard back before the menu goes inert, or focus is lost.
-    if (refocus && wrap.current?.contains(document.activeElement)) {
-      trigger.current?.focus({ preventScroll: true });
-    }
+  const close = () => {
     setMenu(false);
     setPrompt(false);
   };
@@ -339,7 +336,7 @@ export function RepoSwitcher() {
     setMenu(false);
     if (useWorkspace.getState().repo) setPrompt(false);
   }, [inSettings, setPrompt]);
-  useDismiss(open, () => close(true), wrap);
+  useDismiss(open, close, wrap);
   const menuPresent = useLinger(open, MENU_LEAVE_MS);
 
   // Everything keeps its last content while the bar fades back to the label.
@@ -361,7 +358,6 @@ export function RepoSwitcher() {
       >
         <button
           type="button"
-          ref={trigger}
           className="tb-switch"
           aria-label="Switch repository"
           aria-haspopup="menu"

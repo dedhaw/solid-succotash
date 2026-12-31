@@ -5,9 +5,16 @@
  */
 import { redo, undo } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
+import {
+  type EditorState,
+  Prec,
+  type Range,
+  StateEffect,
+  StateField,
+  type Transaction,
+} from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { isMac } from "../../../app/commands";
+import { isComposing, isMac } from "../../../app/commands";
 import { codeMarks, type InlineMark } from "./commands";
 import { frontMatterEnd } from "./frontMatter";
 import { codeAround, renderInline } from "./inline";
@@ -308,7 +315,7 @@ function listen(box: HTMLElement, view: EditorView): void {
 
   box.addEventListener("keydown", (event) => {
     const cell = cellOf(event.target);
-    if (!cell || event.isComposing) return;
+    if (!cell || isComposing(event)) return;
     const at = place(cell);
     const range = tableAt(view.state, at.table);
     if (!range) return;
@@ -377,13 +384,42 @@ function build(state: EditorState): DecorationSet {
   return Decoration.set(found);
 }
 
+/**
+ * The editor gives the parse after a change 20 ms and ends it in the
+ * background. Until then the tables further on are not in the tree, but they
+ * are still there: they stay drawn, or the cell being typed in would be gone
+ * and the next letters with it.
+ */
+function keepUnparsed(before: DecorationSet, now: DecorationSet, transaction: Transaction) {
+  const { changes, state } = transaction;
+  const { doc } = state;
+  const parsed = syntaxTree(state).length;
+  if (parsed >= doc.length) return now;
+  const kept: Range<Decoration>[] = [];
+  before.between(0, transaction.startState.doc.length, (a, b) => {
+    const [start, end] = [changes.mapPos(a, 1), changes.mapPos(b, -1)];
+    if (start >= end || end < parsed) return;
+    const [from, to] = [doc.lineAt(start).from, doc.lineAt(end).to];
+    // Two that a change ran together are left for the parser.
+    if (from <= (kept.at(-1)?.to ?? -1)) return;
+    const widget = new TableWidget(state.sliceDoc(from, to));
+    kept.push(Decoration.replace({ widget, block: true }).range(from, to));
+  });
+  // The parse may have stopped inside one of them, and seen only its first rows.
+  return now.update({
+    filter: (from, to) => !kept.some((table) => from <= table.to && to >= table.from),
+    add: kept,
+    sort: true,
+  });
+}
+
 /** The tables of the document. Only those that stand by themselves, not in a list or quote. */
 export const tables = StateField.define<DecorationSet>({
   create: build,
   update(value, transaction) {
     const { startState, state } = transaction;
     const same = !transaction.docChanged && syntaxTree(startState) === syntaxTree(state);
-    return same ? value : build(state);
+    return same ? value : keepUnparsed(value, build(state), transaction);
   },
   provide: (field) => [
     EditorView.decorations.from(field),

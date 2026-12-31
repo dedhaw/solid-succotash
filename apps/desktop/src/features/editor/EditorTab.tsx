@@ -393,6 +393,18 @@ function FileView({
         </div>
         {doc?.status === "ready" ? <StatusWord status={status} /> : null}
         {language ? <span className="ed-lang ws-mono">{languageLabel(language)}</span> : null}
+        {doc && dirty && !doc.gone ? (
+          // Drawn on a phone or tablet only (editor.css): it may have no Cmd or Ctrl key.
+          <button
+            type="button"
+            className="ed-btn ed-primary ed-save"
+            aria-label={`Save ${name}`}
+            disabled={doc.saving}
+            onClick={() => void saveDoc(id)}
+          >
+            Save
+          </button>
+        ) : null}
       </div>
 
       {doc ? <Banner doc={doc} onDiscard={discard} /> : null}

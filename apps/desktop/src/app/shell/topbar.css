@@ -148,6 +148,11 @@
     transform var(--fast) ease;
 }
 
+/* Only a narrow screen has the picture in place of the word (mobile.css). */
+.tb-env-icon {
+  display: none;
+}
+
 .tb-env svg {
   flex: none;
   color: var(--text-faint);
@@ -160,7 +165,7 @@
   color: var(--text);
 }
 
-.tb-env[aria-expanded="true"] svg {
+.tb-env[aria-expanded="true"] .tb-env-caret {
   transform: rotate(180deg);
 }
 

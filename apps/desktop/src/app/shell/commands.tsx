@@ -12,7 +12,7 @@ import {
   LAYOUT_LABELS,
   type TabKind,
 } from "../workspace/model";
-import { selectCanReopen, selectSolo, selectTrayPlace, useWorkspace } from "../workspace/store";
+import { selectCanReopen, selectSolo, useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
 import { startRename } from "./rename";
 import { useTray } from "./useTray";
@@ -75,6 +75,7 @@ export function ShellCommands() {
       group: "Workspace",
       // Mod+Shift+P as in VS Code; Mod+K is the older key and stays.
       shortcut: ["Mod+Shift+P", "Mod+K"],
+      over: ["settings", "palette"],
       keywords: ["command palette", "search"],
       run: () => {
         // From another mode (files, search) the keys switch to the commands.
@@ -87,6 +88,7 @@ export function ShellCommands() {
       title: "Open a repository",
       group: "Workspace",
       shortcut: "Mod+O",
+      over: ["settings"],
       keywords: ["add", "repo", "folder", "project", "switch"],
       run: () => {
         // The path is typed on the welcome screen or in the switcher's menu: behind Settings.
@@ -287,7 +289,7 @@ export function ShellCommands() {
           const state = useWorkspace.getState();
           state.setTrayTab(page);
           // No full agent view: the page shows in the menu under the top bar's button.
-          if (selectTrayPlace(state) === "menu") {
+          if (tray.place === "menu") {
             state.setTrayMenuOpen(true);
             return;
           }
@@ -341,6 +343,7 @@ export function ShellCommands() {
       title: "Open settings",
       group: "Settings",
       shortcut: "Mod+,",
+      over: ["settings"],
       keywords: ["preferences"],
       run: () => useShell.getState().openSettings(),
     },

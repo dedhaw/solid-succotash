@@ -2,10 +2,14 @@
  * The sidebar as a slide-over drawer on narrow screens. `App.tsx` renders
  * these pieces; the layout itself is in `app/mobile.css`.
  */
+
 import { PanelLeft } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
+import { isComposing } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { activeTab } from "../../app/workspace/model";
+import { useWorkspace } from "../../app/workspace/store";
 
 /** Must match the media query in `app/mobile.css`. */
 export const NARROW_QUERY =
@@ -68,7 +72,7 @@ export function useDrawer(): "open" | "closed" | undefined {
   useEffect(() => {
     if (!narrow || !open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !isComposing(event)) setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     // Choosing a worktree, or anything that switches the main tab (opening a
@@ -90,6 +94,28 @@ export function useDrawer(): "open" | "closed" | undefined {
 
   if (!narrow) return undefined;
   return open ? "open" : "closed";
+}
+
+/** What is in front on the stage: the focused pane's tab and what it shows. */
+function inFront(state: ReturnType<typeof useWorkspace.getState>): string {
+  const pane = state.panes.find((one) => one.id === state.focusedPane) ?? state.panes[0];
+  const tab = pane && activeTab(pane);
+  return `${tab?.id} ${tab?.ref}`;
+}
+
+/**
+ * Closes the Environment tray when something chosen in it (a file, an agent,
+ * the review) comes to the front: on a narrow screen it covers the stage.
+ */
+export function useTrayGivesWay(): void {
+  const narrow = useNarrow();
+  const open = useWorkspace((state) => state.trayMenuOpen);
+  useEffect(() => {
+    if (!narrow || !open) return;
+    return useWorkspace.subscribe((state, previous) => {
+      if (inFront(state) !== inFront(previous)) state.setTrayMenuOpen(false);
+    });
+  }, [narrow, open]);
 }
 
 /** Top-bar button that opens the sidebar drawer. Renders nothing at desktop widths. */

@@ -7,7 +7,8 @@ and remove worktrees, and pick the one you are working in.
 
 The **Worktrees** page of Settings (it was a sidebar section before the
 workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
-its worktrees underneath.
+its worktrees underneath. In a narrow window a worktree's branch has a line of
+its own, with its workspace and the rest below it.
 
 - Type a path into the box at the bottom and press **Add** to register a
   repository. The path is absolute, or starts with `~/` for the home directory
@@ -40,6 +41,9 @@ its worktrees underneath.
 - The circular-arrow button beside **Add** reloads the list and asks GitHub
   again for the pull requests. It is rarely needed: see "Keeping the list
   current" below.
+- The sliders button beside a repository opens **New worktree setup**: which
+  ignored files (`.env`, `node_modules/`) new worktrees get, with a list of
+  what would be copied now, and the command that is run in them. See "Setting up a new worktree" below.
 - **x** beside a repository removes it from the list. Nothing on disk changes.
 - A dot marks a worktree with uncommitted changes. A numbered badge shows how
   many agents are running in it.
@@ -120,7 +124,8 @@ is not shown has none (the field is absent).
 - A worktree that is removed or hidden leaves its workspace, and a workspace
   left empty is deleted. As with `shown`, membership is about the worktree,
   not the path: another worktree made later at the same path joins nothing by
-  inheritance.
+  inheritance. Listing takes a moment, so a worktree that joined after a
+  listing began is not taken out for being missing from it.
 - A shown worktree in no workspace (shown before there were workspaces, or by
   an older daemon) gets one of its own the next time it is listed.
 - Every change publishes `worktrees`/`changed` `{ repo }`.
@@ -131,12 +136,137 @@ they joined), `created_ms`, and the agents at home in main whose worktrees it
 collects; and the names of main workspaces. Removing a repository drops its
 groups.
 
+## Setting up a new worktree
+
+A new worktree has only what git tracks. So that an agent can build and test
+in it at once, the daemon copies ignored files into it from the main worktree
+(`copy.rs`, `setup.rs`).
+
+**Which files.** Patterns in `.gitignore` syntax, one per line, from two
+places taken together:
+
+- `.worktreeinclude` in the main worktree, for everyone who uses the
+  repository. Claude Code and Conductor read the same file. It need not be
+  committed.
+- What this user typed under **New worktree setup**, kept by the daemon in
+  `<data_dir>/worktrees/setup.json` until the repository is removed from the
+  list. It is read after the file, so `!name` there takes back what the file
+  asked for.
+
+A path is copied when a pattern matches it *and* git ignores it in the main
+worktree. Tracked files are in the new worktree already, and an untracked file
+that git does not ignore is somebody's unfinished work. With no patterns,
+nothing is copied.
+
+Git must ignore the path in the *new* worktree too. Its branch may be older, or
+a change to `.gitignore` may not be committed yet, and there a copied `.env`
+would be a new file that `git add -A` takes. Such a path is left out and the
+app says so ("not ignored on this branch"). If git cannot say, nothing is
+copied. A folder that is ignored only by a `.gitignore` inside itself (some
+tools make one with `*`) is left out for the same reason.
+
+Which worktrees are an agent's is worked out, and can be wrong: one made by hand
+while an agent is active in the same repository may be put down to that agent
+([agents.md](agents.md)), and then gets the files like the agent's own.
+
+When git ignores a folder as a whole, only a pattern with a slash that leads
+into it looks inside: `dist/config/*.json` does, while `.env` does not search
+`node_modules`.
+
+**Which worktrees.** Those made through `POST /api/worktrees`, and those the
+agents service puts down to an agent of the app (`show_joining`, see
+[agents.md](agents.md)). Each once. A worktree made outside the app is never
+touched, not even when the user shows it as a workspace; nor is one for which
+git reported a failure.
+
+**When.** `POST /api/worktrees` answers once the files are there, so an agent
+started next finds them. After 10 seconds it answers anyway and copying goes
+on. In a worktree an agent made, the agent is at work already, so it may look
+for a file a moment before it is there.
+
+**What holds throughout:**
+
+- Nothing that exists in the new worktree is replaced.
+- No link is followed. If the branch has a link where the main worktree has a
+  folder, nothing is written through it. A relative link that stays inside the
+  repository is made again as a link; an absolute one, or one that leads out,
+  is left out (so a Python `.venv`, whose interpreter is such a link, has to
+  be made anew).
+- Worktrees and submodules inside a copied folder are left out.
+- On macOS (APFS) a folder without any of those is cloned in one step: a
+  `node_modules` of any size takes no space until it is changed. Elsewhere,
+  and across volumes, files are copied one by one.
+- The log says how many were copied and left out. Names and contents are not
+  logged.
+
+What was left out is said in a toast (`copied` event). What matches and what
+is wrong with a pattern shows under **New worktree setup**. Why it is this
+way: [ADR-011](../adr/011-new-worktrees-get-ignored-files.md).
+
+### The setup command
+
+After the files are copied, a setup command (`npm ci`) runs in the new
+worktree (`run.rs`). It is, in this order:
+
+1. the command this user typed under **New worktree setup** (kept in
+   `setup.json`), which needs no approval;
+2. the text of `.worktreesetup` in the worktree itself, so a branch can bring
+   its own, or else in the main worktree (where it need not be committed).
+
+`.worktreesetup` is a script for `sh`: all of its text is the command.
+
+**Approval.** The text of `.worktreesetup` may be anybody's. It runs only once
+the user has approved exactly that text for this repository. Until then the
+worktree's setup is `waiting`, and the app shows the whole text with **Approve
+and run** and **Not now**. Any change to the text asks again. The last 20
+texts approved stay approved, so switching between branches does not ask each
+time. What runs is the text that was compared, not the file. Opening a
+repository never runs anything.
+
+- The button works only once the end of the text has been on screen and the
+  text has stood there for a second, so nobody approves the part of a long
+  script they did not see, or a new text with the second of a double click.
+- What the script itself starts is **not checked**, and the notice says so.
+  `sh ./setup.sh` stays approved when `setup.sh` changes, and `npm ci` runs the
+  packages' scripts.
+- A script with a character that does not show, that only looks like a space,
+  or that changes the order of others is refused, with its line and code. So is
+  one with Windows line ends.
+- Removing the repository from the list forgets its approvals. So does another
+  repository at the same path: everything under **New worktree setup** is tied
+  to the main worktree's git folder, not only to its path.
+
+**Worktrees of agents.** Which worktree an agent made is worked out, and can be
+wrong: one made by hand may be put down to an agent. So in every worktree that
+is put down to an agent the setup waits for the user (`credited`), also when the
+command is approved or the user's own. Copying does not wait.
+
+**Running.** It runs in a terminal of its own, "Setup: <folder>", in the
+worktree. The user's login shell sets up the environment, then
+`/bin/sh -e` runs the command, stopping at the first line that fails.
+`WORKSPACE_MAIN_WORKTREE` is the path of the main worktree. Agents do not
+wait for it.
+
+**What the user sees.** While it runs or after it failed, a notice at the top
+of the workspace says so, with **Show output** (its terminal) and, after a
+failure, **Run again**. A workspace that is not on screen gets a toast when
+its setup fails or waits. One that went well says nothing. **Run worktree
+setup** in the command palette, and the play button on a worktree's row in
+Settings, run it at any time, in the same terminal unless something else runs
+there by now.
+
+How it stands is `setup` on the `Worktree`, kept in
+`<data_dir>/worktrees/runs.json`. One that was running when the daemon stopped
+is `failed` with no exit code. Removing the worktree ends a command that still
+runs there. Why it is this way:
+[ADR-012](../adr/012-a-repositorys-command-runs-only-as-approved.md).
+
 ## Where things live
 
 | Layer | Path |
 |---|---|
 | Wire types | `crates/protocol/src/worktrees.rs` |
-| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `groups.rs` which workspace each is in; `pulls.rs` asks `gh`) |
+| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `groups.rs` which workspace each is in; `setup.rs` and `copy.rs` give a new one its ignored files, `run.rs` runs its setup command; `pulls.rs` asks `gh`) |
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
 | UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
 
@@ -167,6 +297,10 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `GET` | `/repos` | | `Repo[]` |
 | `POST` | `/repos` | `{ path }` | `Repo` (the existing one if already registered) |
 | `DELETE` | `/repos/{id}` | | `204` |
+| `GET` | `/repos/{id}/setup` | | `RepoSetup` |
+| `PATCH` | `/repos/{id}/setup` | `{ copy?: string, command?: string }` | `RepoSetup` |
+| `POST` | `/setup/run` | `{ path, approve?: string }` | `WorktreeSetup`. `approve` is the command as the user was shown it. The answer is `waiting`, with the text as it is now, when the user has to be asked first or was shown something else |
+| `POST` | `/setup/dismiss` | `{ path }` | `204`; `400` while it runs |
 | `GET` | `/` | optional `?repo=<id>`, `&dirty=false` | `RepoWorktrees[]` |
 | `POST` | `/` | `CreateWorktree` | `Worktree` |
 | `DELETE` | `/` | `?repo=<id>&path=<abs path>[&force=true]` | `204` |
@@ -197,6 +331,17 @@ type Worktree = {
   dirty: boolean;        // uncommitted or untracked changes; always false with ?dirty=false
   shown: boolean;        // one of the user's workspaces (see above)
   workspace?: string;    // id of its WorkspaceGroup; absent when shown is false
+  setup?: WorktreeSetup; // how its setup command stands; absent when it had none
+};
+
+type WorktreeSetup = {
+  state: "waiting" | "running" | "done" | "failed"; // waiting: for approval
+  command: string;             // what runs, ran, or waits
+  source: "settings" | "repository";
+  terminal_id: string | null;  // usually kept when it is run again
+  exit_code: number | null;    // null unless it ended by itself
+  error: string | null;        // why it could not be started
+  credited: boolean;           // put down to an agent: it asks first
 };
 
 type WorkspaceGroup = {
@@ -220,6 +365,17 @@ type CreateWorktree = {
   base?: string;         // start point of a new branch; default HEAD of the main worktree
   path?: string;         // absolute or ~/…; default <repo parent>/<repo name>-<branch>
   workspace?: string;    // WorkspaceGroup id to join; default a new one of its own
+};
+
+type RepoSetup = {
+  copy: string;            // the user's patterns, kept by the daemon
+  include: string | null;  // the text of .worktreeinclude
+  command: string;         // the user's setup command; empty: the repository's, if any
+  script: string | null;   // the text of .worktreesetup in the main worktree
+  script_approved: boolean; // exactly that text was approved
+  matches: { path: string; dir: boolean }[]; // what would be copied now, at most 50
+  matches_total: number;
+  problems: string[];      // a line that is no pattern, a file that is not used
 };
 
 type PullRequest = {
@@ -411,6 +567,8 @@ Published on topic `worktrees`, as listed in `docs/architecture.md`:
 | `created` | `{ repo, repo_id, path, branch, origin, shown, worktrees }` | a worktree appeared. `origin` is `app` when it was made through this API, else `external`. `branch` is null when detached; `worktrees` is every worktree path of the repository afterwards |
 | `removed` | `{ repo, repo_id, path }` | a worktree went away |
 | `changed` | `{ repo }` (the repository's path) | after every `created` and `removed`; a repository was added or removed; a branch was switched, a worktree locked, moved or shown or hidden; a workspace changed (a worktree joined, moved or left, a workspace was named); a repository's path changed form |
+| `copied` | `{ repo, repo_id, path, copied, skipped: { path, reason }[], skipped_total, error }` | ignored files were copied into a new worktree, or could not be. `skipped` names at most 20. Not published when nothing was to be copied |
+| `setup` | `{ repo, repo_id, path, setup: WorktreeSetup }` | how a worktree's setup command stands changed; `changed` follows |
 | `listed` | `{ repo, repo_id, worktrees }` | the daemon's first look at a repository: when it starts, and when the repository is registered. Every worktree path, the main one first, shown or not |
 
 `created` and `removed` are published for changes made outside the daemon
@@ -551,12 +709,16 @@ read at the moment.
   with a script standing in for `gh` (matching, keeping answers, `fresh`,
   shared lookups, the lookup in the background, failures with and without an
   earlier answer, a repository removed meanwhile, a missing or stuck `gh`).
+  `copy.rs` tests the patterns, that nothing is replaced and no link is
+  followed, with cloning and without.
 - `crates/daemon/tests/worktrees.rs`: the routes end to end. No test reaches
   GitHub: the `/pulls` route test uses a repository with no remote, where `gh`
   (if there is one) stops before sending anything.
 - `apps/desktop/src/features/worktrees/Panel.test.tsx`: the panel against a
   fake daemon, including every reload trigger, when the active worktree is
   and is not cleared, and the pull request badges.
+- `apps/desktop/src/features/worktrees/Setup.test.tsx`: the setup form;
+  `SetupNotice.test.tsx`: approving, running again, what is announced.
 - `apps/desktop/src/features/worktrees/pulls.test.tsx`: the shared store of
   pull requests and `describePull`.
 - `apps/desktop/src/features/sidebar/SidebarContents.test.tsx`: the badge on

@@ -23,11 +23,17 @@
 //! `groups`. A worktree an agent of the app made joins the workspace of the
 //! agent's home ([`Service::show_joining`]). Every change to a group
 //! publishes `changed` as well.
+//!
+//! A worktree the app or an agent of it made is made ready to work in: see
+//! `setup`. One made outside the app is never touched.
 
+mod copy;
 pub(crate) mod git;
 mod groups;
 mod porcelain;
 mod pulls;
+mod run;
+mod setup;
 mod shown;
 mod uncommitted;
 mod watch;
@@ -80,6 +86,10 @@ struct Inner {
     shown: shown::Store,
     /// Which workspace each of them is in.
     groups: groups::Store,
+    /// What new worktrees of each repository get.
+    setup: setup::Store,
+    /// How the setup command of each worktree stands.
+    runs: run::Runs,
 }
 
 /// Held while a repository's worktrees are compared with the last look, and
@@ -162,6 +172,8 @@ impl Service {
         let inner = Arc::new(Inner {
             shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
             groups: groups::Store::load(ctx.data_dir.join("worktrees").join("workspaces.json")),
+            setup: setup::Store::load(ctx.data_dir.join("worktrees").join("setup.json")),
+            runs: run::Runs::load(ctx.data_dir.join("worktrees").join("runs.json")),
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
@@ -260,6 +272,7 @@ impl Service {
             repo
         };
         self.inner.groups.forget_repo(&repo.id);
+        self.inner.setup.forget_repo(&repo.id);
         self.pulls.forget(&repo.id);
         self.inner.wake.notify_one();
         self.changed(&repo);
@@ -377,7 +390,8 @@ impl Service {
         )))
     }
 
-    /// Adds a worktree and returns it.
+    /// Adds a worktree and returns it, normally with its ignored files in
+    /// place (see `setup`).
     pub async fn create(&self, request: CreateWorktree) -> Result<Worktree> {
         let repo = self.up_to_date(self.repo(&request.repo)?).await?;
         let root = Path::new(&repo.path);
@@ -492,6 +506,9 @@ impl Service {
         if changed {
             self.inner.changed(&repo);
         }
+        self.inner.prepare_soon(&repo, &worktree.path).await;
+        let of = self.inner.runs.of(&[(worktree.path.as_str(), None)]).await;
+        worktree.setup = of.into_iter().next().flatten();
         Ok(worktree)
     }
 
@@ -645,6 +662,13 @@ impl Service {
             if shown || grouped {
                 self.inner.changed(&repo);
             }
+            // Not waited for: the agent is at work in it already.
+            // Asked first: that an agent made it is worked out, not known.
+            let start = run::Start {
+                ask: true,
+                credited: true,
+            };
+            self.inner.prepare(&repo, &worktree.path, start);
             return Ok(group.id);
         }
         Err(Error::NotFound(format!(
@@ -904,6 +928,7 @@ impl Inner {
             }
             self.shown.hide(&worktree.path);
             self.groups.leave(&worktree.path);
+            self.runs.forget(&worktree.path).await;
             self.ctx.events.publish(
                 "worktrees",
                 "removed",
@@ -989,6 +1014,7 @@ impl Inner {
         self.shown.moved(&old, &main.path);
         if merged {
             self.groups.forget_repo(&repo.id);
+            self.setup.forget_repo(&repo.id);
             self.lock_seen().remove(&repo.id);
             self.wake.notify_one();
         }
@@ -1017,6 +1043,8 @@ impl Inner {
         repo: &Repo,
         changes: Changes,
     ) -> Result<Option<(Repo, Vec<Worktree>, Vec<WorkspaceGroup>)>> {
+        // Before git is asked: what joins a workspace from here on may be missing below.
+        let asof = self.groups.moment();
         let entries = list_entries(Path::new(&repo.path)).await?;
         let Some(repo) = self.resolved(repo, &entries) else {
             return Ok(None);
@@ -1047,6 +1075,7 @@ impl Inner {
                     dirty,
                     shown,
                     workspace: None,
+                    setup: None,
                 }
             },
         ))
@@ -1070,7 +1099,7 @@ impl Inner {
             .iter()
             .find(|worktree| worktree.main)
             .map_or(repo.path.clone(), |main| main.path.clone());
-        let assigned = self.groups.assign(&repo.id, &main_path, &listed);
+        let assigned = self.groups.assign(&repo.id, &main_path, &listed, asof);
         drop(listed);
         for worktree in worktrees.iter_mut().filter(|worktree| worktree.shown) {
             worktree.workspace = assigned
@@ -1078,6 +1107,15 @@ impl Inner {
                 .iter()
                 .find(|group| group.worktrees.contains(&worktree.path))
                 .map(|group| group.id.clone());
+        }
+        let known: Vec<(&str, Option<&str>)> = worktrees
+            .iter()
+            .zip(&identities)
+            .map(|(worktree, id)| (worktree.path.as_str(), id.as_deref()))
+            .collect();
+        let setups = self.runs.of(&known).await;
+        for (worktree, setup) in worktrees.iter_mut().zip(setups) {
+            worktree.setup = setup;
         }
         if assigned.changed {
             self.changed(&repo);
@@ -1099,7 +1137,8 @@ impl Inner {
     }
 }
 
-/// Follows the agents service's news of worktrees its agents made. Ends when
+/// Follows the agents service's news of worktrees its agents made, and the
+/// terminals setup commands run in. Ends when
 /// the bus closes, or with the first event after the service is dropped.
 fn listen(inner: &Arc<Inner>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -1113,12 +1152,23 @@ fn listen(inner: &Arc<Inner>) {
         loop {
             let event = match events.recv().await {
                 Ok(event) => event,
-                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => {
+                    let Some(inner) = inner.upgrade() else { break };
+                    inner.check_terminals().await;
+                    continue;
+                }
                 Err(RecvError::Closed) => break,
             };
             let Some(inner) = inner.upgrade() else { break };
             if event.topic == "agents" && event.kind == "worktree_spawned" {
                 inner.spawned(&event.payload);
+            }
+            if event.topic == "terminal" && event.kind == "exited" {
+                let code = event.payload["exit_code"].as_i64();
+                let code = code.and_then(|code| i32::try_from(code).ok());
+                if let Some(id) = event.payload["id"].as_str() {
+                    inner.terminal_exited(id, code).await;
+                }
             }
         }
     });
@@ -1360,6 +1410,7 @@ fn created(
                 dirty: false,
                 shown: false,
                 workspace: None,
+                setup: None,
             })
         }
     }
@@ -1430,7 +1481,21 @@ fn identity(path: &str) -> Option<String> {
     let path = Path::new(path);
     // A linked worktree's `.git` is a file: `gitdir: <folder>`.
     let text = std::fs::read_to_string(path.join(".git")).ok()?;
-    let folder = path.join(text.strip_prefix("gitdir:")?.trim());
+    stamp(&path.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+/// The same for the main worktree at `path`: another repository put there
+/// later has a git folder of its own.
+fn main_identity(path: &str) -> Option<String> {
+    let folder = Path::new(path).join(".git");
+    match folder.symlink_metadata().ok()?.is_dir() {
+        true => stamp(&folder),
+        false => identity(path),
+    }
+}
+
+/// Tells a folder from another made later at the same path.
+fn stamp(folder: &Path) -> Option<String> {
     let metadata = std::fs::metadata(folder).ok()?;
     let born = metadata
         .created()

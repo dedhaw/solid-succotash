@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
-import { openMarkdown, patchDom, typeIn } from "./markdown.testing";
+import { openMarkdown, patchDom, slowParsing, typeIn } from "./markdown.testing";
 
 /** Written by hand: uneven spacing, an escaped pipe, alignment, text on both sides. */
 const TABLE = "| Name   | Use |\n| :----- | --: |\n| a \\| b | 1   |\n|c|2|";
@@ -88,6 +88,70 @@ describe("typing in a table", () => {
     typeIn(cell, "3");
     await userEvent.click(await button("Delete row"));
     expect(doc()).toBe(`New\n\n${TEXT.replace("\n|c|2|", "")}`);
+  });
+});
+
+describe("while the parse after a change is not done", () => {
+  const TWO = `Above\n\n${TABLE}\n\ntext\n\n| z |\n| - |\n`;
+  beforeEach(slowParsing);
+
+  it("keeps the table, and the keyboard in the cell being typed in", async () => {
+    const { container, doc, enterCell } = openMarkdown(TWO);
+    const cell = await enterCell(2, 0);
+    typeIn(cell, "cd");
+    typeIn(cell, "cde");
+    expect(cell.isConnected).toBe(true);
+    expect(focused()).toEqual([2, 0]);
+    expect(container.querySelectorAll(".md-table")).toHaveLength(2);
+    expect(doc()).toBe(TWO.replace("|c|", "|cde|"));
+  });
+
+  it("takes each undo and redo typed in the cell", async () => {
+    const { doc, enterCell } = openMarkdown(TWO);
+    const cell = await enterCell(2, 0);
+    typeIn(cell, "cd");
+    press("b", { ctrlKey: true });
+    const redone = { ctrlKey: true, shiftKey: true };
+    for (const [keys, text] of [
+      [{ ctrlKey: true }, "cd"],
+      [{ ctrlKey: true }, "c"],
+      [redone, "cd"],
+      [redone, "**cd**"],
+    ] as const) {
+      press("z", keys);
+      expect(cell.isConnected).toBe(true);
+      expect(cell.textContent).toBe(text);
+      expect(doc()).toBe(TWO.replace("|c|", `|${text}|`));
+    }
+  });
+
+  it("shows a table's new text at its new place", async () => {
+    const { cell, doc, enterCell, settle, view } = openMarkdown(TWO);
+    const at = TWO.indexOf("|c|") + 1;
+    act(() => view.dispatch({ changes: [{ from: 0, insert: "New\n\n" }] }));
+    act(() => view.dispatch({ changes: { from: at + 5, to: at + 6, insert: "d" } }));
+    expect(cell(2, 0).textContent).toBe("d");
+    typeIn(await enterCell(0, 0, 1), "y");
+    const after = `New\n\n${TWO.replace("|c|", "|d|").replace("| z |", "| y |")}`;
+    expect(doc()).toBe(after);
+    settle();
+    expect(cell(0, 0, 1).textContent).toBe("y");
+  });
+
+  it("does not keep a table that was taken out", () => {
+    const { container, view } = openMarkdown(TWO);
+    const from = TWO.indexOf(TABLE);
+    act(() => view.dispatch({ changes: { from, to: from + TABLE.length } }));
+    expect(container.querySelectorAll(".md-table")).toHaveLength(1);
+  });
+
+  it("draws what the parser says once it is done", () => {
+    const { container, settle, view } = openMarkdown(TWO);
+    // Without its second line it is no table.
+    const from = TWO.indexOf("| :-----");
+    act(() => view.dispatch({ changes: { from, to: TWO.indexOf("| a ") } }));
+    settle();
+    expect(container.querySelectorAll(".md-table")).toHaveLength(1);
   });
 });
 
@@ -199,6 +263,7 @@ describe("keys in a table", () => {
     const { enterCell } = openMarkdown(TEXT);
     await enterCell(1, 0);
     press("Enter", { isComposing: true });
+    press("Enter", { keyCode: 229 });
     expect(focused()).toEqual([1, 0]);
   });
 });

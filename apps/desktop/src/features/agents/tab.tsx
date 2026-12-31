@@ -83,11 +83,12 @@ export function AgentName({
   const lines = [title ? `${shown}: ${title}` : shown];
   if (menu) lines.push(`Model: ${model}`);
   if (worktree) lines.push(`Worktree: ${worktree}`);
-  const full = title || lines.length > 1 ? lines.join("\n") : undefined;
+  const full = lines.join("\n");
   return (
     <>
       <span className="st-tab-icon">
-        <span className="st-dot" data-status={status} />
+        <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
+        {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
       <AgentLogo name={name} />
       {/* A name the user typed wins over the harness's. */}

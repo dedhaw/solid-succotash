@@ -678,7 +678,7 @@ describe("Worktrees panel", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "Remove worktree feature" }));
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the daemon");
     expect(screen.queryByRole("button", { name: "Force remove" })).toBeNull();
     expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled();
   });

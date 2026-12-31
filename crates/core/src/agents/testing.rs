@@ -1,7 +1,7 @@
 //! Fakes for tests of this service, here and in the daemon's route tests.
 //! With them a test never runs a real agent CLI or touches a real login.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
@@ -27,6 +27,9 @@ pub struct FakeRunner {
     /// program name -> what a command of it that is read prints.
     printed: StdMutex<HashMap<String, String>>,
     calls: StdMutex<Vec<String>>,
+    /// Programs too old to know any flag that is asked about.
+    old: HashSet<String>,
+    home: Option<PathBuf>,
     /// Where each command whose output is read was run, in order.
     directories: StdMutex<Vec<PathBuf>>,
 }
@@ -39,6 +42,19 @@ impl FakeRunner {
             .lock()
             .unwrap()
             .insert(program.to_string(), (version.map(str::to_string), status));
+        self
+    }
+
+    /// Makes `program` an old version, whose help lists no new flag.
+    pub fn old(mut self, program: &str) -> Self {
+        self.old.insert(program.to_string());
+        self
+    }
+
+    /// Sets the home directory. Without it there is none: never the
+    /// developer's own.
+    pub fn home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
         self
     }
 
@@ -137,6 +153,18 @@ impl CommandRunner for FakeRunner {
             .unwrap()
             .contains_key(program)
             .then(|| PathBuf::from("/fake/bin").join(program))
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.home.clone()
+    }
+
+    fn claude_config(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn knows_flag(&self, program: &Path, _flag: &str) -> bool {
+        !self.old.contains(self.name(program))
     }
 
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
@@ -674,12 +702,16 @@ while IFS= read -r line; do
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"review","args":"must never be kept"}}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"Launching skill: review"}]}]},"tool_use_result":{"success":true,"commandName":"review"}}'
       text_start; delta 'Printed'; text_end 'Printed'; ok ;;
+    *longcmd*)
+      long=$(i=0; while [ $i -lt 2000 ]; do printf 'echo line %s\\n' "$i"; i=$((i+1)); done)
+      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"'"$long"'rm -rf build"},"tool_use_id":"t1"}}'
+      gate; ok ;;
     *permission*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install"}}]}}'
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'
       gate; answer="$gate"
       case "$answer" in
-        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"}]'*)
+        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"},{"behavior":"ask","destination":"session","rules":[{"ruleContent":"dangerouslyDisableSandbox:true","toolName":"Bash"}],"type":"addRules"}]'*)
           say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
           text_start; delta 'Installed, always'; text_end 'Installed, always'; ok ;;
         *'"updatedPermissions"'*)

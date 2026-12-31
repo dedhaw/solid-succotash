@@ -28,6 +28,9 @@
 //! through [`Spawner::respawn`].
 
 mod activity;
+#[cfg(unix)]
+pub(crate) mod family;
+mod modes;
 mod scrollback;
 #[cfg(unix)]
 pub(crate) mod signal;
@@ -73,7 +76,9 @@ use workspace_protocol::terminal::{
     CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo,
 };
 
+use crate::blocking::blocking;
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
+use modes::Modes;
 use scrollback::Scrollback;
 use store::{Meta, Saved, Store};
 
@@ -86,13 +91,6 @@ pub const MAX_TERMINALS: usize = 256;
 /// How long after output arrives it is written to disk. Short enough that a
 /// crash loses next to nothing, long enough that a burst is one write.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
-/// Put between a restored terminal's old output and what its new process
-/// prints, so a full-screen program that was cut off does not leave the
-/// screen in its own mode: default colours, the normal screen, a visible
-/// cursor, no mouse reporting, no bracketed paste, normal cursor keys.
-const RESTORE_RESET: &str =
-    "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l";
-
 /// How often running terminals are asked what is in their foreground. A
 /// command is reported once two samples in a row saw it, so what a prompt
 /// runs for a moment (a git status) never shows.
@@ -126,7 +124,8 @@ pub enum Output {
     /// previous `Data` or `Reset`.
     Data(Vec<u8>),
     /// The client fell further behind than the scrollback reaches, so some
-    /// output can no longer be given to it. These bytes are the whole current
+    /// output can no longer be given to it, or the terminal was cleared
+    /// ([`Service::clear`]). These bytes are the whole current
     /// scrollback: the client should discard what it has shown and start again
     /// from them.
     Reset(Vec<u8>),
@@ -151,6 +150,8 @@ pub struct LiveOutput {
     changed: watch::Receiver<()>,
     /// Position in the terminal's output this client has been given up to.
     position: u64,
+    /// How many times the terminal had been cleared by then.
+    clears: u64,
     /// Whether this client has been told that the process ended.
     exit_seen: bool,
 }
@@ -179,10 +180,16 @@ impl LiveOutput {
     fn take(&mut self) -> Option<Output> {
         let state = lock(&self.state);
         let end = state.scrollback.end();
+        let clears = state.scrollback.clears();
+        if clears != self.clears {
+            self.clears = clears;
+            self.position = end;
+            return Some(Output::Reset(state.scrollback.replay()));
+        }
         if end > self.position {
             let output = match state.scrollback.since(self.position) {
                 Some(bytes) => Output::Data(bytes),
-                None => Output::Reset(state.scrollback.to_vec()),
+                None => Output::Reset(state.scrollback.replay()),
             };
             self.position = end;
             return Some(output);
@@ -242,7 +249,10 @@ struct Terminal {
 /// waiter thread kill the process, so no process outlives the daemon's
 /// interest in it.
 struct Process {
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Shared so that it can be used without holding the lock on the list of
+    /// terminals: every client needs that one, and asking a pty anything can
+    /// wait for the process in it.
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     /// The process the terminal started, when the system gave it an id.
     pid: Option<i32>,
     input: Mutex<mpsc::Sender<Vec<u8>>>,
@@ -366,8 +376,37 @@ impl Service {
     /// Writes what is pending and then stops saving for good. Call it before
     /// the daemon goes away: its processes are killed then, and that must not
     /// be remembered as their having ended, or nothing would be restored.
+    ///
+    /// Then ends every command that runs and all it started, which takes at
+    /// most twice `KILL_GRACE`. The system only hangs up on the command itself
+    /// when the daemon goes: what an agent runs in a process group of its own
+    /// would go on without it.
     pub fn shutdown(&self) {
         self.store.freeze();
+        #[cfg(unix)]
+        self.end_commands();
+    }
+
+    #[cfg(unix)]
+    fn end_commands(&self) {
+        let (commands, leaders): (Vec<i32>, Vec<_>) = lock(&self.terminals)
+            .values()
+            .filter(|terminal| !terminal.shared.shell)
+            .filter(|terminal| lock(&terminal.shared.state).exit.is_none())
+            .filter_map(|terminal| terminal.process.as_ref()?.pid)
+            // One that ended just now has an id that can be another's.
+            .filter_map(|pid| Some((pid, family::member(pid)?)))
+            .unzip();
+        let started: Vec<_> = commands
+            .iter()
+            .flat_map(|pid| family::descendants(*pid))
+            .collect();
+        for group in &commands {
+            signal::send_to_group(*group, signal::Signal::HangUp);
+        }
+        family::wait_until_gone(&leaders, std::time::Instant::now() + KILL_GRACE);
+        family::kill(&leaders);
+        end_family(&started);
     }
 
     /// Starts a terminal and publishes `terminal` / `created`.
@@ -442,7 +481,7 @@ impl Service {
         let mut seeded = Scrollback::new(SCROLLBACK_BYTES);
         seeded.push(&scrollback);
         if cut_off && !scrollback.is_empty() {
-            seeded.push(RESTORE_RESET.as_bytes());
+            seeded.push(&left_on(&scrollback));
         }
         let (changed, _) = watch::channel(());
         let shared = Arc::new(Shared {
@@ -507,14 +546,34 @@ impl Service {
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
         let size = pty_size(Some(cols), Some(rows))?;
+        let process = |terminal: &Terminal| terminal.process.as_ref().map(|it| it.master.clone());
+        let Some(master) = self.with(id, |terminal| Ok(process(terminal)))? else {
+            // Restored as ended: there is no pty to resize.
+            return Ok(());
+        };
+        blocking("resize a terminal", || lock(&master).resize(size))
+            .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
+    }
+
+    /// Forgets the terminal's output but for the line being written, for every
+    /// client and for later ones. Does nothing while a full-screen program is
+    /// shown. The process is not told.
+    pub fn clear(&self, id: &str) -> Result<()> {
         self.with(id, |terminal| {
-            let Some(process) = &terminal.process else {
-                // Restored as ended: there is no pty to resize.
-                return Ok(());
+            let shared = &terminal.shared;
+            // Marked unsaved under the lock, as output is: see `read_output`.
+            let first_unsaved = {
+                let mut state = lock(&shared.state);
+                if !state.scrollback.clear() {
+                    return Ok(());
+                }
+                !shared.dirty.swap(true, Ordering::AcqRel)
             };
-            lock(&process.master)
-                .resize(size)
-                .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
+            if first_unsaved {
+                shared.store.wake();
+            }
+            shared.changed.send_replace(());
+            Ok(())
         })
     }
 
@@ -537,6 +596,8 @@ impl Service {
         // Whatever the sampler is looking at, it says nothing more about it.
         *lock(&terminal.shared.removed) = true;
         terminal.kill();
+        // Closes the pty.
+        blocking("close a terminal", || drop(terminal));
         self.store.forget(id);
         Ok(())
     }
@@ -549,12 +610,13 @@ impl Service {
             // byte is in exactly one of `scrollback` and `output`.
             let state = lock(&terminal.shared.state);
             Ok(Attachment {
-                scrollback: state.scrollback.to_vec(),
+                scrollback: state.scrollback.replay(),
                 exit: state.exit,
                 output: LiveOutput {
                     state: terminal.shared.state.clone(),
                     changed: terminal.shared.changed.subscribe(),
                     position: state.scrollback.end(),
+                    clears: state.scrollback.clears(),
                     exit_seen: state.exit.is_some(),
                 },
             })
@@ -590,7 +652,7 @@ impl Service {
             )));
         }
 
-        let (pair, child) = {
+        let (pair, child) = blocking("open a terminal", || {
             let _one_at_a_time = lock(&PTY_SETUP);
             let pair = native_pty_system()
                 .openpty(size)
@@ -599,8 +661,8 @@ impl Service {
                 let what = spec.program.as_deref().unwrap_or("the default shell");
                 Error::Invalid(format!("could not start {what}: {error}"))
             })?;
-            (pair, child)
-        };
+            Ok::<_, Error>((pair, child))
+        })?;
         // The process has its own copy. Holding ours open would keep the
         // reader from ever seeing end-of-file.
         drop(pair.slave);
@@ -654,7 +716,7 @@ impl Service {
             Terminal {
                 shared: shared.clone(),
                 process: Some(Process {
-                    master: Mutex::new(pair.master),
+                    master: Arc::new(Mutex::new(pair.master)),
                     pid,
                     input: Mutex::new(input_tx),
                     kill: Mutex::new(kill_tx),
@@ -715,6 +777,18 @@ impl Spawner for Service {
         Ok(info.id)
     }
 
+    fn end(&self, id: &str) {
+        // Not there any more: nothing runs in it.
+        let _ = self.kill(id);
+    }
+
+    fn ended(&self, id: &str) -> Option<Option<i32>> {
+        match lock(&self.terminals).get(id) {
+            Some(terminal) => lock(&terminal.shared.state).exit,
+            None => Some(None),
+        }
+    }
+
     fn last_activity_ms(&self, id: &str) -> Option<u64> {
         let terminals = lock(&self.terminals);
         let at = terminals
@@ -741,7 +815,7 @@ impl Spawner for Service {
                             "terminal {id} is still running; it cannot be started again"
                         )));
                     }
-                    Some((terminal.shared.seq, state.scrollback.to_vec()))
+                    Some((terminal.shared.seq, state.scrollback.replay()))
                 }
                 None => None,
             }
@@ -781,6 +855,14 @@ fn spawn_spec(request: SpawnRequest) -> Spec {
     }
 }
 
+/// What to put after a terminal's old output, so that a full-screen program
+/// that was cut off does not leave the screen in its own modes.
+fn left_on(scrollback: &[u8]) -> Vec<u8> {
+    let mut modes = Modes::default();
+    modes.read(scrollback.iter().copied());
+    modes.undo()
+}
+
 /// Old output followed by a dim line saying what happened, for a terminal
 /// that gets a new process. Without old output there is no line, unless
 /// `always`: then the line stands alone. Nothing is added when the output
@@ -797,7 +879,7 @@ fn with_note(mut scrollback: Vec<u8>, note: &str, always: bool) -> Vec<u8> {
     if scrollback.ends_with(line.as_bytes()) {
         return scrollback;
     }
-    scrollback.extend_from_slice(RESTORE_RESET.as_bytes());
+    scrollback.extend(left_on(&scrollback));
     scrollback.extend_from_slice(b"\r\n");
     scrollback.extend_from_slice(line.as_bytes());
     scrollback
@@ -864,19 +946,25 @@ fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Dura
             let Some(terminals) = terminals.upgrade() else {
                 return;
             };
-            // Only the cheap part under the lock: which process each pty has
-            // in front. Asking about those processes comes after.
-            let running: Vec<(Arc<Shared>, Option<i32>, Option<i32>)> = lock(&terminals)
+            // Only what to ask about under the lock. Asking comes after.
+            let running: Vec<_> = lock(&terminals)
                 .values()
                 .filter_map(|terminal| {
                     let process = terminal.process.as_ref()?;
-                    Some((terminal.shared.clone(), foreground_of(process), process.pid))
+                    let master = Arc::downgrade(&process.master);
+                    Some((terminal.shared.clone(), master, process.pid))
                 })
                 .collect();
             // Not held while sampling: the service may be dropped meanwhile,
             // and its terminals must go with it, not with this thread.
             drop(terminals);
-            for (shared, foreground, own) in running {
+            for (shared, master, own) in running {
+                // Closed meanwhile: there is nothing left to say about it.
+                let Some(master) = master.upgrade() else {
+                    continue;
+                };
+                let foreground = foreground_of(&master);
+                drop(master);
                 shared.sample(foreground, own);
             }
         });
@@ -886,16 +974,16 @@ fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Dura
 }
 
 /// The process group in the pty's foreground, where the system can tell.
-fn foreground_of(process: &Process) -> Option<i32> {
+fn foreground_of(master: &Mutex<Box<dyn MasterPty + Send>>) -> Option<i32> {
     #[cfg(unix)]
     {
-        lock(&process.master)
+        lock(master)
             .process_group_leader()
             .filter(|group| *group > 0)
     }
     #[cfg(not(unix))]
     {
-        let _ = process;
+        let _ = master;
         None
     }
 }
@@ -1174,20 +1262,24 @@ fn wait_for_exit(
     kill: mpsc::Receiver<()>,
     drained: mpsc::Receiver<()>,
 ) {
+    // Whether a signal nobody here sent ended it.
+    let mut crashed = false;
     // The exit code, or `None` when the process did not end by itself.
     let exit_code = loop {
         match kill.recv_timeout(EXIT_POLL) {
             Err(RecvTimeoutError::Timeout) => match child.try_wait() {
                 Ok(None) => {}
-                // Ended by a signal from somewhere else: also "killed".
-                Ok(Some(status)) if status.signal().is_some() => break None,
+                Ok(Some(status)) if status.signal().is_some() => {
+                    crashed = true;
+                    break None;
+                }
                 Ok(Some(status)) => break Some(status.exit_code() as i32),
                 Err(_) => break None,
             },
             // Asked to kill, or the terminal was dropped (the service went
             // away).
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                end_process(child.as_mut());
+                end_process(child.as_mut(), shared.shell);
                 break None;
             }
         }
@@ -1207,6 +1299,7 @@ fn wait_for_exit(
         TerminalExited {
             id: shared.id.clone(),
             exit_code,
+            crashed,
         },
     );
 }
@@ -1220,27 +1313,49 @@ fn wait_for_exit(
 /// started with plus its children. Signalling only the process would leave a
 /// child that ignores the hang-up running with nobody watching it.
 ///
-/// If the process itself ends on the hang-up, the group is not force-killed:
-/// a child that chose to ignore hang-ups (`nohup`) is left alone, as it would
-/// be when any other terminal closes.
-fn end_process(child: &mut (dyn Child + Send + Sync)) {
+/// If the user's own shell ends on the hang-up, the group is not
+/// force-killed: a child that chose to ignore hang-ups (`nohup`) is left
+/// alone, as it would be when any other terminal closes.
+///
+/// Of a command (an agent) nothing is left: whatever it started that is still
+/// its descendant ends too, also in a process group of its own, which is how
+/// Codex runs each shell command.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn end_process(child: &mut (dyn Child + Send + Sync), shell: bool) {
     #[cfg(unix)]
     if let Some(group) = child.process_id().and_then(|pid| i32::try_from(pid).ok()) {
+        // Asked for before the process goes: its children are nobody's then.
+        let mut started = match shell {
+            true => Vec::new(),
+            false => family::descendants(group),
+        };
         signal::send_to_group(group, signal::Signal::HangUp);
         let deadline = std::time::Instant::now() + KILL_GRACE;
         while std::time::Instant::now() < deadline {
             if !matches!(child.try_wait(), Ok(None)) {
+                end_family(&started);
                 return;
             }
             std::thread::sleep(EXIT_POLL);
         }
+        if !shell {
+            started.extend(family::descendants(group));
+        }
         // Not reaped yet, so the id still names this group and nothing else.
         signal::send_to_group(group, signal::Signal::Kill);
         let _ = child.wait();
+        family::kill(&started);
         return;
     }
     // Elsewhere, or without a process id: the pty layer's own kill, which
     // reaches the process only.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Ends what a command that is gone had started: a hang-up, then a forced
+/// kill of what is still there after `KILL_GRACE`.
+#[cfg(unix)]
+fn end_family(started: &[family::Member]) {
+    family::end(started, KILL_GRACE);
 }
