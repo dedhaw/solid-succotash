@@ -55,8 +55,8 @@ describe("numbers", () => {
   });
 
   it("say what the agent is doing", () => {
-    // Thinking has no words: the dots say it.
-    expect(activityText({ kind: "thinking", tokens: 269 })).toBeNull();
+    // The dots say that it thinks: only the count is words.
+    expect(activityText({ kind: "thinking", tokens: 269 })).toBe("~269 tokens");
     expect(activityText({ kind: "thinking", tokens: null })).toBeNull();
     expect(activityText({ kind: "compacting", tokens: null })).toBe("Compacting the conversation…");
   });

@@ -2696,11 +2696,12 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   - **When something was said** is the tooltip of a message, the reader's
     and the agent's, from `at_ms`.
   - **What the agent is doing** (`activityText`): the waiting line at the
-    end is three animated dots, and nothing else, while the agent thinks:
-    while the session's `activity` says so, or while the agent works and no
-    row says so (`showsThinking`, `composer.ts`). Only a `compacting`
-    activity has words, "Compacting the conversation…", in place of the
-    dots. The line shows for an `activity` also while a sub-agent or a
+    end is three animated dots while the agent thinks: while the session's
+    `activity` says so, or while the agent works and no row says so
+    (`showsThinking`, `composer.ts`). It never reads "Thinking…": a
+    thinking `activity` that has a count puts it beside the dots,
+    "~269 tokens". A `compacting` activity reads "Compacting the
+    conversation…" in place of the dots. The line shows for an `activity` also while a sub-agent or a
     command runs: it is the agent's own.
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
     ("text" when none is given) and Copy; an agent's message that is

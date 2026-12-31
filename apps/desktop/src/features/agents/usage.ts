@@ -41,9 +41,13 @@ export function turnSummary(
   return parts.join(" · ");
 }
 
-/** What to say of it in place of the dots. Null: nothing, thinking is what the dots say. */
+/**
+ * What to say of it on the waiting line. Compacting is said in place of the dots;
+ * thinking is what the dots say, so only its count is words: "~269 tokens". Null: nothing.
+ */
 export function activityText(activity: ChatActivity): string | null {
-  return activity.kind === "compacting" ? "Compacting the conversation…" : null;
+  if (activity.kind === "compacting") return "Compacting the conversation…";
+  return activity.tokens ? `~${counted(activity.tokens)}` : null;
 }
 
 /** When something was said, for a tooltip. Undefined: not known. */

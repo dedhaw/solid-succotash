@@ -796,7 +796,7 @@ describe("a running chat", () => {
     emit("session", chat({ seq: 9, activity: { kind: "thinking", tokens: 269 } }));
     expect(line).toHaveClass("ag-on");
     expect(line.querySelectorAll("i")).toHaveLength(3);
-    expect(line).toHaveTextContent("");
+    expect(line.textContent).toBe("~269 tokens");
     // A sub-agent's row still says that it works: no dots under it.
     emit("session", chat({ seq: 10 }));
     expect(line).not.toHaveClass("ag-on");
