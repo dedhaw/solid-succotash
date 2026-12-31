@@ -619,6 +619,21 @@ describe("chat sessions", () => {
     expect(login()).toMatchObject({ status: "done", since: null });
   });
 
+  it("say that the agent waits for a pull request's checks, after the turn too", () => {
+    const waits = { pull_step: { kind: "checks" as const, number: 7 }, updated_at_ms: 40 };
+    workspace().syncChats([chat("/code/app-login", "done", waits)]);
+    expect(login()).toMatchObject({ status: "working", since: 40, waits: "checks" });
+    workspace().syncChats([chat("/code/app-login", "working", { pull_step: { kind: "merging" } })]);
+    expect(login()).toMatchObject({ status: "working", waits: "merging" });
+    // A question beats it, and it is gone with the command.
+    workspace().syncChats([chat("/code/app-login", "needs", waits)]);
+    expect(login()?.status).toBe("needs");
+    expect(login()?.waits).toBeUndefined();
+    workspace().syncChats([chat("/code/app-login", "done")]);
+    expect(login()).toMatchObject({ status: "done", since: null });
+    expect(login()?.waits).toBeUndefined();
+  });
+
   it("count together with agents started in a terminal", () => {
     // A finished terminal agent, then a chat that waits: the chat wins.
     workspace().syncDaemon(null, [session("/code/app-login", "finished", 1)]);
