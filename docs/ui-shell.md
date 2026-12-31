@@ -2,9 +2,9 @@
 
 The window is built from the design of record
 (`design/plans/workspace-ui-spec.html`, wireframes in
-`design/wireframes/screens/`) and its clickable prototype (ox plan
-`workspace-clickable-prototype`), which is the behavioural target, animations
-included. This page says what the shell provides, which file each piece of
+`design/wireframes/screens/`) and its clickable prototype
+(`design/prototype/`, ox plan `workspace-clickable-prototype`), which is the
+behavioural target, animations included. This page says what the shell provides, which file each piece of
 work owns, and what is still a placeholder.
 
 Rule of thumb: **a feature pull request edits only the files listed as its
@@ -23,7 +23,7 @@ All paths are under `apps/desktop/src/`.
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, <LayoutMenu/>, <Bell/>
+│   └─ .tb-right                   daemon status, <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
@@ -79,11 +79,11 @@ stylesheet with its component, `mobile.css` last.
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
 | `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the newest agent session, or null), `status` (`idle \| working \| needs \| done`), `main`. |
 | `workspaceId` | `string \| null` | The selected workspace. |
-| `layout` | `Layout` | `single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`. |
+| `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
+| `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
 | `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref? }`. |
 | `focusedPane` | `string` | The pane keyboard commands act on. (Not in the spec's model; the prototype has it.) |
 | `trayTab` | `TrayTab` | `files \| agents \| changes`. |
-| `splits` | `Partial<Record<Layout, Split>>` | Divider positions (`{ x, y }` as fractions) the user changed. |
 
 | Action | Does |
 |---|---|
@@ -92,12 +92,13 @@ stylesheet with its component, `mobile.css` last.
 | `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
-| `closeTab(paneId, tabId)` | An emptied pane goes away and the layout shrinks; the last tab of the last pane is replaced by an agent tab. |
+| `closeTab(paneId, tabId)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
-| `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes; the view is not remounted. |
+| `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). A source pane left empty is removed. The view is not remounted. |
+| `splitPane(targetPaneId, side, tabId)` | The tab leaves its pane and opens in a new pane on that side (`left \| right \| top \| bottom`) of the target. A pane's only tab cannot split its own pane. |
+| `setSplitRatio(splitId, ratio)` | Moves a divider; clamped to 0.2–0.8. |
 | `focusPane(paneId)` | |
-| `setLayout(layout)` | Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
-| `setSplit(layout, { x?, y? })` | Clamped to 0.2–0.8. |
+| `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
 | `setTrayTab(tab)` | |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. The daemon only reports running/ended, so **`needs` must be set by whoever knows an agent is waiting** (the approvals work). |
 | `syncDaemon(entries, sessions)` | Called by `useWorkspaceSync`; features do not call it. |
@@ -111,22 +112,28 @@ hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 the selected one). `forgetDaemon()` is called by the sync when the window
 switches daemon; `resetWorkspace()` is for tests.
 
-From `model.ts`: types `Tab`, `Pane`, `TabKind`, `Layout`, `Split`, `Rect`,
-`Handle`, `PaneState`; `LAYOUT_IDS`, `LAYOUT_LABELS`, `LAYOUT_PANES`,
-`DEFAULT_SPLIT`, `paneRects(layout, split?)`, `layoutHandles(layout, split?)`,
+From `model.ts`: types `Tab`, `Pane`, `TabKind`, `Layout`, `LayoutPreset`,
+`SplitTree`, `SplitSide`, `SplitInfo`, `Rect`, `PaneState`; `LAYOUT_IDS`,
+`LAYOUT_LABELS`, `LAYOUT_PANES`, `paneRects(tree)` (rect by pane id, as
+fractions of the stage), `treeSplits(tree)` (each split with the rect it
+divides, for handles and drop zones), `treePanes(tree)`, `presetTree`,
 `activeTab(pane)`, `focusedPane(state)`, `focusedTab(state)`, `findTab`,
-`isSolo`, `KIND_FEATURE`, `kindOfFeature`.
+`isSolo`, `KIND_FEATURE`, `kindOfFeature`, and the pure versions of every
+pane action.
 
 Persistence (`localStorage["workspace.layout"]`, first workspace window only):
-`sidebarOpen`, and per daemon + repository path: `layout`, `panes`,
-`focusedPane`, `trayTab`, `splits`.
+`sidebarOpen`, and per daemon + repository path: `layout`, `tree`, `panes`,
+`focusedPane`, `trayTab`.
 
 `app/workspace/sync.ts`: `useWorkspaceSync()` (mounted by the shell: loads
 `/api/worktrees` and `/api/agents/sessions`, refetches on the `worktrees`,
 `agents` and `connection` events), `refreshWorktrees()`, `refreshSessions()`,
 `openRepoByPath(path)` (registers a repository and opens it; rejects with the
-daemon's message) and `useRepoPrompt` (`{ open, setOpen }`: the "open a
-repository" path field is asked for; Mod+O sets it).
+daemon's message), `askForRepository()` (what "Open a repository" and Mod+O
+do: the system folder dialog where `lib/native.ts` has one, else it asks for
+the path field) and `useRepoPrompt` (`{ open, setOpen }`: the path field is
+asked for; the welcome screen shows it with no repository, the switcher
+otherwise).
 
 ### How this relates to `useShell`
 
@@ -180,7 +187,7 @@ interface TabKindDef {
 | `term` | `features/terminal/tab.tsx` | terminal PR | Whole `TerminalPanel` (its own inner tab bar). |
 | `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
-| `editor` | `features/editor/tab.tsx` | files PR | Whole `EditorPanel` (file tree + editor). Not in the mocks; kept so the editor stays reachable. |
+| `editor` | `features/editor/tab.tsx` | editor PR | Whole `EditorPanel` (its own file tree + open files). Target: one tab per file, `ref` = repo-relative path, opened from the Files tab. |
 
 Facts a `View` can rely on:
 
@@ -230,12 +237,13 @@ under it.
 
 ### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: approvals PR)
 
-`RepoSwitcher.tsx`, `LayoutMenu.tsx`, `Bell.tsx` (no props) + `topbar.css`.
+`RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
 keeps the daemon status dot; the bar gets `.tb-has-repo` while a repository is
-open. Now: the switcher lists `repos`, has a path field and "Close
-repository", and shows `/ branch` while the sidebar is closed; the layout
-menu sets the seven layouts; the bell shows the `attention` count only.
+open. Now: the switcher lists `repos`, has "Open a repository…" (or a path
+field where there is no folder dialog) and "Close repository", and shows
+`/ branch` while the sidebar is closed; the bell shows the `attention` count
+only. There is no layout menu (the design dropped it).
 
 ### Environment tray: `features/environment/` (owner: environment PR; one file per tab)
 
@@ -250,10 +258,18 @@ the existing `workspace:open-file` event (see docs/features/editor.md).
 
 ### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` (owner: stage PR)
 
-Panes are absolutely positioned by `paneRects` in %, keyed by pane id, with
-`data-edge-*`, `data-kind`, `.st-solo`, `.st-multi`, `.st-focused`,
-`.st-first-active`. Handles drag `setSplit` (plain: no keyboard, no snap).
-The new-tab menu lists `tabKinds`.
+Panes are absolutely positioned by `paneRects(tree)` in %, keyed by pane id
+(`data-pane`), with `data-edge-*`, `data-kind`, `.st-solo`, `.st-multi`,
+`.st-focused`, `.st-first-active`. One handle per split drags
+`setSplitRatio` (plain: no keyboard, no snap). The new-tab menu lists
+`tabKinds`.
+
+**Dragging tabs is not built.** The actions it needs are (`moveTab`,
+`splitPane`); the pointer drag, ghost and drop zones (`.st-ghost`, `.st-drop`
+in `design/prototype/js/stage.js`) are the stage owner's. Until then panes
+are split from the keyboard and the palette: `Mod+\` toggles side by side,
+"Move this tab to a new pane on the right / below", and "Layout: …" for the
+presets.
 
 ### Overlays: `app/overlays/` (shared)
 
@@ -280,20 +296,23 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `sidebar.*` | `sb-` | `app/shell/Sidebar.tsx`, `app/shell/sidebar.css`, `features/sidebar/*`, `features/welcome/*` (`wl-`) | Pill ⇄ tray grow; footer buttons travel; rows rise in staggered; welcome fades/scales out; status dot pulse | Sliding selection highlight (`.sb-hl`); row enter/leave collapse; hover actions (Reveal, Close) |
 | `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label/switcher and `/ branch` fade in; menus pop | Label ⇄ switcher cross-slide; menus kept in the DOM to animate out; branch name swap; bell shake, badge pop; attention popover |
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast and modal enter | Toast/modal leave |
-| `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide between layouts and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; drag tabs between panes; handle hover/keyboard |
+| `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
 | `tools.*` | `tl-` | `features/terminal/tab.tsx`, `features/browser/tab.tsx` | — | All |
+| `editor.*` | `ed-` | `features/editor/tab.tsx` | — | All |
 | `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
 
 ## Commands and keys
 
 Shell commands are in `app/shell/commands.tsx`: `Mod+K` palette, `Mod+O`
 open a repository (`repo.open`), `Mod+B` sidebar, `Mod+1…9` select the nth
-workspace (`workspace.select.<n>`), `Mod+,` settings; without keys: `Show
-Terminal / Browser / Diagrams / Agent / Editor` (`shell.show.<feature>`),
-`Close this tab`, `Layout: …`, `Open repository: <name>`, `Close the
-repository` (`shell.welcome`).
+workspace (`workspace.select.<n>`), `Mod+\` split side by side or back to one
+pane (`layout.toggleSplit`), `Mod+,` settings; without keys: `Show Terminal /
+Browser / Diagrams / Agent / Editor` (`shell.show.<feature>`), `Close this
+tab`, `Move this tab to a new pane on the right / below`
+(`layout.split.<side>`), `Layout: …` (`layout.<preset>`), `Open repository:
+<name>`, `Close the repository` (`shell.welcome`).
 
 ## What moved, and what is a placeholder
 
@@ -301,8 +320,9 @@ repository` (`shell.welcome`).
   worktree) is now a settings page (`features/worktrees`, `area:
   "settings"`): Settings → Worktrees. Its commands (`New worktree`, `Add
   repository`…) exist only while that page is open, and its `Mod+O` then
-  doubles with the shell's. The sidebar PR's Reveal / Close workspace
-  replaces the removal part; creating a worktree has no place in the mocks.
+  doubles with the shell's. The sidebar PR's Reveal (`lib/native.ts`,
+  docs/features/native.md) / Close workspace replaces the removal part;
+  creating a worktree has no place in the mocks.
 - The old sidebar's **Agents** panel is the placeholder agent tab. Its `New
   agent` command still calls `revealSidebar()`, which now only opens the tray.
 - The old main tab row (Terminal, Editor, Browser, Diagrams) is gone: each is
@@ -312,6 +332,8 @@ repository` (`shell.welcome`).
 - Account (the pill's left button) opens Settings → Machines.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
+- The Environment tray shows beside a lone agent tab or a lone editor tab.
 - Placeholders: the agent view, all three Environment bodies, the bell, the
-  Terminals/Browsers sidebar lists, static (non-sliding) tab highlights.
+  Terminals/Browsers sidebar lists, static (non-sliding) tab highlights, and
+  tab dragging (not built).
 - `tests/bdd` drivers have not been updated to the new shell.

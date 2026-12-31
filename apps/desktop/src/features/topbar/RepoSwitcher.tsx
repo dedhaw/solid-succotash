@@ -8,7 +8,8 @@ import { Check, ChevronsUpDown } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useDismiss } from "../../app/shell/useDismiss";
 import { selectSidebarShown, useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
-import { openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
+import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
+import { canPickFolder } from "../../lib/native";
 import "./topbar.css";
 
 /** A path field that registers and opens a repository on the daemon's machine. */
@@ -125,7 +126,21 @@ export function RepoSwitcher() {
             </button>
           ))}
           {repos.length > 0 ? <div className="tb-divider" /> : null}
-          <OpenByPath onOpened={close} />
+          {canPickFolder() ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="ws-menu-item"
+              onClick={() => {
+                close();
+                void askForRepository();
+              }}
+            >
+              Open a repository…
+            </button>
+          ) : (
+            <OpenByPath onOpened={close} />
+          )}
           <div className="tb-divider" />
           <button
             type="button"

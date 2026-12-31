@@ -8,6 +8,8 @@ import { fetchSessions } from "../../features/agents/api";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { canPickFolder, pickFolder } from "../../lib/native";
+import { toast } from "../overlays";
 import { useShell } from "../store";
 import { forgetDaemon, useWorkspace } from "./store";
 
@@ -47,6 +49,27 @@ export async function openRepoByPath(path: string): Promise<void> {
   const repo = await addRepo(path);
   await refreshWorktrees();
   useWorkspace.getState().openRepo(repo.id);
+}
+
+/**
+ * "Open a repository" (the welcome prompt, Mod+O). Where the window can show
+ * the system's folder dialog (the desktop app on its own daemon) it does;
+ * elsewhere the path has to be typed, so this asks for the path field
+ * (`useRepoPrompt`), on the welcome screen or in the repository switcher.
+ */
+export async function askForRepository(): Promise<void> {
+  if (!canPickFolder()) {
+    // With no repository the field is on the welcome screen: bring that back.
+    if (!useWorkspace.getState().repo) useShell.setState({ welcomeDismissed: false });
+    useRepoPrompt.getState().setOpen(true);
+    return;
+  }
+  try {
+    const path = await pickFolder({ title: "Open a repository" });
+    if (path) await openRepoByPath(path);
+  } catch (failure) {
+    toast(failure instanceof Error ? failure.message : "Could not open that repository.");
+  }
 }
 
 interface RepoPrompt {

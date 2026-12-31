@@ -5,6 +5,7 @@
 //! `apps/desktop/src/features/<feature>/`.
 
 pub mod agents;
+pub mod changes;
 pub mod event;
 pub mod fs;
 pub mod models;

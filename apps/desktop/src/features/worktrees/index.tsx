@@ -5,7 +5,7 @@ const feature: FeatureModule = {
   id: "worktrees",
   title: "Worktrees",
   area: "settings",
-  order: 15,
+  order: 18,
   Panel: WorktreesPanel,
 };
 

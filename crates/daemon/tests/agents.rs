@@ -20,15 +20,16 @@ use workspace_core::{
         self,
         testing::{FakeRunner, FakeSpawner},
     },
-    fs, models, network, notify, relay, terminal, worktrees, Context, Core, EventBus,
+    changes, fs, models, network, notify, relay, terminal, worktrees, Context, Core, EventBus,
 };
 
 /// `claude` is installed and signed in, `codex` installed and signed out,
-/// nothing else exists.
+/// `gemini` (which has no sign-out command) installed, nothing else exists.
 fn runner() -> FakeRunner {
     FakeRunner::default()
         .with("claude", Some("claude 1.0.0"), Some(0))
         .with("codex", Some("codex 1.0.0"), Some(1))
+        .with("gemini", Some("gemini 1.0.0"), None)
 }
 
 struct Harness {
@@ -47,8 +48,10 @@ impl Harness {
             data_dir: tmp.path().join("data"),
         };
         let spawner = Arc::new(FakeSpawner::default());
+        let worktrees = Arc::new(worktrees::Service::new(ctx.clone()));
         let core = Arc::new(Core {
-            worktrees: Arc::new(worktrees::Service::new(ctx.clone())),
+            changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
+            worktrees,
             terminal: Arc::new(terminal::Service::new(ctx.clone())),
             agents: Arc::new(agents::Service::with_runner(
                 ctx.clone(),
@@ -122,7 +125,7 @@ async fn providers_lists_install_and_sign_in_state() {
         .iter()
         .map(|p| p["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "gemini", "opencode"]);
+    assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "agy"]);
     assert_eq!(
         providers[0],
         json!({
@@ -132,13 +135,16 @@ async fn providers_lists_install_and_sign_in_state() {
             "version": "claude 1.0.0",
             "auth": "signed_in",
             "can_login": true,
+            "can_logout": true,
             "builtin": true,
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
-    assert_eq!(providers[2]["installed"], false);
-    assert_eq!(providers[2]["version"], Value::Null);
+    assert_eq!(providers[2]["can_logout"], false);
     assert_eq!(providers[2]["auth"], "unknown");
+    assert_eq!(providers[3]["installed"], false);
+    assert_eq!(providers[3]["version"], Value::Null);
+    assert_eq!(providers[3]["auth"], "unknown");
 }
 
 #[tokio::test]
@@ -232,7 +238,7 @@ async fn bad_start_requests_get_json_errors_and_spawn_nothing() {
     for body in [
         json!({ "provider": "claude", "worktree": "not/absolute" }),
         json!({ "provider": "claude", "worktree": "/definitely/not/a/real/dir" }),
-        json!({ "provider": "gemini", "worktree": h.worktree() }),
+        json!({ "provider": "opencode", "worktree": h.worktree() }),
         json!({ "provider": "claude" }),
         json!("just a string"),
     ] {
@@ -259,7 +265,7 @@ async fn login_returns_the_terminal_running_the_providers_sign_in() {
     }
 
     let (status, error) = h
-        .send("POST", "/api/agents/providers/gemini/login", None)
+        .send("POST", "/api/agents/providers/opencode/login", None)
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(error["message"].as_str().unwrap().contains("not installed"));
@@ -268,6 +274,56 @@ async fn login_returns_the_terminal_running_the_providers_sign_in() {
         .send("POST", "/api/agents/providers/nope/login", None)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn logout_returns_the_terminal_running_the_providers_sign_out() {
+    let h = Harness::new();
+    let (status, body) = h
+        .send("POST", "/api/agents/providers/claude/logout", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "terminal_id": "t1" }));
+    {
+        let requests = h.spawner.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].program, "/fake/bin/claude");
+        assert_eq!(requests[0].args, ["auth", "logout"]);
+        assert_eq!(
+            requests[0].title.as_deref(),
+            Some("Sign out of Claude Code")
+        );
+    }
+
+    // Installed, but it has no sign-out command.
+    let (status, error) = h
+        .send("POST", "/api/agents/providers/gemini/logout", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("no sign-out command"));
+
+    // It has one, but the CLI is not installed.
+    let (status, error) = h
+        .send("POST", "/api/agents/providers/opencode/logout", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    assert!(error["message"].as_str().unwrap().contains("not installed"));
+
+    let (status, error) = h
+        .send("POST", "/api/agents/providers/nope/logout", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
+
+    assert_eq!(h.spawner.requests().len(), 1);
+    // A sign-out is not an agent session.
+    let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
+    assert_eq!(sessions, json!([]));
 }
 
 #[tokio::test]

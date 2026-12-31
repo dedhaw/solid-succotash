@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PING_TIMEOUT_MS, resetDaemon, setDaemon } from "../lib/daemon";
 import { App } from "./App";
+import { runCommand } from "./commands";
 import { useShell } from "./store";
 import { resetWorkspace, useWorkspace } from "./workspace/store";
 import { useRepoPrompt } from "./workspace/sync";
@@ -214,22 +215,33 @@ describe("App shell", () => {
     expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);
   });
 
-  it("splits into panes from the layout menu without remounting a tab's view", async () => {
+  it("splits side by side with Mod+\\ without remounting a tab's view, and back", async () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: /feat\/login/ });
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
-    await userEvent.click(screen.getByRole("button", { name: "Layout" }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Side by side" }));
+    await userEvent.keyboard("{Control>}[Backslash]{/Control}");
 
-    expect(container.querySelectorAll(".st-pane")).toHaveLength(2);
+    await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(2));
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(1);
     expect(screen.getAllByRole("tablist")).toHaveLength(2);
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
     expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
 
-    await userEvent.click(screen.getByRole("button", { name: "Layout" }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Single" }));
-    expect(container.querySelectorAll(".st-pane")).toHaveLength(1);
+    await userEvent.keyboard("{Control>}[Backslash]{/Control}");
+    await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(1));
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
+  });
+
+  it("moves the visible tab into a new pane from the command palette's commands", async () => {
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: /feat\/login/ });
+    await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    const terminalView = container.querySelector('.st-view[data-kind="term"]');
+    expect(runCommand("layout.split.right")).toBe(true);
+    await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(2));
+    expect(useWorkspace.getState().layout).toBe("custom");
+    expect(container.querySelector('.st-view[data-kind="term"]')).toBe(terminalView);
+    expect(terminalView).toHaveClass("st-on");
   });
 
   it("opens and closes settings from the sidebar", async () => {

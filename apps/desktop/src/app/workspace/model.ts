@@ -42,10 +42,14 @@ export interface Pane {
   active: string;
 }
 
-export type Layout =
+/** A preset arrangement of panes. Dragging a tab or a handle makes the layout "custom". */
+export type LayoutPreset =
   "single" | "cols2" | "rows2" | "left1right2" | "top2bottom1" | "cols3" | "grid";
 
-export const LAYOUT_IDS: Layout[] = [
+/** The preset last applied with `setLayout`, or "custom" once the tree was changed by hand. */
+export type Layout = LayoutPreset | "custom";
+
+export const LAYOUT_IDS: LayoutPreset[] = [
   "single",
   "cols2",
   "rows2",
@@ -55,7 +59,7 @@ export const LAYOUT_IDS: Layout[] = [
   "grid",
 ];
 
-export const LAYOUT_LABELS: Record<Layout, string> = {
+export const LAYOUT_LABELS: Record<LayoutPreset, string> = {
   single: "Single",
   cols2: "Side by side",
   rows2: "Top and bottom",
@@ -65,43 +69,46 @@ export const LAYOUT_LABELS: Record<Layout, string> = {
   grid: "Two by two",
 };
 
-/** How many panes each layout holds. */
-export const LAYOUT_PANES: Record<Layout, number> = {
-  single: 1,
-  cols2: 2,
-  rows2: 2,
-  left1right2: 3,
-  top2bottom1: 3,
-  cols3: 3,
-  grid: 4,
+/**
+ * How the panes tile the stage: a free binary tree. A leaf is a pane; a
+ * split puts `a` left of `b` (`row`) or above it (`col`), `ratio` being
+ * `a`'s share (0.2 to 0.8).
+ */
+export type SplitTree =
+  | { type: "pane"; id: string }
+  | { type: "split"; id: string; dir: "row" | "col"; ratio: number; a: SplitTree; b: SplitTree };
+
+export type SplitSide = "left" | "right" | "top" | "bottom";
+
+/** A preset as a tree over pane indices: a number is a pane, `[dir, ratio, a, b]` a split. */
+type TreeSpec = number | ["row" | "col", number, TreeSpec, TreeSpec];
+
+const LAYOUT_TREES: Record<LayoutPreset, TreeSpec> = {
+  single: 0,
+  cols2: ["row", 0.5, 0, 1],
+  rows2: ["col", 0.5, 0, 1],
+  left1right2: ["row", 0.5, 0, ["col", 0.5, 1, 2]],
+  top2bottom1: ["col", 0.58, ["row", 0.5, 0, 1], 2],
+  cols3: ["row", 1 / 3, 0, ["row", 0.5, 1, 2]],
+  grid: ["row", 0.5, ["col", 0.5, 0, 1], ["col", 0.5, 2, 3]],
 };
 
-/** Where a layout's dividers sit, as fractions of the stage. */
-export interface Split {
-  /** The vertical divider (the first one, in three columns). */
-  x: number;
-  /** The horizontal divider. */
-  y: number;
+function specPanes(spec: TreeSpec): number {
+  return typeof spec === "number" ? 1 : specPanes(spec[2]) + specPanes(spec[3]);
 }
 
-export const DEFAULT_SPLIT: Record<Layout, Split> = {
-  single: { x: 0.5, y: 0.5 },
-  cols2: { x: 0.5, y: 0.5 },
-  rows2: { x: 0.5, y: 0.5 },
-  left1right2: { x: 0.5, y: 0.5 },
-  top2bottom1: { x: 0.5, y: 0.58 },
-  cols3: { x: 1 / 3, y: 0.5 },
-  grid: { x: 0.5, y: 0.5 },
-};
+/** How many panes each preset holds. */
+export const LAYOUT_PANES = Object.fromEntries(
+  LAYOUT_IDS.map((id) => [id, specPanes(LAYOUT_TREES[id])]),
+) as Record<LayoutPreset, number>;
 
-const MIN_SPLIT = 0.2;
+const MIN_RATIO = 0.2;
 
-export function clampSplit(split: Split): Split {
-  const clamp = (value: number) => Math.min(1 - MIN_SPLIT, Math.max(MIN_SPLIT, value));
-  return { x: clamp(split.x), y: clamp(split.y) };
+export function clampRatio(ratio: number): number {
+  return Math.min(1 - MIN_RATIO, Math.max(MIN_RATIO, Number.isFinite(ratio) ? ratio : 0.5));
 }
 
-/** A pane's rectangle as fractions of the stage. */
+/** A rectangle as fractions of the stage. */
 export interface Rect {
   x: number;
   y: number;
@@ -109,85 +116,96 @@ export interface Rect {
   h: number;
 }
 
-/** The rectangles of a layout's panes, in pane order. */
-export function paneRects(layout: Layout, split: Split = DEFAULT_SPLIT[layout]): Rect[] {
-  const { x, y } = split;
-  switch (layout) {
-    case "single":
-      return [{ x: 0, y: 0, w: 1, h: 1 }];
-    case "cols2":
-      return [
-        { x: 0, y: 0, w: x, h: 1 },
-        { x, y: 0, w: 1 - x, h: 1 },
-      ];
-    case "rows2":
-      return [
-        { x: 0, y: 0, w: 1, h: y },
-        { x: 0, y, w: 1, h: 1 - y },
-      ];
-    case "left1right2":
-      return [
-        { x: 0, y: 0, w: x, h: 1 },
-        { x, y: 0, w: 1 - x, h: y },
-        { x, y, w: 1 - x, h: 1 - y },
-      ];
-    case "top2bottom1":
-      return [
-        { x: 0, y: 0, w: x, h: y },
-        { x, y: 0, w: 1 - x, h: y },
-        { x: 0, y, w: 1, h: 1 - y },
-      ];
-    case "cols3": {
-      const rest = (1 - x) / 2;
-      return [
-        { x: 0, y: 0, w: x, h: 1 },
-        { x, y: 0, w: rest, h: 1 },
-        { x: x + rest, y: 0, w: rest, h: 1 },
-      ];
-    }
-    case "grid":
-      return [
-        { x: 0, y: 0, w: x, h: y },
-        { x: 0, y, w: x, h: 1 - y },
-        { x, y: 0, w: 1 - x, h: y },
-        { x, y, w: 1 - x, h: 1 - y },
-      ];
+const WHOLE: Rect = { x: 0, y: 0, w: 1, h: 1 };
+
+function walk(node: SplitTree, rect: Rect, visit: (node: SplitTree, rect: Rect) => void): void {
+  visit(node, rect);
+  if (node.type !== "split") return;
+  const { x, y, w, h } = rect;
+  if (node.dir === "row") {
+    walk(node.a, { x, y, w: w * node.ratio, h }, visit);
+    walk(node.b, { x: x + w * node.ratio, y, w: w * (1 - node.ratio), h }, visit);
+  } else {
+    walk(node.a, { x, y, w, h: h * node.ratio }, visit);
+    walk(node.b, { x, y: y + h * node.ratio, w, h: h * (1 - node.ratio) }, visit);
   }
 }
 
-/** A divider between panes: a line at `at` along `axis`, spanning `from`..`to` on the other axis. */
-export interface Handle {
-  axis: "x" | "y";
-  at: number;
-  from: number;
-  to: number;
+/** Each pane's rectangle, by pane id. */
+export function paneRects(tree: SplitTree): Record<string, Rect> {
+  const rects: Record<string, Rect> = {};
+  walk(tree, WHOLE, (node, rect) => {
+    if (node.type === "pane") rects[node.id] = rect;
+  });
+  return rects;
 }
 
-/** The dividers a layout can be resized by. */
-export function layoutHandles(layout: Layout, split: Split = DEFAULT_SPLIT[layout]): Handle[] {
-  const { x, y } = split;
-  const vertical = (from = 0, to = 1): Handle => ({ axis: "x", at: x, from, to });
-  const horizontal = (from = 0, to = 1): Handle => ({ axis: "y", at: y, from, to });
-  switch (layout) {
-    case "single":
-      return [];
-    case "cols2":
-    case "cols3":
-      return [vertical()];
-    case "rows2":
-      return [horizontal()];
-    case "left1right2":
-      return [vertical(), horizontal(x, 1)];
-    case "top2bottom1":
-      return [horizontal(), vertical(0, y)];
-    case "grid":
-      return [vertical(), horizontal()];
-  }
+/** A split, for its drag handle: `rect` is the area the split divides. */
+export interface SplitInfo {
+  id: string;
+  dir: "row" | "col";
+  ratio: number;
+  rect: Rect;
 }
+
+export function treeSplits(tree: SplitTree): SplitInfo[] {
+  const splits: SplitInfo[] = [];
+  walk(tree, WHOLE, (node, rect) => {
+    if (node.type === "split") splits.push({ id: node.id, dir: node.dir, ratio: node.ratio, rect });
+  });
+  return splits;
+}
+
+/** Ids of the tree's panes, in reading order. */
+export function treePanes(tree: SplitTree): string[] {
+  return tree.type === "pane" ? [tree.id] : [...treePanes(tree.a), ...treePanes(tree.b)];
+}
+
+/** A preset's tree over these panes (as many as the preset holds). */
+export function presetTree(layout: LayoutPreset, paneIds: string[]): SplitTree {
+  const build = (spec: TreeSpec): SplitTree =>
+    typeof spec === "number"
+      ? { type: "pane", id: paneIds[spec] ?? "" }
+      : {
+          type: "split",
+          id: newId("s"),
+          dir: spec[0],
+          ratio: spec[1],
+          a: build(spec[2]),
+          b: build(spec[3]),
+        };
+  return build(LAYOUT_TREES[layout]);
+}
+
+/** The tree without a pane: its sibling takes the space of the split they shared. */
+function withoutPane(tree: SplitTree, paneId: string): SplitTree {
+  if (tree.type === "pane") return tree;
+  if (tree.a.type === "pane" && tree.a.id === paneId) return tree.b;
+  if (tree.b.type === "pane" && tree.b.id === paneId) return tree.a;
+  const a = withoutPane(tree.a, paneId);
+  const b = withoutPane(tree.b, paneId);
+  return a === tree.a && b === tree.b ? tree : { ...tree, a, b };
+}
+
+/** The tree with one node replaced. */
+function replaceNode(
+  tree: SplitTree,
+  match: (node: SplitTree) => boolean,
+  next: (node: SplitTree) => SplitTree,
+): SplitTree {
+  if (match(tree)) return next(tree);
+  if (tree.type === "pane") return tree;
+  const a = replaceNode(tree.a, match, next);
+  const b = replaceNode(tree.b, match, next);
+  return a === tree.a && b === tree.b ? tree : { ...tree, a, b };
+}
+
+const layoutOf = (tree: SplitTree): Layout => (tree.type === "pane" ? "single" : "custom");
 
 /** The part of the state the functions below work on. */
 export interface PaneState {
   layout: Layout;
+  tree: SplitTree;
   panes: Pane[];
   /** The pane keyboard commands act on. Always one of `panes`. */
   focusedPane: string;
@@ -217,7 +235,12 @@ export function newTab(kind: TabKind, options: TabOptions = {}): Tab {
 export function initialPanes(): PaneState {
   const tab = newTab("agent");
   const pane: Pane = { id: newId("p"), tabs: [tab], active: tab.id };
-  return { layout: "single", panes: [pane], focusedPane: pane.id };
+  return {
+    layout: "single",
+    tree: { type: "pane", id: pane.id },
+    panes: [pane],
+    focusedPane: pane.id,
+  };
 }
 
 export function activeTab(pane: Pane): Tab | undefined {
@@ -252,13 +275,6 @@ export function findTab(
 /** One pane holding one tab: drawn with no tab strip. */
 export function isSolo(state: Pick<PaneState, "panes">): boolean {
   return state.panes.length === 1 && state.panes[0]?.tabs.length === 1;
-}
-
-/** The layout a window falls back to when a pane closes. */
-function layoutFor(count: number): Layout {
-  if (count >= 4) return "grid";
-  if (count === 3) return "left1right2";
-  return count === 2 ? "cols2" : "single";
 }
 
 function withFocus(state: PaneState): PaneState {
@@ -312,14 +328,15 @@ export function openTab(state: PaneState, kind: TabKind, options: OpenOptions = 
   };
 }
 
-/** Drops a pane that has no tabs left and picks the layout for what remains. */
+/** Drops a pane (it has no tabs left): its sibling in the tree takes the space. */
 function dropPane(state: PaneState, paneId: string): PaneState {
   const panes = state.panes.filter((pane) => pane.id !== paneId);
-  return withFocus({ ...state, panes, layout: layoutFor(panes.length) });
+  const tree = withoutPane(state.tree, paneId);
+  return withFocus({ ...state, panes, tree, layout: layoutOf(tree) });
 }
 
 /**
- * Closes a tab. A pane left empty goes away, and the layout shrinks to fit.
+ * Closes a tab. A pane left empty goes away, and its sibling takes the space.
  * The last tab of the last pane is replaced by an agent tab: never empty.
  */
 export function closeTab(state: PaneState, paneId: string, tabId: string): PaneState {
@@ -373,6 +390,65 @@ export function moveTab(
   return replacePane(next, { ...source, tabs: left, active });
 }
 
+/**
+ * Splits a pane: the tab leaves its pane and opens in a new pane on that
+ * side of the target. Splitting a pane with its own only tab changes nothing.
+ */
+export function splitPane(
+  state: PaneState,
+  targetPaneId: string,
+  side: SplitSide,
+  tabId: string,
+): PaneState {
+  const from = findTab(state, (tab) => tab.id === tabId);
+  const target = findPane(state, targetPaneId);
+  if (!from || !target) return state;
+  const { pane: source, tab } = from;
+  if (source.id === target.id && source.tabs.length === 1) return state;
+
+  const index = source.tabs.findIndex((other) => other.id === tabId);
+  const left = source.tabs.filter((other) => other.id !== tabId);
+  const active = source.active === tabId ? (left[Math.max(0, index - 1)]?.id ?? "") : source.active;
+  const fresh: Pane = { id: newId("p"), tabs: [tab], active: tab.id };
+  const first = side === "left" || side === "top";
+  const tree = replaceNode(
+    state.tree,
+    (node) => node.type === "pane" && node.id === target.id,
+    (node) => ({
+      type: "split",
+      id: newId("s"),
+      dir: side === "left" || side === "right" ? "row" : "col",
+      ratio: 0.5,
+      a: first ? { type: "pane", id: fresh.id } : node,
+      b: first ? node : { type: "pane", id: fresh.id },
+    }),
+  );
+  const next: PaneState = {
+    layout: "custom",
+    tree,
+    panes: [
+      ...state.panes.map((pane) =>
+        pane.id === source.id ? { ...pane, tabs: left, active } : pane,
+      ),
+      fresh,
+    ],
+    focusedPane: fresh.id,
+  };
+  if (left.length > 0) return next;
+  return { ...dropPane(next, source.id), layout: "custom", focusedPane: fresh.id };
+}
+
+/** Moves a split's divider. `ratio` is the first side's share, clamped to 0.2–0.8. */
+export function setSplitRatio(state: PaneState, splitId: string, ratio: number): PaneState {
+  const wanted = clampRatio(ratio);
+  const tree = replaceNode(
+    state.tree,
+    (node) => node.type === "split" && node.id === splitId,
+    (node) => (node.type === "split" && node.ratio !== wanted ? { ...node, ratio: wanted } : node),
+  );
+  return tree === state.tree ? state : { ...state, tree, layout: "custom" };
+}
+
 /** Kinds a new pane opens with, in order of preference. */
 const NEW_PANE_KINDS: TabKind[] = ["term", "browser", "draw"];
 
@@ -384,17 +460,23 @@ export interface LayoutContext {
 }
 
 /**
- * Changes the split layout. Extra panes are merged into the last one kept;
- * missing panes are added, each with a tool that is not on screen yet, or
- * else an agent for a workspace that is not.
+ * Applies a preset. Extra panes are merged into the last one kept; missing
+ * panes are added, each with a tool that is not on screen yet, or else an
+ * agent for a workspace that is not.
  */
 export function setLayout(
   state: PaneState,
-  layout: Layout,
+  layout: LayoutPreset,
   context: LayoutContext = { workspaces: [], workspaceId: null },
 ): PaneState {
   const count = LAYOUT_PANES[layout];
-  let panes = state.panes;
+  // In the order they are on screen, so a preset keeps panes where they were.
+  const order = treePanes(state.tree);
+  const place = (pane: Pane) => {
+    const at = order.indexOf(pane.id);
+    return at < 0 ? order.length : at;
+  };
+  let panes = [...state.panes].sort((a, b) => place(a) - place(b));
   if (panes.length > count) {
     const kept = panes.slice(0, count);
     const extra = panes.slice(count).flatMap((pane) => pane.tabs);
@@ -419,7 +501,53 @@ export function setLayout(
     }
     next = { ...next, panes: [...next.panes, { id: newId("p"), tabs: [tab], active: tab.id }] };
   }
-  return withFocus(next);
+  const tree = presetTree(
+    layout,
+    next.panes.map((pane) => pane.id),
+  );
+  return withFocus({ ...next, tree });
+}
+
+/** A stored tree, if it is well formed and holds exactly these panes. */
+function sanitizeTree(value: unknown, paneIds: string[]): SplitTree | null {
+  const seen = new Set<string>();
+  const read = (raw: unknown): SplitTree | null => {
+    const node = raw as Partial<Extract<SplitTree, { type: "split" }>> | null;
+    if (!node || typeof node !== "object") return null;
+    if ((node.type as string) === "pane") {
+      if (typeof node.id !== "string" || seen.has(node.id) || !paneIds.includes(node.id))
+        return null;
+      seen.add(node.id);
+      return { type: "pane", id: node.id };
+    }
+    if (node.type !== "split" || (node.dir !== "row" && node.dir !== "col")) return null;
+    const a = read(node.a);
+    const b = read(node.b);
+    if (!a || !b) return null;
+    return {
+      type: "split",
+      id: typeof node.id === "string" ? node.id : newId("s"),
+      dir: node.dir,
+      ratio: clampRatio(Number(node.ratio)),
+      a,
+      b,
+    };
+  };
+  const tree = read(value);
+  return tree && seen.size === paneIds.length ? tree : null;
+}
+
+/** A tree for panes whose stored tree is unusable: side by side, as far as presets go. */
+function fallbackTree(panes: Pane[]): { tree: SplitTree; panes: Pane[]; layout: Layout } {
+  const preset = (["single", "cols2", "left1right2", "grid"] as const)[
+    Math.min(panes.length, 4) - 1
+  ];
+  const layout: LayoutPreset = preset ?? "single";
+  const fitted = setLayout(
+    { layout, tree: { type: "pane", id: panes[0]?.id ?? "" }, panes, focusedPane: "" },
+    layout,
+  );
+  return { tree: fitted.tree, panes: fitted.panes, layout };
 }
 
 /** Makes stored or otherwise untrusted pane state safe to use, or returns null. */
@@ -446,10 +574,13 @@ export function sanitizePanes(value: unknown): PaneState | null {
     panes.push({ id: pane.id, tabs, active: active || (tabs[0]?.id ?? "") });
   }
   if (panes.length === 0) return null;
-  const wanted = LAYOUT_IDS.includes(raw.layout as Layout) ? (raw.layout as Layout) : null;
-  const layout = wanted && LAYOUT_PANES[wanted] === panes.length ? wanted : layoutFor(panes.length);
-  // More panes than any layout holds: fold the rest into the fourth.
-  const fitted = setLayout({ layout, panes, focusedPane: "" }, layout);
   const focused = typeof raw.focusedPane === "string" ? raw.focusedPane : "";
-  return withFocus({ ...fitted, focusedPane: focused });
+  const tree = sanitizeTree(
+    raw.tree,
+    panes.map((pane) => pane.id),
+  );
+  if (!tree) return withFocus({ ...fallbackTree(panes), focusedPane: focused });
+  const preset = LAYOUT_IDS.includes(raw.layout as LayoutPreset) ? (raw.layout as Layout) : null;
+  const layout = tree.type === "pane" ? "single" : (preset ?? "custom");
+  return withFocus({ layout, tree, panes, focusedPane: focused });
 }

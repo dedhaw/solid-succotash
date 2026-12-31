@@ -1,6 +1,6 @@
 /**
- * The stage: the panes of the current split layout, each with its tab strip
- * and body, and the handles between them.
+ * The stage: the panes, tiled by the split tree, each with its tab strip and
+ * body, and the handles between them.
  *
  * Every tab's view lives in one DOM element of its own (a "host") for as long
  * as the tab is open. The views are rendered here, in one flat list, through
@@ -13,12 +13,11 @@ import { createPortal } from "react-dom";
 import { tabKind } from "../../features/tabKinds";
 import {
   activeTab,
-  DEFAULT_SPLIT,
-  type Handle,
-  layoutHandles,
   type Pane,
   paneRects,
   type Rect,
+  type SplitInfo,
+  treeSplits,
 } from "../workspace/model";
 import { selectSolo, useWorkspace } from "../workspace/store";
 import { TabStrip } from "./TabStrip";
@@ -135,10 +134,10 @@ function PaneView({ pane, rect, solo }: { pane: Pane; rect: Rect; solo: boolean 
   );
 }
 
-/** A divider the user can drag. Plain for now: no snapping, no keyboard. */
-function SplitHandle({ handle }: { handle: Handle }) {
-  const layout = useWorkspace((state) => state.layout);
-  const setSplit = useWorkspace((state) => state.setSplit);
+/** A split's divider. Dragging it moves the split's ratio. Plain: no snapping, no keyboard. */
+function SplitHandle({ split }: { split: SplitInfo }) {
+  const setSplitRatio = useWorkspace((state) => state.setSplitRatio);
+  const { rect, dir, ratio } = split;
 
   const drag = (event: PointerEvent<HTMLButtonElement>) => {
     const stage = event.currentTarget.closest(".st-stage");
@@ -149,12 +148,12 @@ function SplitHandle({ handle }: { handle: Handle }) {
     const move = (moved: globalThis.PointerEvent) => {
       const box = stage.getBoundingClientRect();
       if (box.width === 0 || box.height === 0) return;
-      setSplit(
-        layout,
-        handle.axis === "x"
-          ? { x: (moved.clientX - box.left) / box.width }
-          : { y: (moved.clientY - box.top) / box.height },
-      );
+      // The pointer's place within the area this split divides.
+      const along =
+        dir === "row"
+          ? (moved.clientX - box.left - rect.x * box.width) / (rect.w * box.width)
+          : (moved.clientY - box.top - rect.y * box.height) / (rect.h * box.height);
+      setSplitRatio(split.id, along);
     };
     const stop = () => {
       stage.classList.remove("st-dragging");
@@ -168,25 +167,17 @@ function SplitHandle({ handle }: { handle: Handle }) {
   };
 
   const style =
-    handle.axis === "x"
-      ? {
-          left: percent(handle.at),
-          top: percent(handle.from),
-          height: percent(handle.to - handle.from),
-        }
-      : {
-          top: percent(handle.at),
-          left: percent(handle.from),
-          width: percent(handle.to - handle.from),
-        };
+    dir === "row"
+      ? { left: percent(rect.x + rect.w * ratio), top: percent(rect.y), height: percent(rect.h) }
+      : { top: percent(rect.y + rect.h * ratio), left: percent(rect.x), width: percent(rect.w) };
   return (
     <button
       type="button"
       className="st-handle"
-      data-axis={handle.axis}
+      data-axis={dir === "row" ? "x" : "y"}
       style={style}
       tabIndex={-1}
-      aria-label={handle.axis === "x" ? "Resize columns" : "Resize rows"}
+      aria-label={dir === "row" ? "Resize columns" : "Resize rows"}
       onPointerDown={drag}
     />
   );
@@ -195,22 +186,21 @@ function SplitHandle({ handle }: { handle: Handle }) {
 /** `shown` is false while the welcome screen covers the stage: nothing in it is visible then. */
 export function Stage({ shown }: { shown: boolean }) {
   const panes = useWorkspace((state) => state.panes);
-  const layout = useWorkspace((state) => state.layout);
-  const split = useWorkspace((state) => state.splits[state.layout]) ?? DEFAULT_SPLIT[layout];
+  const tree = useWorkspace((state) => state.tree);
   const solo = useWorkspace(selectSolo);
-  const rects = paneRects(layout, split);
+  const rects = paneRects(tree);
   const whole: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
   return (
     <main className="st-stage" id="stage" inert={!shown} aria-hidden={!shown}>
       <div className="st-panes">
-        {panes.map((pane, index) => (
-          <PaneView key={pane.id} pane={pane} rect={rects[index] ?? whole} solo={solo} />
+        {panes.map((pane) => (
+          <PaneView key={pane.id} pane={pane} rect={rects[pane.id] ?? whole} solo={solo} />
         ))}
       </div>
       <div className="st-handles">
-        {layoutHandles(layout, split).map((handle) => (
-          <SplitHandle key={`${handle.axis}${handle.from}`} handle={handle} />
+        {treeSplits(tree).map((split) => (
+          <SplitHandle key={split.id} split={split} />
         ))}
       </div>
       <TabViews shown={shown} />

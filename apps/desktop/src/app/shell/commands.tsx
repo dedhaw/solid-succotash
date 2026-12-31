@@ -6,7 +6,7 @@ import { type Command, useCommandStore, useCommands } from "../commands";
 import { useShell } from "../store";
 import { focusedPane, LAYOUT_IDS, LAYOUT_LABELS } from "../workspace/model";
 import { useWorkspace } from "../workspace/store";
-import { useRepoPrompt } from "../workspace/sync";
+import { askForRepository } from "../workspace/sync";
 
 export function ShellCommands() {
   const settings = featuresIn("settings");
@@ -31,11 +31,7 @@ export function ShellCommands() {
       group: "Workspace",
       shortcut: "Mod+O",
       keywords: ["add", "repo", "folder", "project", "switch"],
-      run: () => {
-        // With no repository the field is on the welcome screen: bring that back.
-        if (!useWorkspace.getState().repo) useShell.setState({ welcomeDismissed: false });
-        useRepoPrompt.getState().setOpen(true);
-      },
+      run: () => askForRepository(),
     },
     ...repos
       .filter((candidate) => candidate.id !== repo?.id)
@@ -105,6 +101,36 @@ export function ShellCommands() {
         if (pane) state.closeTab(pane.id, pane.active);
       },
     },
+    {
+      id: "layout.toggleSplit",
+      title: "Split side by side, or back to one pane",
+      group: "Workspace",
+      shortcut: "Mod+\\",
+      keywords: ["layout", "panes", "columns"],
+      enabled: repo !== null,
+      run: () => {
+        const state = useWorkspace.getState();
+        state.setLayout(state.layout === "single" ? "cols2" : "single");
+      },
+    },
+    ...(
+      [
+        ["right", "Move this tab to a new pane on the right"],
+        ["bottom", "Move this tab to a new pane below"],
+      ] as const
+    ).map(
+      ([side, title]): Command => ({
+        id: `layout.split.${side}`,
+        title,
+        group: "Workspace",
+        keywords: ["split", "pane", "layout"],
+        run: () => {
+          const state = useWorkspace.getState();
+          const pane = focusedPane(state);
+          if (pane) state.splitPane(pane.id, side, pane.active);
+        },
+      }),
+    ),
     ...LAYOUT_IDS.map(
       (id): Command => ({
         id: `layout.${id}`,

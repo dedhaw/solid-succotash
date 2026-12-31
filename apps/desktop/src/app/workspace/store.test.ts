@@ -210,7 +210,7 @@ describe("panes, tabs and trays", () => {
     expect(useShell.getState().activeMain).toBe("browser");
   });
 
-  it("moves a tab and resizes a split", () => {
+  it("moves a tab between panes, splits a pane with one, and resizes the split", () => {
     workspace().setLayout("cols2");
     const [left, right] = workspace().panes;
     const tab = right?.tabs[0];
@@ -219,8 +219,21 @@ describe("panes, tabs and trays", () => {
     expect(workspace().layout).toBe("single");
     expect(workspace().panes[0]?.tabs).toHaveLength(2);
 
-    workspace().setSplit("cols2", { x: 0.95 });
-    expect(workspace().splits.cols2).toEqual({ x: 0.8, y: 0.5 });
+    workspace().splitPane(left.id, "bottom", tab.id);
+    expect(workspace().panes).toHaveLength(2);
+    expect(workspace().layout).toBe("custom");
+    const { tree } = workspace();
+    if (tree.type !== "split") throw new Error("expected a split");
+    expect(tree).toMatchObject({ dir: "col", ratio: 0.5, a: { id: left.id } });
+    workspace().setSplitRatio(tree.id, 0.05);
+    expect(workspace().tree).toMatchObject({ ratio: 0.2 });
+  });
+
+  it("keeps the Environment tray beside a lone editor too", () => {
+    workspace().openTab("editor");
+    expect(selectTrayVisible(workspace())).toBe(true);
+    workspace().openTab("draw");
+    expect(selectTrayVisible(workspace())).toBe(false);
   });
 
   it("toggles the sidebar, in step with useShell, and only with a repository open", () => {
@@ -241,6 +254,7 @@ describe("panes, tabs and trays", () => {
     workspace().openTab("draw");
     workspace().setLayout("rows2");
     const saved = workspace().panes;
+    const tree = workspace().tree;
 
     workspace().openRepo("r2");
     expect(workspace().layout).toBe("single");
@@ -249,5 +263,6 @@ describe("panes, tabs and trays", () => {
     workspace().openRepo("r1");
     expect(workspace().layout).toBe("rows2");
     expect(workspace().panes).toEqual(saved);
+    expect(workspace().tree).toEqual(tree);
   });
 });

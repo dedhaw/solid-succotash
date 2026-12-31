@@ -1,11 +1,10 @@
 /**
  * The 40px top bar: the frame only. What sits in it is the top bar feature's
- * (features/topbar): the repository switcher in the centre, the layout menu
- * and the bell on the right.
+ * (features/topbar): the repository switcher in the centre, the bell on the
+ * right.
  */
 import { DrawerButton } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
-import { LayoutMenu } from "../../features/topbar/LayoutMenu";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
 import { useShell } from "../store";
 import { useWorkspace } from "../workspace/store";
@@ -43,7 +42,6 @@ export function TopBar() {
       </div>
       <div className="tb-right">
         <StatusDot />
-        {hasRepo ? <LayoutMenu /> : null}
         <Bell />
       </div>
     </header>

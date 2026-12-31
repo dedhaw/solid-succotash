@@ -10,38 +10,89 @@ import {
   kindOfFeature,
   LAYOUT_IDS,
   LAYOUT_PANES,
-  layoutHandles,
   moveTab,
   openTab,
   type PaneState,
   paneRects,
   sanitizePanes,
   setLayout,
+  setSplitRatio,
+  splitPane,
   TAB_KINDS,
+  treePanes,
+  treeSplits,
 } from "./model";
 
 const kinds = (state: PaneState) => state.panes.map((pane) => pane.tabs.map((tab) => tab.kind));
 
-describe("pane layout geometry", () => {
-  it("gives every layout as many rectangles as it has panes, tiling the stage", () => {
+describe("the split tree", () => {
+  it("gives every preset as many panes as it holds, tiling the stage", () => {
     for (const layout of LAYOUT_IDS) {
-      const rects = paneRects(layout);
+      const state = setLayout(initialPanes(), layout);
+      expect(state.layout).toBe(layout);
+      expect(state.panes).toHaveLength(LAYOUT_PANES[layout]);
+      expect(treePanes(state.tree)).toEqual(state.panes.map((pane) => pane.id));
+      const rects = Object.values(paneRects(state.tree));
       expect(rects).toHaveLength(LAYOUT_PANES[layout]);
-      const area = rects.reduce((sum, rect) => sum + rect.w * rect.h, 0);
-      expect(area).toBeCloseTo(1);
+      expect(rects.reduce((sum, rect) => sum + rect.w * rect.h, 0)).toBeCloseTo(1);
     }
   });
 
-  it("moves the rectangles with the dividers", () => {
-    expect(paneRects("cols2", { x: 0.3, y: 0.5 })).toEqual([
-      { x: 0, y: 0, w: 0.3, h: 1 },
-      { x: 0.3, y: 0, w: 0.7, h: 1 },
+  it("places one left and two right as the mock has them", () => {
+    const state = setLayout(initialPanes(), "left1right2");
+    const [a, b, c] = state.panes.map((pane) => paneRects(state.tree)[pane.id]);
+    expect(a).toEqual({ x: 0, y: 0, w: 0.5, h: 1 });
+    expect(b).toEqual({ x: 0.5, y: 0, w: 0.5, h: 0.5 });
+    expect(c).toEqual({ x: 0.5, y: 0.5, w: 0.5, h: 0.5 });
+    expect(treeSplits(state.tree).map((split) => [split.dir, split.rect])).toEqual([
+      ["row", { x: 0, y: 0, w: 1, h: 1 }],
+      ["col", { x: 0.5, y: 0, w: 0.5, h: 1 }],
     ]);
-    expect(layoutHandles("single")).toEqual([]);
-    expect(layoutHandles("left1right2", { x: 0.4, y: 0.5 })).toEqual([
-      { axis: "x", at: 0.4, from: 0, to: 1 },
-      { axis: "y", at: 0.5, from: 0.4, to: 1 },
-    ]);
+  });
+
+  it("moves a divider within 0.2–0.8, which makes the layout custom", () => {
+    const state = setLayout(initialPanes(), "cols2");
+    const split = treeSplits(state.tree)[0];
+    if (!split) throw new Error("expected a split");
+    const moved = setSplitRatio(state, split.id, 0.95);
+    expect(moved.layout).toBe("custom");
+    expect(paneRects(moved.tree)[moved.panes[0]?.id ?? ""]?.w).toBeCloseTo(0.8);
+    expect(setSplitRatio(moved, split.id, 0.8)).toBe(moved);
+    expect(setSplitRatio(moved, "nope", 0.3)).toBe(moved);
+  });
+
+  it("splits a pane on any side with a tab dragged out of it", () => {
+    const start = openTab(initialPanes(), "term");
+    const pane = start.panes[0];
+    const term = pane?.tabs[1];
+    if (!pane || !term) throw new Error("expected two tabs");
+
+    const right = splitPane(start, pane.id, "right", term.id);
+    expect(kinds(right)).toEqual([["agent"], ["term"]]);
+    expect(right.layout).toBe("custom");
+    expect(right.focusedPane).toBe(right.panes[1]?.id);
+    expect(paneRects(right.tree)[right.panes[1]?.id ?? ""]).toEqual({ x: 0.5, y: 0, w: 0.5, h: 1 });
+
+    const top = splitPane(start, pane.id, "top", term.id);
+    expect(paneRects(top.tree)[top.panes[1]?.id ?? ""]).toEqual({ x: 0, y: 0, w: 1, h: 0.5 });
+
+    // A pane's only tab cannot split its own pane.
+    expect(splitPane(right, right.panes[1]?.id ?? "", "left", term.id)).toBe(right);
+  });
+
+  it("drops the source pane when its last tab splits another, and the sibling takes the space", () => {
+    const grid = setLayout(initialPanes(), "grid");
+    const [agent, term, browser, draw] = grid.panes;
+    const moving = draw?.tabs[0];
+    if (!agent || !term || !browser || !draw || !moving) throw new Error("expected four panes");
+    const next = splitPane(grid, agent.id, "left", moving.id);
+    expect(next.panes).toHaveLength(4);
+    expect(next.panes.some((pane) => pane.id === draw.id)).toBe(false);
+    const rects = paneRects(next.tree);
+    // The browser pane, which shared a column with the pane that left, has the whole column.
+    expect(rects[browser.id]).toEqual({ x: 0.5, y: 0, w: 0.5, h: 1 });
+    expect(rects[next.focusedPane]).toEqual({ x: 0, y: 0, w: 0.25, h: 0.5 });
+    expect(treePanes(next.tree).sort()).toEqual(next.panes.map((pane) => pane.id).sort());
   });
 });
 
@@ -98,15 +149,17 @@ describe("tabs", () => {
     expect(focusedTab(state)?.kind).toBe("term");
   });
 
-  it("closing a pane's last tab drops the pane and shrinks the layout", () => {
+  it("closing a pane's last tab drops the pane; its sibling takes the space", () => {
     let state = setLayout(initialPanes(), "left1right2");
     expect(kinds(state)).toEqual([["agent"], ["term"], ["browser"]]);
     const last = state.panes[2];
     if (!last) throw new Error("expected three panes");
     state = activateTab(state, last.id, last.active);
     state = closeTab(state, last.id, last.active);
-    expect(state.layout).toBe("cols2");
+    // Its sibling, the terminal, takes the whole right column.
+    expect(state.layout).toBe("custom");
     expect(kinds(state)).toEqual([["agent"], ["term"]]);
+    expect(paneRects(state.tree)[state.panes[1]?.id ?? ""]).toEqual({ x: 0.5, y: 0, w: 0.5, h: 1 });
     expect(state.focusedPane).toBe(state.panes[0]?.id);
   });
 
@@ -185,12 +238,39 @@ describe("stored pane state", () => {
     });
     expect(repaired).toEqual({
       layout: "cols2",
+      tree: {
+        type: "split",
+        id: expect.any(String),
+        dir: "row",
+        ratio: 0.5,
+        a: { type: "pane", id: "p1" },
+        b: { type: "pane", id: "p2" },
+      },
       focusedPane: "p1",
       panes: [
         { id: "p1", active: "t1", tabs: [{ id: "t1", kind: "term" }] },
         { id: "p2", active: "t2", tabs: [{ id: "t2", kind: "agent", ws: null }] },
       ],
     });
+  });
+});
+
+describe("a stored tree", () => {
+  it("is kept when it holds exactly the stored panes, with its ratios clamped", () => {
+    const stored = JSON.parse(JSON.stringify(setLayout(initialPanes(), "cols2")));
+    stored.tree.ratio = 7;
+    stored.layout = "custom";
+    const read = sanitizePanes(stored);
+    expect(read?.layout).toBe("custom");
+    expect(read?.tree).toMatchObject({ type: "split", dir: "row", ratio: 0.8 });
+  });
+
+  it("is rebuilt when it names a pane that is not there", () => {
+    const stored = JSON.parse(JSON.stringify(setLayout(initialPanes(), "cols2")));
+    stored.tree.b.id = "ghost";
+    const read = sanitizePanes(stored);
+    expect(read?.panes).toHaveLength(2);
+    expect(treePanes(read?.tree as never)).toEqual(read?.panes.map((pane) => pane.id));
   });
 });
 

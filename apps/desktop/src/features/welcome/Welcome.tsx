@@ -1,14 +1,16 @@
 /**
  * The welcome screen, shown while no repository is open: "Open a repository"
- * and nothing else. Asking (a click, or Mod+O) turns the prompt into a path
- * field, with the repositories the daemon already knows under it.
+ * and nothing else. Asking (a click, or Mod+O) shows the system's folder
+ * dialog where there is one (`askForRepository`); elsewhere it turns the
+ * prompt into a path field, with the repositories the daemon already knows
+ * under it.
  *
  * The welcome pull request owns this folder.
  */
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { formatShortcut } from "../../app/commands";
 import { useWorkspace } from "../../app/workspace/store";
-import { openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
+import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import "./welcome.css";
 
 /** "⌘O" as separate keys; "Ctrl+O" elsewhere. */
@@ -52,7 +54,7 @@ export function Welcome() {
   if (!asking) {
     return (
       <section className="wl-welcome" aria-label="Welcome">
-        <button type="button" className="wl-open" onClick={() => setAsking(true)}>
+        <button type="button" className="wl-open" onClick={() => void askForRepository()}>
           <span>Open a repository</span>
           <span className="wl-keys" aria-hidden="true">
             {keys().map((key) => (

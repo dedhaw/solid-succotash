@@ -19,24 +19,23 @@ import { daemonKey, useShell, windowRole } from "../store";
 import {
   activateTab,
   activeTab,
-  clampSplit,
   closeTab,
-  DEFAULT_SPLIT,
   focusedTab,
   focusPane,
   initialPanes,
   isSolo,
   KIND_FEATURE,
   kindOfFeature,
-  LAYOUT_IDS,
-  type Layout,
+  type LayoutPreset,
   moveTab,
   type OpenOptions,
   openTab,
   type PaneState,
-  type Split,
+  type SplitSide,
   sanitizePanes,
   setLayout,
+  setSplitRatio,
+  splitPane,
   type TabKind,
 } from "./model";
 
@@ -79,8 +78,6 @@ export interface WorkspaceState extends PaneState {
   /** Id of the selected workspace, or null without a repository. */
   workspaceId: string | null;
   trayTab: TrayTab;
-  /** Divider positions the user changed, by layout. */
-  splits: Partial<Record<Layout, Split>>;
 
   /** Opens a known repository (by id) in its main worktree. */
   openRepo: (repoId: string) => void;
@@ -94,11 +91,18 @@ export interface WorkspaceState extends PaneState {
   openTab: (kind: TabKind, options?: OpenOptions) => void;
   closeTab: (paneId: string, tabId: string) => void;
   activateTab: (paneId: string, tabId: string) => void;
+  /**
+   * Moves a tab to another pane or reorders it in its own. `index` counts the
+   * target pane's tabs without the moved one; omitted, the tab goes last.
+   */
   moveTab: (tabId: string, toPaneId: string, index?: number) => void;
+  /** The tab leaves its pane and opens in a new pane on that side of the target. */
+  splitPane: (targetPaneId: string, side: SplitSide, tabId: string) => void;
+  /** Moves a split's divider: `ratio` is the first side's share, clamped to 0.2–0.8. */
+  setSplitRatio: (splitId: string, ratio: number) => void;
   focusPane: (paneId: string) => void;
-  /** Panes are added or merged to fit. */
-  setLayout: (layout: Layout) => void;
-  setSplit: (layout: Layout, split: Partial<Split>) => void;
+  /** Applies a preset: panes are added or merged to fit. */
+  setLayout: (layout: LayoutPreset) => void;
   setTrayTab: (tab: TrayTab) => void;
 
   /**
@@ -114,7 +118,6 @@ const STORAGE_KEY = "workspace.layout";
 
 interface SavedRepo extends PaneState {
   trayTab?: TrayTab;
-  splits?: Partial<Record<Layout, Split>>;
 }
 
 interface Saved {
@@ -151,22 +154,8 @@ function repoKey(repo: RepoRef): string {
   return `${daemonKey(getDaemon())}|${repo.path}`;
 }
 
-function savedSplits(value: unknown): Partial<Record<Layout, Split>> {
-  const splits: Partial<Record<Layout, Split>> = {};
-  if (!value || typeof value !== "object") return splits;
-  for (const layout of LAYOUT_IDS) {
-    const split = (value as Record<string, Partial<Split> | undefined>)[layout];
-    if (typeof split?.x === "number" && typeof split.y === "number") {
-      splits[layout] = clampSplit({ x: split.x, y: split.y });
-    }
-  }
-  return splits;
-}
-
 /** What was on screen the last time this repository was open, if anything. */
-function restore(
-  repo: RepoRef,
-): Pick<WorkspaceState, keyof PaneState | "trayTab" | "splits"> | null {
+function restore(repo: RepoRef): Pick<WorkspaceState, keyof PaneState | "trayTab"> | null {
   if (windowRole() !== "main") return null;
   const saved = load().repos[repoKey(repo)];
   const panes = sanitizePanes(saved);
@@ -174,7 +163,6 @@ function restore(
   return {
     ...panes,
     trayTab: typeof saved?.trayTab === "string" ? saved.trayTab : "files",
-    splits: savedSplits(saved?.splits),
   };
 }
 
@@ -252,6 +240,7 @@ function sameRepos(a: RepoRef[], b: RepoRef[]): boolean {
 
 const paneStateOf = (state: PaneState): PaneState => ({
   layout: state.layout,
+  tree: state.tree,
   panes: state.panes,
   focusedPane: state.focusedPane,
 });
@@ -271,7 +260,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     workspaces: [],
     workspaceId: null,
     trayTab: "files",
-    splits: {},
     ...initialPanes(),
 
     openRepo: (repoId) => {
@@ -308,6 +296,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     closeTab: (paneId, tabId) => change((state) => closeTab(state, paneId, tabId)),
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
+    splitPane: (targetPaneId, side, tabId) =>
+      change((state) => splitPane(state, targetPaneId, side, tabId)),
+    setSplitRatio: (splitId, ratio) => change((state) => setSplitRatio(state, splitId, ratio)),
     focusPane: (paneId) => change((state) => focusPane(state, paneId)),
     setLayout: (layout) =>
       change((state) =>
@@ -316,12 +307,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           workspaceId: get().workspaceId,
         }),
       ),
-    setSplit: (layout, split) => {
-      const current = get().splits[layout] ?? DEFAULT_SPLIT[layout];
-      const next = clampSplit({ ...current, ...split });
-      if (next.x === current.x && next.y === current.y) return;
-      set({ splits: { ...get().splits, [layout]: next } });
-    },
     setTrayTab: (trayTab) => set({ trayTab }),
 
     setWorkspaceStatus: (workspaceId, status) => {
@@ -396,7 +381,7 @@ function followWorktree(path: string | null): void {
       workspaceId,
       // A provisional repository that turned out real keeps what is on screen
       // unless this repository has a remembered layout.
-      ...(restore(repo) ?? (state.repo?.provisional ? {} : { ...initialPanes(), splits: {} })),
+      ...(restore(repo) ?? (state.repo?.provisional ? {} : initialPanes())),
     });
     return;
   }
@@ -410,7 +395,7 @@ function followWorktree(path: string | null): void {
     repo: { id: `path:${path}`, name, path, provisional: true },
     workspaces: [{ id: path, branch: name, path, harness: null, status: "idle", main: true }],
     workspaceId: path,
-    ...(state.repo === null ? {} : { ...initialPanes(), splits: {} }),
+    ...(state.repo === null ? {} : initialPanes()),
   });
 }
 
@@ -419,15 +404,12 @@ function followWorktree(path: string | null): void {
 /** One pane holding one tab: drawn with no tab strip. */
 export const selectSolo = (state: WorkspaceState): boolean => isSolo(state);
 
-/** The Environment tray shows for a single pane whose visible tab is an agent. */
+/** The Environment tray shows for a single pane whose visible tab is an agent or an editor. */
 export const selectTrayVisible = (state: WorkspaceState): boolean => {
   const only = state.panes[0];
-  return (
-    state.repo !== null &&
-    state.panes.length === 1 &&
-    only !== undefined &&
-    activeTab(only)?.kind === "agent"
-  );
+  if (state.repo === null || state.panes.length !== 1 || !only) return false;
+  const kind = activeTab(only)?.kind;
+  return kind === "agent" || kind === "editor";
 };
 
 /** The sidebar is drawn as the full tray, not the pill. */
@@ -480,16 +462,15 @@ useWorkspace.subscribe((state, previous) => {
   if (!repo || repo.provisional) return;
   const changed =
     state.layout !== previous.layout ||
+    state.tree !== previous.tree ||
     state.panes !== previous.panes ||
     state.focusedPane !== previous.focusedPane ||
-    state.trayTab !== previous.trayTab ||
-    state.splits !== previous.splits;
+    state.trayTab !== previous.trayTab;
   if (!changed && repo === previous.repo) return;
   save((saved) => {
     saved.repos[repoKey(repo)] = {
       ...paneStateOf(state),
       trayTab: state.trayTab,
-      splits: state.splits,
     };
   });
 });
@@ -544,9 +525,18 @@ export function resetWorkspace(): void {
     workspaces: [],
     workspaceId: null,
     trayTab: "files",
-    splits: {},
     ...initialPanes(),
   });
 }
 
-export type { Layout, OpenOptions, Pane, PaneState, Split, Tab, TabKind } from "./model";
+export type {
+  Layout,
+  LayoutPreset,
+  OpenOptions,
+  Pane,
+  PaneState,
+  SplitSide,
+  SplitTree,
+  Tab,
+  TabKind,
+} from "./model";

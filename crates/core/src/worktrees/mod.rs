@@ -9,7 +9,7 @@
 //! Every mutation publishes `worktrees` / `changed` with `{ repo }`, where
 //! `repo` is the repository's path.
 
-mod git;
+pub(crate) mod git;
 mod porcelain;
 
 use std::path::{Path, PathBuf};
@@ -249,6 +249,44 @@ impl Service {
         git::run(root, args).await?;
         self.changed(&repo);
         Ok(())
+    }
+
+    /// Checks that `path` is a worktree of a registered repository and
+    /// returns its path as git reports it.
+    ///
+    /// This is the gate for features that run git in, or read from, a
+    /// directory a client names: only the root of a worktree git lists for a
+    /// repository the user registered is accepted, never a folder inside one
+    /// or any other directory.
+    pub async fn worktree_root(&self, path: &str) -> Result<PathBuf> {
+        let wanted = absolute(path, "worktree path")?;
+        let not_ours = || {
+            Error::NotFound(format!(
+                "{} is not a worktree of a registered repository",
+                wanted.display()
+            ))
+        };
+        if !wanted.is_dir() {
+            return Err(not_ours());
+        }
+        // Asked of the directory itself: one git call however many
+        // repositories are registered. The first entry is the main worktree,
+        // which is what a repository is registered as.
+        let entries = list_entries(&wanted).await.map_err(|error| match error {
+            Error::Invalid(_) => not_ours(),
+            other => other,
+        })?;
+        let registered = entries.first().is_some_and(|main| {
+            self.lock()
+                .iter()
+                .any(|repo| same_path(&repo.path, Path::new(&main.path)))
+        });
+        entries
+            .into_iter()
+            .filter(|entry| registered && !entry.bare && !entry.prunable)
+            .find(|entry| same_path(&entry.path, &wanted))
+            .map(|entry| PathBuf::from(entry.path))
+            .ok_or_else(not_ours)
     }
 
     fn repo(&self, id: &str) -> Result<Repo> {

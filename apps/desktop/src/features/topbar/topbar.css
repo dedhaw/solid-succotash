@@ -1,4 +1,4 @@
-/* What sits in the top bar: repository switcher, layout menu, bell. Prefix tb-.
+/* What sits in the top bar: repository switcher, bell. Prefix tb-.
    The bar's own frame is app/shell/topbar.css. */
 .tb-bar .ws-iconbtn {
   color: var(--text-faint);
@@ -162,62 +162,6 @@
   margin: 6px 4px 2px;
   color: var(--danger);
   font-size: 11.5px;
-}
-
-.tb-layout-menu {
-  right: -34px;
-  min-width: 0;
-  padding: 8px;
-  border-radius: 16px;
-  transform-origin: top right;
-}
-
-.tb-tiles {
-  display: grid;
-  grid-template-columns: repeat(4, auto);
-  gap: 4px;
-}
-
-.tb-tile {
-  display: grid;
-  place-items: center;
-  padding: 9px 10px;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: var(--dim);
-  transition:
-    background-color var(--fast) ease,
-    color var(--fast) ease,
-    transform var(--fast) ease;
-}
-
-.tb-tile:hover {
-  background: var(--bg-hover);
-  color: var(--text-muted);
-}
-
-.tb-tile:active {
-  transform: scale(0.95);
-}
-
-.tb-tile[aria-checked="true"] {
-  background: var(--bg-hover);
-  color: var(--accent);
-}
-
-.tb-diagram {
-  position: relative;
-  display: block;
-  width: 44px;
-  height: 30px;
-}
-
-.tb-diagram span {
-  position: absolute;
-  border-radius: 3.5px;
-  background: currentColor;
-  opacity: 0.85;
 }
 
 /* ---------- bell ---------- */

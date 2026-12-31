@@ -5,7 +5,7 @@
 //! On mobile there is no embedded daemon: the app is a remote control for a
 //! daemon on another machine, and `daemon_info` reports that none exists.
 //!
-//! Native-only capabilities (browser webviews, extra windows) live in
+//! Native-only capabilities (browser webviews, extra windows, folder dialogs) live in
 //! `features/`, one file each.
 
 mod features;
@@ -208,10 +208,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             daemon_info,
             features::browser::browser_cmd,
+            features::native::native_cmd,
             features::windows::windows_cmd,
         ]);
+    // The dialog plugin is used from Rust only (`features::native`): the UI is
+    // granted no dialog permission.
     #[cfg(desktop)]
-    let builder = builder.on_window_event(handle_window_event);
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .on_window_event(handle_window_event);
 
     builder
         .build(tauri::generate_context!())
