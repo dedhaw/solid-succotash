@@ -1759,7 +1759,10 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   of the turn's `input`, before the text. Checked with Codex 0.179.0: one
   picture with `gpt-5.6-luna`, and six of together 20 MB with a stand-in for
   the model.
-- Not there: the context meter, usage limits, cost, slash commands,
+- **The context meter** shows `thread/tokenUsage/updated`: the tokens of the
+  last request to the model (`last`, not `total`) of `modelContextWindow`. A
+  sub-agent's does not count.
+- Not there: usage limits, cost, slash commands,
   modes, forking and rewinding.
 
 ### Adding a provider
