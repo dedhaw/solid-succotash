@@ -136,6 +136,26 @@ The sidebar panel (`apps/desktop/src/features/agents/`) shows:
 
 It reloads sessions on every `agents` event.
 
+### Settings: Agent accounts
+
+Settings has an **Agent accounts** panel (`AccountsPanel.tsx`, feature id
+`accounts`), the place to sign in to each agent's own account or subscription.
+It lists every provider with its version and state (Signed in, Signed out,
+Installed, sign-in unknown, Not installed) and offers:
+
+- **Sign in** when the provider is installed, `can_login`, and not known to be
+  signed in. **Sign out** when it is installed, `can_logout`, and not known to
+  be signed out. **Check again** re-reads the list.
+- The flow's terminal is shown inside the panel, under the provider's row, so
+  Settings does not have to be closed. One flow is shown at a time.
+- When that terminal exits, providers are read again. Exit code 0 closes the
+  inline terminal and deletes it (`DELETE /api/terminal/{id}`). Anything else
+  keeps it on screen, so the error can be read, until **Close** deletes it.
+  **Cancel** deletes a running one.
+- Closing Settings does not stop a running flow: its terminal stays in the
+  Terminal tab and can be finished there.
+- With a daemon on another machine, a note says the sign-in runs there.
+
 ## For tests in other crates
 
 `workspace_core::agents::testing` has `FakeSpawner` and `FakeRunner`. Build the
