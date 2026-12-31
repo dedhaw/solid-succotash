@@ -155,6 +155,7 @@ fn add(models: &mut Vec<AgentModel>, id: &str, name: Option<&str>, description: 
             .unwrap_or_else(|| id.to_string()),
         description: description.and_then(|text| bounded(text, MAX_DESCRIPTION_CHARS)),
         effort_levels: Vec::new(),
+        text_only: false,
     });
 }
 
@@ -234,6 +235,8 @@ pub(super) fn parse_codex(output: &[u8]) -> Option<Vec<AgentModel>> {
         );
         if let Some(model) = models.get_mut(before) {
             model.effort_levels = codex_effort_levels(entry);
+            let takes = entry["input_modalities"].as_array();
+            model.text_only = takes.is_some_and(|takes| !takes.iter().any(|one| one == "image"));
         }
     }
     Some(models)
@@ -475,6 +478,7 @@ mod tests {
                     name: "Opus 5.5".into(),
                     description: Some("For complex work and everyday tasks".into()),
                     effort_levels: vec!["low".into(), "medium".into(), "max".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "sonnet".into(),
@@ -482,12 +486,14 @@ mod tests {
                     description: Some("Most efficient for simpler tasks".into()),
                     // Only what can be the name of a level, once.
                     effort_levels: vec!["low".into(), "high".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "claude-haiku-4-5-20251001".into(),
                     name: "Haiku 4.5".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
             ]
         );
@@ -581,6 +587,8 @@ mod tests {
                       { "effort": "low", "description": "Fast" }, { "effort": "xhigh" },
                       { "effort": "low" }, { "effort": "not a level" }, {}, "max"] },
                 { "slug": "gpt-plain", "visibility": "list" },
+                { "slug": "gpt-sees", "visibility": "list", "input_modalities": ["text", "image"] },
+                { "slug": "gpt-reads", "visibility": "list", "input_modalities": ["text"] },
                 { "slug": "no-visibility", "display_name": "Nope" },
                 { "display_name": "No slug", "visibility": "list" },
                 "not an object",
@@ -595,12 +603,28 @@ mod tests {
                     name: "GPT-6-Luna".into(),
                     description: Some("Fast and affordable model for easier tasks.".into()),
                     effort_levels: vec!["low".into(), "xhigh".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "gpt-plain".into(),
                     name: "gpt-plain".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
+                },
+                AgentModel {
+                    id: "gpt-sees".into(),
+                    name: "gpt-sees".into(),
+                    description: None,
+                    effort_levels: Vec::new(),
+                    text_only: false,
+                },
+                AgentModel {
+                    id: "gpt-reads".into(),
+                    name: "gpt-reads".into(),
+                    description: None,
+                    effort_levels: Vec::new(),
+                    text_only: true,
                 },
             ]
         );
@@ -623,12 +647,14 @@ mod tests {
                     name: "Gemini Neon (High)".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
                 AgentModel {
                     id: "gemini-4-neon-low".into(),
                     name: "Gemini Neon (Low)".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
             ]
         );

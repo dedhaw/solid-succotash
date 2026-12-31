@@ -63,6 +63,10 @@ pub struct AgentModel {
     /// own words (`low`, `max`). Empty when it has no such levels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effort_levels: Vec<String>,
+    /// The CLI says that the model takes no pictures. Absent otherwise, also
+    /// when the CLI does not say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_only: bool,
 }
 
 /// One entry of `GET /api/agents/models`: a provider that is installed and
@@ -1482,12 +1486,14 @@ mod tests {
                     name: "Sonnet 5.5".into(),
                     description: Some("Most efficient for simpler tasks".into()),
                     effort_levels: vec!["low".into(), "high".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "ollama/qwen".into(),
                     name: "ollama/qwen".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
             ],
             default_effort_levels: Vec::new(),

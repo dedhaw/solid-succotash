@@ -135,9 +135,11 @@ import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import {
+  blindModel,
   keepPictures,
   MAX_PICTURES,
   type MessageImage,
+  noPictures,
   picturesSaid,
   sortFiles,
   takesPictures,
@@ -615,6 +617,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** The model the agent is on, as it reports it: what the selector says after the harness. */
   const onModel = runningModel(models, providerId, session, modelId);
 
+  /** The chosen model, if it takes no pictures: a message with some waits in the bar. */
+  const blind = takesPictures(provider)
+    ? blindModel(models, providerId, modelId, session?.model)
+    : null;
+
   // The effort level, kept as the model is. No levels: neither picker nor command.
   const levels = effortLevels(models, providerId, modelId);
   const askedEffort = session?.effort ?? null;
@@ -724,7 +731,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const shell = chatMode && !editing && !holdsQuote(text) ? shellCommand(text) : null;
   const canSend =
     worktree !== null &&
-    (shell === null ? !busy && (text.trim() !== "" || images.length > 0) : ready && shell !== "");
+    (shell === null
+      ? !busy &&
+        (text.trim() !== "" || images.length > 0) &&
+        // A change to a queued message is only saved.
+        (editing || blind === null || images.length === 0)
+      : ready && shell !== "");
   /**
    * The chat cannot be trusted with the queue: its agent has gone, or its
    * last turn failed. A queued message is not sent into that by itself.
@@ -1035,6 +1047,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setError(QUOTE_IN_COMMAND);
       return false;
     }
+    // One from the queue, whose model was changed since. The change can come
+    // with the end of the turn, before this tab is drawn with it.
+    const chosen = alive ? modelFor(tab.id, providerId, useAgentData.getState(), false) : modelId;
+    const unseeing = blindModel(models, providerId, chosen, session?.model);
+    if (unseeing !== null && takesPictures(provider) && sentImages.length > 0) {
+      setError(noPictures(unseeing));
+      return false;
+    }
     // The harness was changed since they were added: it gets their paths.
     const canSee = takesPictures(provider);
     const value = canSee ? words : withPaths(words, sentImages);
@@ -1147,6 +1167,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setText("");
       return;
     }
+    // The line over the bar says why. A command can still choose another model.
+    if (blind !== null && withImages.length > 0) return;
     const waiting = draftOf(key).queue.length;
     // A paused queue stays where it is: this message is not one of it.
     if (ready && !busy && (waiting === 0 || paused)) {
@@ -2260,6 +2282,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         {chatMode && adding > 0 ? (
           <div className="ag-adding" role="status">
             {sendAfterAdding === null ? "Adding file…" : "Adding file, then sending…"}
+          </div>
+        ) : null}
+        {chatMode && blind !== null && images.length > 0 ? (
+          <div className="ag-adding" role="status">
+            {noPictures(blind)}
           </div>
         ) : null}
         {chatMode && asPath ? (
