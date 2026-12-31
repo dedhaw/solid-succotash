@@ -216,12 +216,3 @@
 .agents-missing .agents-provider-name {
   color: var(--text-faint);
 }
-
-/* The placeholder agent tab (tab.tsx): this panel in a column on the bare
-   stage, clear of the Environment tray on the right. */
-.ag-placeholder {
-  box-sizing: border-box;
-  max-width: 520px;
-  min-height: 100%;
-  padding: 24px;
-}

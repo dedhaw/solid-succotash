@@ -1,0 +1,389 @@
+/**
+ * One agent tab: one chat in one workspace. The transcript, the line of
+ * status pills, the text bar and the harness selector; or, for a provider
+ * that cannot chat, its terminal.
+ *
+ * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
+ * moves, splits and reloads for as long as the daemon keeps the chat.
+ */
+import { ArrowUp, ChevronDown } from "lucide-react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { paneRects, type Tab } from "../../app/workspace/model";
+import { tabWorkspace, useSolo, useWorkspace } from "../../app/workspace/store";
+import { DaemonError } from "../../lib/daemon";
+import { StatusPills } from "../statusline/StatusPills";
+import type { TabViewProps } from "../tabs";
+import { freshKey, harnessFor, providerName, useAgentData, useAgentFeed } from "./agentData";
+import {
+  answerPermission,
+  type ChatSession,
+  type ChatTranscript,
+  interruptChat,
+  type PermissionDecision,
+  type PermissionItem,
+  providerSupportsChat,
+  sendChatMessage,
+  startChat,
+  watchChat,
+} from "./chat";
+import { HarnessMenu } from "./HarnessMenu";
+import { TerminalAgent } from "./TerminalAgent";
+import { Transcript } from "./Transcript";
+import type { Provider } from "./types";
+import "./agent.css";
+
+/** The text bar grows with its text up to this height, then scrolls. */
+const INPUT_MAX_PX = 160;
+
+function message(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : "Something went wrong.";
+}
+
+/** Chat ids the other agent tabs show: a tab does not take another tab's chat. */
+function takenChats(exceptTabId: string): Set<string> {
+  const taken = new Set<string>();
+  for (const pane of useWorkspace.getState().panes) {
+    for (const other of pane.tabs) {
+      if (other.kind === "agent" && other.id !== exceptTabId && other.ref) taken.add(other.ref);
+    }
+  }
+  return taken;
+}
+
+/**
+ * The chat a tab shows for a worktree: the one it is bound to, else the
+ * newest chat of that worktree that no other tab shows, else none.
+ */
+export function chatForTab(
+  tab: Pick<Tab, "id" | "ref">,
+  worktree: string,
+  chats: ChatSession[],
+  taken: Set<string>,
+  fresh: boolean,
+): string | undefined {
+  const bound = tab.ref ? chats.find((chat) => chat.id === tab.ref) : undefined;
+  if (bound?.worktree === worktree) return bound.id;
+  if (fresh) return undefined;
+  return chats
+    .filter((chat) => chat.worktree === worktree && !taken.has(chat.id))
+    .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
+}
+
+/** Keeps `tab.ref` on the right chat, and that chat's transcript current. */
+function useTabChat(tab: Tab, worktree: string | null) {
+  const chats = useAgentData((state) => state.chats);
+  const fresh = useAgentData((state) =>
+    worktree ? state.fresh[freshKey(tab.id, worktree)] === true : false,
+  );
+  const dropChat = useAgentData((state) => state.dropChat);
+  const setTabRef = useWorkspace((state) => state.setTabRef);
+  const [loaded, setLoaded] = useState<ChatTranscript | null>(null);
+  const chatId = tab.ref;
+
+  useEffect(() => {
+    if (chats === null || !worktree) return;
+    const next = chatForTab(tab, worktree, chats, takenChats(tab.id), fresh);
+    if (next !== tab.ref) setTabRef(tab.id, next);
+  }, [chats, worktree, tab, fresh, setTabRef]);
+
+  useEffect(() => {
+    if (!chatId) return;
+    return watchChat(
+      chatId,
+      (transcript) => {
+        // Removed on the daemon: the tab is an empty chat again.
+        if (transcript === null) dropChat(chatId);
+        setLoaded(transcript);
+      },
+      (error) => {
+        // The daemon no longer has it (chats live in its memory only).
+        if (error instanceof DaemonError && error.code === "not_found") dropChat(chatId);
+      },
+    );
+  }, [chatId, dropChat]);
+
+  const transcript =
+    loaded && loaded.session.id === chatId && loaded.session.worktree === worktree ? loaded : null;
+  const listed = chatId
+    ? chats?.find((chat) => chat.id === chatId && chat.worktree === worktree)
+    : undefined;
+  return {
+    transcript,
+    /** The session as far as it is known: from the transcript, else from the list. */
+    session: transcript?.session ?? listed ?? null,
+    /** A chat is bound and its transcript has not come yet. */
+    loading: chatId !== undefined && transcript === null,
+    clear: () => setLoaded(null),
+  };
+}
+
+export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
+  useAgentFeed();
+  const workspace = useWorkspace((state) => tabWorkspace(state, tab));
+  const solo = useSolo();
+  /** The pane reaches the stage's bottom-left corner, where the sidebar's pill sits. */
+  const corner = useWorkspace((state) => {
+    const rect = paneRects(state.tree)[paneId];
+    return !rect || (rect.x < 0.001 && rect.y + rect.h > 0.999);
+  });
+  const setTabRef = useWorkspace((state) => state.setTabRef);
+  const providers = useAgentData((state) => state.providers);
+  const picked = useAgentData((state) => state.picked);
+  const menuOpen = useAgentData((state) => state.menu === tab.id);
+  const { toggleMenu, pick, setFresh, noteChat } = useAgentData.getState();
+
+  const worktree = workspace?.path ?? null;
+  const { transcript, session, loading, clear } = useTabChat(tab, worktree);
+
+  const [text, setText] = useState("");
+  /** A message on its way: shown until the transcript has more user messages than `after`. */
+  const [pending, setPending] = useState<{ text: string; after: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(0);
+  const [focus, setFocus] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  // The tab moved on to another workspace: what was typed for the last one stays there.
+  const [layer, setLayer] = useState({ worktree, count: 0 });
+  if (layer.worktree !== worktree) {
+    setLayer({ worktree, count: layer.count + 1 });
+    setPending(null);
+    setError(null);
+  }
+
+  const providerId =
+    session?.provider ?? harnessFor(tab.id, { providers, picked }, workspace?.harness);
+  const provider = providers?.find((candidate) => candidate.id === providerId);
+  const name = providerName(providers, providerId);
+  const chatMode = session !== null || !provider || providerSupportsChat(provider);
+
+  const items = transcript?.items ?? [];
+  const userCount = useMemo(
+    () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
+    [items],
+  );
+  const pendingShown = pending !== null && userCount <= pending.after;
+  useEffect(() => {
+    if (pending !== null && !pendingShown) setPending(null);
+  }, [pending, pendingShown]);
+
+  const turn = session?.status === "working" || session?.status === "needs";
+  const busy = turn || pendingShown;
+  const last = items[items.length - 1];
+  const thinking =
+    pendingShown ||
+    (session?.status === "working" &&
+      !(last?.type === "tool" && last.status === "running") &&
+      !(last?.type === "assistant" && last.streaming && last.text !== ""));
+  const status = session && turn ? session.status : pendingShown ? "working" : "idle";
+  const canSend = worktree !== null && !busy && !loading && text.trim() !== "";
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the height follows the text
+  useLayoutEffect(() => {
+    const node = input.current;
+    if (!node) return;
+    node.style.height = "auto";
+    const height = Math.min(node.scrollHeight, INPUT_MAX_PX);
+    node.style.height = height > 0 ? `${height}px` : "";
+    node.style.overflowY = node.scrollHeight > INPUT_MAX_PX ? "auto" : "hidden";
+  }, [text, chatMode]);
+
+  // Brought to the front: typing goes to the text bar.
+  useEffect(() => {
+    if (focused && chatMode) input.current?.focus({ preventScroll: true });
+  }, [focused, chatMode]);
+
+  const submit = async () => {
+    const value = text.trim();
+    if (!canSend || !worktree) return;
+    setError(null);
+    setText("");
+    setSent((count) => count + 1);
+    try {
+      if (session?.running) {
+        setPending({ text: value, after: userCount });
+        await sendChatMessage(session.id, value);
+      } else {
+        // The first message starts the chat. So does one after the agent has gone.
+        clear();
+        setPending({ text: value, after: 0 });
+        const started = await startChat({ provider: providerId, worktree, prompt: value });
+        noteChat(started);
+        setTabRef(tab.id, started.id);
+      }
+    } catch (cause) {
+      setPending(null);
+      setText((current) => current || value);
+      setError(message(cause));
+    }
+  };
+
+  const stopTurn = () => {
+    if (!session) return;
+    interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void submit();
+  };
+
+  const answer = useCallback(
+    (item: PermissionItem, decision: PermissionDecision) => {
+      if (!session) return;
+      setError(null);
+      answerPermission(session.id, item.request_id, decision).catch((cause: unknown) => {
+        // Answered in another window, or withdrawn: the transcript already says so.
+        if (cause instanceof DaemonError && cause.code === "not_found") return;
+        setError(message(cause));
+      });
+    },
+    [session],
+  );
+
+  const pickHarness = (next: Provider) => {
+    pick(tab.id, next.id);
+    if (!session || !worktree) return;
+    // A chat keeps its harness: another one means a new, empty chat.
+    setFresh(tab.id, worktree, true);
+    setTabRef(tab.id, undefined);
+  };
+
+  return (
+    <div
+      className={focus ? "ag-root ag-focus" : "ag-root"}
+      data-solo={solo}
+      data-corner={corner}
+      data-mode={chatMode ? "chat" : "terminal"}
+    >
+      <div className="ag-body">
+        {chatMode ? (
+          <Transcript
+            key={worktree ?? ""}
+            items={items}
+            loaded={transcript !== null}
+            pending={pendingShown && pending ? pending.text : null}
+            thinking={thinking}
+            error={error}
+            harness={name}
+            visible={visible}
+            sent={sent}
+            entering={layer.count > 0}
+            onAnswer={answer}
+          />
+        ) : provider ? (
+          <TerminalAgent provider={provider} worktree={worktree} visible={visible} />
+        ) : null}
+      </div>
+      <div className="ag-foot">
+        <div className="ag-row">
+          <div className="ag-selwrap">
+            <button
+              type="button"
+              className="ag-sel"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen && solo}
+              aria-label={`Agent harness: ${name}`}
+              data-ag-menu={tab.id}
+              tabIndex={solo ? undefined : -1}
+              onClick={() => toggleMenu(tab.id)}
+            >
+              <span className="ag-sel-dot" data-status={status} />
+              <span className="ag-sel-name">{name}</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {solo ? (
+              <HarnessMenu
+                tabId={tab.id}
+                placement="up"
+                current={providerId}
+                canChange={!busy}
+                onPick={pickHarness}
+              />
+            ) : null}
+          </div>
+          <div className="ag-pills">
+            {worktree && chatMode ? (
+              <StatusPills
+                worktree={worktree}
+                {...(session ? { sessionId: session.id } : {})}
+                {...(session?.model ? { model: { id: session.model } } : {})}
+                {...(session && session.cost_usd !== null
+                  ? { extra: { cost: { total_cost_usd: session.cost_usd } } }
+                  : {})}
+              />
+            ) : null}
+          </div>
+        </div>
+        {chatMode ? (
+          // A press on the bar's padding goes to its text field.
+          <div
+            className="ag-bar"
+            onPointerDown={(event) => {
+              if (event.target !== event.currentTarget) return;
+              event.preventDefault();
+              input.current?.focus();
+            }}
+          >
+            <textarea
+              ref={input}
+              className="ag-input"
+              rows={1}
+              value={text}
+              placeholder="Ask anything"
+              aria-label="Message"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={onKeyDown}
+              onFocus={() => setFocus(true)}
+              onBlur={() => setFocus(false)}
+            />
+            {turn ? (
+              <button
+                type="button"
+                className="ag-send"
+                data-working="true"
+                aria-label="Stop"
+                onClick={stopTurn}
+              >
+                <ArrowUp size={14} aria-hidden="true" />
+                <span className="ag-send-stop" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ag-send"
+                data-working={pendingShown}
+                aria-label="Send"
+                disabled={!canSend}
+                onClick={() => void submit()}
+              >
+                <ArrowUp size={14} aria-hidden="true" />
+                <span className="ag-send-stop" />
+              </button>
+            )}
+          </div>
+        ) : null}
+      </div>
+      {solo ? null : (
+        <HarnessMenu
+          tabId={tab.id}
+          placement="down"
+          current={providerId}
+          canChange={!busy}
+          onPick={pickHarness}
+        />
+      )}
+    </div>
+  );
+}

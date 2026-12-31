@@ -35,6 +35,7 @@ import {
   sanitizePanes,
   setLayout,
   setSplitRatio,
+  setTabRef,
   splitPane,
   type TabKind,
 } from "./model";
@@ -101,6 +102,8 @@ export interface WorkspaceState extends PaneState {
   /** Moves a split's divider: `ratio` is the first side's share, clamped to 0.2–0.8. */
   setSplitRatio: (splitId: string, ratio: number) => void;
   focusPane: (paneId: string) => void;
+  /** Sets or clears what a tab shows within its feature (`Tab.ref`), e.g. an agent tab's chat. */
+  setTabRef: (tabId: string, ref: string | undefined) => void;
   /** Applies a preset: panes are added or merged to fit. */
   setLayout: (layout: LayoutPreset) => void;
   setTrayTab: (tab: TrayTab) => void;
@@ -300,6 +303,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       change((state) => splitPane(state, targetPaneId, side, tabId)),
     setSplitRatio: (splitId, ratio) => change((state) => setSplitRatio(state, splitId, ratio)),
     focusPane: (paneId) => change((state) => focusPane(state, paneId)),
+    setTabRef: (tabId, ref) => change((state) => setTabRef(state, tabId, ref)),
     setLayout: (layout) =>
       change((state) =>
         setLayout(state, layout, {

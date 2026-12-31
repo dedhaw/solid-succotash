@@ -1,30 +1,56 @@
 /**
- * The "agent" tab kind. Placeholder: the view is the old sidebar's Agents
- * panel (start an agent, list sessions) in a column; the chat, the text bar
- * and the status pills come with the agent pull request, which replaces this
- * file. See docs/ui-shell.md.
+ * The "agent" tab kind: a chat with a harness in one workspace (AgentView).
+ * The tab shows the harness and its status, never the branch, and carries
+ * the button that opens the harness menu. See docs/ui-shell.md.
  */
-import { Bot } from "lucide-react";
+import { Bot, ChevronDown } from "lucide-react";
+import { findTab } from "../../app/workspace/model";
 import { tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
-import { AgentsPanel } from "./AgentsPanel";
+import { AgentView } from "./AgentView";
+import { harnessFor, providerName, useAgentData } from "./agentData";
 
-/** The harness running in the tab's workspace, with its status dot. */
+/** The harness in the tab, with its status dot. */
 function AgentLabel({ tab }: TabLabelProps) {
-  const workspace = useWorkspace((state) => tabWorkspace(state, tab));
+  const fallback = useWorkspace((state) => tabWorkspace(state, tab)?.harness);
+  const chat = useAgentData((state) =>
+    tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref) : undefined,
+  );
+  const providers = useAgentData((state) => state.providers);
+  const picked = useAgentData((state) => state.picked);
+  const id = chat?.provider ?? harnessFor(tab.id, { providers, picked }, fallback);
+  const status = chat?.status === "working" || chat?.status === "needs" ? chat.status : "idle";
   return (
     <>
-      <span className="st-dot" data-status={workspace?.status ?? "idle"} aria-hidden="true" />
-      <span className="st-tab-title">{workspace?.harness ?? "Agent"}</span>
+      <span className="st-tab-icon">
+        <span className="st-dot" data-status={status} />
+      </span>
+      <span className="st-tab-title">{providerName(providers, id)}</span>
     </>
   );
 }
 
-function AgentView() {
+/** Opens the harness menu of the tab in front. */
+function HarnessButton({ tab, active }: TabLabelProps) {
+  const open = useAgentData((state) => state.menu === tab.id);
+  if (!active) return null;
   return (
-    <div className="ag-placeholder">
-      <AgentsPanel />
-    </div>
+    <button
+      type="button"
+      className={open ? "st-tab-btn ag-tab-chev st-open" : "st-tab-btn ag-tab-chev"}
+      aria-label="Change harness"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      data-ag-menu={tab.id}
+      onClick={() => {
+        const workspace = useWorkspace.getState();
+        const pane = findTab(workspace, (other) => other.id === tab.id)?.pane;
+        if (pane) workspace.focusPane(pane.id);
+        useAgentData.getState().toggleMenu(tab.id);
+      }}
+    >
+      <ChevronDown size={12} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -35,6 +61,7 @@ const tab: TabKindDef = {
   Icon: Bot,
   View: AgentView,
   Label: AgentLabel,
+  Extra: HarnessButton,
 };
 
 export default tab;

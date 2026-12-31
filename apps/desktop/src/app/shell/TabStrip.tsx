@@ -10,7 +10,7 @@ function TabButton({ pane, tab, first }: { pane: Pane; tab: Tab; first: boolean 
   const activateTab = useWorkspace((state) => state.activateTab);
   const closeTab = useWorkspace((state) => state.closeTab);
   const active = pane.active === tab.id;
-  const { Icon, Label, label } = tabKind(tab.kind);
+  const { Icon, Label, Extra, label } = tabKind(tab.kind);
   const classes = ["st-tab"];
   if (active) classes.push("st-active");
   if (first) classes.push("st-first");
@@ -35,6 +35,7 @@ function TabButton({ pane, tab, first }: { pane: Pane; tab: Tab; first: boolean 
           </>
         )}
       </button>
+      {Extra ? <Extra tab={tab} active={active} /> : null}
       <button
         type="button"
         className="st-tab-btn st-tab-x"

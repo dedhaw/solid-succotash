@@ -354,6 +354,18 @@ export function closeTab(state: PaneState, paneId: string, tabId: string): PaneS
   return replacePane(state, { ...pane, tabs: [tab], active: tab.id });
 }
 
+/** Sets or clears a tab's `ref`. The tab stays where it is and is not remounted. */
+export function setTabRef(state: PaneState, tabId: string, ref: string | undefined): PaneState {
+  const found = findTab(state, (tab) => tab.id === tabId);
+  if (!found || found.tab.ref === ref) return state;
+  const { ref: _old, ...rest } = found.tab;
+  const next: Tab = ref === undefined ? rest : { ...rest, ref };
+  return replacePane(state, {
+    ...found.pane,
+    tabs: found.pane.tabs.map((tab) => (tab.id === tabId ? next : tab)),
+  });
+}
+
 /**
  * Moves a tab to `toPaneId` (at `index`, default last), within its pane or
  * across panes. The tab becomes the visible one there. A source pane left
