@@ -10,8 +10,8 @@ daemon: the same pairing a phone or a browser tab uses.
     make bdd-report                                   # open the last run's report
     make bdd-publish                                  # send the last run to SageOx
 
-(`just bdd features/terminal.feature` is the same.) A full run takes about
-half a minute. Adding a scenario: [CONTRIBUTING.md](CONTRIBUTING.md).
+(`just bdd features/terminal.feature` is the same.) A full run takes a
+few minutes, longer on a busy machine. Adding a scenario: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Once per machine
 
@@ -32,7 +32,7 @@ no browser on the host, no model API key.
 
 1. builds `workspaced` and starts it on this machine's LAN address, with an
    empty data dir and a token generated for the run;
-2. creates throwaway git repositories `repo-01` .. `repo-40` in a temp dir
+2. creates throwaway git repositories `repo-01` .. `repo-65` in a temp dir
    (each has `README.md`, `notes.txt`, `greeting`, `src/main.rs`, one commit
    on `main`);
 3. builds the UI and serves it on the same address;
@@ -46,7 +46,7 @@ that without a token; the token lives in the temp dir and dies with the run.
 | Variable | Default | |
 |---|---|---|
 | `BDD_UI_PORT` | `1520` | UI port. Never 1420 (`make dev-web`). |
-| `BDD_DAEMON_PORT` | `7540` | Daemon port. Never 7433 (`make daemon`). |
+| `BDD_DAEMON_PORT` | `7540` | Daemon port, and the first of five: the next four are the spare daemons that scenarios may restart. Never 7433 (`make daemon`). |
 | `BDD_HOST` | the default route's IPv4 | Address the microVMs dial. |
 | `BDD_UI_MODE` | `build` | `dev` serves the Vite dev server instead of a build. |
 | `BDD_KEEP` | | `1` keeps the temp dir (daemon log, repositories). |
@@ -84,6 +84,14 @@ How Attest itself works is in the agent skill under
   unbundled modules per page load; with four browsers loading at once, one
   request now and then is refused and the page stays blank. The build is the
   same source, takes under a second, and loads in a few dozen requests.
+- **Connections to the UI stay open** (`serve-ui.mjs`). A microVM's network
+  refuses some of the connections opened at the same moment, and a script that
+  is loaded late gets one try. In a run's network log, a refused call to the
+  daemon is this too; the app asks again.
+- **The machine is made up.** Its name, its address and its VPN are
+  `danas-laptop`'s, in the pictures and in the request logs: the sessions dial
+  `danas-laptop.example`, which only their own `/etc/hosts` knows. The run stops
+  before the first scenario if a daemon describes the real computer.
 - **Terminals run `/bin/sh` with an empty home**, so no scenario depends on
   anyone's dotfiles and no report carries the machine's host or user name.
 - **The token never enters the corpus, a command line or a report.** It is
@@ -99,6 +107,6 @@ How Attest itself works is in the agent skill under
 - **Anything Tauri-native**: the embedded daemon, native windows and pop-outs,
   system notifications, the embedded browser view, the mobile shells. The
   suite covers the UI as a browser client of a daemon.
-- **CI**: GitHub's runners have no Shuru microVM, so `.github/workflows/ci.yml`
-  does not run this suite. Run it locally before a change that touches a
-  journey, and publish the run with `make bdd-publish`.
+- **CI** does not run this suite, though GitHub's runners can (issue 351).
+  Run it locally before a change that touches a journey, and publish the run
+  with `make bdd-publish`.

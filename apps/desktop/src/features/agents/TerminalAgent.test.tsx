@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
 import { resetAgentData, useAgentData } from "./agentData";
 import { TerminalAgent } from "./TerminalAgent";
+import { AgentName } from "./tab";
 import type { Provider, Session } from "./types";
 
 const api = vi.hoisted(() => vi.fn());
@@ -80,6 +81,55 @@ describe("a terminal agent's tab with no agent yet", () => {
     expect(start()).toBeEnabled();
   });
 
+  it("starts one at the effort picked, of the levels its model has", async () => {
+    const user = userEvent.setup();
+    api.mockResolvedValue(started);
+    const model = (id: string, effort_levels?: string[]) => ({
+      id,
+      name: id,
+      description: null,
+      ...(effort_levels ? { effort_levels } : {}),
+    });
+    useAgentData.setState({
+      models: [
+        {
+          provider: "codex",
+          name: "Codex",
+          chat: false,
+          default_label: null,
+          models: [model("deep", ["low", "high"]), model("quick", ["low"]), model("plain")],
+        },
+      ],
+    });
+    const { rerender } = draw({ model: "plain" });
+    expect(screen.queryByRole("button", { name: /Effort/ })).toBeNull();
+
+    const show = (id: string) =>
+      rerender(
+        <TerminalAgent
+          tabId="tab"
+          provider={codex}
+          worktree="/code/app"
+          visible
+          focused
+          model={id}
+        />,
+      );
+    const body = () =>
+      api.mock.calls.filter(([, options]) => options?.method === "POST").at(-1)?.[1].body;
+    show("deep");
+    await user.click(screen.getByRole("button", { name: "Effort: Default" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "High" }));
+    await user.click(start());
+    expect(body()).toMatchObject({ model: "deep", effort: "high" });
+
+    // This model has no such level: its default.
+    show("quick");
+    expect(screen.getByRole("button", { name: "Effort: Default" })).toBeInTheDocument();
+    await user.click(start());
+    expect(body()).not.toHaveProperty("effort");
+  });
+
   it("says why one could not start, and lets the person try again", async () => {
     const user = userEvent.setup();
     api.mockRejectedValueOnce(new DaemonError(400, "invalid", "codex exited at once"));
@@ -148,5 +198,21 @@ describe("signing in from the tab", () => {
     draw({ provider: { ...codex, auth: "signed_in" } });
     draw({ provider: { ...codex, can_login: false } });
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+});
+
+describe("the tab of a terminal agent", () => {
+  it("has the dot of what the agent says it is doing, and of working when it says nothing", () => {
+    const { container } = render(<AgentName tab={{ id: "tab", kind: "agent", ref: "s1" }} />);
+    const says = (report?: Session["report"]) => {
+      act(() => useAgentData.setState({ sessions: [{ ...started, ...(report && { report }) }] }));
+      return container.querySelector(".st-dot")?.getAttribute("data-status");
+    };
+    const at = { question: false, message: null, at_ms: 1 };
+    expect(says()).toBe("working");
+    expect(says({ ...at, state: "needs" })).toBe("needs");
+    expect(says({ ...at, state: "done" })).toBe("done");
+    expect(says({ ...at, state: "failed" })).toBe("done");
+    expect(says({ ...at, state: "idle" })).toBe("idle");
   });
 });

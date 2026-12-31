@@ -184,15 +184,17 @@ async fn providers_lists_install_and_sign_in_state() {
             "builtin": true,
             "chat": true,
             "images": true,
+            "modes": true,
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
-    // Only Claude Code has a chat mode; the others run in a terminal.
+    assert_eq!(providers[1]["modes"], false);
+    // The others run in a terminal.
     let chat: Vec<bool> = providers
         .iter()
         .map(|p| p["chat"].as_bool().unwrap())
         .collect();
-    assert_eq!(chat, [true, false, false, false, false]);
+    assert_eq!(chat, [true, true, false, false, false]);
     assert_eq!(providers[2]["can_logout"], false);
     assert_eq!(providers[2]["auth"], "unknown");
     assert_eq!(providers[3]["installed"], false);
@@ -592,6 +594,39 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(done["items"][6]["text"], "Hello");
     // Chat sessions never go through a terminal.
     assert!(h.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn all_of_a_long_command_can_be_had_while_it_waits_for_an_answer() {
+    let h = Harness::with_scripted_chat();
+    let (_, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree(),
+                         "prompt": "longcmd please" })),
+        )
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let waiting = h.wait_for_chat(&id, "needs").await;
+    let detail = &waiting["session"]["pending"][0]["detail"];
+    assert_eq!(detail["truncated"], true);
+    assert!(!detail["text"].as_str().unwrap().contains("rm -rf build"));
+
+    let request = format!("/api/agents/chats/{id}/permissions/req-1");
+    let (status, whole) = h.send("GET", &request, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(whole["type"], "command");
+    assert_eq!(whole.get("truncated"), None);
+    let text = whole["text"].as_str().unwrap();
+    assert!(text.starts_with("echo line 0\n"));
+    assert!(text.ends_with("echo line 1999\nrm -rf build"));
+
+    h.send("POST", &request, Some(json!({ "decision": "deny" })))
+        .await;
+    let (status, error) = h.send("GET", &request, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
 }
 
 #[tokio::test]
@@ -1722,7 +1757,12 @@ async fn a_chat_says_what_a_turn_cost_how_full_it_is_and_what_its_sub_agents_did
         json!({ "id": "i3", "at_ms": inner["at_ms"], "type": "subagent", "name": "Explore",
                 "description": "List the files", "prompt": "List what is here",
                 "status": "running", "activity": "Running List directory contents",
-                "tool_uses": 1, "tokens": 10250, "duration_ms": 982, "subagent": "i2" })
+                "tool_uses": 1, "tokens": 10250, "duration_ms": 982, "subagent": "i2",
+                "started_at_ms": inner["started_at_ms"] })
+    );
+    assert!(
+        inner["started_at_ms"].is_u64(),
+        "its task_started line came"
     );
 
     // A command left in the background says so, and no activity is named

@@ -7,6 +7,7 @@
 import { Bell as BellIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
+import { useCover } from "../../app/covers";
 import { useDismiss } from "../../app/shell/useDismiss";
 import { useShell } from "../../app/store";
 import { useWorkspace } from "../../app/workspace/store";
@@ -20,27 +21,21 @@ export function Bell() {
   useAttentionSync();
   const chats = useAttention((state) => state.chats);
   const loaded = useAttention((state) => state.loaded);
-  const items = useMemo(() => attentionItems(chats), [chats]);
+  const sessions = useAttention((state) => state.sessions);
+  const items = useMemo(() => attentionItems(chats, sessions), [chats, sessions]);
   const count = items.length;
   const finished = useMemo(() => finishedItems(chats), [chats]);
 
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
 
-  const close = () => {
-    // Focus must not stay inside something that is no longer there.
-    if (anchor.current?.contains(document.activeElement)) button.current?.focus();
-    setOpen(false);
-  };
+  const close = () => setOpen(false);
   useDismiss(open, close, anchor);
 
-  // The list takes the focus when it opens, so the keyboard reaches Allow / Deny.
-  useEffect(() => {
-    if (open) popover.current?.focus();
-  }, [open]);
+  // The list takes the focus while it is open, so the keyboard reaches Allow / Deny.
+  useCover("menu", open, popover);
 
   // The bell shakes when something new needs a person, not for what was
   // already waiting when the window opened.
@@ -80,7 +75,6 @@ export function Bell() {
   return (
     <div className="at-anchor" ref={anchor}>
       <button
-        ref={button}
         type="button"
         className="ws-iconbtn at-bell"
         aria-label={`Needs your attention${count > 0 ? `: ${count}` : ""}${finished.length > 0 ? `, ${finished.length} finished` : ""}`}

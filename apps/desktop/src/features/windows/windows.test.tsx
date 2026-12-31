@@ -357,6 +357,12 @@ describe("Windows settings panel", () => {
     expect(await screen.findByText(/No extra windows are open/)).toBeInTheDocument();
   });
 
+  it("does not offer a feature that has no panel, such as Search", async () => {
+    render(<Panel />);
+    expect(await screen.findByRole("button", { name: "Open Terminal as a window" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open Search as a window" })).toBeNull();
+  });
+
   it("opens any registered feature as a window or a widget", async () => {
     inDesktopApp(true);
     fakeNative([MAIN]);

@@ -44,6 +44,11 @@ pub struct Provider {
     /// ([`SendChatMessage::images`]). False: name their paths in the text.
     #[serde(default)]
     pub images: bool,
+    /// True when a chat with this provider has a [`ChatMode`]. False: it has
+    /// none, and [`StartChat::mode`] does nothing. Missing on a daemon older
+    /// than this field, where every chat has one.
+    #[serde(default)]
+    pub modes: bool,
 }
 
 /// One model a provider's CLI offers.
@@ -113,6 +118,9 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort level it was started with. Missing: the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The one worktree whose workspace the session belongs to. It is
     /// `worktree` at the start, and becomes a worktree the agent creates to
     /// work in (not one of several made at once). If the home worktree is
@@ -121,6 +129,48 @@ pub struct Session {
     /// there was one; the daemon always answers with it set.
     #[serde(default)]
     pub home: String,
+    /// What the agent itself last said it is doing. Missing: it said nothing
+    /// (a CLI that does not report, or one just started), or it has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<AgentReport>,
+}
+
+/// What an agent in a terminal says it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Working,
+    /// It waits for the person.
+    Needs,
+    /// It finished what it was asked.
+    Done,
+    /// It is at its prompt.
+    Idle,
+    /// What it was asked failed.
+    Failed,
+}
+
+/// The last thing an agent in a terminal said about itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub state: AgentState,
+    /// It waits for the answer to a question rather than for a permission.
+    #[serde(default)]
+    pub question: bool,
+    /// What it waits for, in its own words, when it gives any.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Since when. Milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
+/// Payload of the `agents`/`status` event: a session's `report` changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionReported {
+    /// Id of the `Session`.
+    pub id: String,
+    pub provider: String,
+    pub worktree: String,
 }
 
 /// Payload of the `agents`/`moved` event: a terminal session's `home`
@@ -150,6 +200,9 @@ pub struct StartSession {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// One of the model's `effort_levels`. Omit for the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// Response of `POST /api/agents/providers/{id}/login` and `.../logout`: the
@@ -174,8 +227,15 @@ pub struct SessionStarted {
 pub struct SessionFinished {
     pub id: String,
     pub provider: String,
+    /// What people call the provider ("Codex" for `codex`).
+    #[serde(default)]
+    pub provider_name: String,
     pub worktree: String,
     pub exit_code: Option<i32>,
+    /// It crashed, or was killed from outside the app: nobody stopped it
+    /// here. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
 }
 
 /// Which kind of session an agent is.
@@ -436,6 +496,42 @@ pub enum ChatItemBody {
         /// agent itself did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent: Option<String>,
+        /// When the provider said that it began. Absent while it waits to,
+        /// and from a daemon older than this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+    },
+    /// A workflow the agent started: a script that runs many agents, in
+    /// phases. It runs in the background: the turn can end before it does.
+    Workflow {
+        name: String,
+        description: Option<String>,
+        /// `denied`: it was not allowed to run.
+        status: ToolStatus,
+        /// When the provider said that it began.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+        /// Every phase the script names, also those not reached yet.
+        #[serde(default)]
+        phases: Vec<WorkflowPhase>,
+        /// Its agents so far, in the order the script started them: how many
+        /// there will be is not known. At most 200.
+        #[serde(default)]
+        agents: Vec<WorkflowAgent>,
+        /// Agents that are not in `agents`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        agents_omitted: u32,
+        /// Tool calls, tokens and time of the whole workflow, as the provider
+        /// counts them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_uses: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        /// Why it `failed`, on one line. Absent when the provider did not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The agent asks to be allowed to do something. Answer with
     /// `POST /api/agents/chats/{id}/permissions/{request_id}` while `pending`.
@@ -652,6 +748,10 @@ pub struct RateLimit {
     pub status: String,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -674,7 +774,7 @@ pub struct DiffHunk {
 }
 
 /// What a permission request asks for, in full. Text is cut to fit and says
-/// so with `truncated`.
+/// so with `truncated`. `notes` say what else the call has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PermissionDetail {
@@ -685,6 +785,8 @@ pub enum PermissionDetail {
         hunks: Vec<DiffHunk>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// A file to be written whole. `text` is at most 8 KiB.
     Content {
@@ -692,25 +794,69 @@ pub enum PermissionDetail {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// A plan the agent wants to carry out, in Markdown. At most 24 KiB.
     Plan {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
-    /// A command too long for `target`, whole (at most 16 KiB).
+    /// A command `target` does not say all of: it is too long for it, or it
+    /// has `notes`. Whole (at most 16 KiB).
     Command {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
-    /// Anything else: the call's input as indented JSON. At most 4 KiB.
+    /// Anything else as text: the call's input as indented JSON, or a change
+    /// to several files as one patch. At most 4 KiB.
     Json {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
+}
+
+impl PermissionDetail {
+    /// There is more than this: it must not be allowed on the strength of it.
+    pub fn truncated(&self) -> bool {
+        match self {
+            Self::Diff { truncated, .. }
+            | Self::Content { truncated, .. }
+            | Self::Plan { truncated, .. }
+            | Self::Command { truncated, .. }
+            | Self::Json { truncated, .. } => *truncated,
+        }
+    }
+
+    pub fn notes(&self) -> &[PermissionNote] {
+        match self {
+            Self::Diff { notes, .. }
+            | Self::Content { notes, .. }
+            | Self::Plan { notes, .. }
+            | Self::Command { notes, .. }
+            | Self::Json { notes, .. } => notes,
+        }
+    }
+}
+
+/// Something a request asks for that the rest of its [`PermissionDetail`]
+/// does not show. It must be shown wherever the request can be allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionNote {
+    /// A sentence, or a field of the call as "`name`: value".
+    pub text: String,
+    /// It makes the request allow more than it seems to.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub warning: bool,
 }
 
 /// A way to allow a permission request and not be asked again. It only ever
@@ -752,10 +898,68 @@ pub struct PendingPermission {
     pub suggestions: Vec<PermissionSuggestion>,
 }
 
+/// One phase of a `workflow` item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPhase {
+    /// What [`WorkflowAgent::phase`] names it by.
+    pub index: u32,
+    pub title: String,
+}
+
+/// One agent of a `workflow` item. Texts are on one line and cut to at most
+/// 240 characters; a number is absent until the provider has reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowAgent {
+    /// Unique in its workflow.
+    pub index: u32,
+    pub label: Option<String>,
+    /// `index` of its phase. Absent: it belongs to none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<u32>,
+    pub status: WorkflowAgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How its task begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// While it runs: the tool it used last, by the provider's name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// While it runs: what it used that tool on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_uses: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// How its answer begins, once it is `done`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Why it `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowAgentStatus {
+    /// Asked for, and not begun: it waits for a free place.
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    /// Cut short with the workflow.
+    Stopped,
+}
+
 /// A sub-agent of a chat session, as listed in [`ChatSession::subagents`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentSummary {
-    /// The `subagent` item of the transcript.
+    /// The `subagent` or `workflow` item of the transcript.
     pub item_id: String,
     pub name: String,
     pub description: Option<String>,
@@ -1205,7 +1409,9 @@ mod tests {
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
             model: Some("sonnet".into()),
+            effort: None,
             home: "/repo/wt".into(),
+            report: None,
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
@@ -1527,6 +1733,7 @@ mod tests {
                     path: "a.txt".into(),
                     hunks: vec![hunk],
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "diff", "path": "a.txt", "hunks": [
                     { "old_start": 7, "new_start": 7, "lines": [" one", "-two", "+three"] }] }),
@@ -1536,6 +1743,7 @@ mod tests {
                     path: "new.txt".into(),
                     text: "one\n".into(),
                     truncated: true,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "content", "path": "new.txt", "text": "one\n",
                     "truncated": true }),
@@ -1544,6 +1752,7 @@ mod tests {
                 PermissionDetail::Plan {
                     text: "# Plan".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "plan", "text": "# Plan" }),
             ),
@@ -1551,6 +1760,7 @@ mod tests {
                 PermissionDetail::Command {
                     text: "make".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "command", "text": "make" }),
             ),
@@ -1558,6 +1768,7 @@ mod tests {
                 PermissionDetail::Json {
                     text: "{}".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "json", "text": "{}" }),
             ),
@@ -1714,6 +1925,7 @@ mod tests {
                 duration_ms: None,
                 result: None,
                 subagent: None,
+                started_at_ms: None,
             }
         );
         // And what is not there is not written: an older client sees what

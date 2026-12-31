@@ -62,7 +62,7 @@ pub(super) async fn run(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let mut child = command.spawn().map_err(|error| match error.kind() {
+    let mut child = crate::process::spawn(&mut command).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => ModelError::ProgramNotFound(program.to_string()),
         std::io::ErrorKind::PermissionDenied => ModelError::Backend(format!(
             "{program} cannot be run: permission denied. Is it executable?"

@@ -129,7 +129,8 @@ Types are in `crates/protocol/src/network.rs`, mirrored in
 - **`/self`** takes `port` from the request's `Host` header, because the
   daemon is not told which port it was started on (7433 if the header has no
   port). `reachable` is the result of probing that address and port, so it is
-  false when the daemon only listens on loopback.
+  false when the daemon only listens on loopback. `hostname` is the machine's
+  host name, or `WORKSPACE_MACHINE_NAME` from the daemon's environment.
 - Provider answers are reused for 3 seconds, so calling several routes at
   once runs each command-line tool once.
 

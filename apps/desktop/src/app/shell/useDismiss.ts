@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
+import { isComposing } from "../commands";
 
 /** Closes an open menu or popover on Escape and on a press outside `inside`. */
 export function useDismiss(
@@ -15,7 +16,7 @@ export function useDismiss(
       if (!inside.current?.contains(event.target as Node)) latest.current();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") latest.current();
+      if (event.key === "Escape" && !isComposing(event)) latest.current();
     };
     window.addEventListener("pointerdown", away, true);
     window.addEventListener("keydown", onKey);

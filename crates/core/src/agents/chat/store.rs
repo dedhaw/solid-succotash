@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ const VERSION: u32 = 1;
 /// after that doubles the wait, up to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+/// Threads that read the saved chats at the start, at most.
+const MOST_READERS: usize = 8;
 
 /// One chat as it is kept on disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -344,7 +346,7 @@ impl Store {
                 return (Vec::new(), false);
             }
         };
-        let mut chats = Vec::new();
+        let mut paths = Vec::new();
         let mut complete = true;
         for entry in entries {
             let Ok(entry) = entry else {
@@ -352,10 +354,13 @@ impl Store {
                 continue;
             };
             let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-                continue;
+            if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
+                paths.push(path);
             }
-            match load(&path) {
+        }
+        let mut chats = Vec::with_capacity(paths.len());
+        for (path, loaded) in load_each(&paths) {
+            match loaded {
                 Ok(saved) => chats.push(saved),
                 // Only the file's name and what is wrong with its shape: never
                 // its content.
@@ -374,6 +379,46 @@ impl Store {
         });
         (chats, complete)
     }
+}
+
+/// Reads the files on several threads, in no particular order. Nothing else
+/// happens until every chat is back, and each file is a whole transcript.
+fn load_each(paths: &[PathBuf]) -> Vec<(&Path, Result<Saved>)> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(MOST_READERS)
+        .min(paths.len());
+    if threads < 2 {
+        return paths.iter().map(|path| (&**path, load(path))).collect();
+    }
+    let next = AtomicUsize::new(0);
+    // Each takes the next file when it is done with one: sizes differ a lot.
+    let read = || {
+        let mut loaded = Vec::new();
+        while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            loaded.push((&**path, load(path)));
+        }
+        loaded
+    };
+    std::thread::scope(|scope| {
+        // A thread that cannot be had is done without: this one reads them all.
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("chat-load".into())
+                    .spawn_scoped(scope, read)
+                    .ok()
+            })
+            .collect();
+        let mut loaded = read();
+        for other in others {
+            match other.join() {
+                Ok(more) => loaded.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        loaded
+    })
 }
 
 fn load(path: &Path) -> Result<Saved> {

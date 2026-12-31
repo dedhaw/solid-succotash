@@ -41,6 +41,14 @@ impl Harness {
     /// A service on the data directory `tmp`, with what an earlier one saved
     /// there. `installed` says whether the provider's CLI can be found.
     fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
+        Self::with_runner(tmp, installed, |runner| runner)
+    }
+
+    pub(super) fn with_runner(
+        tmp: Arc<tempfile::TempDir>,
+        installed: bool,
+        change: impl FnOnce(FakeRunner) -> FakeRunner,
+    ) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -56,8 +64,12 @@ impl Harness {
             FakeRunner::default()
         };
         let spawner = Arc::new(FakeSpawner::default());
-        let agents =
-            Service::with_chat_adapters(ctx, spawner.clone(), Arc::new(runner), scripted_claude());
+        let agents = Service::with_chat_adapters(
+            ctx,
+            spawner.clone(),
+            Arc::new(change(runner)),
+            scripted_claude(),
+        );
         Self {
             agents,
             spawner,
@@ -856,6 +868,13 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
         .iter()
         .find(|item| item.id == summary.item_id)
         .unwrap();
+    let ChatItemBody::Subagent {
+        started_at_ms: Some(started_at_ms),
+        ..
+    } = item.body
+    else {
+        panic!("its task_started line came: {:?}", item.body);
+    };
     assert_eq!(
         item.body,
         ChatItemBody::Subagent {
@@ -871,6 +890,7 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
             // Its report to the agent.
             result: Some("a.txt".into()),
             subagent: None,
+            started_at_ms: Some(started_at_ms),
         }
     );
     // What it said is kept with it, and is no part of the agent's own words.
@@ -1206,6 +1226,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     h.agents.start(terminal).await.unwrap();
     h.drain();
@@ -1587,6 +1608,26 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
         }));
+}
+
+/// The rule holds only as long as the CLI's process: each one is told.
+#[tokio::test]
+async fn a_chat_is_told_to_ask_before_it_leaves_the_sandbox_also_after_a_restart() {
+    let h = Harness::new();
+    let session = h.start(Some("would you leave the sandbox")).await;
+    let first = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&first), vec!["I would ask"]);
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    let chat = &again.agents.chat;
+    chat.send(&session.id, "would you leave the sandbox now")
+        .await
+        .unwrap();
+    let second = again
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&second), vec!["I would ask", "I would ask"]);
 }
 
 #[tokio::test]
@@ -2939,6 +2980,7 @@ async fn an_idle_chat_in_the_repository_does_not_stop_a_terminal_agent_being_cre
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -2962,6 +3004,7 @@ async fn a_chat_in_a_turn_in_the_repository_leaves_a_terminal_agents_worktree_to
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -3183,6 +3226,7 @@ async fn a_worktree_one_agent_made_cannot_be_handed_to_another() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.agents.chat.stop(&maker.id).await.unwrap();
@@ -4148,6 +4192,11 @@ async fn a_sub_agent_says_what_it_is_doing_what_it_took_and_what_it_found() {
     let [(outer_id, outer), (inner_id, inner)] = subagents(&transcript)[..] else {
         panic!("expected two sub-agents: {:?}", transcript.items);
     };
+    let started_at = |body: &ChatItemBody| match body {
+        ChatItemBody::Subagent { started_at_ms, .. } => *started_at_ms,
+        _ => None,
+    };
+    assert!(started_at(inner).is_some(), "its task_started line came");
     // The one a sub-agent started is listed under it, and so is its call.
     assert_eq!(
         *inner,
@@ -4163,6 +4212,7 @@ async fn a_sub_agent_says_what_it_is_doing_what_it_took_and_what_it_found() {
             duration_ms: Some(982),
             result: None,
             subagent: Some(outer_id.to_string()),
+            started_at_ms: started_at(inner),
         }
     );
     assert!(matches!(

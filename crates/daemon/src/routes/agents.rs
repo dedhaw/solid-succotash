@@ -13,9 +13,9 @@ use axum::{
 use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCleanup, ChatCleanupQuery, ChatCommand,
     ChatCommandsQuery, ChatItem, ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript,
-    ForkChat, LoginStarted, OpenChats, Provider, ProviderModels, RefreshMcp, RenameChat, RunShell,
-    SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel, SpawnedWorktree, StartChat,
-    StartSession,
+    ForkChat, LoginStarted, OpenChats, PermissionDetail, Provider, ProviderModels, RefreshMcp,
+    RenameChat, RunShell, SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel,
+    SpawnedWorktree, StartChat, StartSession,
 };
 
 use workspace_core::agents::now_ms;
@@ -54,7 +54,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/fork", post(fork_chat))
         .route(
             "/chats/{id}/permissions/{request_id}",
-            post(answer_permission),
+            get(whole_request).post(answer_permission),
         )
         .route("/chats/{id}/questions/{request_id}", post(answer_question))
         .route("/chats/{id}/shell", post(run_shell))
@@ -291,6 +291,14 @@ async fn remove_chat(
 ) -> ApiResult<StatusCode> {
     core.agents.chat.remove(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// All that a pending permission request asks for, when its `detail` is cut.
+async fn whole_request(
+    State(core): State<AppState>,
+    Path((id, request_id)): Path<(String, String)>,
+) -> ApiResult<Json<PermissionDetail>> {
+    Ok(Json(core.agents.chat.whole_request(&id, &request_id)?))
 }
 
 async fn answer_permission(

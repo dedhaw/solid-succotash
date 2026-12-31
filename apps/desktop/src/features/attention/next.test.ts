@@ -7,7 +7,7 @@ import type { ChatSession } from "../agents/chat";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { goToNextAgent, resetNextAgent } from "./next";
 import { resetAttention, useAttention } from "./store";
-import { chatSession, pendingRequest, waitingChat } from "./testing";
+import { chatSession, pendingRequest, terminalAgent, waitingChat } from "./testing";
 
 const worktree = (repo: string, path: string, branch: string, main = false): Worktree => ({
   repo,
@@ -111,5 +111,19 @@ describe("going to the next agent that needs the person", () => {
     press();
     expect(workspace().repo?.id).toBe("r1");
     expect(toasts()).toEqual(["No agent needs you."]);
+  });
+
+  it("goes to a terminal agent that says it waits, in its turn, and not to one that is done", () => {
+    const agents = [
+      terminalAgent(
+        { state: "needs", at_ms: 2 },
+        { id: "s1", worktree: "/code/app-docs", started_at_ms: 1 },
+      ),
+      terminalAgent({ state: "done", at_ms: 1 }, { id: "s2", worktree: "/code/app" }),
+    ];
+    say([waits("c1", "/code/app-login", 1), waits("c3", "/code/site", 3)]);
+    useAttention.setState({ sessions: agents });
+    workspace().syncDaemon(null, agents);
+    expect([press(), press(), press(), press()]).toEqual(["c1", "s1", "c3", "c1"]);
   });
 });

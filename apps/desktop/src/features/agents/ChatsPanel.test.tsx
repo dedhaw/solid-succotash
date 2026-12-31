@@ -23,6 +23,7 @@ vi.mock("../../lib/daemon", async (original) => ({
 }));
 
 import { settleConfirm, useOverlays } from "../../app/overlays";
+import { useAgentData } from "./agentData";
 import { ChatsPanel } from "./ChatsPanel";
 
 let settings: ChatSettings;
@@ -36,6 +37,8 @@ beforeEach(() => {
   cleanup = { unused: [], worktree_gone: [] };
   chats = [];
   useOverlays.setState({ confirm: null, toasts: [] });
+  // Known already: the choice of chat or terminal (runIn.test.tsx) asks for nothing.
+  useAgentData.setState({ providers: [] });
   api.mockReset();
   api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
     if (path.startsWith("/api/agents/chat-cleanup")) return cleanup;
@@ -83,7 +86,12 @@ describe("the Chats settings", () => {
   it("says why a change was refused and keeps what holds", async () => {
     render(<ChatsPanel />);
     await sleep();
-    api.mockRejectedValueOnce(new Error("disk is full"));
+    // Only the change: the panel's other requests may still be on their way.
+    const answer = api.getMockImplementation();
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
+      if (options?.method === "PATCH") throw new Error("disk is full");
+      return answer?.(path, options);
+    });
     await userEvent.selectOptions(await sleep(), "1 hour");
     expect((await screen.findByRole("alert")).textContent).toBe("disk is full");
     expect(await shown()).toBe("30 minutes");
