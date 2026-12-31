@@ -1489,7 +1489,11 @@ impl ChatCodec for CodexCodec {
                 let known = item["id"]
                     .as_str()
                     .is_some_and(|id| self.items.contains_key(id));
-                known.then(|| self.item_ended(item)).unwrap_or_default()
+                if known {
+                    self.item_ended(item)
+                } else {
+                    Vec::new()
+                }
             }
             // A long conversation that is opened again.
             (None, Some(id))
