@@ -103,6 +103,6 @@ How Attest itself works is in the agent skill under
 - **Anything Tauri-native**: the embedded daemon, native windows and pop-outs,
   system notifications, the embedded browser view, the mobile shells. The
   suite covers the UI as a browser client of a daemon.
-- **CI**: GitHub's runners have no Shuru microVM, so `.github/workflows/ci.yml`
-  does not run this suite. Run it locally before a change that touches a
-  journey, and publish the run with `make bdd-publish`.
+- **CI** does not run this suite, though GitHub's runners can (issue 351).
+  Run it locally before a change that touches a journey, and publish the run
+  with `make bdd-publish`.
