@@ -94,6 +94,17 @@ describe("applyChatEvent", () => {
     expect(chat.applyChatEvent(state, event("item", null))).toBe(state);
   });
 
+  it("is working from a new message of the user on, before the daemon says so", () => {
+    const idle = transcript({ status: "idle" });
+    const next: ChatItem = { id: "i9", at_ms: 9, type: "user", text: "And the tests" };
+    const state = chat.applyChatEvent(idle, itemEvent(3, next));
+    expect(state.session).toMatchObject({ status: "working", seq: 3 });
+    expect(idle.session.status).toBe("idle");
+    // Any other item, and a user item it already has, say nothing about a turn.
+    expect(chat.applyChatEvent(idle, itemEvent(3, answer)).session.status).toBe("idle");
+    expect(chat.applyChatEvent(idle, itemEvent(3, user)).session.status).toBe("idle");
+  });
+
   it("takes a newer session as it is, and does not mutate its input", () => {
     const state = transcript();
     const needs = session({

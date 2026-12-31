@@ -69,6 +69,8 @@ export function ModelMenu({
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       const inside = menu.current?.contains(document.activeElement) ?? false;
+      // This Escape is the menu's: nothing behind it (the tray) closes with it.
+      event.preventDefault();
       closeMenu();
       // Focus goes back to whatever opened the menu.
       if (!inside) return;

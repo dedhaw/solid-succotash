@@ -9,13 +9,23 @@ import { create } from "zustand";
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { fetchModels, fetchProviders, fetchSessions } from "./api";
-import { type ChatSession, providerSupportsChat, watchChats } from "./chat";
+import {
+  CHAT_MODES,
+  type ChatMode,
+  type ChatSession,
+  DEFAULT_CHAT_MODE,
+  providerSupportsChat,
+  watchChats,
+} from "./chat";
 import type { Provider, ProviderModels, Session } from "./types";
 
 /** The harness picked last, offered first in the next empty chat. */
 const LAST_KEY = "agents.harness";
 /** The model picked with it. Absent: the harness's own default. */
 const LAST_MODEL_KEY = "agents.model";
+
+/** The mode picked last, which the next empty chat starts in. */
+const LAST_MODE_KEY = "agents.mode";
 
 /** A model picked for a tab. It counts only while the tab's harness is `provider`. */
 export interface ModelPick {
@@ -92,6 +102,21 @@ function stored(key: string): string | null {
 }
 
 const lastPicked = () => stored(LAST_KEY);
+
+/** The mode an empty chat starts in: the one picked last, else the default. */
+export function lastMode(): ChatMode {
+  const mode = stored(LAST_MODE_KEY) as ChatMode | null;
+  return mode !== null && CHAT_MODES.includes(mode) ? mode : DEFAULT_CHAT_MODE;
+}
+
+/** The person picked a mode: the next empty chat starts in it. */
+export function rememberMode(mode: ChatMode): void {
+  try {
+    localStorage.setItem(LAST_MODE_KEY, mode);
+  } catch {
+    // Private mode: the choice lasts for this tab.
+  }
+}
 
 /**
  * What a daemon from before models can say: one section for each provider

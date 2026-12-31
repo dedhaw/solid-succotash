@@ -422,8 +422,12 @@ export function applyChatEvent(transcript: ChatTranscript, event: DaemonEvent): 
     case "item": {
       const { item } = event.payload as ChatItemEvent;
       const index = items.findIndex((existing) => existing.id === item.id);
+      // A new message from the user starts a turn. The daemon says so with
+      // the `session` event that follows; until it comes the chat must not
+      // look idle, or a queued message would be sent into the turn.
+      const started = index < 0 && item.type === "user";
       return {
-        session: at,
+        session: started ? { ...at, status: "working" } : at,
         items: index < 0 ? [...items, item] : items.map((old, i) => (i === index ? item : old)),
       };
     }

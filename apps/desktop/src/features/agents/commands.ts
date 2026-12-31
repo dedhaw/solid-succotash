@@ -16,6 +16,11 @@ import type { ChatCommand } from "./chat";
 export interface SlashCommand extends ChatCommand {
   /** The app runs it; it is not sent to the agent. */
   app?: true;
+  /**
+   * It throws work away (the chat on screen, the queue): Enter does not run
+   * it from the list before a letter of its name is typed.
+   */
+  discards?: true;
 }
 
 /** Commands the app runs itself. They win over a provider's of the same name. */
@@ -26,6 +31,7 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     argument_hint: null,
     aliases: ["new", "reset"],
     app: true,
+    discards: true,
   },
 ];
 
