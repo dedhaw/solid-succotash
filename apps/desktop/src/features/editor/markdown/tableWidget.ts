@@ -173,9 +173,18 @@ class TableWidget extends WidgetType {
     const table = box.querySelector("table");
     if (!table) return;
     const { rows, align } = parseTable(this.source);
+    const active = document.activeElement;
+    // Rows or columns came or went (an undo): the keyboard stays at that place.
+    let lost: { row: number; column: number } | null = null;
     const shape = `${rows.length}x${align.length}`;
     if (box.dataset.shape !== shape) {
       box.dataset.shape = shape;
+      if (active instanceof HTMLElement && active.matches(".md-cell") && box.contains(active)) {
+        lost = {
+          row: Math.min(Number(active.dataset.row), rows.length - 1),
+          column: Math.min(Number(active.dataset.column), align.length - 1),
+        };
+      }
       const head = document.createElement("thead");
       const body = document.createElement("tbody");
       rows.forEach((cells, row) => {
@@ -213,6 +222,7 @@ class TableWidget extends WidgetType {
         cell.dataset.text = text;
       });
     });
+    if (lost) table.querySelector<HTMLElement>(cellSelector(lost.row, lost.column))?.focus();
   }
 }
 
@@ -274,7 +284,10 @@ function listen(box: HTMLElement, view: EditorView): void {
         to: range.from + change.to,
         insert: change.insert,
       },
-      userEvent: "input.type",
+      // Formatting is a step of its own to undo; typing is joined up.
+      userEvent: /^(?:insert|delete)/.test((event as InputEvent).inputType)
+        ? "input.type"
+        : "input.format",
     });
   });
 

@@ -80,7 +80,10 @@ text search (search, [search.md](search.md)), `:` go to line (editor).
 Shortcuts are matched in a capture-phase `keydown` listener, so they work while
 a terminal or editor has the focus. The exception is a shortcut written with
 `Ctrl` and no `Mod` (`Ctrl+N`, `Ctrl+Tab`): a terminal that has the focus keeps
-it, because Control keys there belong to the shell and the agent CLIs. Two commands may share a shortcut only if
+it, because Control keys there belong to the shell and the agent CLIs. The other exception is text that lists
+shortcuts in a `data-own-keys` attribute (`leftToText`): rendered markdown
+keeps `Mod+B`, `Mod+I`, `Mod+E` and `Mod+Shift+X` for its formatting while it
+has the focus. Two commands may share a shortcut only if
 at most one is enabled at a time: "close the active tab" is registered by
 Terminal, Editor and Browser, each enabled only while its own tab is showing.
 The shell's "Close this tab" holds the same key for every other kind of tab
