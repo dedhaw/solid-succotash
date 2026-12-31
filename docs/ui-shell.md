@@ -119,7 +119,7 @@ stylesheet with its component, `mobile.css` last.
 | `focusPane(paneId)` | |
 | `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
 | `setTrayTab(tab)` | |
-| `setTrayOpen(open \| null)` | Opens the Environment tray or pushes it away; `null` hands it back to the window's size. The arrow tab and the command go through `useTray().toggle`. |
+| `setTrayOpen(open \| null)` | Opens the Environment tray or pushes it away; `null` hands it back to the window's size. The top bar's Environment button and the command go through `useTray().toggle`. |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
 | `syncOpeners(spawned)` | Called by `useWorkspaceSync` with `GET /api/agents/spawned`: which agent created which worktree, as the daemon remembers it. Features do not call it. |
@@ -770,16 +770,14 @@ docs/features/commands.md.
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray goes over the right side of a single pane whose
   visible tab is an agent or an editor (`data-tray="shown"`: the view keeps
-  clear of it). The arrow tab at the window's right edge, or `Mod+Alt+B`,
-  pushes it away and brings it back. Until the person chooses, it is open in
+  clear of it). The top bar's **Environment** button, left of the bell, or
+  `Mod+Alt+B`, pushes it away and brings it back. Until the person chooses, it is open in
   a window with room for it (900px wide) and pushed away in a smaller one.
 - In a split layout the panes take the whole stage and the tray is a menu
-  (`data-tray-place="menu"`): the top bar's **Environment** button, left of
-  the bell, drops it down over the panes (`data-tray="menu"`), as does
+  (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
   is open; Escape, a press outside it, or the button closes it. It starts
-  closed and is not remembered (`trayMenuOpen`, read through `useTray()`),
-  and the arrow tab is not shown.
+  closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page

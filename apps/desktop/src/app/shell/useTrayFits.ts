@@ -1,7 +1,7 @@
 /**
  * The Environment tray over a single pane needs room. In a window too narrow
  * to hold the sidebar, a readable view and the tray together, the tray starts
- * pushed away: its arrow tab at the window's edge brings it back.
+ * pushed away: the top bar's Environment button brings it back.
  */
 import { useSyncExternalStore } from "react";
 

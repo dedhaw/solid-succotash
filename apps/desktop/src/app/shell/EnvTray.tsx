@@ -1,17 +1,15 @@
 /**
  * The Environment tray on the right: a row of tabs and their pages. It goes
  * over a single pane whose visible tab is an agent or an editor, where the
- * arrow tab at the window's edge pushes it away and brings it back. In a
- * split layout it is a menu instead: the top bar's Environment button
- * (TopBar.tsx) drops it down over the panes, and Escape or a press anywhere
- * else closes it. It stays mounted either way. The tabs are
- * features/environment's.
+ * top bar's Environment button (TopBar.tsx) pushes it away and brings it
+ * back. In a split layout it is a menu instead: the same button drops it
+ * down over the panes, and Escape or a press anywhere else closes it. It
+ * stays mounted either way. The tabs are features/environment's.
  *
  * Motion (design/prototype/js/env.js): one indicator travels between the
  * tabs, the panel's height animates to the new page, and the pages slide past
  * each other. Every page stays mounted so it can leave.
  */
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { trayTabs, useEnvFeed } from "../../features/environment";
 import { useWorkspace } from "../workspace/store";
@@ -27,14 +25,12 @@ const reducedMotion = () =>
 interface EnvTrayProps {
   /** The tray is open and on screen. */
   shown: boolean;
-  /** This layout has a tray over its pane, open or pushed away: the arrow tab shows. Unset: while it is open. */
-  available?: boolean;
   /** A split layout: the tray is the menu of the top bar's Environment button. */
   menu?: boolean;
   onToggle?: () => void;
 }
 
-/** The top bar button that drops the menu down (TopBar.tsx). */
+/** The top bar button that opens and closes the tray (TopBar.tsx). */
 export const ENV_MENU_BUTTON = "env-menu-button";
 
 /**
@@ -45,7 +41,7 @@ const MENU_KEEPS = `#tray, #${ENV_MENU_BUTTON}, [role="menu"], .ov-scrim, .ov-la
 /** Something over the window that takes Escape itself. */
 const OVER_MENU = '.palette, .ov-scrim.ov-open, [role="menu"]:not([inert]), [role="listbox"]';
 
-export function EnvTray({ shown, available = shown, menu = false, onToggle }: EnvTrayProps) {
+export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
   const trayTab = useWorkspace((state) => state.trayTab);
   const setTrayTab = useWorkspace((state) => state.setTrayTab);
   const index = Math.max(
@@ -171,22 +167,6 @@ export function EnvTray({ shown, available = shown, menu = false, onToggle }: En
 
   return (
     <div className="env-region" id="tray">
-      <button
-        type="button"
-        className="env-toggle"
-        hidden={!available}
-        aria-label={shown ? "Hide environment" : "Show environment"}
-        aria-expanded={shown}
-        aria-controls="env-tray"
-        title={shown ? "Hide environment" : "Show environment"}
-        onClick={onToggle}
-      >
-        {shown ? (
-          <ChevronRight size={12} aria-hidden="true" />
-        ) : (
-          <ChevronLeft size={12} aria-hidden="true" />
-        )}
-      </button>
       <aside
         id="env-tray"
         className="env-tray"
