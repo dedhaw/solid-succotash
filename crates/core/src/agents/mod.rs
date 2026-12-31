@@ -31,7 +31,9 @@
 //! command removes. The output of a command that lists models is read for the
 //! models' ids, names and descriptions only, and is not kept.
 
+mod antigravity;
 pub mod chat;
+mod claude_code;
 pub mod models;
 pub mod providers;
 pub mod runner;
@@ -57,7 +59,7 @@ use workspace_protocol::Event;
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 
 use models::validate_model;
-pub use providers::{ModelSource, PromptStyle, ProviderDef};
+pub use providers::{Conversations, ModelSource, PromptStyle, ProviderDef, Resume};
 pub use runner::{CommandRunner, SystemRunner};
 
 /// Longest initial prompt accepted, in bytes. It travels as one command-line
@@ -402,7 +404,7 @@ impl Service {
             return None;
         }
         // A model that cannot be passed on is not offered.
-        let source = match definition.model_flag {
+        let source = match definition.model_pick {
             Some(_) => definition.models.clone(),
             None => ModelSource::None,
         };
@@ -511,7 +513,24 @@ impl Service {
         let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
         let model = validate_model(request.model)?;
         takes_model(&provider, model.as_deref())?;
+        let effort = models::validate_effort(request.effort)?;
+        if effort.is_some() && provider.effort_args.is_none() {
+            return Err(Error::Invalid(format!(
+                "{} cannot be started with an effort of your choice; leave the effort out",
+                provider.name
+            )));
+        }
+        self.has_effort(&provider.id, model.as_deref(), effort.as_deref())
+            .await?;
+        let provider = provider.with_effort(effort.as_deref());
         let program = self.installed_program(&provider)?;
+        let own_server = {
+            let (runner, provider, program) =
+                (self.runner.clone(), provider.clone(), program.clone());
+            tokio::task::spawn_blocking(move || has_own_server(&*runner, &provider, &program))
+                .await
+                .unwrap_or(false)
+        };
 
         let mut sessions = self.shared.sessions.lock().await;
         let terminal_id = self
@@ -519,8 +538,8 @@ impl Service {
             .spawn(SpawnRequest {
                 cwd: PathBuf::from(&worktree),
                 program,
-                args: provider.session_args(prompt.as_deref(), model.as_deref()),
-                env: self.runner.env(),
+                args: provider.session_args(prompt.as_deref(), model.as_deref(), own_server),
+                env: session_env(self.runner.as_ref(), &provider, model.as_deref()),
                 title: Some(title.clone()),
                 reports: true,
             })
@@ -535,6 +554,7 @@ impl Service {
             started_at_ms: now_ms(),
             spawned: Vec::new(),
             model,
+            effort,
             home: worktree.clone(),
             worktree,
             report: None,
@@ -602,14 +622,12 @@ impl Service {
         request: workspace_protocol::agents::StartChat,
     ) -> Result<ChatSession> {
         let effort = models::validate_effort(request.effort.clone())?;
-        if let Some(effort) = &effort {
-            let levels = self
-                .effort_levels(&request.provider, request.model.as_deref())
-                .await;
-            if let Some(levels) = levels {
-                models::check_effort(effort, &levels)?;
-            }
-        }
+        self.has_effort(
+            &request.provider,
+            request.model.as_deref(),
+            effort.as_deref(),
+        )
+        .await?;
         let session = self.chat.start(request).await?;
         self.shared.show(&session.home).await;
         Ok(session)
@@ -641,6 +659,23 @@ impl Service {
             None => None,
         };
         self.chat.set_effort(id, effort, levels.as_deref())
+    }
+
+    /// Refuses an effort level the model does not have, when its CLI lists
+    /// the levels.
+    async fn has_effort(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<()> {
+        let Some(effort) = effort else {
+            return Ok(());
+        };
+        match self.effort_levels(provider, model).await {
+            Some(levels) => models::check_effort(effort, &levels),
+            None => Ok(()),
+        }
     }
 
     /// The effort levels of a provider's model (`None`: its default one), as
@@ -1651,11 +1686,13 @@ fn resume_sessions(
     runner: &dyn CommandRunner,
 ) -> bool {
     let mut changed = false;
+    // The daemon serves nothing yet, so each tool is asked once.
+    let mut own_servers = HashMap::new();
     for session in sessions
         .iter_mut()
         .filter(|session| session.status == SessionStatus::Running)
     {
-        if let Err(error) = resume_session(session, agents_dir, spawner, runner) {
+        if let Err(error) = resume_session(session, agents_dir, spawner, runner, &mut own_servers) {
             tracing::warn!(session = %session.id, provider = %session.provider, %error, "could not start an agent session again");
             session.status = SessionStatus::Failed;
             session.exit_code = None;
@@ -1670,8 +1707,10 @@ fn resume_session(
     agents_dir: &Path,
     spawner: &dyn Spawner,
     runner: &dyn CommandRunner,
+    own_servers: &mut HashMap<String, bool>,
 ) -> Result<()> {
-    let provider = find_definition(agents_dir, &session.provider)?;
+    let provider =
+        find_definition(agents_dir, &session.provider)?.with_effort(session.effort.as_deref());
     let program = locate_installed(runner, &provider)?;
     // Where it began, also when its home is another worktree now: a
     // provider's resume arguments (`--continue`, `resume --last`) find the
@@ -1683,6 +1722,10 @@ fn resume_session(
             session.worktree
         )));
     }
+    let own_server = *own_servers
+        .entry(session.provider.clone())
+        .or_insert_with(|| has_own_server(runner, &provider, &program));
+    let resume = how_to_resume(&provider, runner, &worktree);
     spawner.respawn(
         &session.terminal_id,
         SpawnRequest {
@@ -1691,12 +1734,50 @@ fn resume_session(
             // Never the original prompt: that would do the work again. The
             // model it was started with, though: a restart is no reason for
             // another one.
-            args: provider.resume_session_args(session.model.as_deref()),
-            env: runner.env(),
+            args: provider.resume_session_args(session.model.as_deref(), own_server, &resume),
+            env: session_env(runner, &provider, session.model.as_deref()),
             title: Some(session.title.clone()),
             reports: true,
         },
     )
+}
+
+/// Which conversation `folder` has, as far as the provider lets us tell.
+fn how_to_resume(provider: &ProviderDef, runner: &dyn CommandRunner, folder: &Path) -> Resume {
+    let home = runner.home();
+    match provider.conversations {
+        Conversations::Unknown => Resume::Latest,
+        Conversations::ClaudeCode => {
+            let config = runner
+                .claude_config()
+                .or_else(|| Some(home?.join(".claude")));
+            match config.is_some_and(|config| claude_code::never_used_in(&config, folder)) {
+                true => Resume::Afresh,
+                false => Resume::Latest,
+            }
+        }
+        Conversations::Antigravity => home
+            .and_then(|home| antigravity::last_conversation(&home, folder))
+            .map_or(Resume::Afresh, Resume::Conversation),
+    }
+}
+
+/// Whether the installed version of a provider can be told to do its work
+/// itself ([`ProviderDef::own_server_flag`]). Runs the tool, so it blocks.
+fn has_own_server(runner: &dyn CommandRunner, provider: &ProviderDef, program: &str) -> bool {
+    let flag = provider.own_server_flag.as_deref();
+    flag.is_some_and(|flag| runner.knows_flag(Path::new(program), flag))
+}
+
+/// The extra environment of a terminal session.
+fn session_env(
+    runner: &dyn CommandRunner,
+    provider: &ProviderDef,
+    model: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut env = runner.env();
+    env.extend(provider.model_env(model, |name| std::env::var(name).ok()));
+    env
 }
 
 fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
@@ -1708,7 +1789,7 @@ fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
 
 /// Refuses a model for a provider that has no way to be started with one.
 fn takes_model(provider: &ProviderDef, model: Option<&str>) -> Result<()> {
-    if model.is_some() && provider.model_flag.is_none() {
+    if model.is_some() && provider.model_pick.is_none() {
         return Err(Error::Invalid(format!(
             "{} cannot be started with a model of your choice; leave the model out",
             provider.name

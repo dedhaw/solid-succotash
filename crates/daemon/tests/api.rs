@@ -254,6 +254,27 @@ async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
     server.abort();
 }
 
+/// Silence is how a client tells a dead connection from a quiet daemon.
+#[tokio::test]
+async fn a_client_hears_from_a_daemon_on_which_nothing_happens() {
+    let (core, _tmp) = core();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(workspace_daemon::serve(
+        core,
+        listener,
+        Some("secret".into()),
+    ));
+    let url = format!("ws://{addr}/api/events?token=secret");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    // At once, so the client knows what to expect, and then again.
+    for _ in 0..2 {
+        let beat = next_frame(&mut socket).await;
+        assert_eq!((&*beat.topic, &*beat.kind), ("heartbeat", "beat"));
+    }
+    server.abort();
+}
+
 /// The runtime's thread that waits for the network runs the request that woke
 /// it. If that one blocks, another thread has to take over.
 #[cfg(unix)]

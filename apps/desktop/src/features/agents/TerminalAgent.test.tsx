@@ -81,6 +81,55 @@ describe("a terminal agent's tab with no agent yet", () => {
     expect(start()).toBeEnabled();
   });
 
+  it("starts one at the effort picked, of the levels its model has", async () => {
+    const user = userEvent.setup();
+    api.mockResolvedValue(started);
+    const model = (id: string, effort_levels?: string[]) => ({
+      id,
+      name: id,
+      description: null,
+      ...(effort_levels ? { effort_levels } : {}),
+    });
+    useAgentData.setState({
+      models: [
+        {
+          provider: "codex",
+          name: "Codex",
+          chat: false,
+          default_label: null,
+          models: [model("deep", ["low", "high"]), model("quick", ["low"]), model("plain")],
+        },
+      ],
+    });
+    const { rerender } = draw({ model: "plain" });
+    expect(screen.queryByRole("button", { name: /Effort/ })).toBeNull();
+
+    const show = (id: string) =>
+      rerender(
+        <TerminalAgent
+          tabId="tab"
+          provider={codex}
+          worktree="/code/app"
+          visible
+          focused
+          model={id}
+        />,
+      );
+    const body = () =>
+      api.mock.calls.filter(([, options]) => options?.method === "POST").at(-1)?.[1].body;
+    show("deep");
+    await user.click(screen.getByRole("button", { name: "Effort: Default" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "High" }));
+    await user.click(start());
+    expect(body()).toMatchObject({ model: "deep", effort: "high" });
+
+    // This model has no such level: its default.
+    show("quick");
+    expect(screen.getByRole("button", { name: "Effort: Default" })).toBeInTheDocument();
+    await user.click(start());
+    expect(body()).not.toHaveProperty("effort");
+  });
+
   it("says why one could not start, and lets the person try again", async () => {
     const user = userEvent.setup();
     api.mockRejectedValueOnce(new DaemonError(400, "invalid", "codex exited at once"));

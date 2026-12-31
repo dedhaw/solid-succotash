@@ -508,7 +508,7 @@ describe("terminal commands", () => {
     expect(await screen.findByTestId("view-new1")).toBeInTheDocument();
     await run("terminal.new");
     expect(await screen.findByTestId("view-new2")).toBeInTheDocument();
-    expect(command("terminal.new")?.shortcut).toEqual(["Mod+T", "Ctrl+Shift+`"]);
+    expect(command("terminal.new")?.shortcut).toEqual(["Mod+T", "Mod+Shift+`"]);
   });
 
   it("closes and steps through terminal tabs only while one is in front", async () => {
@@ -532,6 +532,16 @@ describe("terminal commands", () => {
     await run("terminal.close");
     expect(tabs().map((tab) => tab.ref)).toEqual(["new1"]);
     await waitFor(() => expect(daemon.terminals.map((item) => item.id)).toEqual(["new1"]));
+  });
+
+  it("clears the terminal in front", async () => {
+    render(<Window />);
+    expect(command("terminal.clear")).toBeUndefined();
+    await run("terminal.new");
+    await screen.findByTestId("view-new1");
+    await waitFor(() => expect(command("terminal.clear")).toBeDefined());
+    await run("terminal.clear");
+    expect(daemon.sent("POST").at(-1)?.path).toBe("/api/terminal/new1/clear");
   });
 
   it("offers every terminal the daemon has, by the name its tab has", async () => {

@@ -1214,6 +1214,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     h.agents.start(terminal).await.unwrap();
     h.drain();
@@ -2947,6 +2948,7 @@ async fn an_idle_chat_in_the_repository_does_not_stop_a_terminal_agent_being_cre
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -2970,6 +2972,7 @@ async fn a_chat_in_a_turn_in_the_repository_leaves_a_terminal_agents_worktree_to
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -3191,6 +3194,7 @@ async fn a_worktree_one_agent_made_cannot_be_handed_to_another() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.agents.chat.stop(&maker.id).await.unwrap();
@@ -4275,6 +4279,9 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
 mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
+
+#[path = "awake_tests.rs"]
+mod awake;
 
 #[path = "seen_tests.rs"]
 mod seen;

@@ -87,6 +87,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       home: the worktree whose workspace the session belongs to: `worktree`
             at the start, then a worktree the agent creates to work in
             (see "Where an agent belongs")
+      effort: the effort level it was started with; absent for the CLI's own default
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
       report: what the agent itself last said it is doing; absent when it said
@@ -103,7 +104,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       kind: "terminal" | "chat": what the agent that created it was
       (see "Worktrees an agent creates")
 
-    POST /sessions body: { provider, worktree, prompt?, title?, model? }
+    POST /sessions body: { provider, worktree, prompt?, title?, model?, effort? }
 
 Details worth knowing:
 
@@ -151,8 +152,7 @@ whose sign-in state is `unknown` has.
   worktree's settings apply, and keeps each model's id, name and description.
 - `models` is empty when nothing lists the provider's models (Gemini CLI, a
   provider of yours without `models_args` or `models`), when the provider
-  cannot be started with a model (no model flag: opencode, a provider of yours
-  without `model_flag`), and when the listing failed. A failure is never an
+  cannot be started with a model (one of yours without `model_flag`), and when the listing failed. A failure is never an
   error for the whole call: it is logged with the provider's id, and the entry
   is there with no models.
 - Each listing may take 10 seconds and print 4 MiB; at most 500 models are
@@ -170,12 +170,29 @@ A `model` in a request (`POST /sessions`, `POST /chats`,
 - is trimmed; an empty one, null and a missing one all mean "no model": the
   CLI's own default.
 - is `400 invalid` when it is over 200 characters, contains a NUL, or starts
-  with `-` (it would be read as an option), and when the provider has no model
-  flag.
+  with `-` (it would be read as an option), and when the provider has no way
+  to be started with a model.
 - is **not** checked against the list: a list can be stale, and the CLI
   refuses what it does not know. What each CLI does when started with a
   model it does not know was not tried; a live Claude Code chat refuses the
   change and goes on (see [Chat sessions](#chat-sessions)).
+
+An `effort` in `POST /sessions` is a level of the model's `effort_levels`:
+
+- **Claude Code**: `--effort <level>`. **Codex**: `-c
+  model_reasoning_effort=<level>`; it has no flag of its own for this, and
+  `codex debug models` gives each model's `supported_reasoning_levels`. The
+  arguments come before all others, also when the session is started again
+  after a restart of the daemon.
+- Codex takes any word there without complaint, so the daemon refuses a level
+  that is not in the model's list (`400 invalid`). With no model asked for
+  Codex does not say which levels its default has: the app offers none, and
+  the API takes any single word.
+- **Antigravity** has `--effort`, but its models say their level themselves
+  (`gemini-4-neon-high`), and the flag beside one starts another model than
+  either names. Its level is picked with the model, and an `effort` is
+  refused. opencode's interactive session has no flag for one, and none is
+  known for Gemini CLI: refused too.
 
 ### After a restart
 
@@ -185,7 +202,8 @@ When the daemon starts, before it answers its first request:
   (same `terminal_id`, so its tab reattaches and shows the old output above
   the new), with the provider's *resume arguments*: `args` followed by
   `resume_args` (see the provider table), and then the model flag and the
-  session's `model` if it has one (`codex resume --last --model gpt-6-luna`).
+  session's `model` if it has one (`codex --no-daemon resume --last --model
+  gpt-6-luna`).
   Its `id`, `title`, `started_at_ms`, `spawned` and `model` are unchanged and
   it is `running`.
 - **The original prompt is never passed again**: that would make the agent do
@@ -204,6 +222,22 @@ What is saved is the `Session` object as the API returns it. There is no
 prompt in it and no environment; the `title` is saved, and by default that is
 the first line of the prompt. A file saved before sessions had a `model` is
 read as sessions without one.
+
+**Antigravity comes back by its conversation's id.** In a directory with no
+conversation of its own, `agy --continue` opens the one of the nearest
+directory above it (seen with 1.6.7), so an agent that was never used came
+back in another project's. The daemon looks the directory up in `agy`'s own
+`~/.gemini/antigravity-cli/cache/last_conversations.json` and passes
+`--conversation <id>`; when exactly that directory is not in it, or the file
+cannot be read, the agent starts afresh (`agents/antigravity.rs`).
+
+**Claude Code that was never used starts afresh.** `claude --continue` in a
+directory without a conversation prints "No conversation found to continue"
+and exits 1 (2.1.352). So `--continue` is left out when Claude Code clearly
+keeps none for that directory: no `.jsonl` in
+`~/.claude/projects/<directory, every character but letters and digits as ->`
+(or under `CLAUDE_CONFIG_DIR`). In doubt it is passed, as before: an unusual
+or very long path, or no `projects` folder (`agents/claude_code.rs`).
 
 Resume arguments continue "the most recent conversation in this directory",
 which is what each CLI offers without knowing its own conversation id. Two
@@ -1038,6 +1072,29 @@ with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
 
+### Keeping the Mac awake
+
+`ChatSettings.keep_awake` (Settings, Chats: "Keep the Mac awake while agents
+work"; off unless it is set) stops the daemon's Mac from going to sleep for
+want of use while an agent works: a chat is in a turn, or a sub-agent of its
+runs on after it. A turn that waits for a permission or an answer still runs,
+so a phone can reach the agent to give it. A shell command left in the
+background does not count, nor does an agent that runs in a terminal: the
+daemon cannot tell when that one is in a turn.
+
+The daemon runs `/usr/bin/caffeinate -i -w <its own process id>` for as long
+(`chat/awake.rs`). It ends it when the last turn ends, the last agent is
+stopped, the setting is turned off or the daemon shuts down; `-w` makes it end
+by itself if the daemon crashes or is killed. It works on battery too.
+
+- The display still turns off, and closing the lid, "Sleep" in the Apple menu
+  and an empty battery still put the Mac to sleep.
+- `awake_now` says whether the Mac is being kept awake at this moment. A change
+  is published as `agent_chat`/`settings`. `pmset -g assertions` shows the same
+  from outside.
+- Only macOS. On any other system both fields are absent, the page does not show
+  the setting, and `PATCH` with `keep_awake` is refused with `400`.
+
 ### Finished and not looked at
 
 `ChatSession.unseen` is true from the moment a chat becomes `done` or `failed`
@@ -1550,7 +1607,7 @@ this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 | Provider | `chat` | Why |
 |---|---|---|
 | Claude Code | yes | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` |
-| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, but is marked experimental. Run Codex in a terminal for now |
+| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, and a chat on it is being built ([ADR-017](../adr/017-codex-chats-through-app-server.md), `chat/codex.rs`): it is not offered until approvals work. Run Codex in a terminal for now |
 | Gemini CLI, opencode, Antigravity | no | Not looked at |
 | Your own providers | no | Nothing says which dialect they speak |
 
@@ -1788,6 +1845,8 @@ session: `decode(line)` turns a line of the CLI's output into `Update`s
 `user_message`, `interrupt` and `answer` produce the lines to write back
 (`answer` also takes the id of a suggestion the codec offered with the
 request, and keeps what that id stands for);
+A line that is empty is not written: the agent cannot take it yet, and the
+codec sends it later with `Update::Send`.
 `hello` gives lines to write once when the process starts (Claude Code's asks
 for the slash commands, reported as `Update::Commands`).
 `set_mode` and `set_model` are optional: the lines that change the mode or
@@ -1804,15 +1863,29 @@ handling are shared and need no change.
 
 ## Built-in providers
 
+What was seen to work with each CLI, and what not:
+[agent-cli-matrix.md](agent-cli-matrix.md).
+
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
-| `claude` | `claude` | `claude -- <prompt>` | `claude --continue` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
-| `codex` | `codex` | `codex -- <prompt>` | `codex resume --last` | `codex login` | `codex logout` | `codex login status` | no |
+| `claude` | `claude` | `claude -- <prompt>` | `claude --continue`, or afresh | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
+| `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | no |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
-| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
-| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy --continue` | `agy login` | `agy logout` | `agy login --status` | no |
+| `opencode` | `opencode --standalone` | `opencode --standalone --prompt <prompt>` | `opencode --standalone --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
+| `agy` | `agy --no-server` | `agy --no-server --prompt-interactive <prompt>` | `agy --no-server --conversation <id>`, or afresh | `agy login` | `agy logout` | `agy login --status` | no |
 
 The prompt is always passed as one argument, never through a shell.
+
+**Each session does its own work.** Codex, opencode and Antigravity can leave
+the work to a background server that all their windows share. The process in
+our terminal is then only a screen: after Stop, or after the app was quit, the
+agent would work on with nobody watching. `--no-daemon`, `--standalone` and
+`--no-server` keep the work in the session's own processes. Older versions do
+not know these flags, so each is passed only when the CLI's `--help` lists it
+(asked at each start; once per provider when the daemon starts). Seen with
+opencode 2.5.1 and, on a private app server, Codex 0.179: without the flag a
+`sleep 40 && touch file` went on after Stop and made its file; with it nothing
+was left running. The conversations are the same ones either way.
 
 Models:
 
@@ -1821,7 +1894,7 @@ Models:
 | `claude` | `claude -p --input-format stream-json --output-format stream-json --verbose`, sent one `initialize` control request on its standard input | `models[]` of the answer: `value` (the id), `displayName`, `description`, `resolvedModel` | `--model` |
 | `codex` | `codex debug models` | JSON `models[]` with `visibility: "list"`: `slug` (the id), `display_name`, `description` | `--model` |
 | `gemini` | nothing known | | `--model` |
-| `opencode` | `opencode models` (one `provider/model` per line) | not asked: see below | none |
+| `opencode` | `opencode models` (one `provider/model` per line) | the line, as the id | none: `OPENCODE_CONFIG_CONTENT`, see below |
 | `agy` | `agy models` | `id<TAB>name` per line | `--model` |
 
 - Claude Code is started as for a chat but sent no message, so nothing is
@@ -1833,22 +1906,24 @@ Models:
 - A line without a tab among lines with tabs is not a model ("Fetching
   available models...", which `agy` prints on its error output anyway). A
   line with blanks in what would be its id never is.
-- **opencode has no model flag**, so `GET /models` lists it with no models
-  and a model in a request for it is `400 invalid`. opencode 2.5.1's
-  interactive session does not take one: `opencode --model <id>` prints the
-  help and exits 1 (seen). `opencode run` and `opencode mini` have `--model`,
-  but those are another interface. Its 15 models were listed by
-  `opencode models`; the registry keeps that command for the day the session
-  takes a flag.
+- **opencode gets its model in its environment.** Its interactive session has
+  no flag for one (2.5.1: `opencode --model <id>` prints the help and exits
+  1; `opencode run` and `opencode mini` have it, but those are another
+  interface). It reads settings from `OPENCODE_CONFIG_CONTENT`, over those in
+  its files, so the session gets `{"model":"<id>"}` there. Settings the
+  daemon's own environment has in that variable are kept. It works because of
+  `--standalone`: the shared background server has an environment of its own.
+  A version without that flag can ignore the choice.
+  Checked with 2.5.1: a session started this way answered with that model.
 - Checked by running a daemon on this machine with Claude Code 2.1.352, Codex
   0.179, opencode 2.5.1 and Antigravity 1.6.6 installed and Gemini CLI not:
   `GET /models` answered Claude Code (14 models, default "Opus 5.5"), Codex
-  (2), opencode (none) and Antigravity (23), no entry for Gemini CLI, in
+  (2), opencode (15) and Antigravity (23), no entry for Gemini CLI, in
   under 3 seconds; again from the kept lists in 0.2 seconds.
 - `--model` was read from the `--help` of `claude`, `codex` (also under
-  `codex resume`) and `agy`. No session was started with one against a real
-  CLI, and that `agy --continue --model <id>` accepts both is not stated by
-  its help. Gemini CLI's flag is from its documentation.
+  `codex resume`) and `agy`. Sessions of all three were started with
+  one and came back with it after a restart (Codex 0.179, Claude Code 2.1.352,
+  Antigravity 1.6.7). Gemini CLI's flag is from its documentation.
 
 What was checked, and what was not:
 
@@ -1869,13 +1944,10 @@ What was checked, and what was not:
   directory"), `codex resume --last` ("Continue the most recent session
   without showing the picker"; sessions of other directories are left out
   unless `--all`), `opencode --continue` ("Continue the last session") and
-  `agy --continue` ("Continue the most recent conversation").
+  `agy --conversation` ("Resume a previous conversation by ID").
   `opencode --continue` was run in a directory with no session and started a
-  new one. What `claude`, `codex` and `agy` do when there is no conversation
-  to continue (the agent was started and never used) was not seen: if one of
-  them exits instead, that session shows as failed after the restart. That
-  `agy --continue` only looks at the current directory is not stated by its
-  help.
+  new one, and so does `codex resume --last`. `claude --continue` exits 1, so it is not
+  passed there.
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
 - A one-word prompt that is also a subcommand name (for example `update`) may
@@ -2368,9 +2440,32 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the reader was. The text bar stays the agent's: sending a message goes
   back to the chat. `mainItems(items)` is the chat without what sub-agents
   said. A sub-agent whose item the daemon no longer keeps shows the chat.
+- **The swarm panel** (`SwarmPanel.tsx`, its rules in `swarm.ts`) is above the
+  composer, in the chat and in a sub-agent's view. It has a line for each
+  sub-agent and workflow that runs, and for those that ended since the last
+  message of the person. A lone sub-agent the agent waits for has no panel: its
+  row says it all. The head counts every agent, those inside a workflow too
+  ("6 agents, 5 running, 1 done"). A line has the state, the description, what
+  it does now, and the tools, tokens and time.
+  - Only what the provider reported is shown. Of a running one the time counts
+    on from `started_at_ms`; one that is over shows its `duration_ms`, or no
+    time. A sub-agent with no `started_at_ms` and no sign of life is "Waiting".
+  - A sub-agent started by another is indented under it. Of a long list those
+    that are done fold into one line. When all is over the panel folds to its
+    head, and the next message takes it away.
+  - A click on a line shows that sub-agent or workflow; a second click goes back.
+  - A narrow pane leaves out the tokens, then the tools.
+- **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
+  phases in order, also those not started or not reached, each with its agents.
+  A click on an agent shows its task, its model, and its answer or error, as
+  far as the CLI reports them. What such an agent says and does is not in the
+  CLI's stream, so there is no transcript of it.
+- Agents that run in a terminal have no panel: their own screen shows what they
+  start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
-  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  pane (one agent pane, `data-tray="shown"`) the transcript, and a
+  workflow's view, wraps around it:
   what is level with the tray ends 24px to its left, what is under its
   bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval** (`Approval.tsx`): a `permission` item that is `pending` is a
@@ -2456,7 +2551,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   gets one section per installed provider with "Default" only.
 - **A provider without a chat** (`chat: false`): the tab shows a terminal
   agent (`GET /sessions`, `TerminalEmbed`), or "Start <name>"
-  (`POST /sessions`) and, when signed out, "Sign in". There is no text bar.
+  (`POST /sessions`), with the effort picker beside it when the model picked has
+  levels, and, when signed out, "Sign in". There is no text bar.
   A terminal session is bound to its tab like a chat (`tab.ref` holds the
   session's id; `agentForTab`, AgentView.tsx): one session shows in one tab,
   the session a tab starts is that tab's, and a second agent tab can start a

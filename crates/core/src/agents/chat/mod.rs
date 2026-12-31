@@ -20,7 +20,9 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+mod awake;
 pub mod claude;
+pub mod codex;
 mod commands;
 mod fork;
 mod housekeeping;
@@ -57,7 +59,7 @@ use super::{
 use crate::{Context, Error, EventBus, Result};
 use commands::CommandLists;
 use fork::{Lineage, Point};
-use housekeeping::{keep_house, Housekeeper};
+use housekeeping::{keep_house, stay_awake, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
 use workflow::WorkflowProgress;
@@ -365,7 +367,9 @@ pub trait ChatCodec: Send {
     }
     /// What one line of the agent's output means.
     fn decode(&mut self, line: &str) -> Vec<Update>;
-    /// The line that sends a user message.
+    /// The line that sends a user message. Empty: the agent cannot take it
+    /// yet, and the codec sends it later with [`Update::Send`]. Then every
+    /// message still gets its own [`Update::TurnEnd`].
     fn user_message(&mut self, text: &str) -> String;
     /// The line that sends a user message with pictures. `text` is empty
     /// when it is pictures alone. Only asked of a provider that
@@ -374,6 +378,7 @@ pub trait ChatCodec: Send {
         self.user_message(text)
     }
     /// The line that interrupts the current turn, if the provider has one.
+    /// Empty: the codec sends it when it can, with [`Update::Send`].
     fn interrupt(&mut self) -> Option<String>;
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
@@ -877,6 +882,7 @@ impl Service {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
+                runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -931,6 +937,7 @@ impl Service {
     pub fn shutdown(&self) {
         save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
         self.commands.save();
+        self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
             entry.kill_shell();
@@ -2238,7 +2245,12 @@ impl State {
         }
     }
 
+    /// Writes a line to the agent. An empty one is a codec's way to say that
+    /// there is nothing to write yet.
     fn write(&mut self, line: String) {
+        if line.is_empty() {
+            return;
+        }
         if let Some(stdin) = &self.stdin {
             // Fails only when the process has gone; its exit is handled there.
             let _ = stdin.send(line);

@@ -8,6 +8,8 @@
 //! - `DELETE /file?root=&path=`: delete a file or folder
 //! - `POST   /create`: new empty file or folder
 //! - `POST   /rename`: rename or move
+//! - `POST   /add?root=&path=&replace=`: add a file to the worktree (raw bytes in
+//!   the body; `409 exists` if the name is taken and `replace` is not set)
 //! - `POST   /drop?name=`: keep a dropped or pasted file (raw bytes in the
 //!   body) and answer with its path on this machine
 
@@ -25,12 +27,12 @@ use axum::{
     Json, Router,
 };
 use workspace_core::{
-    fs::{WriteOutcome, MAX_DROP_BYTES, MAX_FILE_BYTES},
+    fs::{AddOutcome, WriteOutcome, MAX_DROP_BYTES, MAX_FILE_BYTES},
     Error,
 };
 use workspace_protocol::fs::{
-    CreateRequest, Dropped, Entry, FileContent, FileList, FileStat, FilesQuery, ListQuery, Listing,
-    PathQuery, RenameRequest, WriteRequest,
+    AddQuery, CreateRequest, Dropped, Entry, FileContent, FileList, FileStat, FilesQuery,
+    ListQuery, Listing, PathQuery, RenameRequest, WriteRequest,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -48,7 +50,11 @@ pub fn router() -> Router<AppState> {
         .route("/create", post(create))
         .route("/rename", post(rename))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        // After the layer above, so that this route keeps its own limit.
+        // After the layer above, so that these routes keep their own limit.
+        .route(
+            "/add",
+            post(add).layer(DefaultBodyLimit::max(MAX_DROP_BYTES)),
+        )
         .route(
             "/drop",
             post(drop_file).layer(DefaultBodyLimit::max(MAX_DROP_BYTES)),
@@ -172,6 +178,41 @@ async fn rename(
     Ok(Json(core.fs.rename(request).await.map_err(fail)?))
 }
 
+async fn add(
+    State(core): State<AppState>,
+    extracted: Result<Query<AddQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> ApiResult<Json<FileStat>> {
+    let query = query(extracted)?;
+    let path = query.path.clone();
+    match core.fs.add(query, raw(body)?).await.map_err(fail)? {
+        AddOutcome::Added(stat) => Ok(Json(stat)),
+        AddOutcome::Exists => Err(ApiFailure::new(
+            StatusCode::CONFLICT,
+            "exists",
+            format!("{path} already exists"),
+        )),
+    }
+}
+
+/// The bytes of a file sent as the whole body.
+fn raw(body: Result<Bytes, BytesRejection>) -> ApiResult<Vec<u8>> {
+    body.map(|bytes| bytes.to_vec()).map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiFailure::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                format!(
+                    "the file is too large: the limit is {} MB",
+                    MAX_DROP_BYTES / (1024 * 1024)
+                ),
+            )
+        } else {
+            ApiFailure::invalid("the file could not be read")
+        }
+    })
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct DropQuery {
     /// The file's name where it came from. Only its last component is used.
@@ -185,23 +226,9 @@ async fn drop_file(
     body: Result<Bytes, BytesRejection>,
 ) -> ApiResult<Json<Dropped>> {
     let query = query(extracted)?;
-    let bytes = body.map_err(|rejection| {
-        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ApiFailure::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_large",
-                format!(
-                    "the file is too large: the limit is {} MB",
-                    MAX_DROP_BYTES / (1024 * 1024)
-                ),
-            )
-        } else {
-            ApiFailure::invalid("the file could not be read")
-        }
-    })?;
     Ok(Json(
         core.fs
-            .save_drop(query.name, bytes.to_vec())
+            .save_drop(query.name, raw(body)?)
             .await
             .map_err(fail)?,
     ))

@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown, ChevronLeft, Paperclip } from "lucide-react";
+import { ArrowUp, ChevronDown, Paperclip } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -153,13 +153,23 @@ import { Queued } from "./Queued";
 import { RewindList } from "./RewindList";
 import { runningModel } from "./runningModel";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { SubHead } from "./SubHead";
+import { SwarmPanel } from "./SwarmPanel";
 import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
-import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
+import {
+  closeSubagent,
+  mainItems,
+  showSubagent,
+  subagentView,
+  useSubagentView,
+  workflowShown,
+} from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { AgentModel, ProviderModels, Session } from "./types";
 import { statusExtra } from "./usage";
+import { WorkflowView } from "./Workflow";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -622,6 +632,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** The sub-agent on show in place of the chat, after a click on it. */
   const subId = useSubagentView((state) => (chatId ? state.open[chatId] : undefined));
   const sub = useMemo(() => (every && subId ? subagentView(every, subId) : null), [every, subId]);
+  /** The same for a workflow. */
+  const flow = useMemo(() => (every && subId ? workflowShown(every, subId) : null), [every, subId]);
   const userCount = useMemo(
     () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
     [items],
@@ -2118,7 +2130,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       data-visible={visible}
       data-mode={chatMode ? "chat" : "terminal"}
     >
-      <div className="ag-body" data-sub={sub ? "true" : undefined}>
+      <div className="ag-body" data-sub={sub || flow ? "true" : undefined}>
         {chatMode ? (
           // Stays under a sub-agent's view, so the reader comes back to the same place.
           <Transcript
@@ -2133,7 +2145,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             activity={activity}
             error={error}
             harness={name}
-            visible={visible && !sub}
+            visible={visible && !sub && !flow}
             sent={sent}
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
@@ -2186,26 +2198,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             key={`${layer.count}:${sub.agent.id}`}
             paneId={paneId}
             label={`${sub.agent.name} sub-agent`}
-            head={
-              <div className="ag-subhead" data-status={sub.agent.status}>
-                <button
-                  type="button"
-                  className="ag-back"
-                  aria-label={`Back to ${name}`}
-                  onClick={() => closeSubagent(session.id)}
-                >
-                  <ChevronLeft size={14} aria-hidden="true" />
-                  <span>{name}</span>
-                </button>
-                <span className="ag-subhead-dot" aria-hidden="true" />
-                <span className="ag-subhead-name">{sub.agent.name}</span>
-                {sub.agent.description ? (
-                  <span className="ag-subhead-what" title={sub.agent.description}>
-                    {sub.agent.description}
-                  </span>
-                ) : null}
-              </div>
-            }
+            head={<SubHead item={sub.agent} back={name} onBack={() => closeSubagent(session.id)} />}
             items={sub.items}
             loaded
             pending={null}
@@ -2220,8 +2213,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onWhole={loadWhole}
           />
         ) : null}
+        {chatMode && flow && session ? (
+          <WorkflowView
+            key={flow.id}
+            item={flow}
+            head={<SubHead item={flow} back={name} onBack={() => closeSubagent(session.id)} />}
+          />
+        ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
+        {chatMode && session && every ? (
+          <SwarmPanel key={session.id} chatId={session.id} items={every} />
+        ) : null}
         {chatMode && paused ? (
           // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
           <div className="ag-queue-paused" role="group" aria-label="Queue paused">

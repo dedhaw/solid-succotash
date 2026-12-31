@@ -132,6 +132,17 @@
     height: 44px;
   }
 
+  /* An agent's row is as tall as the buttons in it, which would stick out over the next. */
+  .env-arow {
+    min-height: 44px;
+  }
+
+  .env-atoggle,
+  .env-aclose {
+    min-width: 44px;
+    margin-right: 0;
+  }
+
   .shell[data-tray="shown"] .st-strip {
     padding-right: 0;
   }
@@ -156,6 +167,20 @@
   [role="button"],
   input:not([type="checkbox"], [type="radio"], [type="range"]) {
     min-height: 44px;
+  }
+
+  /* A worktree's row has two buttons at its end, or one. */
+  .sb-wt-main .sb-acts-wt {
+    top: 0;
+    right: 0;
+  }
+
+  .sb-wt-main.sb-acted > .sb-row-wt {
+    padding-right: 46px;
+  }
+
+  .sb-wt-main.sb-acts-2 > .sb-row-wt {
+    padding-right: 92px;
   }
 
   /* A sidebar tab row is 44px tall here, and so is its close button: it fills the row's end. */
@@ -309,8 +334,9 @@
     flex-direction: row;
     align-items: center;
     gap: var(--space-1);
-    /* Leaves room on the right for the close button. */
-    padding: var(--space-1) 52px var(--space-1) var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    /* The close button's place: a border, as the names scroll through padding. */
+    border-right: 52px solid var(--bg-raised);
     overflow-x: auto;
     scrollbar-width: none;
   }

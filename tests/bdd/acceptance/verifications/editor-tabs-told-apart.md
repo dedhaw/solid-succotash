@@ -6,9 +6,9 @@ aliases:
 
 # Then: two files with one name have two different tabs
 
-Both files are open, the second one's worktree is selected. The tab in front
-goes by the file's name; the other must also name the worktree it belongs to.
-Two tabs with the same name fail this.
+Both files are open, in two worktrees of one workspace. Each tab goes by the
+file's name and must also name the worktree it works in. Two tabs that read
+the same fail this.
 
 ```yaml runspec=verification
 version: 2

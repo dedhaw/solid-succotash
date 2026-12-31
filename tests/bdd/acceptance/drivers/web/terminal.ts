@@ -100,9 +100,24 @@ export const verbs = {
     const screen = await screenOf(ctx, tab, body.text);
     return { shown: screen.includes(body.text), screen };
   },
+
+  /** Types a command into the terminal this scenario opened and looks for `text`. */
+  async answers(
+    ctx: VerbContext,
+    body: { command: string; text: string },
+  ): Promise<{ shown: boolean; screen: string }> {
+    const tab = ctx.state.get(TAB_KEY);
+    if (typeof tab !== "string") {
+      throw new Error("This scenario has not opened a terminal yet.");
+    }
+    await runIn(ctx, tab, body.command);
+    const screen = await screenOf(ctx, tab, body.text);
+    return { shown: screen.includes(body.text), screen };
+  },
 };
 
 export const verbsMeta = {
   run: { title: "Open a terminal and run a command" },
   shows: { title: "Look for text in the terminal" },
+  answers: { title: "Run a command in the terminal that is open" },
 };
