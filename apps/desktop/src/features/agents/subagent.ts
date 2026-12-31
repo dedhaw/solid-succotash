@@ -9,10 +9,10 @@
  *     // view.items goes to <Transcript>; mainItems(items) is the chat itself.
  */
 import { create } from "zustand";
-import type { ChatItem, PermissionItem, SubagentItem, ToolItem } from "./chat";
+import type { ChatItem, PermissionItem, SubagentItem, ToolItem, WorkflowItem } from "./chat";
 
 interface SubagentViewState {
-  /** The sub-agent on show, by chat id: the id of its `subagent` item. */
+  /** What is on show, by chat id: the id of a `subagent` or `workflow` item. */
   open: Record<string, string>;
 }
 
@@ -75,6 +75,12 @@ function own(item: ToolItem | SubagentItem): ChatItem {
     owned.set(item, mine);
   }
   return mine;
+}
+
+/** The workflow on show, when what is on show is one. */
+export function workflowShown(items: ChatItem[], id: string): WorkflowItem | null {
+  const item = items.find((each) => each.id === id);
+  return item?.type === "workflow" ? item : null;
 }
 
 /** The transcript of one sub-agent. Null when the chat no longer has its item. */
