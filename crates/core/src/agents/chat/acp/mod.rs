@@ -89,8 +89,8 @@ enum Asked {
     Initialize,
     /// To open the conversation.
     Open,
-    /// To be in the mode of the chat.
-    Mode,
+    /// To be in this mode, which was the chat's then.
+    Mode(&'static str),
     /// To use this model (`None`: the default), and whether the first turn
     /// waits for it.
     Model {
@@ -223,7 +223,7 @@ impl AcpCodec {
         if !self.in_mode {
             self.moved = false;
             let params = json!({ "sessionId": session, "modeId": self.mode });
-            return Some(self.request(Asked::Mode, "session/set_mode", params));
+            return Some(self.request(Asked::Mode(self.mode), "session/set_mode", params));
         }
         if let Some(model) = self.beginning.model.take() {
             return self.ask_model(Some(model), true);
@@ -313,11 +313,12 @@ impl AcpCodec {
                 updates.extend(self.proceed());
                 updates
             }
-            (Asked::Mode, None) => {
-                self.in_mode = !std::mem::take(&mut self.moved);
+            (Asked::Mode(mode), None) => {
+                // An older one can be answered after the person chose again.
+                self.in_mode = !std::mem::take(&mut self.moved) && mode == self.mode;
                 self.proceed()
             }
-            (Asked::Mode, Some(error)) if self.busy => {
+            (Asked::Mode(_), Some(error)) if self.busy => {
                 let mut updates = vec![Update::Notice {
                     text: format!(
                         "{} could not be put in the mode of this chat: {error}. The turn was \
@@ -331,7 +332,20 @@ impl AcpCodec {
                 updates.extend(self.interrupt().map(Update::Send));
                 updates
             }
-            (Asked::Initialize | Asked::Mode, Some(error)) => self.cannot_open(error),
+            // No message is there to fail with the reason.
+            (Asked::Mode(_), Some(error)) if self.waiting.is_empty() => {
+                self.opening = false;
+                vec![Update::Notice {
+                    text: format!(
+                        "{} could not be put in the mode of this chat: {error}. It is asked \
+                         again before the next message.",
+                        self.name
+                    ),
+                    level: NoticeLevel::Warning,
+                    once: false,
+                }]
+            }
+            (Asked::Initialize | Asked::Mode(_), Some(error)) => self.cannot_open(error),
             (Asked::Open, Some(error)) => self.cannot_open(match &self.beginning.session {
                 Some(_) => format!(
                     "{} could not go on with this conversation: {error}",
