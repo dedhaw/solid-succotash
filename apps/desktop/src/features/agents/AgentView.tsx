@@ -99,6 +99,7 @@ import {
   useDrafts,
 } from "./drafts";
 import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
+import { LimitNote } from "./LimitNote";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
@@ -106,6 +107,7 @@ import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView }
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { AgentModel, ProviderModels, Session } from "./types";
+import { statusExtra } from "./usage";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -508,12 +510,21 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   }, [sessionMode, chatId]);
   // A running chat without a mode: its provider has none, or the daemon is older.
   const hasModes = chatMode && worktree !== null && (alive ? liveMode != null : true);
+  /**
+   * The agent is in a mode the app has no name for: `mode` is then out of
+   * date. Not once a mode was picked here: the agent is on its way to that.
+   */
+  const reportedMode = alive ? session?.other_mode : undefined;
+  const [leftMode, setLeftMode] = useState<string | undefined>(undefined);
+  if (leftMode !== undefined && leftMode !== reportedMode) setLeftMode(undefined);
+  const otherMode = reportedMode === leftMode ? undefined : reportedMode;
   const pickMode = (next: ChatMode) => {
     if (!hasModes) return;
     setMode(next);
     rememberMode(next);
     if (!session || !live) return;
     setError(null);
+    setLeftMode(reportedMode);
     modeChanges.current += 1;
     setChatMode(session.id, next).then(
       (changed) => {
@@ -524,15 +535,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       (cause: unknown) => {
         modeChanges.current -= 1;
         if (modeChanges.current === 0) setMode(session.mode ?? DEFAULT_CHAT_MODE);
+        setLeftMode(undefined);
         setError(message(cause));
       },
     );
   };
-  const cycleMode = () => pickMode(nextChatMode(mode));
+  // From a mode that is not one of the app's, first back to the last that was.
+  const cycleMode = () => pickMode(otherMode ? mode : nextChatMode(mode));
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
-  const thinking = pendingShown || showsThinking(items, session?.status);
+  /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
+  const activity = session?.status === "working" ? session.activity : undefined;
+  const thinking = pendingShown || activity !== undefined || showsThinking(items, session?.status);
   /** A call of the sub-agent on show is running: its row says that it works. */
   const subLast = sub?.items[sub.items.length - 1];
   const subBusy = subLast?.type === "tool" && subLast.status === "running";
@@ -1426,14 +1441,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const answer = useCallback(
-    (item: PermissionItem, decision: PermissionDecision, reason?: string) => {
+    (item: PermissionItem, decision: PermissionDecision, reason?: string, suggestion?: string) => {
       if (!session) return;
       setError(null);
-      answerPermission(session.id, item.request_id, decision, reason).catch((cause: unknown) => {
-        // Answered in another window, or withdrawn: the transcript already says so.
-        if (cause instanceof DaemonError && cause.code === "not_found") return;
-        setError(message(cause));
-      });
+      answerPermission(session.id, item.request_id, decision, reason, suggestion).catch(
+        (cause: unknown) => {
+          // Answered in another window, or withdrawn: the transcript already says so.
+          if (cause instanceof DaemonError && cause.code === "not_found") return;
+          setError(message(cause));
+        },
+      );
       // The button pressed goes away with the request: typing goes on in the text bar.
       focusInput();
     },
@@ -1466,6 +1483,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   const current = { provider: providerId, model: modelId };
 
+  const extra = statusExtra(session);
+
   const foot = useRef<HTMLDivElement>(null);
   const underTray = useUnderTray(foot);
 
@@ -1488,6 +1507,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             loading={loading}
             pending={pendingShown && pending ? pending.text : null}
             thinking={thinking}
+            activity={activity}
             error={error}
             harness={name}
             visible={visible && !sub}
@@ -1656,26 +1676,29 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               <button
                 type="button"
                 className="ag-mode"
-                data-mode={mode}
-                aria-label={`Mode: ${chatModeName(mode)}`}
-                title={`${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`}
+                data-mode={otherMode ? "other" : mode}
+                aria-label={`Mode: ${otherMode ?? chatModeName(mode)}`}
+                title={
+                  otherMode
+                    ? `The agent says it is in this mode, which is not one of the app's. A press puts it in ${chatModeName(mode)}.`
+                    : `${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`
+                }
                 onClick={() => {
                   cycleMode();
                   focusInput();
                 }}
               >
                 <span className="ag-mode-dot" aria-hidden="true" />
-                {chatModeName(mode)}
+                {otherMode ?? chatModeName(mode)}
               </button>
             ) : null}
+            {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {worktree && chatMode ? (
               <StatusPills
                 worktree={worktree}
                 {...(session ? { sessionId: session.id } : {})}
                 {...(session?.model ? { model: { id: session.model } } : {})}
-                {...(session && session.cost_usd !== null
-                  ? { extra: { cost: { total_cost_usd: session.cost_usd } } }
-                  : {})}
+                {...(extra ? { extra } : {})}
               />
             ) : null}
           </div>
