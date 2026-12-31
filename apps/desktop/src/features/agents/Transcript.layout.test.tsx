@@ -102,6 +102,28 @@ describe("the end of the transcript", () => {
     expect(scroller().scrollTop).toBe(1000);
   });
 
+  it.each([
+    ["alone", []],
+    ["with a new row", [user("u2")]],
+  ])("stays in view when an answered card folds, %s", (_, more) => {
+    Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+    // Laid out small to start the fold, the transcript is shorter: the browser clamps the view.
+    let answered = false;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => {
+      if (answered) scroller().scrollTop = 700;
+      return { height: answered ? 24 : 120, top: 0, bottom: 0 } as DOMRect;
+    });
+    const { rerender } = render(<Transcript {...props} items={[ask("pending")]} />);
+    expect(scroller().scrollTop).toBe(1000);
+    answered = true;
+    rerender(<Transcript {...props} items={[ask("allowed"), ...more]} />);
+    fireEvent.scroll(scroller());
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    height = 1300; // what the agent says next
+    resized();
+    expect(scroller().scrollTop).toBe(1300);
+  });
+
   it("is not watched any more once the transcript is gone", () => {
     const { unmount } = render(<Transcript {...props} items={[user("u1")]} />);
     expect(watching.size).toBe(1);
