@@ -12,7 +12,7 @@ use workspace_protocol::agents::{
 };
 use workspace_protocol::Event;
 
-use super::{mentions, recently_named, SPAWN_WINDOW_MS, TOPIC};
+use super::{mentions, recently_named, CONTINUE_MESSAGE, SPAWN_WINDOW_MS, TOPIC};
 use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::Service;
 use crate::{Context, Error, EventBus};
@@ -21,12 +21,17 @@ struct Harness {
     agents: Service,
     bus: EventBus,
     events: Receiver<Event>,
-    tmp: tempfile::TempDir,
+    tmp: Arc<tempfile::TempDir>,
 }
 
 impl Harness {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::at(Arc::new(tempfile::tempdir().unwrap()), true)
+    }
+
+    /// A service on the data directory `tmp`, with what an earlier one saved
+    /// there. `installed` says whether the provider's CLI can be found.
+    fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -35,8 +40,12 @@ impl Harness {
         let bus = ctx.events.clone();
         let runner = FakeRunner::default()
             .with("claude", Some("claude 1.0.0"), Some(0))
-            .with("codex", Some("codex 1.0.0"), Some(0))
-            .at("claude", "/bin/sh");
+            .with("codex", Some("codex 1.0.0"), Some(0));
+        let runner = if installed {
+            runner.at("claude", "/bin/sh")
+        } else {
+            FakeRunner::default()
+        };
         let agents = Service::with_chat_adapters(
             ctx,
             Arc::new(FakeSpawner::default()),
@@ -682,6 +691,14 @@ async fn nothing_from_the_agent_but_the_named_fields_is_kept() {
     assert!(!kept.contains("must never be kept"), "{kept}");
     assert!(!kept.contains("apiKeySource"));
     assert!(!kept.contains("credential"));
+
+    // Nor is it in what is written to disk.
+    h.agents.chat.flush();
+    let saved = std::fs::read_to_string(h.saved_path(&session.id)).unwrap();
+    assert!(saved.contains("Hello"), "the transcript is saved");
+    assert!(!saved.contains("must never be kept"), "{saved}");
+    assert!(!saved.contains("apiKeySource"));
+    assert!(!saved.contains("credential"));
 }
 
 impl Harness {
@@ -893,4 +910,461 @@ fn a_name_is_only_found_as_a_whole_word() {
     assert!(!mentions("cat fix.txt", "fix"));
     assert!(!mentions("cat my.fix", "fix"));
     assert!(!mentions("anything", ""));
+}
+
+// ---------------------------------------------------------------------------
+// Chats outlive the daemon. A "restart" here is a second service built on the
+// same data directory, after the first wrote its chats (`flush`, as a crash
+// would leave them, or `shutdown`).
+// ---------------------------------------------------------------------------
+
+impl Harness {
+    /// The daemon after a restart: what a new one finds on this one's disk.
+    fn restarted(&self) -> Harness {
+        Harness::at(self.tmp.clone(), true)
+    }
+
+    fn saved_path(&self, id: &str) -> std::path::PathBuf {
+        self.tmp
+            .path()
+            .join("data/agents/chats")
+            .join(format!("{id}.json"))
+    }
+
+    fn saved(&self, id: &str) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(self.saved_path(id)).unwrap()).unwrap()
+    }
+
+    /// Rewrites a saved chat, as if something else had been saved.
+    fn edit_saved(&self, id: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut saved = self.saved(id);
+        edit(&mut saved);
+        std::fs::write(self.saved_path(id), saved.to_string()).unwrap();
+    }
+
+    fn only_session(&self) -> ChatSession {
+        let mut sessions = self.agents.chat.sessions();
+        assert_eq!(sessions.len(), 1, "{sessions:#?}");
+        sessions.remove(0)
+    }
+}
+
+/// True if anything in the transcript is still open.
+fn anything_open(transcript: &ChatTranscript) -> bool {
+    transcript.items.iter().any(|item| {
+        matches!(
+            item.body,
+            ChatItemBody::Assistant {
+                streaming: true,
+                ..
+            } | ChatItemBody::Tool {
+                status: ToolStatus::Running,
+                ..
+            } | ChatItemBody::Subagent {
+                status: ToolStatus::Running,
+                ..
+            } | ChatItemBody::Permission {
+                status: PermissionStatus::Pending,
+                ..
+            }
+        )
+    })
+}
+
+fn last_error(transcript: &ChatTranscript) -> &str {
+    match &transcript.items.last().unwrap().body {
+        ChatItemBody::Error { message } => message,
+        other => panic!("the last item is not an error: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_chat_comes_back_after_a_restart_under_the_same_id_with_its_transcript() {
+    let h = Harness::new();
+    let session = h.start(Some("hello there")).await;
+    let before = h.until_status(&session.id, ChatStatus::Done).await;
+    h.agents.chat.flush();
+
+    let mut again = h.restarted();
+    let after = again.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(again.only_session(), after.session);
+    assert_eq!(after.items, before.items);
+    assert_eq!(after.session.id, before.session.id);
+    assert_eq!(after.session.title, "hello there");
+    assert_eq!(after.session.worktree, before.session.worktree);
+    assert_eq!(after.session.model.as_deref(), Some("claude-test-1"));
+    assert_eq!(after.session.cost_usd, Some(0.5));
+    assert_eq!(after.session.started_at_ms, before.session.started_at_ms);
+    assert_eq!(after.session.status, ChatStatus::Done);
+    assert!(after.session.running, "its agent was alive, so it still is");
+    assert!(
+        after.session.seq > before.session.seq,
+        "what happens now is newer than anything a client saw before"
+    );
+    // Listing it again is not news: nobody was told anything.
+    assert_eq!(again.drain().len(), 0);
+}
+
+#[tokio::test]
+async fn a_restored_chat_is_resumed_on_the_same_conversation_and_takes_the_next_message() {
+    let h = Harness::new();
+    let session = h.start(Some("hello")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    h.agents.chat.flush();
+    assert_eq!(h.saved(&session.id)["provider_session"], "fake-session-1");
+
+    let mut again = h.restarted();
+    // At once: the message waits for the agent if it is not up yet.
+    let said = again.agents.chat.send(&session.id, "which one").unwrap();
+    assert_eq!(said.id, "i4", "item numbers go on where they were");
+    let transcript = again
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done && transcript.items.len() > 4
+        })
+        .await;
+    // The fake says how it was started: with the adapter's resume arguments.
+    assert_eq!(texts(&transcript), vec!["Hello", "resumed fake-session-1"]);
+    assert!(transcript.session.running);
+
+    // Events go on from the restored counter without a gap.
+    let events = again.drain();
+    let seqs: Vec<u64> = events
+        .iter()
+        .filter_map(|event| event.payload["seq"].as_u64())
+        .collect();
+    assert!(
+        seqs.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{seqs:?}"
+    );
+    assert_eq!(*seqs.last().unwrap(), transcript.session.seq);
+}
+
+#[tokio::test]
+async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
+    let h = Harness::new();
+    let session = h.start(Some("permission please")).await;
+    h.until_status(&session.id, ChatStatus::Needs).await;
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    // Before anything else happens: nothing is left open or waiting.
+    let transcript = again.agents.chat.transcript(&session.id).unwrap();
+    assert!(transcript.session.pending.is_empty());
+    assert!(!anything_open(&transcript), "{transcript:#?}");
+    assert!(transcript.session.running);
+    // The request died with the old process and cannot be answered.
+    let stale = again.agents.chat.answer(&session.id, "req-1", allow());
+    assert!(matches!(stale, Err(Error::NotFound(_))), "{stale:?}");
+
+    let transcript = again
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done
+        })
+        .await;
+    assert_eq!(
+        bodies(&transcript),
+        vec![
+            &ChatItemBody::User {
+                text: "permission please".into()
+            },
+            &ChatItemBody::Tool {
+                tool: "Bash".into(),
+                kind: ToolKind::Command,
+                target: Some("npm install".into()),
+                status: ToolStatus::Failed,
+                added: None,
+                removed: None,
+                subagent: None,
+            },
+            &ChatItemBody::Permission {
+                request_id: "req-1".into(),
+                tool: "Bash".into(),
+                kind: ToolKind::Command,
+                target: Some("npm install".into()),
+                status: PermissionStatus::Cancelled,
+            },
+            // The turn that was cut short, the message that picks it up, and
+            // the agent going on.
+            &ChatItemBody::Result {
+                ok: false,
+                interrupted: true,
+                error: None,
+                duration_ms: None
+            },
+            &ChatItemBody::User {
+                text: CONTINUE_MESSAGE.into()
+            },
+            &ChatItemBody::Assistant {
+                text: "Carrying on".into(),
+                streaming: false
+            },
+            &ChatItemBody::Result {
+                ok: true,
+                interrupted: false,
+                error: None,
+                duration_ms: Some(12)
+            },
+        ]
+    );
+    assert!(transcript.session.running);
+}
+
+#[tokio::test]
+async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_closed() {
+    let h = Harness::new();
+    let session = h.start(Some("hang on")).await;
+    h.until(&session.id, |transcript| texts(transcript) == ["Thinking"])
+        .await;
+    h.agents.chat.flush();
+    // A sub-agent was running too.
+    h.edit_saved(&session.id, |saved| {
+        saved["session"]["subagents"] = serde_json::json!([
+            { "item_id": "i9", "name": "Explore", "description": null, "status": "running" }
+        ]);
+    });
+
+    let again = h.restarted();
+    let transcript = again.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(transcript.session.status, ChatStatus::Working);
+    assert!(!anything_open(&transcript));
+    assert_eq!(transcript.session.subagents[0].status, ToolStatus::Failed);
+    // It is working: another message has to wait, as in any turn.
+    assert!(again.agents.chat.send(&session.id, "and another").is_err());
+
+    let transcript = again.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Thinking", "Carrying on"]);
+    assert!(transcript.items.iter().any(|item| item.body
+        == ChatItemBody::User {
+            text: CONTINUE_MESSAGE.into()
+        }));
+}
+
+#[tokio::test]
+async fn an_ended_chat_comes_back_ended_and_is_not_started_again() {
+    let h = Harness::new();
+    let stopped = h.start(Some("hello")).await;
+    h.until_status(&stopped.id, ChatStatus::Done).await;
+    h.agents.chat.stop(&stopped.id).await.unwrap();
+    let crashed = h.start(Some("crash now")).await;
+    h.until(&crashed.id, |transcript| !transcript.session.running)
+        .await;
+    let before = [
+        h.agents.chat.transcript(&stopped.id).unwrap(),
+        h.agents.chat.transcript(&crashed.id).unwrap(),
+    ];
+    h.agents.chat.flush();
+
+    let mut again = h.restarted();
+    for before in before {
+        let id = &before.session.id;
+        let after = again.agents.chat.transcript(id).unwrap();
+        assert!(!after.session.running);
+        assert_eq!(after.session.status, before.session.status);
+        assert_eq!(after.items, before.items);
+        let refused = again.agents.chat.send(id, "are you there").unwrap_err();
+        assert!(refused.to_string().contains("has ended"), "{refused}");
+        // Stopping it again is nothing, and returns.
+        again.agents.chat.stop(id).await.unwrap();
+    }
+    assert_eq!(again.drain().len(), 0, "nothing happened to them");
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_continued_comes_back_ended_and_says_why() {
+    let h = Harness::new();
+    let no_conversation = h.start(Some("hello")).await;
+    let no_worktree = h.start_in("gone", Some("hello")).await;
+    for id in [&no_conversation.id, &no_worktree.id] {
+        h.until_status(id, ChatStatus::Done).await;
+    }
+    h.agents.chat.flush();
+    // The agent never said which conversation this is.
+    h.edit_saved(&no_conversation.id, |saved| {
+        saved["provider_session"] = serde_json::Value::Null;
+    });
+    std::fs::remove_dir(h.dir("gone")).unwrap();
+
+    let again = h.restarted();
+    for (id, why) in [
+        (&no_conversation.id, "had not yet started a conversation"),
+        (&no_worktree.id, "is not a directory on this machine"),
+    ] {
+        let transcript = again
+            .until(id, |transcript| !transcript.session.running)
+            .await;
+        assert_eq!(transcript.session.status, ChatStatus::Failed);
+        let message = last_error(&transcript);
+        assert!(message.contains("could not be continued"), "{message}");
+        assert!(message.contains(why), "{message}");
+        assert_eq!(texts(&transcript), vec!["Hello"], "the transcript is kept");
+        assert!(again.agents.chat.send(id, "hello?").is_err());
+    }
+
+    // That is how it stays: it is not tried again at the next start.
+    again.agents.chat.flush();
+    let third = again.restarted();
+    let transcript = third.agents.chat.transcript(&no_worktree.id).unwrap();
+    assert!(!transcript.session.running);
+    assert!(last_error(&transcript).contains("could not be continued"));
+}
+
+#[tokio::test]
+async fn a_chat_whose_provider_is_no_longer_installed_comes_back_ended() {
+    let h = Harness::new();
+    let session = h.start(Some("hang on")).await;
+    h.until_status(&session.id, ChatStatus::Working).await;
+    h.agents.chat.flush();
+
+    let again = Harness::at(h.tmp.clone(), false);
+    let transcript = again
+        .until(&session.id, |transcript| !transcript.session.running)
+        .await;
+    assert!(
+        last_error(&transcript).contains("is not installed on this machine"),
+        "{transcript:#?}"
+    );
+    assert!(!anything_open(&transcript));
+    assert_eq!(transcript.session.status, ChatStatus::Failed);
+}
+
+#[tokio::test]
+async fn a_chat_nobody_spoke_in_starts_afresh() {
+    let h = Harness::new();
+    let session = h.start(None).await;
+    h.agents.chat.flush();
+    assert!(h.saved(&session.id)["provider_session"].is_null());
+
+    let again = h.restarted();
+    again.agents.chat.send(&session.id, "which one").unwrap();
+    let transcript = again.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["fresh"]);
+}
+
+#[tokio::test]
+async fn a_removed_chat_is_forgotten_for_good() {
+    let h = Harness::new();
+    let session = h.start(Some("hello")).await;
+    let kept = h.start(Some("hello")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    h.until_status(&kept.id, ChatStatus::Done).await;
+    h.agents.chat.flush();
+    assert!(h.saved_path(&session.id).is_file());
+
+    h.agents.chat.remove(&session.id).await.unwrap();
+    assert!(!h.saved_path(&session.id).exists());
+    // Nor does a later write bring it back.
+    h.agents.chat.flush();
+    assert!(!h.saved_path(&session.id).exists());
+
+    let again = h.restarted();
+    assert_eq!(again.only_session().id, kept.id);
+
+    // Removing a restored chat before its agent is up again also works.
+    again.agents.chat.remove(&kept.id).await.unwrap();
+    assert!(again.agents.chat.sessions().is_empty());
+    assert!(!again.saved_path(&kept.id).exists());
+    assert!(again.restarted().agents.chat.sessions().is_empty());
+}
+
+#[tokio::test]
+async fn saved_state_that_cannot_be_read_is_skipped() {
+    let h = Harness::new();
+    let good = h.start(Some("hello")).await;
+    let broken = h.start(Some("hello")).await;
+    let renamed = h.start(Some("hello")).await;
+    let from_the_future = h.start(Some("hello")).await;
+    for id in [&good.id, &broken.id, &renamed.id, &from_the_future.id] {
+        h.until_status(id, ChatStatus::Done).await;
+    }
+    h.agents.chat.flush();
+    std::fs::write(h.saved_path(&broken.id), "{ \"version\": 1, \"sess").unwrap();
+    std::fs::rename(h.saved_path(&renamed.id), h.saved_path("someone-else")).unwrap();
+    h.edit_saved(&from_the_future.id, |saved| saved["version"] = 99.into());
+    std::fs::write(h.saved_path("notes"), "not a chat at all").unwrap();
+
+    let again = h.restarted();
+    assert_eq!(again.only_session().id, good.id);
+    // And the one that could be read works.
+    again.agents.chat.send(&good.id, "hello again").unwrap();
+    let transcript = again
+        .until(&good.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&transcript), vec!["Hello", "Hello"]);
+}
+
+#[tokio::test]
+async fn shutting_down_does_not_record_the_agents_dying_as_chats_ending() {
+    let h = Harness::new();
+    let working = h.start(Some("hang on")).await;
+    let idle = h.start(Some("hello")).await;
+    h.until(&working.id, |transcript| texts(transcript) == ["Thinking"])
+        .await;
+    h.until_status(&idle.id, ChatStatus::Done).await;
+
+    // No flush first: shutting down writes what is pending.
+    h.agents.chat.shutdown();
+    // The agents go, as they do when the daemon does.
+    for id in [&working.id, &idle.id] {
+        h.until(id, |transcript| !transcript.session.running).await;
+    }
+    h.agents.chat.flush();
+    for id in [&working.id, &idle.id] {
+        assert_eq!(h.saved(id)["session"]["running"], true, "{id}");
+    }
+    assert_eq!(h.saved(&working.id)["session"]["status"], "working");
+
+    let again = h.restarted();
+    let transcript = again.until_status(&working.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Thinking", "Carrying on"]);
+    assert!(transcript.session.running);
+    again.agents.chat.send(&idle.id, "which one").unwrap();
+    let transcript = again
+        .until(&idle.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&transcript), vec!["Hello", "resumed fake-session-1"]);
+}
+
+#[tokio::test]
+async fn a_chat_the_user_stopped_while_it_was_coming_back_stays_ended() {
+    let h = Harness::new();
+    let session = h.start(Some("hang on")).await;
+    h.until_status(&session.id, ChatStatus::Working).await;
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    // Before its agent has been started again.
+    again.agents.chat.stop(&session.id).await.unwrap();
+    let transcript = again.agents.chat.transcript(&session.id).unwrap();
+    assert!(!transcript.session.running);
+    assert_eq!(transcript.session.status, ChatStatus::Idle);
+    assert!(!transcript.items.iter().any(|item| item.body
+        == ChatItemBody::User {
+            text: CONTINUE_MESSAGE.into()
+        }));
+    again.agents.chat.flush();
+    assert_eq!(again.saved(&session.id)["session"]["running"], false);
+}
+
+#[tokio::test]
+async fn a_chat_the_user_interrupted_while_it_was_coming_back_does_not_go_on() {
+    let h = Harness::new();
+    let session = h.start(Some("hang on")).await;
+    h.until(&session.id, |transcript| texts(transcript) == ["Thinking"])
+        .await;
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    again.agents.chat.interrupt(&session.id).unwrap();
+    let transcript = again.until_status(&session.id, ChatStatus::Idle).await;
+    assert!(
+        transcript.session.running,
+        "the agent is there for the next message"
+    );
+    again.agents.chat.send(&session.id, "which one").unwrap();
+    let transcript = again.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript).last(), Some(&"resumed fake-session-1"));
+    assert!(!transcript.items.iter().any(|item| item.body
+        == ChatItemBody::User {
+            text: CONTINUE_MESSAGE.into()
+        }));
 }

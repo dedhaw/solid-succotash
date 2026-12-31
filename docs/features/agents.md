@@ -171,6 +171,8 @@ terminal), speaking JSON lines on its standard input and output. The daemon
 turns those lines into a transcript and a status, and publishes every change
 as an event.
 
+Chats outlive the daemon: see [After a restart](#after-a-restart).
+
 ### Routes
 
 All under `/api/agents`. Errors use the usual `{ code, message }` body.
@@ -207,6 +209,60 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
+
+### After a restart
+
+Every chat is written to `<data dir>/agents/chats/<id>.json`: the session, the
+transcript (the latest 5000 items) and the provider CLI's own id for the
+conversation. A change to the session (a turn began or ended, a request is
+waiting) is written at once. A change to the transcript alone, and the agent's
+end, are written about 0.75 seconds later, so a stream of text is a few
+writes, and an agent that dies together with the daemon is not written down as
+a chat that ended. A crash or a force-quit loses at most that last moment of
+the transcript. The files are the user's conversations in the app's own data
+directory (readable by that account only); no line from the CLI is kept whole
+and no credential is in them. `DELETE /chats/{id}` deletes the file.
+
+When the daemon starts, before it serves anything, every saved chat is listed
+again **under the same id** with its transcript, title, model, cost,
+`started_at_ms` and `spawned`. A client that remembers a chat's id finds it
+again. Nothing is published for this. What happens next depends on how the
+chat was last saved:
+
+| Last saved as | After the restart |
+|---|---|
+| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation (Claude Code: the usual arguments plus `--resume <its session id>`). Same status as before; the next message goes to it |
+| Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item, and the chat is `working` again |
+| Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started again |
+| Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
+
+- In every restored chat nothing is left open: unanswered permission requests
+  are `cancelled` and `pending` is empty (the process that asked is gone; the
+  agent asks again if it still wants to), running tool calls and sub-agents
+  are `failed`, and streamed text is closed.
+- The CLI is started in the background, one task per chat, so a slow or
+  missing CLI does not hold the daemon up. Until it is up the chat already
+  shows `running: true`; a message sent in that time waits for it. A chat that
+  was in a turn shows `working` from the start.
+- Interrupting or stopping a chat before its CLI is up again is honoured: the
+  turn is not picked up.
+- A chat in which nothing was ever said has no conversation to pick up; its
+  CLI is simply started anew.
+- If the CLI itself refuses to resume (Claude Code no longer has the
+  conversation, say), it exits and the chat ends the usual way, with the
+  CLI's error output in an `error` item.
+- A chat that could not be continued stays ended; it is not tried again.
+- `seq` goes on from where it was plus 100 000, so every event after a restart
+  is newer than anything a client saw before it. A client that kept a
+  transcript across the restart sees a skipped `seq` and fetches again.
+- A saved file that cannot be read (damaged, another version, not named after
+  its chat) is logged and skipped; the other chats still come back.
+- When the daemon is told to stop, `Core::shutdown()` calls
+  `chat::Service::shutdown()`, which writes what is pending and then writes
+  nothing more, so the agents dying with the daemon are not recorded as chats
+  ending. Without that call (a crash, `kill -9`) the last write decides, which
+  says the same thing unless the daemon saw the
+  agent die in its own last moment.
 
 ### Types
 
@@ -301,7 +357,8 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 | `removed` | `{ id }` | The chat was deleted |
 
 Each `session`, `item` and `delta` event of a session carries the next `seq`
-of that session: 1, 2, 3, … with no gaps. That makes a transcript easy to keep
+of that session: 1, 2, 3, … with no gaps (but for one jump when the daemon
+restarts, see [After a restart](#after-a-restart)). That makes a transcript easy to keep
 exact:
 
 1. Subscribe, and hold on to events for the chat.
@@ -367,16 +424,30 @@ What a Claude Code chat does and does not do:
 - **Sub-agents** are known by their type (`Explore`) and the task description
   the agent gave them. A sub-agent sent to the background is expected to stay
   `running` until the CLI reports its end; that path was not exercised.
-- **Not resumable.** Chats live in the daemon's memory: they are gone after
-  it restarts, an ended chat cannot be continued, and Claude Code's own
-  session id is not kept. The daemon keeps the latest 5000 items of a chat.
+- **Carried on after a restart**, see [After a restart](#after-a-restart).
+  Claude Code's own `session_id` is kept for that. Checked by running Claude
+  Code 2.1.352 by hand with the arguments above: `session_id` is on the
+  `system`/`init` line (printed when the first message arrives, not at start)
+  and on `result`; a second process with `--resume <session_id>` reported the
+  same id and remembered the first one's conversation; and a process killed
+  (`kill -9`) while a `Bash` call was running was resumed the same way, told
+  to continue, ran the command again and finished the turn. The restore
+  itself is tested against the scripted CLI, not the real one.
+- **An ended chat cannot be continued** (stopped by the user, or its CLI
+  exited): start a new one. The daemon keeps the latest 5000 items of a chat.
+- What the agent itself remembers after a resume is Claude Code's business:
+  it keeps its conversations per directory under `~/.claude`. If that record
+  is gone the resume fails and the chat ends with the CLI's error.
 - A signed-out CLI was not tried. It should end the first turn with a failed
   `result` whose `error` says so; sign in with `POST /providers/{id}/login`.
 
 ### Adding a provider
 
 `crates/core/src/agents/chat/` has two traits. `ChatAdapter` gives the
-arguments that start the CLI as a chat. `ChatCodec` translates for one
+arguments that start the CLI as a chat and, with `resume_args(session_id)`,
+the ones added to carry an earlier conversation on in a new process (the
+default is `None`: that provider's chats end with the daemon; the id is what
+the codec reported as `Update::ProviderSession`). `ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
 `user_message`, `interrupt` and `answer` produce the lines to write back.
@@ -572,7 +643,9 @@ the restart. `crates/daemon/tests/agents.rs` shows how to assemble a
 For chats there is `ScriptedClaude`: `sh` running a script
 (`FAKE_CLAUDE_SCRIPT`) that prints what Claude Code prints, decoded by the
 real Claude codec. A word in the user message picks what it does (`hello`,
-`edit`, `permission`, `subagent`, `hang`, `garbage`, `fail`, `crash`, `quit`).
+`edit`, `permission`, `subagent`, `hang`, `garbage`, `fail`, `crash`, `quit`,
+and `which`, answered with "resumed <id>" or "fresh" depending on how it was
+started).
 Build the service with
 
     agents::Service::with_chat_adapters(
@@ -582,4 +655,6 @@ Build the service with
     )
 
 `crates/core/src/agents/chat/tests.rs` covers the permission round trip,
-interruption, a crash mid-stream and malformed lines this way.
+interruption, a crash mid-stream and malformed lines this way, and restarts:
+a second service on the same data directory after `chat.flush()` (what a
+crash leaves) or `chat.shutdown()`.

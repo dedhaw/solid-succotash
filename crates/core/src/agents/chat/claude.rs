@@ -14,6 +14,14 @@
 //!   `control_response` line on stdin. An interrupt is a `control_request` we
 //!   send.
 //!
+//! - Every line carries the conversation's `session_id`; it is read from the
+//!   `system`/`init` line (printed when the first message arrives, not at
+//!   start) and from `result`. `--resume <session_id>` beside the flags above
+//!   carries that conversation on in a new process, under the same id, also
+//!   when the earlier process was killed in the middle of a turn (checked by
+//!   doing both). It has to run in the same directory: Claude Code keeps its
+//!   conversations per directory.
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 
@@ -53,6 +61,10 @@ impl ChatAdapter for ClaudeAdapter {
         .collect()
     }
 
+    fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
+        Some(vec!["--resume".to_string(), session_id.to_string()])
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         Box::new(ClaudeCodec::new(worktree))
     }
@@ -71,6 +83,8 @@ pub struct ClaudeCodec {
     /// Input of each unanswered permission request: allowing one echoes it.
     permission_inputs: HashMap<String, Value>,
     interrupts: u64,
+    /// The conversation's id as last reported.
+    session: Option<String>,
 }
 
 impl ClaudeCodec {
@@ -89,6 +103,18 @@ impl ClaudeCodec {
             subagents: HashSet::new(),
             permission_inputs: HashMap::new(),
             interrupts: 0,
+            session: None,
+        }
+    }
+
+    /// Reports the conversation's id when a line names a new one.
+    fn note_session(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let Some(id) = message["session_id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        if self.session.as_deref() != Some(id) {
+            self.session = Some(id.to_string());
+            updates.push(Update::ProviderSession(id.to_string()));
         }
     }
 
@@ -290,6 +316,7 @@ impl ClaudeCodec {
     fn on_system(&mut self, message: &Value, updates: &mut Vec<Update>) {
         match message["subtype"].as_str() {
             Some("init") => {
+                self.note_session(message, updates);
                 if let Some(model) = message["model"].as_str() {
                     updates.push(Update::Model(model.to_string()));
                 }
@@ -349,6 +376,7 @@ impl ClaudeCodec {
     }
 
     fn on_result(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        self.note_session(message, updates);
         let ok = match message["is_error"].as_bool() {
             Some(is_error) => !is_error,
             None => message["subtype"] == "success",
@@ -512,6 +540,36 @@ mod tests {
         assert!(args.contains(&"--include-partial-messages".to_string()));
         // Nothing here may switch permission prompts off.
         assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
+    }
+
+    #[test]
+    fn the_conversation_id_is_reported_once_and_resumes_it() {
+        let mut codec = codec();
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "abc-123",
+            "model": "claude-test-1" });
+        assert_eq!(
+            decode(&mut codec, init.clone()),
+            vec![
+                Update::ProviderSession("abc-123".into()),
+                Update::Model("claude-test-1".into())
+            ]
+        );
+        // Printed again with every message: not news.
+        assert_eq!(
+            decode(&mut codec, init),
+            vec![Update::Model("claude-test-1".into())]
+        );
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "session_id": "def-456" });
+        assert_eq!(
+            decode(&mut codec, result)[0],
+            Update::ProviderSession("def-456".into())
+        );
+
+        assert_eq!(
+            ClaudeAdapter.resume_args("abc-123").unwrap(),
+            vec!["--resume", "abc-123"]
+        );
     }
 
     #[test]

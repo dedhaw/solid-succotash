@@ -1,0 +1,278 @@
+//! Chat sessions on disk: one file per chat under `data_dir/agents/chats/`.
+//!
+//! A file holds what is needed to list the chat again after the daemon
+//! restarts and to carry it on: the session, the provider's own session id and
+//! the transcript. It is the user's conversation and nothing else: no line
+//! from the CLI is kept whole and no credential is in it.
+//!
+//! Writing is write-through. A change to the transcript marks the chat dirty,
+//! and the service writes every dirty chat a moment later, so a stream of text
+//! is a few writes, not one per piece. A change to the session itself (a turn
+//! began or ended, a request is waiting) is written at once: those decide what
+//! happens to the chat after a restart.
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+use workspace_protocol::agents::{ChatItem, ChatSession, ChatStatus};
+
+use crate::{Error, Result};
+
+/// Version of the file's shape. A file with another version is skipped.
+const VERSION: u32 = 1;
+
+/// One chat as it is kept on disk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Saved {
+    pub version: u32,
+    /// The provider's display name, for messages when it is gone.
+    pub provider_name: String,
+    /// The provider CLI's own id for the conversation: what it is resumed by.
+    #[serde(default)]
+    pub provider_session: Option<String>,
+    /// `running` says whether the agent's process was alive, and `status`
+    /// whether it was in the middle of a turn.
+    pub session: ChatSession,
+    /// Status when no turn is running.
+    pub resting: ChatStatus,
+    /// Number of the first item in `items`.
+    pub first_item: u64,
+    pub next_item: u64,
+    pub items: Vec<ChatItem>,
+}
+
+impl Saved {
+    pub fn new(
+        provider_name: String,
+        provider_session: Option<String>,
+        session: ChatSession,
+        resting: ChatStatus,
+        first_item: u64,
+        next_item: u64,
+        items: Vec<ChatItem>,
+    ) -> Self {
+        Self {
+            version: VERSION,
+            provider_name,
+            provider_session,
+            session,
+            resting,
+            first_item,
+            next_item,
+            items,
+        }
+    }
+}
+
+pub(super) struct Store {
+    dir: PathBuf,
+    dirty: Mutex<HashSet<String>>,
+    /// Held while files are written or deleted, so that an older copy of a
+    /// chat never lands after a newer one or after its removal.
+    writing: Mutex<()>,
+    /// Once set nothing is written any more: the daemon is going away, and
+    /// what happens to the agents from here on is not the chats' story.
+    frozen: AtomicBool,
+    closed: AtomicBool,
+    /// Wakes the task that writes dirty chats.
+    wake: Notify,
+    /// Set when a dirty chat should not wait to be written.
+    urgent: AtomicBool,
+    /// Ends the wait of the writing task.
+    hurry: Notify,
+}
+
+impl Store {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            dirty: Mutex::new(HashSet::new()),
+            writing: Mutex::new(()),
+            frozen: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            wake: Notify::new(),
+            urgent: AtomicBool::new(false),
+            hurry: Notify::new(),
+        }
+    }
+
+    /// The chat changed and should be written soon.
+    pub fn mark(&self, id: &str) {
+        if self.frozen() {
+            return;
+        }
+        let mut dirty = self.dirty.lock().unwrap();
+        if dirty.contains(id) {
+            return;
+        }
+        let first = dirty.is_empty();
+        dirty.insert(id.to_string());
+        if first {
+            self.wake.notify_one();
+        }
+    }
+
+    /// The chat changed in a way that should be on disk at once.
+    pub fn mark_now(&self, id: &str) {
+        if self.frozen() {
+            return;
+        }
+        self.dirty.lock().unwrap().insert(id.to_string());
+        self.urgent.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+        self.hurry.notify_one();
+    }
+
+    /// Resolves after `delay`, or sooner if a chat was marked with
+    /// [`Store::mark_now`].
+    pub async fn settle(&self, delay: std::time::Duration) {
+        if !self.urgent.swap(false, Ordering::SeqCst) {
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = self.hurry.notified() => {}
+            }
+        }
+        self.urgent.store(false, Ordering::SeqCst);
+    }
+
+    pub fn take_dirty(&self) -> HashSet<String> {
+        std::mem::take(&mut *self.dirty.lock().unwrap())
+    }
+
+    pub fn writing(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap()
+    }
+
+    pub fn frozen(&self) -> bool {
+        self.frozen.load(Ordering::SeqCst)
+    }
+
+    pub fn freeze(&self) {
+        self.frozen.store(true, Ordering::SeqCst);
+    }
+
+    /// The service is gone; the writing task should end.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+        self.hurry.notify_one();
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Resolves when a chat has been marked (or the store closed).
+    pub async fn woken(&self) {
+        self.wake.notified().await;
+    }
+
+    fn path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.json"))
+    }
+
+    /// Writes to a temporary file and renames it, so a crash never leaves a
+    /// half-written chat.
+    pub fn write(&self, saved: &Saved) -> Result<()> {
+        if !is_file_name(&saved.session.id) {
+            return Err(Error::other("the chat's id cannot name a file"));
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.path(&saved.session.id);
+        let temporary = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(saved).map_err(Error::other)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            // A conversation is the user's own: not for other accounts.
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(&bytes)?;
+        drop(file);
+        std::fs::rename(&temporary, &path)?;
+        Ok(())
+    }
+
+    pub fn delete(&self, id: &str) {
+        if !is_file_name(id) {
+            return;
+        }
+        let path = self.path(id);
+        for path in [path.with_extension("json.tmp"), path] {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, chat = id, "could not delete a saved chat")
+                }
+            }
+        }
+    }
+
+    /// Every chat that can be read, oldest first. One that cannot is logged
+    /// and skipped; its file is left alone.
+    pub fn load_all(&self) -> Vec<Saved> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the saved chats");
+                return Vec::new();
+            }
+        };
+        let mut chats = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            match load(&path) {
+                Ok(saved) => chats.push(saved),
+                // Only the file's name and what is wrong with its shape: never
+                // its content.
+                Err(error) => tracing::warn!(
+                    file = %path.display(),
+                    %error,
+                    "skipped a saved chat that could not be read"
+                ),
+            }
+        }
+        chats.sort_by(|a, b| {
+            (a.session.started_at_ms, &a.session.id).cmp(&(b.session.started_at_ms, &b.session.id))
+        });
+        chats
+    }
+}
+
+fn load(path: &Path) -> Result<Saved> {
+    let bytes = std::fs::read(path)?;
+    let saved: Saved = serde_json::from_slice(&bytes).map_err(Error::other)?;
+    if saved.version != VERSION {
+        return Err(Error::other(format!(
+            "version {} is not one this build reads",
+            saved.version
+        )));
+    }
+    let named = path.file_stem().and_then(|stem| stem.to_str());
+    if named != Some(saved.session.id.as_str()) || !is_file_name(&saved.session.id) {
+        return Err(Error::other("the file is not named after its chat"));
+    }
+    Ok(saved)
+}
+
+/// True if `id` is safe as a file name: ours are UUIDs.
+fn is_file_name(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
