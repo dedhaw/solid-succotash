@@ -378,6 +378,10 @@ draft is this window's own and is not saved: it is gone after a reload.
   (docs/features/agents.md): the daemon asks the agent, with that message, to
   create a worktree for the work on a branch it names, and to work there. The
   draft's row says what that agent is doing.
+- **No terminal agent.** An agent that runs in a terminal cannot be asked to
+  make a worktree, so a draft never has one: the main worktree's do not show
+  in it, and its agent tab does not start one, but says to name the workspace
+  first.
 - **The agent creates the worktree**: the draft becomes that workspace, under
   the branch the agent chose, with the chat still in its tab. The store does
   this from the daemon's lists, whichever says so first: the chat's `home`

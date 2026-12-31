@@ -40,7 +40,9 @@ const started: Session = {
 };
 
 const draw = (more: Partial<Parameters<typeof TerminalAgent>[0]> = {}) =>
-  render(<TerminalAgent provider={codex} worktree="/code/app" visible focused {...more} />);
+  render(
+    <TerminalAgent tabId="tab" provider={codex} worktree="/code/app" visible focused {...more} />,
+  );
 const start = () => screen.getByRole("button", { name: "Start Codex" });
 
 beforeEach(() => {

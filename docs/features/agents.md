@@ -1354,7 +1354,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   workspace has its own stage (docs/ui-shell.md), and the tab's workspace is
   the one whose stage holds it, also while that workspace is not the selected
   one. A tab looks again when another agent tab of its stage lets go of a
-  chat (it closed, or moved on). After `/clear` or a pick of another harness
+  chat (it closed, or moved on). An agent another tab of this window is just
+  starting is held back too (`starting.ts`): the daemon announces a chat
+  before it answers the request that started it, and until that answer nobody
+  can tell the tab's own chat from one started elsewhere. So while a tab waits
+  for the answer, no other tab takes up a chat (or terminal session) that came
+  since, in the same worktree with the same provider. With the answer the tab
+  is bound to its own, and any other can be taken up as usual; so can they all
+  when the start fails. After `/clear` or a pick of another harness
   the tab takes no older chat in that workspace until it is bound again (its
   next chat started, or it was shown one). `showAgentTab` selects the
   workspace it is given first, so the tab is found or opened in that
@@ -1711,7 +1718,12 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   other harness picked for it by hand, takes the newest running session of
   the workspace that no other tab shows, whatever harness the tab would
   otherwise have: a workspace whose agent runs in a terminal shows that
-  terminal. A session that ended lets go of its tab. Picking another harness
+  terminal. A session that ended lets go of its tab. In a workspace with no
+  worktree yet the tab shows no terminal agent, and Start is disabled with
+  the reason ("Codex needs a worktree to run in. Name this workspace to make
+  one."): a chat is asked to make its own worktree, a program in a terminal
+  cannot be, and it would work in the main worktree. Naming the workspace
+  makes the worktree, and Start works there. Picking another harness
   on such a tab leaves the agent running and makes the tab an empty one.
 - **A tab opened for one workspace** (`ws`) keeps showing it when another
   workspace is selected. Its label then names its workspace's branch after
