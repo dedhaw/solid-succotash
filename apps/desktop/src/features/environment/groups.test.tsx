@@ -83,7 +83,9 @@ describe("the Agents tab", () => {
     await waitFor(() => expect(useEnv.getState().chats).toHaveLength(2));
 
     const page = within(document.getElementById("env-page-agents") as HTMLElement);
-    const rows = page.getAllByRole("button", { name: /Claude Code/ });
+    const rows = page
+      .getAllByRole("button", { name: /Claude Code/ })
+      .filter((row) => row.classList.contains("env-amain"));
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "c2, Claude Code, in feat/swarm-1, working",
       "c1, Claude Code, in auth-rework, working",
