@@ -2087,7 +2087,7 @@ fn hook_system_message(output: &str) -> Option<String> {
 /// The slash commands in a list from the CLI. `None` when it is not a list.
 /// Entries without a usable name are left out, and so are the CLI's internal
 /// ones (`__name`).
-fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
+pub(super) fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
     let cut = |text: &str, limit: usize| -> String {
         // One line: a description can be several paragraphs.
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");

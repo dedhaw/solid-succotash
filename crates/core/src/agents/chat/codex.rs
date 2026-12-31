@@ -30,10 +30,11 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::claude::{
-    adds_worktree, bounded_hunks, bounded_output, bounded_target, head, one_line as short_line,
-    MAX_COMMAND_BYTES, MAX_JSON_BYTES, MAX_OPTION_DESCRIPTION_CHARS, MAX_OPTION_LABEL_CHARS,
-    MAX_PERMISSION_DESCRIPTION_CHARS, MAX_QUESTIONS, MAX_QUESTION_CHARS, MAX_QUESTION_HEADER_CHARS,
-    MAX_QUESTION_OPTIONS, MAX_SUMMARY_CHARS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
+    adds_worktree, bounded_hunks, bounded_output, bounded_target, commands, head,
+    one_line as short_line, MAX_COMMAND_BYTES, MAX_JSON_BYTES, MAX_OPTION_DESCRIPTION_CHARS,
+    MAX_OPTION_LABEL_CHARS, MAX_PERMISSION_DESCRIPTION_CHARS, MAX_QUESTIONS, MAX_QUESTION_CHARS,
+    MAX_QUESTION_HEADER_CHARS, MAX_QUESTION_OPTIONS, MAX_SUMMARY_CHARS, MAX_TARGET_CHARS,
+    MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
 };
 use super::{
     mcp, plan, Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress,
@@ -100,6 +101,8 @@ enum Asked {
     Config,
     /// For the models, which say what is the default.
     Models,
+    /// Which skills there are.
+    Skills,
     /// How the MCP servers are.
     McpServers,
     /// To connect again to those that failed.
@@ -285,6 +288,8 @@ struct CodexCodec {
     interrupted: HashSet<String>,
     /// The turns that were cut short, with what sub-agents do for them.
     cut_turns: HashSet<String>,
+    /// The path of each skill, by its name. `None`: not known yet.
+    skills: Option<HashMap<String, String>>,
     /// Codex has said something about its MCP servers since the list of them
     /// was last asked for. One without servers never does.
     mcp_news: bool,
@@ -314,6 +319,7 @@ impl CodexCodec {
             items: HashMap::new(),
             changes: HashMap::new(),
             tools: HashMap::new(),
+            skills: None,
             mcp_news: false,
             mcp_asked: false,
             limits: BTreeMap::new(),
@@ -336,6 +342,45 @@ impl CodexCodec {
         self.next_id += 1;
         self.asked.insert(self.next_id, asked);
         json!({ "id": self.next_id, "method": method, "params": params }).to_string()
+    }
+
+    fn asked_for_skills(&self, id: &Value) -> bool {
+        let asked = id.as_u64().and_then(|id| self.asked.get(&id));
+        matches!(asked, Some(Asked::Skills))
+    }
+
+    fn ask_skills(&mut self) -> String {
+        let params = json!({ "cwds": [self.cwd] });
+        self.request(Asked::Skills, "skills/list", params)
+    }
+
+    /// The skills that can be used, and what the person can type for them.
+    fn skills_known(&mut self, answer: &Value) -> Update {
+        let entries = answer["data"].as_array().into_iter().flatten();
+        let skills: Vec<&Value> = entries
+            .filter_map(|entry| entry["skills"].as_array())
+            .flatten()
+            .filter(|skill| skill["enabled"] == true)
+            .collect();
+        let mut list = vec![json!({
+            "name": COMPACT,
+            "description": "Replace the conversation so far with a summary, to make room",
+        })];
+        list.extend(skills.iter().map(|skill| {
+            let short = &skill["interface"]["shortDescription"];
+            let description = if short.is_string() { short } else { &skill["description"] };
+            json!({ "name": skill["name"], "description": description, "argumentHint": "[message]" })
+        }));
+        let commands = commands(&Value::Array(list)).unwrap_or_default();
+        let mut paths = HashMap::new();
+        for skill in skills {
+            if let (Some(name), Some(path)) = (skill["name"].as_str(), skill["path"].as_str()) {
+                // The first of a name is the one in the list.
+                paths.entry(name.to_string()).or_insert(path.to_string());
+            }
+        }
+        self.skills = Some(paths);
+        Update::Commands(commands)
     }
 
     fn ask_mcp_servers(&mut self) -> String {
@@ -460,10 +505,23 @@ impl CodexCodec {
             return None;
         }
         let thread = self.thread.clone()?;
-        let input = self.waiting.pop_front()?;
+        let command = typed_command(self.waiting.front()?).map(str::to_string);
+        if command.is_some() && self.skills.is_none() {
+            // Goes out with the answer, which says what it stands for.
+            return None;
+        }
+        let mut input = self.waiting.pop_front()?;
         self.busy = true;
         self.ours = true;
         self.cut_short = false;
+        if input.len() == 1 && input[0]["text"].as_str().map(str::trim) == Some("/compact") {
+            let params = json!({ "threadId": thread });
+            return Some(self.request(Asked::Turn, "thread/compact/start", params));
+        }
+        if let Some(name) = command {
+            let path = self.skills.as_ref().and_then(|skills| skills.get(&name));
+            input.extend(path.map(|path| json!({ "type": "skill", "name": name, "path": path })));
+        }
         let params = json!({
             "threadId": thread,
             "input": input,
@@ -717,6 +775,7 @@ impl CodexCodec {
                 vec![
                     Update::Send(json!({ "method": "initialized" }).to_string()),
                     Update::Send(self.open()),
+                    Update::Send(self.ask_skills()),
                 ]
             }
             (Asked::Open, None) => {
@@ -794,6 +853,16 @@ impl CodexCodec {
                 }
                 updates.push(setting.update(accepted));
                 updates.extend(self.more_changes());
+                updates
+            }
+            (Asked::Skills, error) => {
+                let mut updates = Vec::new();
+                if error.is_none() {
+                    updates.push(self.skills_known(&message["result"]));
+                }
+                // Without a list, what waits goes out as it was written.
+                self.skills.get_or_insert_default();
+                updates.extend(self.next_turn().map(Update::Send));
                 updates
             }
             (Asked::McpServers, error) => {
@@ -882,6 +951,7 @@ impl CodexCodec {
                 }
             }
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
+            "skills/changed" => return vec![Update::Send(self.ask_skills())],
             // Can come before the conversation is known by its id.
             "mcpServer/startupStatus/updated" => {
                 let own =
@@ -1727,6 +1797,11 @@ impl ChatCodec for CodexCodec {
             {
                 self.decode(&message.to_string())
             }
+            // Too long to read: what waits for it goes out all the same.
+            (None, Some(id)) if self.asked_for_skills(id) => {
+                let failed = json!({ "id": id, "error": { "message": "too long" } });
+                self.decode(&failed.to_string())
+            }
             (None, None) => self.change_lost(&Value::Null, &Value::Null),
             _ => Vec::new(),
         }
@@ -1816,7 +1891,11 @@ impl ChatCodec for CodexCodec {
     /// Codex connects again to all that failed, not to one, and leaves those
     /// that work as they are.
     fn mcp(&mut self, reconnect: Option<&str>) -> Option<String> {
-        self.thread.as_ref()?;
+        if self.thread.is_none() {
+            // Asked for once the conversation is open.
+            self.mcp_news = true;
+            return Some(String::new());
+        }
         Some(match reconnect {
             Some(_) => self.request(Asked::McpReload, "config/mcpServer/reload", Value::Null),
             None => self.ask_mcp_servers(),
@@ -1989,6 +2068,17 @@ fn limit_resets<'a>(known: impl Iterator<Item = &'a Value>) -> Option<u64> {
     let used_up = windows.filter(|window| window.status == "rejected");
     let times: Option<Vec<u64>> = used_up.map(|window| window.resets_at_ms).collect();
     times?.into_iter().max()
+}
+
+/// The command that has Codex do that ([`compacts`]).
+const COMPACT: &str = "compact";
+
+/// The name in a message that starts with `/name`.
+fn typed_command(input: &[Value]) -> Option<&str> {
+    let text = input.iter().find_map(|item| item["text"].as_str())?;
+    let name = text.strip_prefix('/')?.split_whitespace().next()?;
+    // Not a path.
+    (!name.contains('/')).then_some(name)
 }
 
 /// Codex replaces the conversation so far with a summary, to make room.
