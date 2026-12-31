@@ -39,6 +39,7 @@ import {
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { rankPaths } from "../editor/quickOpen";
+import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { AgentLogo } from "./AgentLogo";
@@ -109,6 +110,7 @@ import {
   menuRoom,
   shellCommand,
   showsThinking,
+  withSpoken,
 } from "./composer";
 import {
   draftKey,
@@ -1968,6 +1970,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
+  /**
+   * Dictated words go in where the caret is. They are not sent. They come a
+   * while after the talking: who types somewhere else by then keeps the keyboard.
+   */
+  const onSpoken = (spoken: string) => {
+    const current = draftOf(key).text;
+    const { selectionStart, selectionEnd } = input.current ?? {};
+    const start = selectionStart ?? current.length;
+    const next = withSpoken(current, start, selectionEnd ?? start, spoken);
+    const at = document.activeElement;
+    const here = !at || at === document.body || input.current?.closest(".ag-bar")?.contains(at);
+    // WebKit can move the focus with the caret, so away from here neither is touched.
+    if (here) caret.current = next.caret;
+    setText(next.text);
+    setRecall(null);
+    if (here) focusInput();
+  };
+
   const removePicture = (index: number) => {
     editDraft(key, (draft) => ({
       ...draft,
@@ -2469,6 +2489,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             >
               <Paperclip size={15} aria-hidden="true" />
             </button>
+            <Dictation
+              onText={onSpoken}
+              onError={setError}
+              disabled={worktree === null}
+              shown={visible}
+            />
             {turn && shell === null ? (
               <button
                 type="button"
