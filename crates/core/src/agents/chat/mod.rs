@@ -34,6 +34,7 @@ mod limit;
 mod line_diff;
 mod mcp;
 mod plan;
+mod pull_step;
 mod shell;
 mod store;
 mod usage;
@@ -1373,6 +1374,7 @@ impl Service {
                     mcp_servers: Vec::new(),
                     asleep: false,
                     still_working: false,
+                    pull_step: None,
                     unseen: false,
                 },
                 published: None,
@@ -2471,6 +2473,10 @@ impl State {
         self.session.status = self.status();
         self.session.still_working =
             self.session.running && !self.turn_active && self.codec.still_works();
+        self.session.pull_step = match self.session.running {
+            true => pull_step::of_items(&self.items),
+            false => None,
+        };
         self.note_unseen();
         let unchanged = self.published.as_ref().is_some_and(|published| {
             // The event counter moves with every delta; that is not news.
@@ -3806,6 +3812,7 @@ fn restore(
 fn tidy_session(session: &mut ChatSession) {
     // Its sub-agents were in the process that is gone.
     session.still_working = false;
+    session.pull_step = None;
     session.worktree = real_if_there(&session.worktree);
     session.spawned.retain(|made| Path::new(made).is_dir());
     session.home = match session.home.as_str() {

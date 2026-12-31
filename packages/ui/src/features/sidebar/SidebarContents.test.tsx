@@ -137,6 +137,13 @@ describe("subtitle", () => {
     expect(subtitle(workspace({ main: true }), "Claude Code", now)).toBe("your checkout");
     expect(subtitle(workspace({ status: "needs" }), "Codex", now)).toBe("Codex · needs you");
     expect(subtitle(workspace({ status: "done" }), "opencode", now)).toBe("opencode · done");
+    // What it waits for, when its commands say.
+    const waits = workspace({ status: "working", since: now - 3 * 60_000, waits: "checks" });
+    expect(subtitle(waits, "Codex", now)).toBe("Codex · waiting on checks 3m");
+    expect(subtitle({ ...waits, waits: "merging", since: null }, "Codex", now)).toBe(
+      "Codex · merging",
+    );
+    expect(subtitle({ ...waits, status: "needs" }, "Codex", now)).toBe("Codex · needs you");
     expect(subtitle(workspace({ status: "working", since: 8 * 60_000 }), "Claude Code", now)).toBe(
       "Claude Code · working 2m",
     );

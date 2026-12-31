@@ -64,7 +64,9 @@ export function AgentName({
     terminal?.provider ??
     harnessFor(tab.id, { providers, models, picked }, fallback);
   const state = chat?.status ?? (terminal ? sessionState(terminal) : "idle");
-  const goesOn = chat?.still_working === true && state !== "needs";
+  // After the turn a sub-agent goes on, or a command waits for a pull request's checks.
+  const goesOn =
+    (chat?.still_working === true || chat?.pull_step !== undefined) && state !== "needs";
   const status = goesOn ? "working" : state === "failed" ? "done" : state;
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);

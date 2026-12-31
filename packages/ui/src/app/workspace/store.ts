@@ -76,7 +76,12 @@ export interface WorkspaceWorktree {
   opener: string | null;
   /** A chat here finished and nobody has looked at it since. */
   unseen?: boolean;
+  /** The agent that works here waits for a pull request's checks, or merges one. */
+  waits?: PullWait;
 }
+
+/** What an agent at work is doing about a pull request, when its commands say. */
+export type PullWait = "checks" | "merging";
 
 /**
  * A workspace of the open repository: a named group of one or more of its
@@ -118,6 +123,8 @@ export interface Workspace {
   opener?: string | null;
   /** A chat in it finished and nobody has looked at it since. */
   unseen?: boolean;
+  /** The agent its status is of waits for a pull request's checks, or merges one. */
+  waits?: PullWait;
   /**
    * Set on a workspace that has no worktree yet (a draft, the sidebar's "+").
    * Its `id` starts with `DRAFT_PREFIX`, its `path` is the repository's main
@@ -797,6 +804,7 @@ interface Run {
   status: WorkspaceStatus;
   since: number;
   unseen?: boolean;
+  waits?: PullWait;
 }
 
 const CHAT_STATUS: Record<ChatSession["status"], WorkspaceStatus> = {
@@ -948,16 +956,19 @@ function chatRun(session: ChatSession): Run {
     status:
       session.pending.length > 0
         ? "needs"
-        : session.still_working && session.status !== "needs"
+        : (session.still_working || session.pull_step) && session.status !== "needs"
           ? "working"
           : (CHAT_STATUS[session.status] ?? "idle"),
     since: chatSince[session.id] ?? session.updated_at_ms,
     unseen: session.unseen === true,
+    ...(session.pull_step ? { waits: session.pull_step.kind } : {}),
   };
 }
 
 /** What a workspace shows of the agents in it, newest first: someone waiting beats someone working. */
-function summary(here: Run[]): Pick<Workspace, "harness" | "status" | "since" | "unseen"> {
+function summary(
+  here: Run[],
+): Pick<Workspace, "harness" | "status" | "since" | "unseen" | "waits"> {
   const newest = here[0];
   const waiting = here.find((run) => run.status === "needs");
   const working = here.find((run) => run.status === "working");
@@ -970,6 +981,8 @@ function summary(here: Run[]): Pick<Workspace, "harness" | "status" | "since" | 
     status,
     since: active ? active.since : null,
     unseen: here.some((run) => run.unseen),
+    // Only of the agent the status is of, and not while it waits for a person.
+    ...(active?.status === "working" && active.waits ? { waits: active.waits } : {}),
   };
 }
 
@@ -991,6 +1004,7 @@ function worktreeOf(worktree: Worktree): WorkspaceWorktree {
     since: shown.since ?? null,
     opener: openerOf(worktree.path),
     unseen: shown.unseen,
+    ...(shown.waits ? { waits: shown.waits } : {}),
   };
 }
 
@@ -1019,6 +1033,7 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
           since: lead.since,
           opener: first.opener,
           unseen: worktrees.some((worktree) => worktree.unseen),
+          ...(lead.status === "working" && lead.waits ? { waits: lead.waits } : {}),
         },
       ];
     })
@@ -1077,6 +1092,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.harness === other.harness &&
         workspace.status === other.status &&
         (workspace.unseen ?? false) === (other.unseen ?? false) &&
+        workspace.waits === other.waits &&
         (workspace.since ?? null) === (other.since ?? null) &&
         (workspace.opener ?? null) === (other.opener ?? null) &&
         (workspace.draft?.chats.join("\n") ?? null) === (other.draft?.chats.join("\n") ?? null) &&
@@ -1098,6 +1114,7 @@ function sameWorktrees(a: WorkspaceWorktree[], b: WorkspaceWorktree[]): boolean 
         worktree.main === other.main &&
         worktree.status === other.status &&
         (worktree.unseen ?? false) === (other.unseen ?? false) &&
+        worktree.waits === other.waits &&
         worktree.harness === other.harness &&
         worktree.since === other.since &&
         worktree.opener === other.opener

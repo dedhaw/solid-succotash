@@ -679,6 +679,21 @@ while IFS= read -r line; do
       say '{"type":"system","subtype":"status","status":null,"compact_result":"success"}'
       say '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":22229,"post_tokens":4139,"duration_ms":3668,"preserved_segment":{"head_uuid":"must never be kept"}}}'
       say '{"type":"result","subtype":"success","is_error":false,"result":"","duration_ms":3700,"total_cost_usd":0.5,"num_turns":0}' ;;
+    *greenlight*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"gh pr checks 12 --watch && gh pr merge 12 --merge","description":"Merge when green","run_in_background":true}}]}}'
+      say '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bt1","task_type":"local_bash","description":"Merge when green"}]}'
+      say '{"type":"system","subtype":"task_started","task_id":"bt1","tool_use_id":"b1","description":"Merge when green","is_backgrounded":true,"task_type":"local_bash"}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"Command running in background with ID: bt1.","is_error":false}]},"tool_use_result":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bt1","backgroundOutputPath":"/must/never/be/kept"}}'
+      text_start; text_end 'Waiting for the checks'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"Waiting for the checks","duration_ms":12,"total_cost_usd":0.5,"origin":null}'
+      gate
+      say '{"type":"system","subtype":"task_updated","task_id":"bt1","patch":{"status":"completed","end_time":1798700980975}}'
+      say '{"type":"system","subtype":"task_notification","task_id":"bt1","tool_use_id":"b1","status":"completed","output_file":"/must/never/be/kept","summary":"Background command \"Merge when green\" completed (exit code 0)","duration_ms":3021}'
+      say '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+      init
+      say '{"type":"system","subtype":"status","status":"requesting"}'
+      text_start; text_end 'Merged'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"Merged","duration_ms":9,"total_cost_usd":0.75,"origin":{"kind":"task-notification","producer":"session-task","runId":"r1"}}' ;;
     *detach*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"sleep 3; echo later","description":"Echo later","run_in_background":true}}]}}'
       say '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bt1","task_type":"local_bash","description":"Echo later"}]}'
