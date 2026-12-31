@@ -28,6 +28,11 @@ requires the token.
 The token goes in `Authorization: Bearer <token>`, or in a `?token=` query
 parameter (percent-encoded) for WebSockets, where a browser cannot set headers.
 
+One daemon at a time owns a data dir. It locks `<data dir>/daemon.lock` for as
+long as its process lives; a second one waits up to 5 seconds for the first to
+go, and then says which process has the directory instead of starting
+([ADR-019](adr/019-one-daemon-owns-a-data-directory.md)).
+
 A client does not know which daemon it talks to until `initDaemon()` has
 picked one (a remembered choice, else the embedded daemon, else the default
 port). Nothing is sent before that: `main.tsx` waits for `daemonReady()`
