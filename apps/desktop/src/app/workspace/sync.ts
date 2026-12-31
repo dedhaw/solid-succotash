@@ -315,9 +315,7 @@ async function settle(agentId: string): Promise<void> {
   const listed = await batch.moving;
   if (only && batch.made.length === 1 && listed && livesThere(only)) {
     const follow =
-      batch.focused &&
-      useWorkspace.getState().workspaceId === batch.selected &&
-      focusedOn(only);
+      batch.focused && useWorkspace.getState().workspaceId === batch.selected && focusedOn(only);
     const from = workspaceAt(only.from);
     const to = workspaceAt(only.path);
     const moved =

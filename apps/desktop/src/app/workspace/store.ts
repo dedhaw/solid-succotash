@@ -1362,7 +1362,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       let next: Stages = shown
         ? { ...stagesPart(state), ...left }
         : { ...stagesPart(state), parked: { ...state.parked, [hit.ws]: left } };
-      const target = workspaceId === next.workspaceId ? paneStateOf(next) : next.parked[workspaceId];
+      const target =
+        workspaceId === next.workspaceId ? paneStateOf(next) : next.parked[workspaceId];
       const untouched = target && tabsOf(target).length === 1 && tabsOf(target).every(emptyAgent);
       if (target && untouched) {
         // A stage that only holds what every stage starts with: the tab takes its place.

@@ -1206,6 +1206,79 @@ describe("a stage per workspace", () => {
     expect(workspace().parked["/code/app"]?.panes[0]?.tabs[1]?.name).toBe("server");
   });
 
+  it("brings an agent's tab back after a restart in the workspace it moved to, selected with it in front", () => {
+    // The chat c1 began in main and moved into feat/login: its tab went along, and the window followed.
+    workspace().updateTab(workspace().panes[0]?.tabs[0]?.id ?? "", { ref: "c1" });
+    const id = workspace().panes[0]?.tabs[0]?.id ?? "";
+    workspace().openTab("term", { ref: "t-main" });
+    expect(workspace().moveTabToWorkspace(id, "/code/app-login")).toBe(true);
+    workspace().selectWorkspace("/code/app-login");
+    expect(Object.keys(saved().repos[appKey()].stages).sort()).toEqual([
+      "/code/app",
+      "/code/app-login",
+    ]);
+
+    // The app restarts: the window starts afresh, on the worktree it last showed.
+    resetWorkspace();
+    useShell.setState({ activeWorktree: null });
+    useShell.getState().setActiveWorktree("/code/app-login");
+    const moved = chat("/code/app", "working", {
+      home: "/code/app-login",
+      spawned: ["/code/app-login"],
+    });
+    workspace().syncChats([moved]);
+    workspace().syncDaemon([APP, SITE], []);
+
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().panes.flatMap((pane) => pane.tabs)).toEqual([
+      expect.objectContaining({ id, kind: "agent", ref: "c1" }),
+    ]);
+    expect(workspace().panes[0]?.active).toBe(id);
+    const main = workspace().parked["/code/app"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(main.map((tab) => tab.ref ?? tab.kind)).toEqual(["t-main"]);
+    // Listed in the workspace it moved to only.
+    const row = (path: string) => workspace().workspaces.find((each) => each.id === path);
+    expect(row("/code/app-login")).toMatchObject({ status: "working", harness: "codex" });
+    expect(row("/code/app")).toMatchObject({ status: "idle", harness: null });
+  });
+
+  it("brings a terminal agent's tab back after a restart in the workspace it moved to", () => {
+    const id = workspace().panes[0]?.tabs[0]?.id ?? "";
+    workspace().updateTab(id, { ref: "s1" });
+    expect(workspace().moveTabToWorkspace(id, "/code/app-login")).toBe(true);
+
+    resetWorkspace();
+    useShell.setState({ activeWorktree: null });
+    useShell.getState().setActiveWorktree("/code/app");
+    const session: Session = {
+      id: "s1",
+      provider: "codex",
+      // A restarted terminal agent runs where it was started, and keeps its home.
+      worktree: "/code/app",
+      home: "/code/app-login",
+      terminal_id: "t1",
+      title: "Codex",
+      status: "running",
+      exit_code: null,
+      started_at_ms: 1,
+      spawned: ["/code/app-login"],
+      model: null,
+    };
+    workspace().syncDaemon([APP, SITE], [session]);
+
+    expect(workspace().workspaceId).toBe("/code/app");
+    expect(
+      workspace()
+        .panes.flatMap((pane) => pane.tabs)
+        .some((tab) => tab.ref === "s1"),
+    ).toBe(false);
+    const login = workspace().parked["/code/app-login"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(login).toEqual([expect.objectContaining({ id, ref: "s1" })]);
+    const row = (path: string) => workspace().workspaces.find((each) => each.id === path);
+    expect(row("/code/app-login")).toMatchObject({ status: "working", harness: "codex" });
+    expect(row("/code/app")).toMatchObject({ status: "idle", harness: null });
+  });
+
   it("does not remember a draft's stage", () => {
     workspace().newDraft();
     workspace().openTab("term", { ref: "t-draft" });

@@ -7,13 +7,7 @@ import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
 import { draftKey, draftOf, editDraft, resetDrafts } from "./drafts";
-import {
-  agentInFront,
-  agentTabs,
-  newAgentTab,
-  showAgentTab,
-  takeAgentTabsAlong,
-} from "./show";
+import { agentInFront, agentTabs, newAgentTab, showAgentTab, takeAgentTabsAlong } from "./show";
 import type { Session } from "./types";
 
 const worktree = (path: string, branch: string, main = false): Worktree => ({

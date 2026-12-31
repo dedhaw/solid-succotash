@@ -1939,7 +1939,10 @@ function StageViews() {
         </section>
       )),
     );
-  return [...draw(panes, true), ...Object.values(parked).flatMap((stage) => draw(stage.panes, false))];
+  return [
+    ...draw(panes, true),
+    ...Object.values(parked).flatMap((stage) => draw(stage.panes, false)),
+  ];
 }
 
 function StageWindow() {
@@ -3618,6 +3621,43 @@ describe("the chat history", () => {
     expect(rows[2]).toHaveTextContent("Ended");
     expect(rows[2]).toHaveTextContent("5m ago");
     expect(rows[2]).not.toHaveAttribute("aria-current");
+  });
+
+  it("lists a chat that moved into another worktree there only, ended, and continues it there", async () => {
+    const user = userEvent.setup();
+    three();
+    // Started in main, moved into feat/login, which it made; its tab was closed, so it ended.
+    hold({
+      session: chat({
+        id: "moved",
+        worktree: WT,
+        home: WT2,
+        spawned: [WT2],
+        status: "done",
+        running: false,
+        resumable: true,
+        title: "Moved away",
+        updated_at_ms: Date.now() - MIN,
+      }),
+      items: [said("m1", "Work on the login.")],
+    });
+    await ready();
+
+    await user.type(box(), "/resume{Enter}");
+    expect(titles()).not.toContain("Moved away");
+    await user.keyboard("{Escape}");
+
+    act(() => workspace().selectWorkspace(WT2));
+    await act(async () => {});
+    await user.type(box(), "/resume{Enter}");
+    expect(titles()).toEqual(["Elsewhere", "Moved away"]);
+    await user.click(within(list()).getByRole("option", { name: /Moved away/ }));
+
+    expect(onlyTab().ref).toBe("moved");
+    await screen.findByText("Work on the login.");
+    // Its next message continues it: the daemon starts its agent again, in its home.
+    await user.type(box(), "And the sign-up page{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/moved/messages")).toHaveLength(1));
   });
 
   it("opens the chat picked with the keys in this tab, and stops the idle agent it leaves", async () => {
