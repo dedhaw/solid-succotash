@@ -2,11 +2,13 @@ import { Plus, RefreshCw, Square, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { revealSidebar } from "../mobile/drawer";
 import {
   fetchProviders,
   fetchSessions,
+  fetchTerminalIds,
   forgetSession,
   startLogin,
   startSession,
@@ -59,12 +61,22 @@ function groupByWorktree(sessions: Session[], active: string | null) {
 }
 
 interface NewAgentProps {
+  /** Null until the daemon has answered once. */
   providers: Provider[] | null;
+  /** Why the last check of the providers failed, if it did. */
+  providersError: string | null;
+  onRetryProviders: () => void;
   worktree: string | null;
   onStarted: (session: Session) => void;
 }
 
-function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
+function NewAgent({
+  providers,
+  providersError,
+  onRetryProviders,
+  worktree,
+  onStarted,
+}: NewAgentProps) {
   const [open, setOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -86,10 +98,18 @@ function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
     installed.find((provider) => provider.auth === "signed_in") ??
     installed[0];
 
+  // Why an agent cannot be started right now. The button is disabled with the
+  // reason beside it, so it never opens a form that cannot be submitted.
   let blocked: string | null = null;
+  let retry = false;
   if (!worktree) blocked = "Select a worktree to start an agent in it.";
-  else if (providers !== null && installed.length === 0)
-    blocked = "No agent CLI is installed on this machine yet.";
+  else if (providers === null && providersError !== null) {
+    blocked = `Couldn't check which agents are installed: ${providersError}`;
+    retry = true;
+  }
+  // The daemon runs every CLI's version and status command; that takes a while.
+  else if (providers === null) blocked = "Checking installed agents…";
+  else if (installed.length === 0) blocked = "No agent CLI is installed on this machine yet.";
 
   useCommands([
     {
@@ -143,7 +163,19 @@ function NewAgent({ providers, worktree, onStarted }: NewAgentProps) {
         <Plus size={14} aria-hidden="true" />
         New agent
       </button>
-      {blocked ? <p className="agents-hint">{blocked}</p> : null}
+      {blocked ? (
+        <p className="agents-hint">
+          {blocked}
+          {retry ? (
+            <>
+              {" "}
+              <button type="button" className="agents-link" onClick={onRetryProviders}>
+                Try again
+              </button>
+            </>
+          ) : null}
+        </p>
+      ) : null}
       {open && !blocked && worktree ? (
         <form id={formId} className="agents-form" onSubmit={submit}>
           <label>
@@ -191,6 +223,8 @@ export function AgentsPanel() {
   const online = useShell((state) => state.daemonStatus === "online");
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [providers, setProviders] = useState<Provider[] | null>(null);
+  /** Terminals that still exist. Null when that is not known. */
+  const [terminals, setTerminals] = useState<Set<string> | null>(null);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -200,23 +234,41 @@ export function AgentsPanel() {
   const loaded = useRef(false);
   const mounted = useRef(true);
 
-  const loadSessions = useCallback(async () => {
+  /** Resolves with the ids of the terminals that exist, or null if unknown. */
+  const loadTerminals = useCallback(async (): Promise<Set<string> | null> => {
+    // Not knowing is fine: every session then keeps its link.
+    const next = await fetchTerminalIds().catch(() => null);
+    if (mounted.current) setTerminals(next);
+    return next;
+  }, []);
+
+  /**
+   * Reads the sessions, then which terminals exist. In that order, so a
+   * session that has just started is never listed without its terminal.
+   * Resolves with the sessions, or null when they could not be loaded.
+   */
+  const loadSessions = useCallback(async (): Promise<Session[] | null> => {
     try {
       const next = await fetchSessions();
-      if (!mounted.current) return;
+      const existing = await fetchTerminalIds().catch(() => null);
+      if (!mounted.current) return null;
       setSessions(next);
+      setTerminals(existing);
       setSessionsError(null);
+      return next;
     } catch (cause) {
       if (mounted.current) setSessionsError(message(cause));
+      return null;
     }
   }, []);
 
   const loadProviders = useCallback(async () => {
+    // Back to "checking" while a retry is under way.
+    setProvidersError(null);
     try {
       const next = await fetchProviders();
       if (!mounted.current) return;
       setProviders(next);
-      setProvidersError(null);
     } catch (cause) {
       if (mounted.current) setProvidersError(message(cause));
     }
@@ -239,14 +291,27 @@ export function AgentsPanel() {
 
   useEffect(() => subscribe(() => loadSessions(), "agents"), [loadSessions]);
 
+  // The event stream (re)connected. Whatever happened while it was down, a
+  // daemon restart included, was never announced here: read everything again.
   useEffect(
     () =>
       subscribe((event) => {
+        if (event.kind !== "open") return;
+        loadSessions();
+        loadProviders();
+      }, "connection"),
+    [loadSessions, loadProviders],
+  );
+
+  useEffect(
+    () =>
+      subscribe((event) => {
+        loadTerminals();
         const id = (event.payload as { id?: unknown } | null)?.id;
         if (event.kind === "exited" && typeof id === "string" && loginTerminals.current.delete(id))
           loadProviders();
       }, "terminal"),
-    [loadProviders],
+    [loadProviders, loadTerminals],
   );
 
   async function signIn(provider: Provider) {
@@ -265,11 +330,32 @@ export function AgentsPanel() {
 
   async function stop(session: Session) {
     setActionError(null);
+    const failed = "Couldn't stop that agent from here. Close its terminal instead.";
     try {
       await stopTerminal(session.terminal_id);
-    } catch {
-      setActionError("Couldn't stop that agent from here. Close its terminal instead.");
+    } catch (cause) {
+      if (!(cause instanceof DaemonError && cause.status === 404)) {
+        setActionError(failed);
+        return;
+      }
+      // No such terminal: the agent is already gone and this list is out of
+      // date (events were missed, or the daemon restarted). Read it again
+      // instead of reporting an error about something that is over.
+      const current = await loadSessions();
+      const still = current?.find((item) => item.id === session.id);
+      // Unless the daemon really does still call it running (an older daemon
+      // without the stop route answers 404 too).
+      if (still?.status === "running" && mounted.current) setActionError(failed);
     }
+  }
+
+  /**
+   * Shows a session's terminal, after checking that it is still there: closing
+   * an ended terminal's tab is not announced, so the list may not know yet.
+   */
+  async function show(session: Session) {
+    const existing = await loadTerminals();
+    if (existing === null || existing.has(session.terminal_id)) focusTerminal(session.terminal_id);
   }
 
   async function dismiss(session: Session) {
@@ -344,6 +430,8 @@ export function AgentsPanel() {
     <div className="agents">
       <NewAgent
         providers={providers}
+        providersError={providersError}
+        onRetryProviders={loadProviders}
         worktree={activeWorktree}
         onStarted={(session) => {
           loadSessions();
@@ -376,22 +464,34 @@ export function AgentsPanel() {
               {items.map((session) => {
                 const name = providerName(session.provider);
                 const state = stateLabel(session);
+                // The user closed this agent's terminal tab: nothing to show.
+                const closed = terminals !== null && !terminals.has(session.terminal_id);
+                const summary = (
+                  <>
+                    <span className="agents-dot" aria-hidden="true" />
+                    <span className="agents-session-text">
+                      <span className="agents-session-title">{session.title}</span>
+                      <span className="agents-session-meta">
+                        {name} · <span className="agents-state">{state}</span>
+                        {closed ? " · Terminal closed" : null}
+                      </span>
+                    </span>
+                  </>
+                );
                 return (
                   <li key={session.id} className={`agents-session agents-${session.status}`}>
-                    <button
-                      type="button"
-                      className="agents-session-main"
-                      title="Show this agent's terminal"
-                      onClick={() => focusTerminal(session.terminal_id)}
-                    >
-                      <span className="agents-dot" aria-hidden="true" />
-                      <span className="agents-session-text">
-                        <span className="agents-session-title">{session.title}</span>
-                        <span className="agents-session-meta">
-                          {name} · <span className="agents-state">{state}</span>
-                        </span>
-                      </span>
-                    </button>
+                    {closed ? (
+                      <div className="agents-session-main agents-session-closed">{summary}</div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="agents-session-main"
+                        title="Show this agent's terminal"
+                        onClick={() => show(session)}
+                      >
+                        {summary}
+                      </button>
+                    )}
                     {session.status === "running" ? (
                       <button type="button" className="icon-button" onClick={() => stop(session)}>
                         <Square size={12} aria-hidden="true" />

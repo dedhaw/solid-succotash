@@ -70,9 +70,11 @@ function fakeDaemon() {
   const state = {
     providers: [claude, codex, gemini] as Provider[],
     sessions: [] as Session[],
+    /** Ids of the terminals that exist. Null: every session's terminal does. */
+    terminals: null as string[] | null,
   };
   const calls: Call[] = [];
-  const routes = new Map<string, () => Response>();
+  const routes = new Map<string, () => Response | Promise<Response>>();
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
   vi.stubGlobal(
@@ -85,6 +87,10 @@ function fakeDaemon() {
       if (custom) return custom();
       if (method === "GET" && path === "/api/agents/providers") return json(state.providers);
       if (method === "GET" && path === "/api/agents/sessions") return json(state.sessions);
+      if (method === "GET" && path === "/api/terminal") {
+        const ids = state.terminals ?? state.sessions.map((item) => item.terminal_id);
+        return json(ids.map((id) => ({ id })));
+      }
       return json({ code: "not_found", message: "no such route" }, 404);
     }),
   );
@@ -320,28 +326,173 @@ describe("AgentsPanel", () => {
     expect(await screen.findByRole("button", { name: /Fix login.*Finished/ })).toBeInTheDocument();
   });
 
-  it("stops a running agent through the terminal route", async () => {
+  it("stops a running agent without closing its terminal", async () => {
     const daemon = fakeDaemon();
     daemon.state.sessions = [session({ terminal_id: "t7" })];
-    daemon.routes.set("DELETE /api/terminal/t7", () => new Response(null, { status: 204 }));
+    daemon.routes.set("POST /api/terminal/t7/kill", () => new Response(null, { status: 204 }));
     render(<AgentsPanel />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Stop Fix login" }));
 
-    await waitFor(() => expect(daemon.made("DELETE", "/api/terminal/t7")).toHaveLength(1));
+    await waitFor(() => expect(daemon.made("POST", "/api/terminal/t7/kill")).toHaveLength(1));
+    // Deleting the terminal would throw away what the agent printed.
+    expect(daemon.made("DELETE", "/api/terminal/t7")).toHaveLength(0);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // The daemon reports the end; the row still opens the agent's output.
+    daemon.state.sessions = [session({ terminal_id: "t7", status: "failed" })];
+    emit("agents", "finished", { id: "s1" });
+    const focused = focusRequests();
+    await userEvent.click(await screen.findByRole("button", { name: /Fix login.*Stopped/ }));
+    expect(focused).toEqual(["t7"]);
   });
 
-  it("says what to do when the terminal route cannot stop an agent", async () => {
+  it("reloads instead of complaining when the agent to stop is already gone", async () => {
     const daemon = fakeDaemon();
     daemon.state.sessions = [session({})];
     render(<AgentsPanel />);
+    const stop = await screen.findByRole("button", { name: "Stop Fix login" });
 
+    // The daemon restarted and no event said so: the row is out of date.
+    daemon.state.sessions = [];
+    daemon.routes.set("POST /api/terminal/t1/kill", () =>
+      daemon.json({ code: "not_found", message: "terminal t1" }, 404),
+    );
+    await userEvent.click(stop);
+
+    expect(await screen.findByText("No agents yet. Start one to see it here.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says what to do when an agent that is still running cannot be stopped", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [session({}), session({ id: "s2", terminal_id: "t2", title: "Docs" })];
+    daemon.routes.set("POST /api/terminal/t2/kill", () =>
+      daemon.json({ code: "internal", message: "boom" }, 500),
+    );
+    render(<AgentsPanel />);
+
+    // An older daemon has no stop route. It answers 404, like a missing
+    // terminal, but the agent is still listed as running after the reload.
     await userEvent.click(await screen.findByRole("button", { name: "Stop Fix login" }));
-
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Couldn't stop that agent from here. Close its terminal instead.",
     );
+
+    await userEvent.click(screen.getByRole("button", { name: "Stop Docs" }));
+    await waitFor(() => expect(daemon.made("POST", "/api/terminal/t2/kill")).toHaveLength(1));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't stop that agent");
+  });
+
+  it("reads everything again when the connection to the daemon reopens", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [session({})];
+    render(<AgentsPanel />);
+    await screen.findByRole("button", { name: /Fix login.*Running/ });
+    await screen.findByText("Signed out");
+
+    // While the events socket was down the daemon restarted: the agent is
+    // gone and Codex has been signed in. Nothing announced either.
+    daemon.state.sessions = [];
+    daemon.state.providers = [claude, { ...codex, auth: "signed_in" }, gemini];
+    emit("connection", "close", {});
+    expect(daemon.made("GET", "/api/agents/sessions")).toHaveLength(1);
+
+    emit("connection", "open", {});
+    expect(await screen.findByText("No agents yet. Start one to see it here.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Signed out")).not.toBeInTheDocument());
+    expect(daemon.made("GET", "/api/agents/providers")).toHaveLength(2);
+  });
+
+  it("shows a session whose terminal was closed as such, not as a link", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [
+      session({ status: "failed" }),
+      session({
+        id: "s2",
+        terminal_id: "t2",
+        title: "Write docs",
+        status: "finished",
+        exit_code: 0,
+      }),
+    ];
+    // The user closed the first agent's terminal tab.
+    daemon.state.terminals = ["t2"];
+    const focused = focusRequests();
+    render(<AgentsPanel />);
+
+    const closed = (await screen.findByText("Fix login")).closest("li");
+    expect(closed).toHaveTextContent("Claude Code · Stopped · Terminal closed");
+    expect(screen.queryByRole("button", { name: /Fix login.*Stopped/ })).not.toBeInTheDocument();
+    // It can still be removed from the list.
+    expect(screen.getByRole("button", { name: "Remove Fix login from the list" })).toBeEnabled();
+
+    const other = screen.getByRole("button", { name: /Write docs.*Finished/ });
+    expect(other).not.toHaveTextContent("Terminal closed");
+    await userEvent.click(other);
+    expect(focused).toEqual(["t2"]);
+  });
+
+  it("notices on click that a terminal was closed since the list was read", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [session({ status: "finished", exit_code: 0 })];
+    const focused = focusRequests();
+    render(<AgentsPanel />);
+    const row = await screen.findByRole("button", { name: /Fix login.*Finished/ });
+
+    // Closing an ended terminal's tab publishes no event.
+    daemon.state.terminals = [];
+    await userEvent.click(row);
+
+    expect(await screen.findByText(/Terminal closed/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Fix login.*Finished/ })).not.toBeInTheDocument();
+    // No terminal was asked for, so no unrelated one is shown either.
+    expect(focused).toEqual([]);
+    expect(useShell.getState().activeMain).toBe("editor");
+  });
+
+  it("keeps New agent disabled, and says why, while the providers are being checked", async () => {
+    const daemon = fakeDaemon();
+    // Detecting providers runs every CLI and can take seconds.
+    let answer: (response: Response) => void = () => {};
+    daemon.routes.set(
+      "GET /api/agents/providers",
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    );
+    render(<AgentsPanel />);
+
+    const button = screen.getByRole("button", { name: "New agent" });
+    expect(button).toBeDisabled();
+    const starter = within(button.parentElement as HTMLElement);
+    expect(starter.getByText("Checking installed agents…")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Agent")).not.toBeInTheDocument();
+
+    await act(async () => answer(daemon.json([claude])));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(starter.queryByText("Checking installed agents…")).not.toBeInTheDocument();
+    await userEvent.click(button);
+    expect(screen.getByLabelText("Agent")).toHaveValue("claude");
+  });
+
+  it("says why the providers could not be checked and lets the user retry", async () => {
+    const daemon = fakeDaemon();
+    daemon.routes.set("GET /api/agents/providers", () =>
+      daemon.json({ code: "internal", message: "the daemon is busy" }, 500),
+    );
+    render(<AgentsPanel />);
+
+    const button = screen.getByRole("button", { name: "New agent" });
+    const starter = within(button.parentElement as HTMLElement);
+    expect(
+      await starter.findByText(/Couldn't check which agents are installed: the daemon is busy/),
+    ).toBeInTheDocument();
+    expect(button).toBeDisabled();
+
+    daemon.routes.delete("GET /api/agents/providers");
+    await userEvent.click(starter.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(starter.queryByText(/Couldn't check/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("removes an ended session from the list", async () => {
