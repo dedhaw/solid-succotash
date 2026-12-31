@@ -18,6 +18,7 @@ decided, why, and what enforces it.
 | [008](008-native-access-through-narrow-commands.md) | Native access goes through narrow Rust commands | Accepted | 2026-12-30 |
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
+| [011](011-new-worktrees-get-ignored-files.md) | New worktrees get the ignored files `.worktreeinclude` names | Accepted | 2026-12-31 |
 | [013](013-the-phone-keeps-tokens-in-the-keychain.md) | The phone keeps daemon tokens in the Keychain | Proposed | 2026-12-31 |
 
 ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
