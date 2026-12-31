@@ -298,6 +298,13 @@
     transition: none;
   }
 
+  /* 36px to look at, 44px to tap. */
+  .sb-foot::after {
+    position: absolute;
+    inset: -4px;
+    content: "";
+  }
+
   .sb-account,
   .shell[data-sidebar="open"] .sb-account {
     transform: translate(7px, -7px);
