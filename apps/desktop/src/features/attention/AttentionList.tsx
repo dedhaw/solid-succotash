@@ -216,20 +216,18 @@ function Row({
   );
 }
 
-export function AttentionList({
-  items,
-  open,
-  onGo,
-  onAnswered,
-}: {
+interface ListProps {
   items: AttentionItem[];
-  /** The popover is showing: only then does "3m ago" need to keep time. */
+  /** The list is showing: only then does "3m ago" need to keep time. */
   open: boolean;
   /** A row was clicked: the workspace is on screen now. */
   onGo: () => void;
   /** Allow or Deny was pressed (the button is about to go away). */
   onAnswered: () => void;
-}) {
+}
+
+/** The rows alone, for a list with its own heading (the phone's welcome screen). */
+export function AttentionRows({ items, open, onGo, onAnswered }: ListProps) {
   const rows = useLingering(items);
   const [now, setNow] = useState(() => Date.now());
 
@@ -240,7 +238,27 @@ export function AttentionList({
     return () => clearInterval(timer);
   }, [open]);
 
-  const count = items.length;
+  return (
+    <div className="at-list">
+      {rows.map(({ item, leaving }) => (
+        <Row
+          key={item.key}
+          item={item}
+          leaving={leaving}
+          now={now}
+          onGo={() => {
+            goToAgent(item);
+            onGo();
+          }}
+          onAnswered={onAnswered}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function AttentionList(props: ListProps) {
+  const count = props.items.length;
   return (
     <>
       {count > 0 ? (
@@ -249,21 +267,7 @@ export function AttentionList({
           <span className="at-count">{count === 1 ? "1 task" : `${count} tasks`}</span>
         </div>
       ) : null}
-      <div className="at-list">
-        {rows.map(({ item, leaving }) => (
-          <Row
-            key={item.key}
-            item={item}
-            leaving={leaving}
-            now={now}
-            onGo={() => {
-              goToAgent(item);
-              onGo();
-            }}
-            onAnswered={onAnswered}
-          />
-        ))}
-      </div>
+      <AttentionRows {...props} />
       {count > 0 ? (
         <div className="at-foot">Agents that are working or done don't show up here.</div>
       ) : (
