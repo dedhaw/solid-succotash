@@ -23,11 +23,16 @@
 //! `groups`. A worktree an agent of the app made joins the workspace of the
 //! agent's home ([`Service::show_joining`]). Every change to a group
 //! publishes `changed` as well.
+//!
+//! A worktree the app or an agent of it made is made ready to work in: see
+//! `setup`. One made outside the app is never touched.
 
+mod copy;
 pub(crate) mod git;
 mod groups;
 mod porcelain;
 mod pulls;
+mod setup;
 mod shown;
 mod watch;
 
@@ -80,6 +85,8 @@ struct Inner {
     shown: shown::Store,
     /// Which workspace each of them is in.
     groups: groups::Store,
+    /// What new worktrees of each repository get.
+    setup: setup::Store,
 }
 
 /// Held while a repository's worktrees are compared with the last look, and
@@ -162,6 +169,7 @@ impl Service {
         let inner = Arc::new(Inner {
             shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
             groups: groups::Store::load(ctx.data_dir.join("worktrees").join("workspaces.json")),
+            setup: setup::Store::load(ctx.data_dir.join("worktrees").join("setup.json")),
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
@@ -259,6 +267,7 @@ impl Service {
             repo
         };
         self.inner.groups.forget_repo(&repo.id);
+        self.inner.setup.forget_repo(&repo.id);
         self.pulls.forget(&repo.id);
         self.inner.wake.notify_one();
         self.changed(&repo);
@@ -376,7 +385,8 @@ impl Service {
         )))
     }
 
-    /// Adds a worktree and returns it.
+    /// Adds a worktree and returns it, normally with its ignored files in
+    /// place (see `setup`).
     pub async fn create(&self, request: CreateWorktree) -> Result<Worktree> {
         let repo = self.up_to_date(self.repo(&request.repo)?).await?;
         let root = Path::new(&repo.path);
@@ -491,6 +501,7 @@ impl Service {
         if changed {
             self.inner.changed(&repo);
         }
+        self.inner.prepare_soon(&repo, &worktree.path).await;
         Ok(worktree)
     }
 
@@ -644,6 +655,8 @@ impl Service {
             if shown || grouped {
                 self.inner.changed(&repo);
             }
+            // Not waited for: the agent is at work in it already.
+            self.inner.prepare(&repo, &worktree.path);
             return Ok(group.id);
         }
         Err(Error::NotFound(format!(
@@ -988,6 +1001,7 @@ impl Inner {
         self.shown.moved(&old, &main.path);
         if merged {
             self.groups.forget_repo(&repo.id);
+            self.setup.forget_repo(&repo.id);
             self.lock_seen().remove(&repo.id);
             self.wake.notify_one();
         }
