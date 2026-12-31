@@ -345,6 +345,37 @@ fn ctrl_c_and_kill_stop_it_and_its_terminals_are_there_at_the_next_start() {
     }
 }
 
+/// A pipe nobody reads, where a file is to be written, is a disk that hangs.
+#[cfg(unix)]
+#[test]
+fn it_stops_also_when_the_disk_hangs() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let daemon = Daemon::start(home.path(), |command| {
+        command.args(["--token", TOKEN, "--data-dir"]).arg(&data);
+    });
+    let request = json!({
+        "cwd": home.path(), "program": "/bin/sh",
+        "args": ["-c", "while :; do echo more; sleep 0.05; done"],
+    });
+    let (status, created) = daemon.call("POST", "/api/terminal", TOKEN, &request.to_string());
+    assert_eq!(status, 201, "{created}");
+    let file = format!("{}.log.tmp", created["id"].as_str().unwrap());
+    let pipe = data.join("terminal").join(file);
+    let started = Instant::now();
+    // Fails while the real file is there, which is only for a moment.
+    while !Command::new("/usr/bin/mkfifo")
+        .arg(&pipe)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(started.elapsed() < PATIENCE);
+    }
+    assert!(daemon.stop("-TERM"), "it ended with an error");
+}
+
 #[cfg(unix)]
 fn stops_well_and_remembers(signal: &str) {
     let home = tempfile::tempdir().unwrap();

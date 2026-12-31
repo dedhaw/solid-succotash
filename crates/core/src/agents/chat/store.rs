@@ -109,17 +109,23 @@ struct Retry {
 pub(super) struct Store {
     dir: PathBuf,
     dirty: Mutex<HashSet<String>>,
+    /// The chats that were dirty and are being written.
+    busy: Mutex<HashSet<String>>,
     /// The chats whose last write failed.
     failed: Mutex<HashMap<String, Retry>>,
     /// Tells [`Store::retry_due`] that `failed` has changed.
     rescheduled: Notify,
     /// [`FIRST_RETRY`], except in tests.
     pub(super) first_retry: Duration,
-    /// Held while files are written or deleted, so that an older copy of a
-    /// chat never lands after a newer one or after its removal.
+    /// Held by whoever writes the dirty chats, from the copy of the first to
+    /// the last file, so that an older copy never lands after a newer one.
+    saving: Mutex<()>,
+    /// Held while a file is written or deleted, so that a copy of a chat never
+    /// lands after its removal. Never held while waiting for a chat.
     writing: Mutex<()>,
-    /// Once set nothing is written any more: the daemon is going away, and
-    /// what happens to the agents from here on is not the chats' story.
+    /// Once set, only the last copy of each chat is written: the daemon is
+    /// going away, and what happens to the agents from here on is not the
+    /// chats' story.
     frozen: AtomicBool,
     closed: AtomicBool,
     /// Wakes the task that writes dirty chats.
@@ -135,6 +141,8 @@ impl Store {
         Self {
             dir,
             dirty: Mutex::new(HashSet::new()),
+            busy: Mutex::new(HashSet::new()),
+            saving: Mutex::new(()),
             failed: Mutex::new(HashMap::new()),
             rescheduled: Notify::new(),
             first_retry: FIRST_RETRY,
@@ -149,9 +157,6 @@ impl Store {
 
     /// The chat changed and should be written soon.
     pub fn mark(&self, id: &str) {
-        if self.frozen() {
-            return;
-        }
         let mut dirty = self.dirty.lock().unwrap();
         if dirty.contains(id) {
             return;
@@ -165,9 +170,6 @@ impl Store {
 
     /// The chat changed in a way that should be on disk at once.
     pub fn mark_now(&self, id: &str) {
-        if self.frozen() {
-            return;
-        }
         self.dirty.lock().unwrap().insert(id.to_string());
         self.urgent.store(true, Ordering::SeqCst);
         self.wake.notify_one();
@@ -186,8 +188,25 @@ impl Store {
         self.urgent.store(false, Ordering::SeqCst);
     }
 
+    /// The changed chats, for whoever writes them now. Each counts as unsaved
+    /// until [`Store::taken_care_of`].
     pub fn take_dirty(&self) -> HashSet<String> {
-        std::mem::take(&mut *self.dirty.lock().unwrap())
+        let mut dirty = self.dirty.lock().unwrap();
+        self.busy.lock().unwrap().extend(dirty.iter().cloned());
+        std::mem::take(&mut *dirty)
+    }
+
+    /// The chat was written, or could not be and is tried again, or is gone.
+    pub fn taken_care_of(&self, id: &str) {
+        self.busy.lock().unwrap().remove(id);
+    }
+
+    /// True if the chat has a change that is not known to be on disk.
+    pub fn unsaved(&self, id: &str) -> bool {
+        // In the order a chat goes through them.
+        self.dirty.lock().unwrap().contains(id)
+            || self.busy.lock().unwrap().contains(id)
+            || self.failed.lock().unwrap().contains_key(id)
     }
 
     /// The chat could not be written at `now`: it is tried again later. True
@@ -233,6 +252,10 @@ impl Store {
         }
     }
 
+    pub fn saving(&self) -> MutexGuard<'_, ()> {
+        self.saving.lock().unwrap()
+    }
+
     pub fn writing(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap()
     }
@@ -243,7 +266,6 @@ impl Store {
 
     pub fn freeze(&self) {
         self.frozen.store(true, Ordering::SeqCst);
-        self.failed.lock().unwrap().clear();
     }
 
     /// The service is gone; the writing task should end.

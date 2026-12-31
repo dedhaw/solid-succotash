@@ -929,15 +929,34 @@ impl Service {
     /// carried on by the next daemon, and no client takes the end of a turn
     /// for the time to send its next message. No agent is started any more.
     /// Does not wait for the agents: see [`Service::gone`].
+    ///
+    /// A chat whose lock is held (by a start that hangs, say) holds up neither
+    /// the others nor their files, only the end of this.
     pub fn shutdown(&self) {
         self.launcher.closing.store(true, Ordering::Release);
-        save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
-        self.commands.save();
+        self.store.freeze();
         let entries = self.sessions.lock().unwrap().clone();
+        let (mut copies, mut stuck) = (Vec::new(), Vec::new());
         for entry in entries {
-            entry.state.lock().unwrap().quiet = true;
+            let free = entry.state.try_lock().ok();
+            let Some(copy) = free.map(|state| last_copy(state, &self.store)) else {
+                let (store, sessions) = (self.store.clone(), self.sessions.clone());
+                stuck.push(std::thread::spawn(move || {
+                    let copy = last_copy(entry.state.lock().unwrap(), &store);
+                    entry.kill_shell();
+                    entry.ask_to_leave();
+                    write_last(&store, &sessions, copy);
+                }));
+                continue;
+            };
             entry.kill_shell();
             entry.ask_to_leave();
+            copies.extend(copy);
+        }
+        write_last(&self.store, &self.sessions, copies);
+        self.commands.save();
+        for chat in stuck {
+            let _ = chat.join();
         }
     }
 
@@ -3356,8 +3375,18 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             drop(state);
             agent
         }
-        Err(why) => {
+        Err(why) if launcher.open().is_ok() => {
             entry.could_not_continue(&why);
+            return;
+        }
+        Err(_) => {
+            // Not started because the daemon is going away: the chat is still
+            // cut off, and the next daemon continues it. It is left alone
+            // until it was copied to be saved like that, which is when it is
+            // asked to leave.
+            let asked = entry.state.lock().unwrap().stop.clone();
+            asked.notified().await;
+            entry.finish(Some(0), &launcher);
             return;
         }
     };
@@ -3406,6 +3435,8 @@ fn revive(
     let (agent, mode, prepared) = match started {
         Ok(started) => started,
         Err(why) => {
+            // The daemon began to go away just now.
+            launcher.open()?;
             state.not_resumable();
             return Err(ended_for_good(why));
         }
@@ -3615,32 +3646,33 @@ enum Save {
     /// Those that have waited long enough.
     Due,
     All,
-    /// All, and nothing is written after this any more.
-    Last,
+}
+
+fn listed(sessions: &StdMutex<Vec<Arc<Entry>>>, id: &str) -> Option<Arc<Entry>> {
+    let sessions = sessions.lock().unwrap();
+    sessions.iter().find(|entry| entry.id == id).cloned()
 }
 
 /// Writes every chat marked as changed. One that cannot be written is tried
 /// again later (see [`Store::write_failed`]) and does not hold up the others.
+/// Once the store is frozen it leaves the rest to [`Service::shutdown`].
 fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, now: Instant) {
-    let _writing = store.writing();
-    if store.frozen() {
-        return;
-    }
+    let _saving = store.saving();
     let mut ids = store.take_dirty();
     ids.extend(store.retries((which == Save::Due).then_some(now)));
     for id in ids {
-        let entry = sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned();
+        // Not with the files held: a chat's lock can be held for long.
+        let copy = listed(sessions, &id).map(|entry| entry.state.lock().unwrap().snapshot());
+        let _writing = store.writing();
+        if store.frozen() {
+            return;
+        }
         // Not listed: removed since it was marked.
-        let Some(entry) = entry else {
+        let Some(saved) = copy.filter(|_| listed(sessions, &id).is_some()) else {
             store.forget_failure(&id);
+            store.taken_care_of(&id);
             continue;
         };
-        let saved = entry.state.lock().unwrap().snapshot();
         // Said when it starts to fail and when it is over, not at every try.
         match store.write(&saved) {
             Ok(()) if store.forget_failure(&id) => {
@@ -3652,9 +3684,35 @@ fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, 
             }
             Err(_) => {}
         }
+        store.taken_care_of(&id);
     }
-    if which == Save::Last {
-        store.freeze();
+}
+
+/// The chat as the next daemon is to find it, if that is not on disk yet.
+/// From here on it announces nothing.
+fn last_copy(mut state: std::sync::MutexGuard<'_, State>, store: &Store) -> Option<Saved> {
+    state.quiet = true;
+    store.unsaved(&state.session.id).then(|| state.snapshot())
+}
+
+/// Writes these after the store was frozen, each of them once.
+fn write_last(
+    store: &Store,
+    sessions: &StdMutex<Vec<Arc<Entry>>>,
+    copies: impl IntoIterator<Item = Saved>,
+) {
+    for saved in copies {
+        let id = &saved.session.id;
+        let _writing = store.writing();
+        // Removed meanwhile: it is not to come back.
+        if listed(sessions, id).is_none() {
+            continue;
+        }
+        if let Err(error) = store.write(&saved) {
+            tracing::warn!(%error, chat = %id, "could not save a chat before the end");
+        }
+        store.forget_failure(id);
+        store.taken_care_of(id);
     }
 }
 
@@ -3665,14 +3723,14 @@ async fn save_when_dirty(store: Arc<Store>, sessions: Arc<StdMutex<Vec<Arc<Entry
     loop {
         tokio::select! {
             _ = store.woken() => {
-                if store.closed() {
+                if store.closed() || store.frozen() {
                     return;
                 }
                 store.settle(SAVE_DELAY).await;
             }
             _ = store.retry_due() => {}
         }
-        if store.closed() {
+        if store.closed() || store.frozen() {
             return;
         }
         let (store, sessions) = (store.clone(), sessions.clone());

@@ -895,7 +895,7 @@ command runs on. The code is
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
-  `Core::shutdown()` kills it, and `Core::gone()` waits until it is over, also
+  `Core::shutdown()` kills it, and `Core::quit()` waits until it is over, also
   when it was only just being started. `POST /stop` ends the agent only. A daemon
   that is itself killed (`kill -9`) cannot do either.
 - **The agent is told** with the next message: every
@@ -1076,13 +1076,18 @@ chat was last saved:
 - A saved file that cannot be read (damaged, another version, not named after
   its chat) is logged and skipped; the other chats still come back. A chat
   saved before there was a `requested_model` has none.
-- When the daemon is told to stop, `Core::shutdown()` calls
+- When the daemon is told to stop, `Core::quit()` does all of what follows in
+  3 seconds at most. A chat whose lock is held by a start that hangs, or a disk
+  that hangs, delays neither the other chats' leaving nor the terminals, and
+  when the time is up the process ends without them. A chat that was just being
+  carried on, and whose agent is not started any more, stays cut off: the next
+  daemon continues it. First `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
   ending. From then on it announces nothing and starts no agent, or a client
   would take the end of a turn for the time to send its next message.
-  `Core::gone()` then waits until the agents have left and the commands started
-  from chats are over, 3 seconds at most. An agent that is asked to leave ends
+  `Core::quit()` then waits until the agents have left and the commands started
+  from chats are over. An agent that is asked to leave ends
   its own commands, but it needs a moment for that: Claude Code 2.1.352 took
   0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
   that has not left after 2 s is killed, and what it was running with it.

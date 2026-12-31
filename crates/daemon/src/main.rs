@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{bail, Context as _};
 use clap::Parser;
@@ -31,8 +32,16 @@ struct Args {
     data_dir: Option<PathBuf>,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let ended = runtime.block_on(run());
+    // Dropped, it would wait for a write to a disk that hangs, for good. It
+    // needs a moment to take down agents that would not leave.
+    runtime.shutdown_timeout(Duration::from_millis(250));
+    ended
+}
+
+async fn run() -> anyhow::Result<()> {
     workspace_daemon::logging::init();
 
     let args = Args::parse();
@@ -85,8 +94,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("shutting down");
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
-            core.shutdown();
-            core.gone().await;
+            core.quit().await;
         }
     }
     Ok(())
