@@ -13,6 +13,7 @@ import { useWorkspace } from "../../app/workspace/store";
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import "./welcome.css";
 import { LoaderMark } from "../../app/ui/Loader";
+import { focusForTyping } from "../../lib/touch";
 
 /** "⌘O" as separate keys; "Ctrl+O" elsewhere. */
 function keys(): string[] {
@@ -32,7 +33,7 @@ export function Welcome() {
   const errorId = useId();
 
   useEffect(() => {
-    if (asking) input.current?.focus();
+    if (asking) focusForTyping(input.current);
   }, [asking]);
 
   const submit = async (event: FormEvent) => {

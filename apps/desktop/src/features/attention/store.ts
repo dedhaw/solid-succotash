@@ -11,6 +11,7 @@
 import { create } from "zustand";
 import { homeOf } from "../../app/workspace/store";
 import type { ChatSession, ToolKind } from "../agents/chat";
+import { showsWhole } from "../agents/whole";
 
 /** One thing waiting for a person. */
 export interface AttentionItem {
@@ -35,6 +36,8 @@ export interface AttentionItem {
   kind: ToolKind | null;
   /** The command, path, pattern or URL; the tool's name when it has none. */
   target: string | null;
+  /** `target` is not all that is asked: only the chat shows it, and only there can it be allowed. */
+  partial?: true;
   /** When the agent asked (ms since the epoch, the daemon's clock). */
   at: number;
 }
@@ -72,6 +75,7 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
         requestId: request.request_id,
         kind: request.kind,
         target: request.target ?? request.tool,
+        ...(showsWhole(request) ? {} : { partial: true as const }),
         at: request.at_ms,
       });
     }

@@ -59,6 +59,16 @@ describe("changes client", () => {
     ]);
   });
 
+  it("asks for a whole branch, and for a diff against where it began", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(answer({})));
+    await listChanges("/w", undefined, "branch");
+    await fileDiff("/w", { path: "a.ts" }, undefined, "abc");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://host:1/api/changes?worktree=%2Fw&against=branch",
+      "http://host:1/api/changes/diff?worktree=%2Fw&path=a.ts&base=abc",
+    ]);
+  });
+
   it("passes the abort signal on and surfaces the daemon's error", async () => {
     const controller = new AbortController();
     fetchMock.mockResolvedValue(

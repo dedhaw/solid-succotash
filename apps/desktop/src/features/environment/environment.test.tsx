@@ -8,6 +8,7 @@ import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
 import { useSubagentView } from "../agents/subagent";
+import { useReviewAgainst } from "../editor/open";
 import { diffLines, PEEK_LINES } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
 import { agentRows, BUSY_POLL_MS, busyCount, QUIET_POLL_MS, resetEnv } from "./data";
@@ -299,6 +300,16 @@ describe("Files", () => {
     expect(await page("files").findByText("No files")).toBeInTheDocument();
   });
 
+  it("closes the Environment menu when a file opens, and not for a folder", async () => {
+    render(<EnvTray shown menu />);
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    const files = page("files");
+    await userEvent.click(await files.findByRole("button", { name: "app" }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(true);
+    await userEvent.click(files.getByRole("button", { name: "README.md" }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(false);
+  });
+
   it("opens a diagram as a drawing, not as its JSON", () => {
     act(() => openFile("/code/app", "diagrams/flow.excalidraw"));
     const tabs = () => useWorkspace.getState().panes.flatMap((pane) => pane.tabs);
@@ -559,6 +570,31 @@ describe("Changes", () => {
     ).toEqual(["review:/code/app-feature", "review:/code/app"]);
   });
 
+  it("closes the Environment menu once the review is open, and not for a peek", async () => {
+    render(<EnvTray shown menu />);
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    const changes = page("changes");
+    await userEvent.click(await changes.findByRole("button", { name: /page\.tsx/ }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(true);
+    await userEvent.click(changes.getByRole("button", { name: "Review changes" }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(false);
+  });
+
+  it("offers the branch when nothing is uncommitted, but not in the repository's own checkout", async () => {
+    routes["GET /api/changes"] = () => changesOf([]);
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await changes.findByText("No changes");
+    expect(changes.queryByRole("button", { name: "Review branch" })).toBeNull();
+
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
+    await userEvent.click(await changes.findByRole("button", { name: "Review branch" }));
+    expect(useReviewAgainst.getState()["/code/app-feature"]).toBe("branch");
+    expect(
+      useWorkspace.getState().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ref)),
+    ).toContain("review:/code/app-feature");
+  });
+
   it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {
     render(<EnvTray shown />);
     const changes = page("changes");
@@ -600,6 +636,19 @@ describe("Changes", () => {
 describe("Agents", () => {
   beforeEach(() => {
     useWorkspace.setState({ trayTab: "agents" });
+  });
+
+  it("closes the Environment menu when an agent is shown or started", async () => {
+    routes["GET /api/agents/chats"] = () => [chat({ title: "Fix login" })];
+    const { container } = render(<EnvTray shown menu />);
+    const menu = () => useWorkspace.getState().trayMenuOpen;
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    await waitFor(() => expect(container.querySelector(".env-amain")).not.toBeNull());
+    await userEvent.click(container.querySelector(".env-amain") as HTMLElement);
+    expect(menu()).toBe(false);
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    await userEvent.click(page("agents").getByRole("button", { name: "New agent" }));
+    expect(menu()).toBe(false);
   });
 
   it("lists the workspace's agents with their sub-agents, and counts the busy ones", async () => {
@@ -730,14 +779,21 @@ describe("Agents", () => {
       chat({
         status: "needs",
         pending: [
-          { request_id: "r3", item_id: "i9", tool: "Write", kind: "other", target: null, at_ms: 1 },
+          {
+            request_id: "r3",
+            item_id: "i9",
+            tool: "Bash",
+            kind: "command",
+            target: "ls",
+            at_ms: 1,
+          },
         ],
       }),
     ];
     const toasts = () => useOverlays.getState().toasts.map((toast) => toast.text);
     const answers = () => calls.filter((call) => call.method === "POST").length;
     render(<EnvTray shown />);
-    const allow = await page("agents").findByRole("button", { name: "Allow Claude Code: Write" });
+    const allow = await page("agents").findByRole("button", { name: "Allow Claude Code: ls" });
 
     // No route: the fake daemon answers not_found, as for a request that is gone.
     await userEvent.click(allow);
@@ -752,6 +808,38 @@ describe("Agents", () => {
     await waitFor(() => expect(toasts()).toEqual(["the daemon went away"]));
     // It can be tried again.
     expect(allow).toBeEnabled();
+  });
+
+  it("shows the chat instead of Allow when it cannot show all that is asked", async () => {
+    const request = { request_id: "r4", item_id: "i9", at_ms: 1 };
+    routes["GET /api/agents/chats"] = () => [
+      chat({
+        status: "needs",
+        pending: [
+          {
+            ...request,
+            tool: "Bash",
+            kind: "command",
+            target: "echo a",
+            detail: { type: "command", text: "echo a; rm x" },
+          },
+        ],
+      }),
+    ];
+    render(<EnvTray shown />);
+    act(() => {
+      useWorkspace.getState().openTab("term");
+    });
+    const agents = page("agents");
+    const show = await agents.findByRole("button", {
+      name: "Show Claude Code's request in its chat",
+    });
+    expect(agents.queryByRole("button", { name: /^Allow/ })).toBeNull();
+    expect(agents.getByRole("button", { name: "Deny Claude Code: echo a" })).toBeInTheDocument();
+    expect(agents.getByText(/There is more to it/)).toBeInTheDocument();
+    await userEvent.click(show);
+    const pane = useWorkspace.getState().panes[0];
+    expect(pane?.tabs.find((tab) => tab.id === pane.active)?.kind).toBe("agent");
   });
 
   it("shows the agent's tab on a click", async () => {
