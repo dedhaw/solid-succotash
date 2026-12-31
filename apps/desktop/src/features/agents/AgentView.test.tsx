@@ -1279,6 +1279,27 @@ describe("the mode", () => {
     expect(options).not.toHaveProperty("body.mode");
   });
 
+  it("is one that the harness has", async () => {
+    const user = userEvent.setup();
+    const chat_modes = ["ask", "accept_edits", "plan"];
+    const usable = { ...codex, auth: "signed_in", chat: true, modes: true, chat_modes } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [OPUS], "Opus 5.5"), { ...listed(usable, [GPT]), chat: true }];
+    await show();
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    // It has no Auto, so it asks.
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    for (const next of ["Accept edits", "Plan", "Ask"]) {
+      await user.click(mode());
+      expect(mode()).toHaveAccessibleName(`Mode: ${next}`);
+    }
+    await user.type(box(), "/mode auto{Enter}");
+    expect(await screen.findByText(/"auto" is not a mode/)).toBeInTheDocument();
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+  });
+
   it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {
     const user = userEvent.setup();
     await show();

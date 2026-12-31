@@ -821,7 +821,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             )
         : all;
     return matchChoices(marked, argument.arg);
-  }, [argued, argument, ofModel, models, providerId, modelId, mode, modes, levels, effort, effortInUse]);
+  }, [
+    argued,
+    argument,
+    ofModel,
+    models,
+    providerId,
+    modelId,
+    mode,
+    modes,
+    levels,
+    effort,
+    effortInUse,
+  ]);
   // A command that needs its argument starts on a row: the model in use, else
   // the first. One that runs without starts on none, and Enter sends what is typed.
   const choiceStart =
@@ -1569,7 +1581,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         const wanted = modeNamed(command.run === "plan" ? "plan" : args, modes);
         if (!hasModes) setError(`${name} has no modes.`);
         else if (wanted) pickMode(wanted);
-        else setError(`"${args}" is not a mode. ${name} has: ${modes.map(chatModeName).join(", ")}.`);
+        else
+          setError(`"${args}" is not a mode. ${name} has: ${modes.map(chatModeName).join(", ")}.`);
         return true;
       }
       case "model": {

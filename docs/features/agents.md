@@ -60,11 +60,13 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
 | `GET /spawned` | Lists the worktrees agents created that are still there, oldest first | `SpawnedWorktree[]` |
 
-    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat, images }
+    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat, images, modes, chat_modes }
       auth: "signed_in" | "signed_out" | "unknown"
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
+      modes: true when its chats have a mode
+      chat_modes: the modes they can be in, in the order of the switch
 
     ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
       provider, name, chat: the Provider's id, name and chat
@@ -745,7 +747,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   risky, so routine commands are not asked about), `"ask"` (edits and commands
   are asked about), `"accept_edits"` (file edits are made, the rest is asked
   about) or `"plan"` (it reads and plans and changes nothing). There is no
-  mode that skips every check. `POST /mode` works in the middle of a turn and
+  mode that skips every check. A provider can have fewer (`chat_modes`): a new
+  chat that asks for another starts in the provider's own default, and
+  `POST /mode` answers `400 invalid`. `POST /mode` works in the middle of a turn and
   holds from the agent's next action. In an ended chat that is `resumable` it
   starts nothing: the mode is kept on the session (and `session` published),
   and the agent is started in it by the next message. In an ended chat that
@@ -1933,9 +1937,10 @@ What an Antigravity chat does and does not do (`chat/acp/`,
 1.6.7 through a daemon and with lines it wrote. The model was a stand-in and
 the home empty: nothing was tried with a real model or a Google sign-in.
 
-- **It asks before it runs a command or changes a file.** The chat puts agy in
-  the mode that does (`default`) before the first message, and again at once
-  when agy leaves it.
+- **Its modes are Ask, Accept edits and Plan**, and a chat starts in Ask. agy
+  has none that acts by itself. It asks before it runs a command in each, and
+  before it changes a file in all but Accept edits. The chat puts agy in the
+  mode before the first message, and again at once when agy leaves it.
 - **With "Tool Permission" at `always-proceed` in agy's own settings there is
   no chat**: agy then asks in no mode. Each message fails and says what to
   change (`never_asks` in `agents/antigravity.rs`). A rule there that allows a
@@ -1958,7 +1963,7 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   the thinking level (`gemini-3.8-flash-low`), so there is no separate choice.
 - agy gives a file before and after a change; `line_diff.rs` finds the lines.
 - After a restart `session/resume` goes on with the conversation.
-- Pictures and the context meter work. Not there: usage limits, cost, modes,
+- Pictures and the context meter work. Not there: usage limits, cost,
   slash commands, agy's list of steps as a plan, forking and rewinding.
 
 ### Adding a provider

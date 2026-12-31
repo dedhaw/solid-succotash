@@ -121,6 +121,9 @@ describe("modeNamed", () => {
     // `a` could be three of them.
     expect(modeNamed("a")).toBeNull();
     expect(modeNamed("sideways")).toBeNull();
+    // Only among those the agent has.
+    expect(modeNamed("auto", ["ask", "plan"])).toBeNull();
+    expect(modeNamed("a", ["ask", "plan"])).toBe("ask");
     expect(modeNamed("")).toBeNull();
   });
 });

@@ -221,10 +221,7 @@ const plain = (word: string) => word.toLowerCase().replace(/[\s_-]+/g, "");
  * and `Accept edits` are one mode, and the first letters are enough when
  * only one mode starts with them. Null when it names none.
  */
-export function modeNamed(
-  word: string,
-  modes: readonly ChatMode[] = CHAT_MODES,
-): ChatMode | null {
+export function modeNamed(word: string, modes: readonly ChatMode[] = CHAT_MODES): ChatMode | null {
   const wanted = plain(word);
   if (wanted === "") return null;
   const exact = modes.find((mode) => plain(mode) === wanted);

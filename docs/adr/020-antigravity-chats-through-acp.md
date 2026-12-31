@@ -62,8 +62,9 @@ What agy does differently, and the owner accepted:
   shown as raw text until the codec learns it.
 
 ### Rules
-- The conversation MUST be in the mode that asks (`default`) before a message
-  is sent. If agy refuses that, nothing is sent.
+- The conversation MUST be in the mode the person chose for the chat before a
+  message is sent, and in the one that asks (`default`) if they chose none. If
+  agy refuses that, nothing is sent.
 - With `toolPermission` at `always-proceed` in the person's own agy settings,
   agy asks in no mode, and `agy acp` has no switch against it. A chat then
   MUST NOT send a message. It says what to change, or to use a terminal. Rules
@@ -79,7 +80,10 @@ What agy does differently, and the owner accepted:
 
 ## Enforced by
 
+- `crates/core/src/agents/chat/acp/run_tests.rs`:
+  `it_has_no_mode_that_acts_by_itself`.
 - `crates/core/src/agents/chat/acp/tests.rs`:
+  `it_is_in_the_mode_of_the_chat_before_a_message`,
   `a_message_waits_until_the_conversation_asks_first`,
   `nothing_is_sent_if_it_cannot_be_made_to_ask`,
   `nothing_is_sent_if_the_persons_settings_have_it_never_ask`,
