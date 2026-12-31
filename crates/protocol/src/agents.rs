@@ -436,6 +436,42 @@ pub enum ChatItemBody {
         /// agent itself did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent: Option<String>,
+        /// When the provider said that it began. Absent while it waits to,
+        /// and from a daemon older than this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+    },
+    /// A workflow the agent started: a script that runs many agents, in
+    /// phases. It runs in the background: the turn can end before it does.
+    Workflow {
+        name: String,
+        description: Option<String>,
+        /// `denied`: it was not allowed to run.
+        status: ToolStatus,
+        /// When the provider said that it began.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+        /// Every phase the script names, also those not reached yet.
+        #[serde(default)]
+        phases: Vec<WorkflowPhase>,
+        /// Its agents so far, in the order the script started them: how many
+        /// there will be is not known. At most 200.
+        #[serde(default)]
+        agents: Vec<WorkflowAgent>,
+        /// Agents that are not in `agents`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        agents_omitted: u32,
+        /// Tool calls, tokens and time of the whole workflow, as the provider
+        /// counts them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_uses: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        /// Why it `failed`, on one line. Absent when the provider did not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The agent asks to be allowed to do something. Answer with
     /// `POST /api/agents/chats/{id}/permissions/{request_id}` while `pending`.
@@ -652,6 +688,10 @@ pub struct RateLimit {
     pub status: String,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -752,10 +792,68 @@ pub struct PendingPermission {
     pub suggestions: Vec<PermissionSuggestion>,
 }
 
+/// One phase of a `workflow` item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPhase {
+    /// What [`WorkflowAgent::phase`] names it by.
+    pub index: u32,
+    pub title: String,
+}
+
+/// One agent of a `workflow` item. Texts are on one line and cut to at most
+/// 240 characters; a number is absent until the provider has reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowAgent {
+    /// Unique in its workflow.
+    pub index: u32,
+    pub label: Option<String>,
+    /// `index` of its phase. Absent: it belongs to none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<u32>,
+    pub status: WorkflowAgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How its task begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// While it runs: the tool it used last, by the provider's name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// While it runs: what it used that tool on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_uses: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// How its answer begins, once it is `done`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Why it `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowAgentStatus {
+    /// Asked for, and not begun: it waits for a free place.
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    /// Cut short with the workflow.
+    Stopped,
+}
+
 /// A sub-agent of a chat session, as listed in [`ChatSession::subagents`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentSummary {
-    /// The `subagent` item of the transcript.
+    /// The `subagent` or `workflow` item of the transcript.
     pub item_id: String,
     pub name: String,
     pub description: Option<String>,
@@ -1714,6 +1812,7 @@ mod tests {
                 duration_ms: None,
                 result: None,
                 subagent: None,
+                started_at_ms: None,
             }
         );
         // And what is not there is not written: an older client sees what
