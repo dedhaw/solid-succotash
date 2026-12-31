@@ -45,7 +45,7 @@ its worktrees underneath.
 | Layer | Path |
 |---|---|
 | Wire types | `crates/protocol/src/worktrees.rs` |
-| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`) |
+| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`, `pulls.rs`) |
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
 | UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types) |
 
@@ -65,6 +65,7 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `GET` | `/` | optional `?repo=<id>` | `RepoWorktrees[]` |
 | `POST` | `/` | `CreateWorktree` | `Worktree` |
 | `DELETE` | `/` | `?repo=<id>&path=<abs path>[&force=true]` | `204` |
+| `GET` | `/pulls` | optional `?repo=<id>`, `&fresh=true` | `RepoPulls[]` |
 
 ```ts
 type Repo = { id: string; path: string; name: string };
@@ -91,6 +92,26 @@ type CreateWorktree = {
   base?: string;         // start point of a new branch; default HEAD of the main worktree
   path?: string;         // absolute or ~/…; default <repo parent>/<repo name>-<branch>
 };
+
+type PullRequest = {
+  number: number;
+  title: string;
+  url: string;           // its page on GitHub
+  state: "open" | "merged" | "closed";
+  draft: boolean;
+  checks: "none" | "pending" | "passing" | "failing";
+  auto_merge: boolean;   // set to merge by itself when its requirements are met
+  conflicts: boolean;    // GitHub says it cannot be merged cleanly
+  review: "approved" | "changes_requested" | "review_required" | null;
+};
+
+type WorktreePull = { path: string; branch: string; pull: PullRequest };
+
+type RepoPulls = {
+  repo: string;               // Repo id
+  pulls: WorktreePull[];      // worktrees without a pull request are left out
+  unavailable: string | null; // why they could not be looked up; pulls is empty then
+};
 ```
 
 With `new_branch` omitted, a local branch of that name is checked out. If there
@@ -111,6 +132,52 @@ Notes for callers:
   refuses are `400 invalid`, with git's own explanation as the message (minus
   the `fatal:` prefix). An unknown repository id, or a path that is not one of
   the repository's worktrees, is `404 not_found`.
+
+## Pull requests
+
+`GET /pulls` says which GitHub pull request belongs to each worktree's branch.
+The daemon does not talk to GitHub itself: it runs the `gh` command-line tool
+in the repository, so `gh` must be installed and signed in (`gh auth login`)
+on the daemon's machine, and the repository needs a GitHub remote.
+
+For each repository `gh pr list` is run twice at the same time: once for the
+open pull requests (up to 100) with their checks, review decision, auto-merge
+and whether they conflict, and once for the 100 latest in any state, of which
+the merged and closed ones are used. Those carry no checks or review:
+`checks` is `none`, `review` is null, the flags are false.
+
+A worktree on branch B at commit H gets:
+
+1. the open pull request whose head branch is B in this repository; else
+2. an open pull request from a fork whose head commit is H (a fork's branch
+   name says nothing about the local one); else
+3. a merged or closed pull request whose head commit is H, from branch B or
+   from a fork. Once the branch has moved on, the old pull request no longer
+   describes it and nothing is shown.
+
+When several fit a rule the highest number wins, except that in rule 3 a
+merged pull request beats a closed one. A worktree that is bare, detached or
+prunable never has one, and a worktree with no match is left out of `pulls`.
+
+`checks` sums up the checks of the head commit: `failing` if any check failed,
+timed out, was cancelled, needs action, or a commit status is `failure` or
+`error`; else `pending` if any has not finished; else `passing`; `none` when
+there are no checks.
+
+What `gh` answered is kept per repository for 30 seconds, and calls that
+arrive while `gh` is running wait for that one answer. `fresh=true` asks
+again, but still shares a lookup that is already running. The worktrees are
+matched against the kept answer on every call, so a worktree created a second
+ago shows its pull request at once. Removing a repository drops what was kept.
+
+The endpoint fails only for an unknown `repo` id (`404`) or a query that does
+not parse (`400`). When pull requests cannot be looked up, that repository's
+`unavailable` holds a one-line reason and `pulls` is empty: `gh is not
+installed`, not signed in, no git remote or none on GitHub, no answer within
+20 seconds, the repository cannot be listed, or the first line of whatever
+else `gh` printed. A failure is kept for 10 seconds rather than 30, so the
+pull requests appear soon after `gh` is installed or signed in. A repository
+with no worktree on a branch answers with empty `pulls` without running `gh`.
 
 ## Events
 
@@ -163,7 +230,8 @@ read at the moment.
   still there.
 - **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
   `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
-  `remove(request)`, `repo_root(path)` (the repository containing a path, or
+  `remove(request)`, `pulls(repo, fresh)` (the `RepoPulls` of one repository
+  or of all, see "Pull requests"), `repo_root(path)` (the repository containing a path, or
   an `Invalid` error saying why it is not one) and `worktree_root(path)` (the
   path, if it is the root of a worktree of a registered repository; the gate
   for features that run git in a directory a client names).
@@ -186,17 +254,29 @@ read at the moment.
   given repository; it cannot be pointed at an arbitrary directory.
 - Git runs with prompts disabled and a two-minute limit, so a hook waiting for
   input cannot hold a request open.
+- `gh` is run the same way: a fixed argument array with nothing from a client
+  in it, in the directory of a registered repository, with prompts and the
+  update notice off and a 20-second limit. `GH_REPO` and the `GIT_DIR` family
+  are removed from its environment, so it always asks about the repository it
+  is run in. It only reads (`gh pr list`); the daemon never changes a pull
+  request.
 
 ## Tests
 
 - `crates/core/src/worktrees/`: parser cases in `porcelain.rs`; `tests.rs`
   drives the service against real repositories in temp directories (detached,
   locked, prunable, bare, dirty, forced removal, bad input, remote-only
-  branches, `~` paths).
-- `crates/daemon/tests/worktrees.rs`: the routes end to end.
+  branches, `~` paths). `pulls.rs` tests reading `gh`'s JSON, summing up
+  checks and the matching rules; `tests.rs` drives `pulls` with a script
+  standing in for `gh` (matching, keeping answers, `fresh`, shared lookups,
+  failures, a missing or stuck `gh`).
+- `crates/daemon/tests/worktrees.rs`: the routes end to end. No test reaches
+  GitHub: the `/pulls` route test uses a repository with no remote, where `gh`
+  (if there is one) stops before sending anything.
 - `apps/desktop/src/features/worktrees/Panel.test.tsx`: the panel against a
   fake daemon, including every reload trigger and when the active worktree is
   and is not cleared.
 
 Requires git 2.36 or newer on the daemon's machine (for
-`git worktree list --porcelain -z`).
+`git worktree list --porcelain -z`). Pull requests also need the GitHub CLI
+(`gh`), signed in; without it everything else works.

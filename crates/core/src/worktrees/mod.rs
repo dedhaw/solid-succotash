@@ -5,6 +5,8 @@
 //! Everything else is read from git on demand, so the daemon never disagrees
 //! with what `git worktree list` says. Which agents run in a worktree is not
 //! stored here: clients join on the `worktree` field of agent sessions.
+//! The pull request of each worktree's branch comes from the `gh` CLI: see
+//! `pulls`.
 //!
 //! Every mutation publishes `worktrees` / `changed` with `{ repo }`, where
 //! `repo` is the repository's path. A worktree that appears also publishes
@@ -14,6 +16,7 @@
 
 pub(crate) mod git;
 mod porcelain;
+mod pulls;
 mod watch;
 
 use std::collections::HashMap;
@@ -31,6 +34,8 @@ use crate::{Context, Error, Result};
 
 pub struct Service {
     inner: Arc<Inner>,
+    /// Pull requests of each repository, as `gh` last reported them.
+    pulls: pulls::Lookup,
     /// After `inner`, so the task wakes once the state is gone.
     _stop: StopWatching,
 }
@@ -105,6 +110,7 @@ impl Service {
         watch::start(&inner, options);
         Self {
             _stop: StopWatching(inner.wake.clone()),
+            pulls: pulls::Lookup::new(pulls::Options::default()),
             inner,
         }
     }
@@ -170,6 +176,7 @@ impl Service {
             self.inner.lock_seen().remove(&repo.id);
             repo
         };
+        self.pulls.forget(&repo.id);
         self.inner.wake.notify_one();
         self.changed(&repo);
         Ok(())

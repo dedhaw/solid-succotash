@@ -131,6 +131,81 @@ pub struct WorktreeRemoved {
     pub path: String,
 }
 
+/// Where a pull request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Open,
+    Merged,
+    /// Closed without being merged.
+    Closed,
+}
+
+/// The checks of a pull request's head commit, as one answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullChecks {
+    /// No checks ran, or they were not looked up (a merged or closed pull
+    /// request).
+    None,
+    /// At least one check has not finished, and none failed so far.
+    Pending,
+    Passing,
+    /// At least one check failed, timed out, was cancelled or needs action.
+    Failing,
+}
+
+/// What reviewers decided, when the repository asks for reviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullReview {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+/// A GitHub pull request, as much of it as a worktree row shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    /// Its page on GitHub.
+    pub url: String,
+    pub state: PullState,
+    pub draft: bool,
+    pub checks: PullChecks,
+    /// Set to merge by itself once its requirements are met.
+    pub auto_merge: bool,
+    /// GitHub says it cannot be merged cleanly.
+    pub conflicts: bool,
+    /// `None` when no review is asked for, or for a pull request that is no
+    /// longer open.
+    pub review: Option<PullReview>,
+}
+
+/// The pull request of the branch a worktree has checked out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreePull {
+    /// Absolute path of the worktree, as in [`Worktree::path`].
+    pub path: String,
+    /// Short name of the branch it has checked out.
+    pub branch: String,
+    pub pull: PullRequest,
+}
+
+/// The pull requests of one repository's worktrees. One per repository in
+/// `GET /api/worktrees/pulls`. A worktree with no pull request is left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoPulls {
+    /// Id of the [`Repo`].
+    pub repo: String,
+    pub pulls: Vec<WorktreePull>,
+    /// Why pull requests could not be looked up for this repository (`gh` is
+    /// not installed or not signed in, there is no GitHub remote, it took too
+    /// long), in words for the user. `pulls` is empty then.
+    pub unavailable: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +248,56 @@ mod tests {
         let request: RemoveWorktree =
             serde_json::from_str(r#"{ "repo": "r1", "path": "/x" }"#).unwrap();
         assert!(!request.force);
+    }
+
+    #[test]
+    fn a_pull_request_is_snake_case_on_the_wire_with_a_null_review() {
+        let pulls = RepoPulls {
+            repo: "r1".into(),
+            pulls: vec![WorktreePull {
+                path: "/r-x".into(),
+                branch: "x".into(),
+                pull: PullRequest {
+                    number: 7,
+                    title: "Add x".into(),
+                    url: "https://github.com/o/r/pull/7".into(),
+                    state: PullState::Open,
+                    draft: false,
+                    checks: PullChecks::Passing,
+                    auto_merge: true,
+                    conflicts: false,
+                    review: None,
+                },
+            }],
+            unavailable: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&pulls).unwrap(),
+            serde_json::json!({
+                "repo": "r1",
+                "pulls": [{
+                    "path": "/r-x",
+                    "branch": "x",
+                    "pull": {
+                        "number": 7,
+                        "title": "Add x",
+                        "url": "https://github.com/o/r/pull/7",
+                        "state": "open",
+                        "draft": false,
+                        "checks": "passing",
+                        "auto_merge": true,
+                        "conflicts": false,
+                        "review": null,
+                    },
+                }],
+                "unavailable": null,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(PullReview::ChangesRequested).unwrap(),
+            "changes_requested"
+        );
+        assert_eq!(serde_json::to_value(PullChecks::None).unwrap(), "none");
+        assert_eq!(serde_json::to_value(PullState::Merged).unwrap(), "merged");
     }
 }
