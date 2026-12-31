@@ -320,7 +320,9 @@ describe("the open repositories", () => {
     workspace().openRepo("r2");
     workspace().openRepo("r1");
     useShell.getState().setActiveWorktree("/code/gone");
-    expect(workspace().repo).toMatchObject({ provisional: true, path: "/code/gone" });
+    // Until the list says otherwise it is one more workspace of the repository on screen.
+    expect(workspace().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
+    expect(workspace().workspaceId).toBe("/code/gone");
     workspace().syncDaemon([APP3, SITE, DOCS], null);
     expect(workspace().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
     expect(useShell.getState().activeWorktree).toBe("/code/app");
@@ -337,7 +339,7 @@ describe("the open repositories", () => {
   it("a list asked for before the worktree was selected cannot say it is gone", () => {
     workspace().openRepo("r1");
     useShell.getState().setActiveWorktree("/code/app-new");
-    expect(workspace().repo?.provisional).toBe(true);
+    expect(workspace().workspaceId).toBe("/code/app-new");
     workspace().syncDaemon([APP3, SITE, DOCS], null, false);
     expect(useShell.getState().activeWorktree).toBe("/code/app-new");
     // Nor while a repository that may hold it cannot be read.

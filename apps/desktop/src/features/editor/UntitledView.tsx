@@ -8,7 +8,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 
 import { formatShortcut } from "../../app/commands";
 import { confirm } from "../../app/overlays";
 import { findTab } from "../../app/workspace/model";
-import { useWorkspace } from "../../app/workspace/store";
+import { findTabAnywhere, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import type { TabViewProps } from "../tabs";
 import { createEntry, writeFile } from "./api";
@@ -80,13 +80,17 @@ export async function saveUntitled(
 
   const workspace = useWorkspace.getState();
   const ref = fileRef(root, path);
-  const other = findTab(workspace, (tab) => tab.ref === ref && tab.id !== tabId);
-  const mine = findTab(workspace, (tab) => tab.id === tabId);
+  // Wherever the tab is by now: another workspace may have been selected
+  // while the file was being written, and the tab is then in a parked stage.
+  const mine = findTabAnywhere(workspace, (tab) => tab.id === tabId);
+  const parked = mine && mine.ws !== null && mine.ws !== workspace.workspaceId;
+  const stage = (parked && mine.ws !== null ? workspace.parked[mine.ws] : undefined) ?? workspace;
+  const other = findTab(stage, (tab) => tab.ref === ref && tab.id !== tabId);
   dropUntitled(tabId);
   workspace.setTabDirty(tabId, false);
   if (other) {
     // The file replaced is open already: go there, and let it pick the new text up.
-    workspace.activateTab(other.pane.id, other.tab.id);
+    if (stage === workspace) workspace.activateTab(other.pane.id, other.tab.id);
     void useEditor.getState().revalidate(docIdOf(root, path));
     if (mine) useWorkspace.getState().closeTab(mine.pane.id, tabId, true);
   } else {

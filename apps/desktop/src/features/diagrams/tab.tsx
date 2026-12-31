@@ -6,8 +6,8 @@
  */
 import { useCallback } from "react";
 import { ShapesIcon } from "../../app/icons/ws";
-import { useShell } from "../../app/store";
-import { tabWorkspace, useWorkspace } from "../../app/workspace/store";
+import { useWorkspace } from "../../app/workspace/store";
+import { useTabRoot } from "../../app/workspace/useTabRoot";
 import type { TabKindDef, TabViewProps } from "../tabs";
 import { DiagramsView } from "./DiagramsPanel";
 import { displayName } from "./names";
@@ -17,8 +17,7 @@ function DiagramsTab({ tab, visible }: TabViewProps) {
   const tabId = tab.id;
   // The tab's own workspace, not the selected one: the view stays mounted,
   // hidden, while another workspace is selected, and keeps its diagram.
-  const home = useWorkspace((state) => tabWorkspace(state, tab)?.path ?? null);
-  const active = useShell((state) => state.activeWorktree);
+  const worktree = useTabRoot(tab);
   const onFile = useCallback(
     (file: string | null) =>
       // The tab is named after the diagram it shows, for the strip and the sidebar.
@@ -29,12 +28,7 @@ function DiagramsTab({ tab, visible }: TabViewProps) {
     [tabId],
   );
   return (
-    <DiagramsView
-      visible={visible}
-      file={refToFile(tab.ref)}
-      onFile={onFile}
-      worktree={home ?? active}
-    />
+    <DiagramsView visible={visible} file={refToFile(tab.ref)} onFile={onFile} worktree={worktree} />
   );
 }
 

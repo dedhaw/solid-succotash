@@ -335,6 +335,30 @@ export function nameTab(state: PaneState, tabId: string, name: string | null): P
   });
 }
 
+/**
+ * Takes in tabs that were open in another stage: they go last in the focused
+ * pane, and what was in front stays in front. The tabs keep their ids, so
+ * their views are not remounted.
+ */
+export function adoptTabs(state: PaneState, tabs: Tab[]): PaneState {
+  const pane = focusedPane(state);
+  if (!pane || tabs.length === 0) return state;
+  return replacePane(state, { ...pane, tabs: [...pane.tabs, ...tabs] });
+}
+
+/** A stage made of these tabs alone: one pane, the first tab in front. Null without tabs. */
+export function stageOfTabs(tabs: Tab[]): PaneState | null {
+  const first = tabs[0];
+  if (!first) return null;
+  const pane: Pane = { id: newId("p"), tabs, active: first.id };
+  return {
+    layout: "single",
+    tree: { type: "pane", id: pane.id },
+    panes: [pane],
+    focusedPane: pane.id,
+  };
+}
+
 export function activateTab(state: PaneState, paneId: string, tabId: string): PaneState {
   const pane = findPane(state, paneId);
   if (!pane?.tabs.some((tab) => tab.id === tabId)) return state;

@@ -13,15 +13,16 @@ import { useShell } from "../../app/store";
 import { findTab, type PaneState, type Tab } from "../../app/workspace/model";
 import {
   findTabAnywhere,
+  onTabsDropped,
   showTab,
-  tabWorkspace,
+  tabRoot,
   useWorkspace,
   type WorkspaceState,
 } from "../../app/workspace/store";
 import { DaemonError, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { createTerminal, listTerminals, removeTerminal } from "./api";
-import type { TerminalInfo } from "./types";
+import type { TerminalActivity, TerminalInfo } from "./types";
 
 interface TerminalsState {
   /** The daemon's terminals, oldest first. Null until its first answer. */
@@ -42,12 +43,17 @@ export function folderName(path: string): string {
 }
 
 let latest = 0;
+/** How many answers to "which terminals are there" are on their way. */
+let asking = 0;
 
 /** Asks the daemon for its terminals. Resolves with the list, or null when it could not be read. */
 export async function refreshTerminals(): Promise<TerminalInfo[] | null> {
   const ticket = ++latest;
+  asking += 1;
   try {
-    const list = await listTerminals();
+    const list = await listTerminals().finally(() => {
+      asking -= 1;
+    });
     // A slower, older answer must not overwrite a newer one.
     if (ticket !== latest) return useTerminals.getState().list;
     useTerminals.setState({ list });
@@ -76,6 +82,29 @@ function forget(id: string): void {
   void refreshTerminals();
 }
 
+/**
+ * Puts what an `activity` event says into the list. False when it cannot be
+ * (no list yet, a terminal the list does not hold, a payload without the
+ * fields): the caller then asks for the list.
+ */
+function applyActivity(payload: unknown): boolean {
+  const activity = payload as Partial<TerminalActivity> | null;
+  if (!activity || typeof activity.id !== "string") return false;
+  if (!("command" in activity) || !("live_cwd" in activity)) return false;
+  const list = useTerminals.getState().list;
+  const at = list?.findIndex((terminal) => terminal.id === activity.id) ?? -1;
+  const before = list?.[at];
+  if (!list || !before) return false;
+  const { command: _command, live_cwd: _cwd, ...rest } = before;
+  const next: TerminalInfo = { ...rest };
+  if (typeof activity.command === "string") next.command = activity.command;
+  if (typeof activity.live_cwd === "string") next.live_cwd = activity.live_cwd;
+  // A list on its way may be older than this: let the caller ask again.
+  if (asking > 0) return false;
+  useTerminals.setState({ list: list.map((terminal, index) => (index === at ? next : terminal)) });
+  return true;
+}
+
 let watchers = 0;
 let stopWatching: (() => void) | null = null;
 
@@ -85,7 +114,12 @@ export function useTerminalList(): void {
   useEffect(() => {
     watchers += 1;
     if (watchers === 1) {
-      const stopEvents = subscribe(() => void refreshTerminals(), "terminal");
+      const stopEvents = subscribe((event) => {
+        // What runs in a terminal changes often, and the event says it all:
+        // no need to ask for the whole list again.
+        if (event.kind === "activity" && applyActivity(event.payload)) return;
+        void refreshTerminals();
+      }, "terminal");
       const stopTarget = onDaemonChange(() => {
         latest += 1;
         useTerminals.setState({ list: null });
@@ -177,8 +211,14 @@ export async function startTerminal(tabId: string, cwd?: string): Promise<void> 
   setFailed(tabId, null);
   try {
     const before = findTabAnywhere(useWorkspace.getState(), (tab) => tab.id === tabId);
-    const home = before ? tabWorkspace(useWorkspace.getState(), before.tab)?.path : undefined;
-    const folder = cwd ?? home ?? useShell.getState().activeWorktree;
+    // The tab's own workspace; the active worktree only for a tab on screen.
+    const folder = cwd ?? tabRoot(useWorkspace.getState(), before?.tab ?? { id: tabId });
+    if (!folder && before && before.ws !== useWorkspace.getState().workspaceId) {
+      // A tab of a workspace that is not selected and no longer listed: there
+      // is no folder that is its own, and the selected one's is not.
+      setFailed(tabId, "Could not open a terminal: its workspace is gone.");
+      return;
+    }
     const created = await createTerminal(folder ? { cwd: folder } : {});
     if (typeof created?.id !== "string")
       throw new DaemonError(502, "invalid", "No terminal came back.");
@@ -277,13 +317,21 @@ function endTerminal(id: string): void {
 /**
  * Ends terminals whose tab was closed (or pointed at another terminal). A
  * tab is open while any stage holds it: selecting another workspace parks
- * its stage and ends nothing, while a workspace that goes away (a draft
- * discarded, a worktree removed) takes its stage and so its shells with it.
- * Switching repository swaps every stage at once and ends nothing: those
- * tabs come back with the repository.
+ * its stage and ends nothing, while a worktree that is removed takes its
+ * stage and so its shells with it. (A discarded draft's terminals move to the
+ * main worktree's stage, where they run.) Switching repository swaps every
+ * stage at once and ends nothing: those tabs come back with the repository.
  */
 export function watchClosedTabs(): () => void {
-  return useWorkspace.subscribe((state, previous) => {
+  // A stage dropped while it was not in the store (a draft's, kept while
+  // another repository was on screen): the store tells which tabs went.
+  const stopDropped = onTabsDropped((tabs) => {
+    const open = new Set(allTerminalTabs(useWorkspace.getState()).map((tab) => tab.ref));
+    for (const tab of tabs) {
+      if (tab.kind === "term" && tab.ref !== undefined && !open.has(tab.ref)) endTerminal(tab.ref);
+    }
+  });
+  const stopStore = useWorkspace.subscribe((state, previous) => {
     if (state.panes === previous.panes && state.parked === previous.parked) return;
     if (state.repo !== previous.repo) return;
     const open = new Set(allTerminalTabs(state).map((tab) => tab.ref));
@@ -291,6 +339,10 @@ export function watchClosedTabs(): () => void {
       if (tab.ref !== undefined && !open.has(tab.ref)) endTerminal(tab.ref);
     }
   });
+  return () => {
+    stopDropped();
+    stopStore();
+  };
 }
 
 /** Tests only. */

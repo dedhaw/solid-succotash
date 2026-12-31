@@ -633,7 +633,7 @@ describe("terminal tabs and workspaces", () => {
     );
   });
 
-  it("ends the shells of a draft that is discarded", async () => {
+  it("keeps the shells of a draft that is discarded: they move to the main workspace", async () => {
     openApp();
     render(<Window />);
     let draft: string | null = null;
@@ -645,11 +645,31 @@ describe("terminal tabs and workspaces", () => {
     await screen.findByTestId("view-new1");
     select("/code/app");
     await act(async () => {});
-    expect(daemon.sent("DELETE")).toEqual([]);
     act(() => useWorkspace.getState().discardDraft(draft ?? ""));
-    await waitFor(() =>
-      expect(daemon.sent("DELETE").map((sent) => sent.path)).toEqual(["/api/terminal/new1"]),
-    );
+    await act(async () => {});
+    expect(daemon.sent("DELETE")).toEqual([]);
+    expect(
+      useWorkspace.getState().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ref)),
+    ).toContain("new1");
+  });
+
+  it("takes what an activity event says without asking for the list again", async () => {
+    daemon.live = true;
+    openApp();
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    await act(async () => {});
+    const asked = daemon.sent("GET").length;
+    await emit("terminal", "activity", {
+      id: "new1",
+      command: "cargo test",
+      live_cwd: "/code/app",
+    });
+    await waitFor(() => expect(everywhere()[0]).toMatchObject({ title: "cargo test" }));
+    await emit("terminal", "activity", { id: "new1", command: null, live_cwd: "/code/app/web" });
+    await waitFor(() => expect(everywhere()[0]).toMatchObject({ title: "web" }));
+    expect(daemon.sent("GET")).toHaveLength(asked);
   });
 
   it("ends nothing when the repository is switched, in either workspace, and brings them back", async () => {

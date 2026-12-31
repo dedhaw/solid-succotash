@@ -2,7 +2,7 @@ import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
-import { leaveRepo, leaveWorktree, useWorkspace } from "../../app/workspace/store";
+import { leaveRepo, leaveWorktree, selectWorktree, useWorkspace } from "../../app/workspace/store";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { revealSidebar } from "../mobile/drawer";
@@ -267,7 +267,8 @@ function WorktreeRow({
           title={worktree.path}
           aria-current={active ? "true" : undefined}
           disabled={!selectable}
-          onClick={() => useShell.getState().setActiveWorktree(worktree.path)}
+          // Through the workspace store: it also leaves a draft that stands on this path.
+          onClick={() => selectWorktree(worktree.path)}
         >
           {label}
         </button>
@@ -728,7 +729,7 @@ export function WorktreesPanel() {
             group: "Worktrees",
             keywords: ["open", "go to", worktree.path],
             enabled: worktree.path !== activeWorktree,
-            run: () => useShell.getState().setActiveWorktree(worktree.path),
+            run: () => selectWorktree(worktree.path),
           }),
         ),
     ),

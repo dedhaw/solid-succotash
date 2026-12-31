@@ -28,7 +28,7 @@ import {
   type SplitInfo,
   treeSplits,
 } from "../workspace/model";
-import { useWorkspace } from "../workspace/store";
+import { stageKey, useWorkspace } from "../workspace/store";
 import { dragRatio, edgesOf, HANDLE_STEP } from "./stageGeometry";
 import { TabStrip, useLeaving } from "./TabStrip";
 import { abortTabDrag } from "./tabDrag";
@@ -312,16 +312,21 @@ export function Stage({ shown }: { shown: boolean }) {
   const panes = useWorkspace((state) => state.panes);
   const focusedPane = useWorkspace((state) => state.focusedPane);
   const parked = useWorkspace((state) => state.parked);
-  // Without a repository there is one stage, and no workspace to name it by.
-  const selected = useWorkspace((state) => state.workspaceId) ?? "";
+  const workspaceId = useWorkspace((state) => state.workspaceId);
 
-  // The layers keep the order they first appeared in, so selecting another
-  // workspace moves nothing in the DOM (a moved frame would load again).
+  // A layer goes by its stage's key, which outlives a change of workspace id
+  // (a draft that got its worktree, the stage a repository adopted), and the
+  // layers keep the order they first appeared in: selecting another workspace
+  // or naming a draft moves nothing in the DOM (a moved frame would load again).
+  const live = stageKey(workspaceId);
+  const stages = new Map<string, PaneState>([[live, { layout, tree, panes, focusedPane }]]);
+  for (const [id, stage] of Object.entries(parked)) {
+    if (id !== workspaceId && !stages.has(stageKey(id))) stages.set(stageKey(id), stage);
+  }
   const order = useRef<string[]>([]);
-  const ids = [selected, ...Object.keys(parked).filter((id) => id !== selected)];
   order.current = [
-    ...order.current.filter((id) => ids.includes(id)),
-    ...ids.filter((id) => !order.current.includes(id)),
+    ...order.current.filter((key) => stages.has(key)),
+    ...[...stages.keys()].filter((key) => !order.current.includes(key)),
   ];
 
   // A drag does not outlive the stage.
@@ -329,9 +334,9 @@ export function Stage({ shown }: { shown: boolean }) {
 
   return (
     <main className="st-stage" id="stage" inert={!shown} aria-hidden={!shown}>
-      {order.current.map((id) => {
-        const stage = id === selected ? { layout, tree, panes, focusedPane } : parked[id];
-        return stage ? <StageLayer key={id} stage={stage} live={id === selected} /> : null;
+      {order.current.map((key) => {
+        const stage = stages.get(key);
+        return stage ? <StageLayer key={key} stage={stage} live={key === live} /> : null;
       })}
       <div className="st-drop" aria-hidden="true" />
       <TabViews shown={shown} />
