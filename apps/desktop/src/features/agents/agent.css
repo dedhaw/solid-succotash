@@ -2267,6 +2267,24 @@ label.ag-choice:hover {
   color: var(--text);
 }
 
+/* The text is a shell command of the person's own (`!git status`). */
+.ag-shell-label {
+  flex: none;
+  align-self: flex-end;
+  margin: 0 0 12px -6px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text-soft);
+  font: 11px / 20px var(--font-ui);
+}
+
+/* Such a command in the transcript: marked as typed, unlike the agent's. */
+.ag-shell-mark {
+  margin-right: 3px;
+  color: var(--text-muted);
+}
+
 /* Files are being dragged over the bar: dropping them adds their paths. */
 .ag-bar[data-dropping] {
   outline: 1.5px dashed var(--accent);
@@ -2297,6 +2315,10 @@ label.ag-choice:hover {
 
 .ag-input:focus-visible {
   outline: none;
+}
+
+.ag-bar[data-shell] .ag-input {
+  font: 12.5px / 20px var(--font-mono);
 }
 
 /* One line however narrow the bar is: a wrapped placeholder is cut in half. */

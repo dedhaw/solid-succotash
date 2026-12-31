@@ -17,9 +17,11 @@ import { Loader } from "../../app/ui/Loader";
 import { type Answer, ApprovalRow } from "./Approval";
 import { CopyButton } from "./Copy";
 import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
+import { lastOfAgent } from "./composer";
 import { Markdown } from "./Markdown";
 import { reducedMotion } from "./motion";
 import { type AnswerQuestion, QuestionRow } from "./Question";
+import { ShellRow } from "./ShellRow";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
 import { activityText, turnSummary, whenText } from "./usage";
@@ -115,6 +117,8 @@ interface RowProps {
   root: string | null;
   /** On the last row only: sends the turn's message again. */
   onRetry?: () => void;
+  /** Ends a shell command of the person's. */
+  onStopShell?: ((id: string) => void) | undefined;
 }
 
 /** "Retry" on the row that says the last turn failed or was stopped. */
@@ -145,6 +149,7 @@ const Row = memo(function Row({
   onQuestion,
   root,
   onRetry,
+  onStopShell,
 }: RowProps): ReactNode {
   switch (item.type) {
     case "user":
@@ -209,6 +214,8 @@ const Row = memo(function Row({
           {item.text}
         </div>
       );
+    case "shell":
+      return <ShellRow item={item} fresh={fresh} onStop={onStopShell} />;
     default:
       return null;
   }
@@ -251,6 +258,8 @@ export interface TranscriptProps {
    * last one) gets a "Retry" button that calls this.
    */
   onRetry?: (() => void) | undefined;
+  /** Ends a shell command the person ran, by its item's id. */
+  onStopShell?: ((id: string) => void) | undefined;
   /** What the log is called, when it is not the chat itself. */
   label?: string;
   /** Stays at the top of the transcript while it scrolls. */
@@ -279,6 +288,7 @@ export function Transcript({
   onQuestion,
   onAgent,
   onRetry,
+  onStopShell,
   label = "Chat",
   head = null,
   after = null,
@@ -335,6 +345,9 @@ export function Transcript({
   retryNow.current = onRetry;
   const hasRetry = onRetry !== undefined;
   const retry = useMemo(() => (hasRetry ? () => retryNow.current?.() : undefined), [hasRetry]);
+  const stopNow = useRef(onStopShell);
+  stopNow.current = onStopShell;
+  const stopShell = useCallback((id: string) => stopNow.current?.(id), []);
   const permission = useCallback(
     (item: PermissionItem, isNew: boolean) => (
       <Row
@@ -388,7 +401,14 @@ export function Transcript({
   // What makes the transcript taller: more rows, more text in the last one, the dots.
   const last = items[items.length - 1];
   const count = items.length + (pending === null ? 0 : 1) + afterCount;
-  const tail = last?.type === "assistant" ? last.text.length : (last?.id ?? "");
+  const tail =
+    last?.type === "assistant"
+      ? last.text.length
+      : last?.type === "shell"
+        ? (last.output?.length ?? 0)
+        : (last?.id ?? "");
+  // Where "Retry" goes: a shell command run since is not what failed.
+  const lastOfTurn = lastOfAgent(items);
   const counted = useRef(count);
   // biome-ignore lint/correctness/useExhaustiveDependencies: tail, thinking and error are what changes the height
   useLayoutEffect(() => {
@@ -463,7 +483,8 @@ export function Transcript({
                   onAnswer={answer}
                   onQuestion={answerQuestion}
                   root={root}
-                  {...(retry && block.item.id === last?.id ? { onRetry: retry } : {})}
+                  onStopShell={stopShell}
+                  {...(retry && block.item.id === lastOfTurn?.id ? { onRetry: retry } : {})}
                 />,
               ]
             : // Tool activity: calls that are over fold into one quiet row.

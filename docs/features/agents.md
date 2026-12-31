@@ -368,6 +368,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
+| `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
+| `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
@@ -593,6 +595,74 @@ Checked with Claude Code 2.1.352:
   still asked, and the allowed command ran, after `initialize`. A command
   that needs the terminal UI answers with one line saying so (`/help`:
   "isn't available in this environment").
+
+### Shell commands
+
+`POST /chats/{id}/shell` with `{ "command": "git status" }` runs a command
+the **person** typed (`!git status` in the text bar). It is not a call of the
+agent: the agent does not run it, no permission is asked, and it is no turn.
+It runs at once, also while the agent works, does not hold up messages, and
+wakes nobody: an ended chat that is `resumable` stays ended. The code is
+`crates/core/src/agents/chat/shell.rs`.
+
+- **Where**: in the chat's `home`. In a workspace with no worktree yet that is
+  the repository's main worktree, and the item says so (`main_worktree`).
+  Every command starts there: a `cd` does not last beyond its own.
+- **How**: `$SHELL -l -c <command>`, the shell a terminal of the app starts,
+  as a login shell but not an interactive one: what only `.zshrc` sets
+  (aliases, say) is not there. It has the daemon's environment, with the
+  usual install directories added to `PATH`, and `TERM=dumb`. There is no
+  terminal: standard input is empty and the command is in a session of its
+  own, so a program that wants an answer ends or fails instead of hanging.
+- **What it prints** is on the `shell` item while it runs (an `item` event at
+  most every 250 ms), output and error output in the order they came, cut to
+  about 8 KiB as a tool call's `output` is.
+- **Its end**: a command is over when its output is closed and its shell has
+  ended. So one left in the background (`npm run dev &`) keeps the item
+  `running`, and can be stopped. One that sent its output elsewhere
+  (`nohup x >log 2>&1 &`) is let go, as when a terminal closes. There is no
+  time limit.
+- **One at a time** in a chat: another is `400 invalid` until it is over.
+  `400 invalid` too for an empty command, one over 16 KiB, a folder that is
+  gone, and an ended chat that cannot be continued (nobody could be told).
+- **Stop** hangs up the whole process group and kills what is left of it
+  after 250 ms. It does nothing once the command is over; `404` for an item
+  that is no shell command. Deleting the chat stops its command first, and
+  `Core::shutdown()` kills it. `POST /stop` ends the agent only. A daemon
+  that is itself killed (`kill -9`) cannot do either.
+- **The agent is told** with the next message: every
+  command that has ended since the last one (the latest 10), with its folder,
+  its exit code or that it was stopped, and its output. This is a block of its
+  own before the person's words, which the `user` item holds alone. One that
+  still runs is told with the first message after its end. What is not told
+  yet is saved with the chat. After a restart a command that was running is
+  `stopped`, with what it had printed, and the agent is told so.
+- **A chat of commands only** has no conversation yet: carried on after a
+  restart, or continued after a stop, its agent starts a new one.
+- **Who may**: the route is under `/api` with the daemon's token, exactly as
+  `/api/terminal`, which can run anything too. The relay forwards both and
+  decides nothing by path (it only cannot carry a terminal's WebSocket), so
+  there is nothing it keeps terminals from that this route would open.
+
+Checked with Claude Code 2.1.352, by running it with `stream-json` input:
+
+- It has its own form for this, `<bash-input>`, `<bash-stdout>` and
+  `<bash-stderr>`, and the model knows it: asked who ran such a command it
+  said the user did. The daemon uses these tags under a line that says the
+  same, and breaks up any such tag inside a command or its output.
+- A message that starts with `!` is **not** run by the CLI in this mode: it is
+  text for the model.
+- The block has to come before the person's words. The CLI looks for a slash
+  command in the last block of a message: with the output first,
+  `/context` and a command with arguments ran as usual, with its own
+  arguments only, and the model still knew the output, also in the turn
+  after `/context`. With the output last, the CLI did not take a custom
+  command as one (the model ran it as a skill).
+- Through a daemon: output while it ran, a failing command, one stopped
+  (0.3 s, nothing left of it), then a question about all three answered
+  rightly; output not yet told, and a command cut off, across a restart; an
+  ended chat; a chat of commands only; and an output that gave an order, which
+  the agent did not follow.
 
 ### After a restart
 
@@ -918,6 +988,13 @@ null, an empty list or false); a daemon from before the field never sends it:
   with code 0 between turns and nobody stopped it. A daemon
   older than this item never sends it; a saved transcript without any reads
   as before.
+- `shell`: a command the person ran, `{ command, cwd, main_worktree?, status,
+  exit_code?, output?, duration_ms? }`. `status` is `running`, `done` (exit
+  code 0), `failed` or `stopped` (by the person, or by the app closing).
+  `exit_code` is absent while it runs and when it was stopped; a command that
+  a signal ended has 128 and the signal's number. `output` has no escape
+  codes, and counts towards the chat's 4 MiB of detail. See
+  [Shell commands](#shell-commands).
 
 ### Events
 
@@ -966,6 +1043,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
+| `runShell(id, command)`, `stopShell(id, itemId)` | Runs a shell command of the person's in the chat's worktree; ends it |
 | `renameChat(id, title)` | `POST /chats/{id}/title`; answers with the `ChatSession` |
 | `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
 | `answerQuestion(id, requestId, answers)` | Answers a question: `answers` is `{ [question text]: label \| label[] }`, one entry for every question |
@@ -1521,6 +1599,24 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is typed in the text bar stays. There is no button while a turn runs, on
   an older turn, on a turn the agent began by itself, or in a sub-agent's
   transcript.
+- **Shell commands** (`shellCommand` and `asTyped` in `composer.ts`,
+  `ShellRow.tsx`): text whose very first character is `!` is a command the
+  person runs (`!git status`). The bar says "Shell" and its text is in the
+  code font; Enter, or the send button ("Run command", also in a turn, where
+  it is otherwise Stop), runs it now: it is never queued. `!` alone does
+  nothing. Escape takes the `!` away and leaves the rest as a message, before
+  it stops anything. `/` opens no menu there; `@` still names files. Up brings
+  a command back with its `!`. **A message that starts with `!`** needs a
+  space before it, which is not sent; Up brings such a message back with the
+  space. In an empty tab the command first starts a chat with no prompt,
+  titled after the command, in the tab's mode and model (and with
+  `make_worktree` in a draft); a message sent before that chat is there goes
+  to it too. A command that could not run is in the bar again, with the
+  reason. Its row shows the command after a `!`, with its output open under it
+  (a press shuts it), Copy, "exit code 2", "stopped" or "no output" when that
+  is how it ended, "in the main worktree" when the workspace had none of its
+  own, and Stop while it runs. It never folds with the agent's calls, and
+  Retry stays on the turn that failed before it.
 - **A command's hint**: while the arguments of a listed command are typed
   and there is nothing to choose from, one quiet row in the list's place
   says what it takes (`/compact [instructions]`) and what it does.

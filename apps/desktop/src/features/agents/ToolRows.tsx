@@ -79,12 +79,12 @@ interface RowProps {
 const at = (depth: number) => ({ "--ag-depth": depth }) as CSSProperties;
 
 /** The arrow of a row that opens: right when shut, down when open. */
-function Chevron() {
+export function Chevron() {
   return <span className="ag-chev" aria-hidden="true" />;
 }
 
 /** What a call printed or answered, as plain text, with Copy. `peek`: a few lines of it. */
-const Output = memo(function Output({
+export const Output = memo(function Output({
   text,
   depth,
   peek,
