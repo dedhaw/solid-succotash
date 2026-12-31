@@ -14,7 +14,10 @@
 # which is how scripts/affected.test.sh checks the rules below.
 #
 # The rules, in short (docs/architecture.md has the table):
-#   - a file inside one feature's slot    -> that feature's tests
+#   - a file inside one feature's slot    -> that feature's tests, those of the
+#                                            features that use it (USES), and
+#                                            the shared daemon tests it can
+#                                            break (shared_tests)
 #   - a shared Rust file or Cargo file    -> every Rust test
 #   - a UI source file                    -> UI tests that import it (Vitest's
 #                                            module graph decides)
@@ -26,8 +29,29 @@ set -euo pipefail
 
 FEATURES="agents changes fs models network notify relay search statusline terminal worktrees"
 
+# Which features' code uses another's: "<feature>:<what it uses>". A change to
+# one runs the tests of those that use it. scripts/affected.test.sh compares
+# this with the code.
+USES="agents:terminal agents:worktrees changes:fs changes:worktrees search:fs statusline:terminal statusline:worktrees"
+
 is_feature() {
   case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+# The tests in crates/daemon/tests that belong to no feature, and which files
+# can break them. Prints those that the change to $1 needs.
+shared_tests() {
+  case "$1" in
+    # Every route wants the token (ADR-002).
+    crates/daemon/src/routes/*) echo api ;;
+  esac
+  case "$1" in
+    # An agent is attached to a workspace by the paths both report.
+    crates/*/agents.rs | crates/*/worktrees.rs | crates/core/src/agents/* | crates/core/src/worktrees/*)
+      echo attach ;;
+    # The real daemon, with a terminal in it.
+    crates/*/terminal.rs | crates/core/src/terminal/*) echo binary ;;
+  esac
 }
 
 changed_files() {
@@ -52,10 +76,11 @@ changed_files() {
 }
 
 # Sets: RUST (none|features|all), RUST_FEATURES (space separated),
+#       RUST_SHARED (daemon tests of no feature, space separated),
 #       WEB (none|related|all), DESKTOP (true|false)
 make_plan() {
-  local base=$1 file feature
-  RUST=none RUST_FEATURES="" WEB=none DESKTOP=false
+  local base=$1 file feature use name
+  RUST=none RUST_FEATURES="" RUST_SHARED="" WEB=none DESKTOP=false
 
   if [ "${AFFECTED_FULL:-}" = "1" ]; then
     RUST=all WEB=all DESKTOP=true
@@ -71,10 +96,20 @@ make_plan() {
     RUST=features
     case " $RUST_FEATURES " in *" $1 "*) ;; *) RUST_FEATURES="${RUST_FEATURES:+$RUST_FEATURES }$1" ;; esac
   }
+  # The feature, and those whose code uses it.
+  add_feature_and_users() {
+    add_feature "$1"
+    for use in $USES; do
+      [ "${use#*:}" != "$1" ] || add_feature "${use%%:*}"
+    done
+  }
   web_at_least_related() { [ "$WEB" = all ] || WEB=related; }
 
   while IFS= read -r file; do
     [ -n "$file" ] || continue
+    for name in $(shared_tests "$file"); do
+      case " $RUST_SHARED " in *" $name "*) ;; *) RUST_SHARED="${RUST_SHARED:+$RUST_SHARED }$name" ;; esac
+    done
     case "$file" in
       # The BDD suite and its runner. No unit test covers them and CI cannot
       # run them (they need a microVM): `make bdd` is their test. Listed
@@ -91,10 +126,10 @@ make_plan() {
         RUST=all ;;
       crates/protocol/src/*.rs)
         feature=${file##*/}
-        add_feature "${feature%.rs}" ;;
+        add_feature_and_users "${feature%.rs}" ;;
       crates/core/src/*/*)
         feature=${file#crates/core/src/}
-        add_feature "${feature%%/*}" ;;
+        add_feature_and_users "${feature%%/*}" ;;
       crates/daemon/src/routes/mod.rs | crates/daemon/src/routes/events.rs | crates/daemon/tests/api.rs)
         RUST=all ;;
       crates/daemon/src/routes/*.rs | crates/daemon/tests/*.rs)
@@ -135,7 +170,7 @@ print_plan() {
 }
 
 run_rust() {
-  local feature
+  local feature name
   case "$RUST" in
     none)
       echo "No Rust changes: skipping Rust tests." ;;
@@ -152,6 +187,10 @@ run_rust() {
         if [ "$feature" = relay ]; then
           cargo test -p workspace-relay
         fi
+      done
+      for name in $RUST_SHARED; do
+        echo "--- $name (shared)"
+        cargo test -p workspace-daemon --test "$name"
       done ;;
   esac
 }

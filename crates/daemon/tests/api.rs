@@ -321,56 +321,156 @@ async fn every_route_rejects_a_missing_or_wrong_token() {
     let app = workspace_daemon::app(core, Some("secret".into()));
 
     for (path, methods) in ROUTES {
-        // The table is right about this route: a method no route has is
-        // answered with the ones it does have, and no handler runs.
-        let probe = Request::builder()
-            .method("NOSUCHMETHOD")
-            .uri(*path)
-            .header("authorization", "Bearer secret")
-            .body(Body::empty())
-            .unwrap();
-        let response = app.clone().oneshot(probe).await.unwrap();
-        assert_eq!(
-            response.status(),
-            StatusCode::METHOD_NOT_ALLOWED,
-            "{path} exists"
-        );
-        let mut allowed: Vec<_> = response.headers()["allow"]
-            .to_str()
-            .unwrap()
-            .split(',')
-            .filter(|method| *method != "HEAD")
-            .collect();
-        allowed.sort_unstable();
-        let mut listed = methods.to_vec();
-        listed.sort_unstable();
-        assert_eq!(allowed, listed, "the methods of {path}");
+        // The table is right about this route.
+        assert_eq!(methods_of(&app, path).await, sorted(methods), "{path}");
+        wants_the_token(&app, path).await;
+    }
+}
 
-        for method in *methods {
-            for (header, query) in [
-                (None, ""),
-                (None, "?token=nope"),
-                (None, "?token="),
-                (Some("Bearer nope"), ""),
-                (Some("Bearer "), ""),
-                // The right word in the wrong place.
-                (Some("secret"), ""),
-                (Some("Basic secret"), ""),
-            ] {
-                let mut request = Request::builder()
-                    .method(*method)
-                    .uri(format!("{path}{query}"));
-                if let Some(header) = header {
-                    request = request.header("authorization", header);
-                }
-                let request = request.body(Body::empty()).unwrap();
-                let response = app.clone().oneshot(request).await.unwrap();
-                let what = format!("{method} {path}{query} with {header:?}");
-                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{what}");
-                let body = response.into_body().collect().await.unwrap().to_bytes();
-                let error: ApiError = serde_json::from_slice(&body).unwrap();
-                assert_eq!(error.code, "unauthorized", "{what}");
+/// The routes as the code declares them, so one that is missing from the table
+/// is checked too.
+#[tokio::test]
+async fn a_route_the_table_misses_rejects_a_missing_or_wrong_token() {
+    let (core, _tmp) = core();
+    let app = workspace_daemon::app(core, Some("secret".into()));
+    let declared = declared_routes();
+    for (path, _) in ROUTES {
+        assert!(declared.iter().any(|it| it == path), "{path} was not found");
+    }
+    for path in &declared {
+        wants_the_token(&app, path).await;
+    }
+}
+
+/// Only `/health` is outside `/api`, where the token is checked.
+#[test]
+fn no_route_is_declared_beside_the_token_check() {
+    let app = source("lib.rs");
+    assert_eq!(strings_after(&app, ".route("), ["/health"]);
+    assert_eq!(strings_after(&app, ".nest("), ["/api"]);
+    for other in [".merge(", "_service("] {
+        assert!(!app.contains(other), "{other} in lib.rs");
+    }
+}
+
+fn source(file: &str) -> String {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    std::fs::read_to_string(src.join(file)).unwrap()
+}
+
+/// The first argument, a string, of each `call` in `code`.
+fn strings_after(code: &str, call: &str) -> Vec<String> {
+    code.split(call)
+        .skip(1)
+        .map(|rest| {
+            let string = rest.trim_start().strip_prefix('"');
+            let string = string.unwrap_or_else(|| panic!("{call} without a path as text"));
+            string.split_once('"').unwrap().0.to_string()
+        })
+        .collect()
+}
+
+/// Every path under `/api`, read from `routes/`, with `x`, then `y`, for what varies.
+fn declared_routes() -> Vec<String> {
+    let table = source("routes/mod.rs");
+    // Each router that is mounted: where, in which file, and its code.
+    let mut routers = vec![(String::new(), "mod".to_string(), table.clone())];
+    for nest in table.split(".nest(").skip(1) {
+        // "/agents", agents::router())
+        let (prefix, rest) = nest.split_once(',').unwrap();
+        let (module, rest) = rest.trim().split_once("::").unwrap();
+        let function = rest.split_once('(').unwrap().0;
+        let code = source(&format!("routes/{module}.rs"));
+        let start = format!("pub fn {function}() -> Router<AppState> {{");
+        let body = code.split_once(&start).expect(&start).1;
+        let body = body.split_once("\n}").unwrap().0;
+        assert!(
+            !body.contains(".nest("),
+            "{module}: this test looks one level deep"
+        );
+        let prefix = prefix.trim().trim_matches('"');
+        routers.push((prefix.into(), module.into(), body.into()));
+    }
+
+    let mut found = Vec::new();
+    for (prefix, module, code) in &routers {
+        for path in strings_after(code, ".route(") {
+            let mut names = ["x", "y", "z"].into_iter();
+            let parts = path.trim_end_matches('/').split('/');
+            let parts: Vec<_> = parts
+                .map(|part| match part.starts_with('{') {
+                    true => names.next().unwrap(),
+                    false => part,
+                })
+                .collect();
+            found.push(format!("/api{prefix}{}", parts.join("/")));
+        }
+        // A route in the same file that this did not see would go unchecked.
+        let all = source(&format!("routes/{module}.rs"));
+        let of_module = routers.iter().filter(|(_, of, _)| of == module);
+        let seen: usize = of_module
+            .map(|(.., it)| it.matches(".route(").count())
+            .sum();
+        assert_eq!(
+            all.matches(".route(").count(),
+            seen,
+            "routes in {module}.rs"
+        );
+        for other in [".merge(", "_service("] {
+            assert!(!all.contains(other), "{other} in {module}.rs hides routes");
+        }
+    }
+    found
+}
+
+fn sorted(methods: &[&str]) -> Vec<String> {
+    let mut methods: Vec<_> = methods.iter().map(|it| it.to_string()).collect();
+    methods.sort_unstable();
+    methods
+}
+
+/// The methods the route at `path` takes. A method no route has is answered
+/// with the ones it does have, and no handler runs.
+async fn methods_of(app: &axum::Router, path: &str) -> Vec<String> {
+    let probe = Request::builder()
+        .method("NOSUCHMETHOD")
+        .uri(path)
+        .header("authorization", "Bearer secret")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(probe).await.unwrap();
+    let status = response.status();
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path} exists");
+    let allowed = response.headers()["allow"].to_str().unwrap();
+    let allowed: Vec<_> = allowed.split(',').filter(|it| *it != "HEAD").collect();
+    sorted(&allowed)
+}
+
+async fn wants_the_token(app: &axum::Router, path: &str) {
+    for method in methods_of(app, path).await {
+        for (header, query) in [
+            (None, ""),
+            (None, "?token=nope"),
+            (None, "?token="),
+            (Some("Bearer nope"), ""),
+            (Some("Bearer "), ""),
+            // The right word in the wrong place.
+            (Some("secret"), ""),
+            (Some("Basic secret"), ""),
+        ] {
+            let mut request = Request::builder()
+                .method(method.as_str())
+                .uri(format!("{path}{query}"));
+            if let Some(header) = header {
+                request = request.header("authorization", header);
             }
+            let request = request.body(Body::empty()).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let what = format!("{method} {path}{query} with {header:?}");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{what}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let error: ApiError = serde_json::from_slice(&body).unwrap();
+            assert_eq!(error.code, "unauthorized", "{what}");
         }
     }
 }

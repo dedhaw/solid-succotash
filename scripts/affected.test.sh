@@ -29,7 +29,14 @@ expect "Makefile and justfile run nothing" \
   "none||none|false" Makefile justfile
 
 expect "one core feature runs that feature" \
-  "features|terminal|none|false" crates/core/src/terminal/mod.rs
+  "features|notify|none|false" crates/core/src/notify/mod.rs
+
+expect "and the features whose code uses it" \
+  "features|terminal agents statusline|none|false" crates/core/src/terminal/mod.rs
+
+expect "a feature's route and route test concern no other feature" \
+  "features|terminal|none|false" \
+  crates/daemon/src/routes/terminal.rs crates/daemon/tests/terminal.rs
 
 expect "a feature's protocol, route and route test map to it" \
   "features|agents|none|false" \
@@ -42,11 +49,17 @@ expect "search has its own tests" \
 # A feature missing from FEATURES runs every Rust test: safe, but slow.
 for dir in crates/core/src/*/; do
   feature=$(basename "$dir")
-  expect "the $feature folder is a known feature" "features|$feature|none|false" "${dir}mod.rs"
+  got=$(echo "${dir}mod.rs" | AFFECTED_STDIN=1 AFFECTED_FULL='' scripts/affected.sh plan)
+  case "$got" in
+    rust=features*"rust_features=$feature"*) echo "ok   the $feature folder is a known feature" ;;
+    *)
+      echo "FAIL the $feature folder is a known feature"
+      failures=$((failures + 1)) ;;
+  esac
 done
 
 expect "two features run both, once each" \
-  "features|fs notify|none|false" \
+  "features|fs changes search notify|none|false" \
   crates/core/src/fs/mod.rs crates/core/src/notify/tests.rs crates/core/src/fs/tests.rs
 
 expect "the relay crate maps to relay" \
@@ -95,7 +108,7 @@ expect "the Mac shell only needs the Mac job" \
   "none||none|true" apps/desktop/src-tauri/src/lib.rs
 
 expect "a feature across Rust and UI runs both sides" \
-  "features|worktrees|related|false" \
+  "features|worktrees agents changes statusline|related|false" \
   crates/core/src/worktrees/mod.rs apps/desktop/src/features/worktrees/Panel.tsx
 
 expect "a CI workflow runs everything" \
@@ -132,7 +145,7 @@ expect "a source file after config does not narrow the plan" \
   "none||all|false" apps/desktop/package.json apps/desktop/src/app/App.tsx
 
 expect "a file name with a space still finds its feature" \
-  "features|fs|none|false" "crates/core/src/fs/a file.rs"
+  "features|fs changes search|none|false" "crates/core/src/fs/a file.rs"
 
 full=$(printf 'README.md\n' | AFFECTED_STDIN=1 AFFECTED_FULL=1 scripts/affected.sh plan | sed 's/^[a-z_]*=//' | paste -sd '|' -)
 if [ "$full" = "all||all|true" ]; then
@@ -164,13 +177,38 @@ for feature in $(sed -n 's/^FEATURES="\(.*\)"$/\1/p' scripts/affected.sh); do
 done
 check "every feature has a core folder and a daemon test" "" "$missing"
 
+# What the code says of which feature uses which. An import can span lines.
+features=$(sed -n 's/^FEATURES="\(.*\)"$/\1/p' scripts/affected.sh)
+uses=""
+for feature in $features; do
+  code=$(find "crates/core/src/$feature" -name '*.rs' -exec cat {} + | tr '\n' ' ')
+  for other in $features; do
+    [ "$other" != "$feature" ] || continue
+    if grep -qE "crate::($other|\{([^;]*[{ ,])?$other)[^a-z_]" <<<"$code"; then
+      uses="$uses $feature:$other"
+    fi
+  done
+done
+check "USES names every feature whose code uses another" "${uses# }" \
+  "$(sed -n 's/^USES="\(.*\)"$/\1/p' scripts/affected.sh)"
+
+# A shared daemon test that no path leads to would only run after a merge.
+unreached=""
+for file in crates/daemon/tests/*.rs; do
+  name=$(basename "$file" .rs)
+  case " $features " in *" $name "*) continue ;; esac
+  sed -n '/^shared_tests() {/,/^}/p' scripts/affected.sh | grep -qE "echo $name ;;" ||
+    unreached="$unreached $name"
+done
+check "every shared daemon test has files that lead to it" "" "$unreached"
+
 # The rest runs the script in a throwaway repository, to check which files it
 # finds with git and which commands it runs. cargo, npm and npx are stand-ins
 # that write down how they were called.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo=$tmp/repo
-mkdir -p "$tmp/bin" "$repo/scripts" "$repo/apps/desktop/src" "$repo/crates/core/src/terminal"
+mkdir -p "$tmp/bin" "$repo/scripts" "$repo/apps/desktop/src" "$repo/crates/core/src/notify"
 for tool in cargo npm npx; do
   printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\nexit "${STUB_EXIT:-0}"\n' "$tool" "$tmp" >"$tmp/bin/$tool"
   chmod +x "$tmp/bin/$tool"
@@ -196,7 +234,7 @@ fresh() {
 }
 
 git init --quiet
-seq 1 50 >crates/core/src/terminal/mod.rs
+seq 1 50 >crates/core/src/notify/mod.rs
 echo ui >apps/desktop/src/main.tsx
 echo ignored.rs >.gitignore
 git add . && git commit --quiet -m start
@@ -205,12 +243,12 @@ git branch -M main
 fresh
 check "an unchanged branch runs nothing" "none||none|false" "$(plan main)"
 
-echo more >>crates/core/src/terminal/mod.rs
+echo more >>crates/core/src/notify/mod.rs
 git commit --quiet -am change
-check "finds committed changes" "features|terminal|none|false" "$(plan main)"
+check "finds committed changes" "features|notify|none|false" "$(plan main)"
 
 echo more >>apps/desktop/src/main.tsx
-check "adds changes that are not staged" "features|terminal|related|false" "$(plan main)"
+check "adds changes that are not staged" "features|notify|related|false" "$(plan main)"
 
 fresh
 echo more >>apps/desktop/src/main.tsx
@@ -221,34 +259,34 @@ fresh
 mkdir -p crates/core/src/fs
 echo new >crates/core/src/fs/new.rs
 echo new >crates/core/src/ignored.rs
-check "finds new files, but not ignored ones" "features|fs|none|false" "$(plan main)"
+check "finds new files, but not ignored ones" "features|fs changes search|none|false" "$(plan main)"
 
 fresh
-echo new >crates/core/src/terminal/é.rs
-check "finds a new file with a name outside ASCII" "features|terminal|none|false" "$(plan main)"
+echo new >crates/core/src/notify/é.rs
+check "finds a new file with a name outside ASCII" "features|notify|none|false" "$(plan main)"
 git add . && git commit --quiet -m accent
-check "and a committed one" "features|terminal|none|false" "$(plan main)"
+check "and a committed one" "features|notify|none|false" "$(plan main)"
 
 fresh
 mkdir -p docs
-git mv crates/core/src/terminal/mod.rs docs/old.rs
+git mv crates/core/src/notify/mod.rs docs/old.rs
 check "a file moved away still runs the tests of the feature it left" \
-  "features|terminal|none|false" "$(plan main)"
+  "features|notify|none|false" "$(plan main)"
 git commit --quiet -m move
-check "also once the move is committed" "features|terminal|none|false" "$(plan main)"
+check "also once the move is committed" "features|notify|none|false" "$(plan main)"
 
 fresh
-git rm --quiet crates/core/src/terminal/mod.rs
-check "a deleted file runs its feature's tests" "features|terminal|none|false" "$(plan main)"
+git rm --quiet crates/core/src/notify/mod.rs
+check "a deleted file runs its feature's tests" "features|notify|none|false" "$(plan main)"
 
 fresh
 git checkout --quiet main
 echo other >>apps/desktop/src/main.tsx
 git commit --quiet -am "someone else's UI change"
 git checkout --quiet work
-echo more >>crates/core/src/terminal/mod.rs
+echo more >>crates/core/src/notify/mod.rs
 check "leaves out what main gained since the branch left it" \
-  "features|terminal|none|false" "$(plan main)"
+  "features|notify|none|false" "$(plan main)"
 
 fresh
 check "runs everything when the base does not exist" "all||all|true" "$(plan no-such-branch)"
@@ -258,17 +296,17 @@ check "and finds it once it is there" "none||none|false" "$(plan)"
 
 check "nothing changed: no command runs" "" "$(calls run main)"
 
-echo more >>crates/core/src/terminal/mod.rs
-terminal_tests="cargo test -p workspace-protocol --lib -- terminal::"
-terminal_tests="$terminal_tests; cargo test -p workspace-core --lib -- terminal::"
-terminal_tests="$terminal_tests; cargo test -p workspace-daemon --test terminal"
-check "a feature runs its tests in all three crates" "$terminal_tests" "$(calls rust main)"
+echo more >>crates/core/src/notify/mod.rs
+notify_tests="cargo test -p workspace-protocol --lib -- notify::"
+notify_tests="$notify_tests; cargo test -p workspace-core --lib -- notify::"
+notify_tests="$notify_tests; cargo test -p workspace-daemon --test notify"
+check "a feature runs its tests in all three crates" "$notify_tests" "$(calls rust main)"
 check "and no UI tests" "" "$(calls web main)"
 
 echo more >>apps/desktop/src/main.tsx
 related="npx vitest run --changed main --passWithNoTests"
 check "a UI source file runs the tests related to it" "$related" "$(calls web main)"
-check "run does both" "$terminal_tests; $related" "$(calls run main)"
+check "run does both" "$notify_tests; $related" "$(calls run main)"
 
 fresh
 mkdir -p crates/relay/src
@@ -276,6 +314,27 @@ echo new >crates/relay/src/lib.rs
 check "relay also runs its own crate" \
   "cargo test -p workspace-protocol --lib -- relay::; cargo test -p workspace-core --lib -- relay::; cargo test -p workspace-daemon --test relay; cargo test -p workspace-relay" \
   "$(calls rust main)"
+
+# shared <file>: the daemon tests of no feature that a change to it runs.
+shared() {
+  fresh
+  mkdir -p "$(dirname "$1")"
+  echo new >"$1"
+  calls rust main | tr ';' '\n' | sed -nE 's/.*--test (api|attach|binary)$/\1/p' | paste -sd ' ' -
+}
+for feature in $features; do
+  case " agents worktrees terminal " in *" $feature "*) continue ;; esac
+  check "a change to the routes of $feature runs the token test" "api" \
+    "$(shared "crates/daemon/src/routes/$feature.rs")"
+done
+check "so do those of agents, with what attaches them to a workspace" "api attach" \
+  "$(shared crates/daemon/src/routes/agents.rs)"
+check "and of worktrees" "api attach" "$(shared crates/daemon/src/routes/worktrees.rs)"
+check "and of terminal, with the real daemon" "api binary" \
+  "$(shared crates/daemon/src/routes/terminal.rs)"
+check "code of a feature runs the shared tests it can break" "attach" \
+  "$(shared crates/core/src/agents/chat/mod.rs)"
+check "and no others" "" "$(shared crates/core/src/notify/mod.rs)"
 
 fresh
 check "AFFECTED_FULL=1 runs both whole suites" "cargo test; npm test" \
