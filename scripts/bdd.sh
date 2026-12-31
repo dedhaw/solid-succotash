@@ -158,9 +158,11 @@ printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
 say "starting workspaced on $HOST:$DAEMON_PORT"
 # The token goes in through the environment, never the command line, so it
 # does not show up in `ps`.
+# To join a relay, a daemon first calls itself by the name the browser used,
+# which this computer does not know. As its own proxy it gets that call.
 serve() { # port, data dir
   HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
-    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" \
+    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
     exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
 }
 # What must not be in there: this computer's name, its addresses, the home path.
