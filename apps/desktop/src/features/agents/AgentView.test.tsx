@@ -8,7 +8,7 @@ import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
-import type { ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
+import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import tabKind from "./tab";
 import type { AgentModel, Provider, ProviderModels, Session } from "./types";
 
@@ -153,6 +153,7 @@ let daemon: {
   chats: Map<string, ChatTranscript>;
   /** Changing a chat's model fails with this. */
   modelError?: string;
+  commands: ChatCommand[];
 };
 
 const calls = (method: string, path: string) =>
@@ -169,6 +170,7 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     if (daemon.models === null) throw new DaemonError(404, "not_found", "Not Found");
     return daemon.models;
   }
+  if (path.startsWith("/api/agents/commands?")) return daemon.commands;
   if (path === "/api/agents/sessions" && method === "GET") return daemon.sessions;
   if (path === "/api/agents/sessions" && method === "POST") {
     const started: Session = {
@@ -204,6 +206,10 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     if (!transcript) throw new DaemonError(404, "not_found", "no such chat");
     if (!rest) return transcript;
     if (rest === "/messages") return said("u-next", body?.text ?? "");
+    if (rest === "/stop") {
+      daemon.chats.set(id, { ...transcript, session: { ...transcript.session, running: false } });
+      return undefined;
+    }
     if (rest === "/mode") {
       const session = { ...transcript.session, mode: body?.mode as ChatMode };
       daemon.chats.set(id, { ...transcript, session });
@@ -273,6 +279,7 @@ beforeEach(() => {
     models: [listed(claude, [FABLE, OPUS], "Opus 5.5")],
     sessions: [],
     chats: new Map(),
+    commands: [],
   };
   api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
     route(path, options),
@@ -419,13 +426,18 @@ describe("a running chat", () => {
 
     expect(await screen.findByText("Fix the redirect after login.")).toHaveClass("ag-user");
     expect(screen.getByText("stale").tagName).toBe("STRONG");
-    const rows = [...document.querySelectorAll(".ag-tool")].map((row) => row.textContent);
-    expect(rows).toEqual([
-      "Read...lib/auth.ts",
-      "Edited...lib/auth.ts+9 −4",
+    const rows = () => [...document.querySelectorAll(".ag-tool")].map((row) => row.textContent);
+    // The calls that are over are one row; what still runs is shown as it is.
+    expect(rows()).toEqual([
+      "Read 1 file, edited 1 file+9 −4",
       "Explore...Find the callers",
       "Searching...redirect(",
     ]);
+    const fold = screen.getByRole("button", { name: /Read 1 file, edited 1 file/ });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(rows().slice(1, 3)).toEqual(["Read...lib/auth.ts", "Edited...lib/auth.ts+9 −4"]);
     // The command that waits to be allowed is the card, not also a "Running" row.
     expect(screen.getAllByText("npm install next-auth@latest")).toHaveLength(1);
     expect(document.querySelectorAll(".ag-tool.ag-live")).toHaveLength(2);
@@ -603,6 +615,194 @@ describe("a running chat", () => {
 
     await waitFor(() => expect(onlyTab().ref).toBe("new2"));
     expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
+  });
+});
+
+describe("slash commands", () => {
+  const command = (name: string, more: Partial<ChatCommand> = {}): ChatCommand => ({
+    name,
+    description: `Does ${name}`,
+    argument_hint: null,
+    aliases: [],
+    ...more,
+  });
+  const listed = [
+    command("compact", { argument_hint: "[instructions]" }),
+    command("clear", { description: "The agent's own clear", aliases: ["reset", "new"] }),
+    command("usage", { aliases: ["cost"] }),
+    command("context"),
+    command("model", { argument_hint: "<model>" }),
+  ];
+  const options = () => screen.getAllByRole("option").map((option) => option.textContent);
+  const selected = () => screen.getByRole("option", { selected: true });
+
+  it("are listed while a name is typed: the app's own first, then the agent's for the worktree", async () => {
+    const user = userEvent.setup();
+    daemon.commands = listed;
+    await show();
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    await user.type(box(), "/");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(5));
+    const [path] =
+      api.mock.calls.find(([called]) => called.startsWith("/api/agents/commands")) ?? [];
+    expect(new URLSearchParams(String(path).split("?")[1]).get("worktree")).toBe(WT);
+    expect(new URLSearchParams(String(path).split("?")[1]).get("provider")).toBe("claude");
+    // The app's `/clear` stands in for the agent's.
+    expect(options()).toEqual([
+      "/clearStart a new chat in this tab",
+      "/compact [instructions]Does compact",
+      "/usageDoes usage",
+      "/contextDoes context",
+      "/model <model>Does model",
+    ]);
+    expect(box()).toHaveAttribute("aria-activedescendant", selected().id);
+
+    // Narrowed by name, then by alias; no match, no list.
+    await user.type(box(), "co");
+    expect(options()).toEqual([
+      "/compact [instructions]Does compact",
+      "/contextDoes context",
+      "/usageDoes usage",
+    ]);
+    await user.type(box(), "zz");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    // A message that only has a slash in it is not a command.
+    await user.clear(box());
+    await user.type(box(), "fix /co");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("run the highlighted one on Enter, as a message to the agent", async () => {
+    const user = userEvent.setup();
+    daemon.commands = listed;
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/co");
+    await waitFor(() => expect(selected()).toHaveTextContent("/compact"));
+    await user.keyboard("{ArrowDown}");
+    expect(selected()).toHaveTextContent("/context");
+    // Around the end and back.
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(selected()).toHaveTextContent("/compact");
+    await user.keyboard("{ArrowUp}{ArrowUp}");
+    expect(selected()).toHaveTextContent("/context");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/messages")[0]?.[1]).toMatchObject({
+      body: { text: "/context" },
+    });
+    expect(box()).toHaveValue("");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("complete on Tab, and on Enter when arguments are needed; what is typed after is sent with it", async () => {
+    const user = userEvent.setup();
+    daemon.commands = listed;
+    await show();
+
+    await user.type(box(), "/comp");
+    await screen.findByRole("option");
+    await user.keyboard("{Tab}");
+    expect(box()).toHaveValue("/compact ");
+    expect(box()).toHaveFocus();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+
+    await user.clear(box());
+    await user.type(box(), "/mo");
+    await screen.findByRole("option");
+    await user.keyboard("{Enter}");
+    expect(box()).toHaveValue("/model ");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+
+    await user.type(box(), "sonnet{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "claude", worktree: WT, prompt: "/model sonnet" },
+    });
+  });
+
+  it("can be picked with the pointer, and closed with Escape until the text changes", async () => {
+    const user = userEvent.setup();
+    daemon.commands = listed;
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/us");
+    await screen.findByRole("option");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveValue("/us");
+    await user.type(box(), "a");
+    await user.click(await screen.findByRole("option", { name: /\/usage/ }));
+
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/messages")[0]?.[1]).toMatchObject({
+      body: { text: "/usage" },
+    });
+    expect(box()).toHaveFocus();
+  });
+
+  it("send a command the list does not have as it stands, also when the list cannot be had", async () => {
+    const user = userEvent.setup();
+    const routed = api.getMockImplementation();
+    api.mockImplementation(async (path: string, options?: unknown) => {
+      if (path.startsWith("/api/agents/commands")) throw new DaemonError(404, "not_found", "old");
+      return routed?.(path, options);
+    });
+    await show();
+
+    await user.type(box(), "/");
+    // The app's own are there all the same.
+    await waitFor(() => expect(options()).toEqual(["/clearStart a new chat in this tab"]));
+    await user.type(box(), "my-skill now{Enter}");
+
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { prompt: "/my-skill now" },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("/clear (or /new) makes the tab an empty chat and stops the agent it leaves, without a message", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/new{Enter}");
+
+    expect(screen.queryByText("Earlier")).toBeNull();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(1);
+    expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
+
+    // The next message starts a chat of its own.
+    await user.type(box(), "Hi{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+  });
+
+  it("/clear leaves an agent in the middle of a turn to finish it", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "working" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/cl");
+    await screen.findByRole("option", { name: /\/clear/ });
+    await user.keyboard("{Enter}");
+
+    expect(onlyTab().ref).toBeUndefined();
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+    expect(screen.queryByRole("list", { name: "Queued messages" })).toBeNull();
   });
 });
 
@@ -1194,6 +1394,13 @@ describe("the transcript's scroll", () => {
     height = 1600;
     more(4);
     expect(scroller.scrollTop).toBe(1600);
+
+    // The content grew under a scroll that has not moved up (rows stepping
+    // aside for the tray, a smooth scroll on its way): still at the end.
+    height = 1900;
+    fireEvent.scroll(scroller);
+    more(5);
+    expect(scroller.scrollTop).toBe(1900);
   });
 });
 

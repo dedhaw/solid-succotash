@@ -308,16 +308,31 @@ describe("views", () => {
     expect(workspace().trayOpen).toBeNull();
   });
 
-  it("opens a tray that was pushed away, beside split panes too", async () => {
+  it("opens a tray that was pushed away", async () => {
     render(<Window />);
     await show(AGENT);
-    workspace().setLayout("cols2");
     workspace().setTrayOpen(false);
     await settle();
     expect(await press({ key: "G", code: "KeyG", meta: true, shift: true })).toBe(true);
     expect(workspace().trayTab).toBe("changes");
     // Open: by choice (true) in a window too small for it, else as the window has it (null).
     expect(workspace().trayOpen).not.toBe(false);
+  });
+
+  it("drops the Environment menu down over split panes, and closes it with Mod+Alt+B", async () => {
+    render(<Window />);
+    await show(AGENT);
+    workspace().setLayout("cols2");
+    workspace().setTrayOpen(false);
+    await settle();
+    expect(workspace().trayMenuOpen).toBe(false);
+    expect(await press({ key: "G", code: "KeyG", meta: true, shift: true })).toBe(true);
+    expect(workspace().trayTab).toBe("changes");
+    expect(workspace().trayMenuOpen).toBe(true);
+    // The menu is not the tray a person pushed away over a single pane.
+    expect(workspace().trayOpen).toBe(false);
+    expect(await press({ key: "b", code: "KeyB", meta: true, alt: true })).toBe(true);
+    expect(workspace().trayMenuOpen).toBe(false);
   });
 
   it("brings the pane's agent tab to the front where a terminal has no tray", async () => {

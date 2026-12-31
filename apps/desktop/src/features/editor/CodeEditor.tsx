@@ -2,6 +2,7 @@ import { indentWithTab } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import {
   Annotation,
+  Compartment,
   EditorState,
   RangeSet,
   RangeSetBuilder,
@@ -17,8 +18,8 @@ import {
   keymap,
 } from "@codemirror/view";
 import { basicSetup } from "codemirror";
-import { useEffect, useRef } from "react";
-import { languageFor } from "./language";
+import { useEffect, useRef, useState } from "react";
+import { languageByName, languageFor } from "./language";
 import type { LineMark } from "./marks";
 import { attachView } from "./reveal";
 import { workspaceTheme } from "./theme";
@@ -26,6 +27,12 @@ import { workspaceTheme } from "./theme";
 export interface CodeEditorProps {
   /** Used to pick the language and to label the editor for screen readers. */
   path: string;
+  /**
+   * The language, as a key of `language.ts`, or null for plain text. Given, it
+   * is used instead of the path's, and the highlighting follows it when it
+   * changes: for text with no file name, whose language is guessed.
+   */
+  language?: string | null;
   /**
    * The text to start with. Read once. To replace the text from outside,
    * either remount the component with a new `key`, or pass `value` and bump
@@ -129,6 +136,7 @@ const flashField = StateField.define<DecorationSet>({
  */
 export function CodeEditor({
   path,
+  language,
   initialValue,
   onChange,
   revision,
@@ -144,6 +152,7 @@ export function CodeEditor({
   useEffect(() => {
     changed.current = onChange;
   }, [onChange]);
+  const [languageSlot] = useState(() => new Compartment());
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only; the text is replaced through `revision` or a new key.
   useEffect(() => {
@@ -158,7 +167,7 @@ export function CodeEditor({
           keymap.of([indentWithTab]),
           EditorState.tabSize.of(2),
           indentUnit.of("  "),
-          languageFor(path),
+          languageSlot.of(language === undefined ? languageFor(path) : languageByName(language)),
           workspaceTheme,
           marksField,
           flashField,
@@ -189,6 +198,18 @@ export function CodeEditor({
       view.destroy();
     };
   }, []);
+
+  // The guess at the language changed.
+  const shownLanguage = useRef(language);
+  useEffect(() => {
+    if (language === shownLanguage.current) return;
+    shownLanguage.current = language;
+    editor.current?.dispatch({
+      effects: languageSlot.reconfigure(
+        language === undefined ? languageFor(path) : languageByName(language),
+      ),
+    });
+  }, [language, path, languageSlot]);
 
   // The text was replaced from disk.
   const shownRevision = useRef(revision);

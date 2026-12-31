@@ -15,12 +15,6 @@
   left: 0;
 }
 
-/* Split panes share what the Environment tray leaves: the stage ends where
-   the tray starts (the pane's own 12px edge padding is the gap between them). */
-.shell[data-tray="beside"] .st-stage {
-  right: calc(var(--tray-w) + 16px - var(--gap-shell));
-}
-
 /* Opacity as well: a view's parts that set their own visibility (the agent's
    harness selector) would otherwise show through the welcome screen. */
 .shell[data-welcome="shown"] .st-stage {

@@ -36,12 +36,29 @@
 }
 
 .shell[data-tray="shown"] .env-tray,
-.shell[data-tray="beside"] .env-tray {
+.shell[data-tray="menu"] .env-tray {
   opacity: 1;
   transform: none;
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0s;
+}
+
+/* Split panes: the tray is the menu of the top bar's Environment button. It
+   drops down from under the bar, over the panes, instead of sliding in from
+   the window's edge. */
+.shell[data-tray-place="menu"] .env-region {
+  top: 42px;
+}
+
+.shell[data-tray-place="menu"] .env-tray {
+  transform: translateY(-8px) scale(0.98);
+  transform-origin: top right;
+  border: 1px solid var(--border);
+}
+
+.shell[data-tray="menu"] .env-tray {
+  transform: none;
 }
 
 /* The arrow tab: in the gutter between the tray and the window's edge, where

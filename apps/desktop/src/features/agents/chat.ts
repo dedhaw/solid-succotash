@@ -70,6 +70,11 @@ export interface ToolItem extends ItemBase {
   kind: ToolKind;
   /** Paths inside the worktree are relative to it. */
   target: string | null;
+  /**
+   * What the call is for, in the agent's own words ("Run the unit tests").
+   * Null when it gave none; missing in a transcript saved by an older daemon.
+   */
+  description?: string | null;
   status: ToolStatus;
   /** Lines added and removed, for a finished `edit` or `write`. */
   added: number | null;
@@ -256,6 +261,33 @@ export function startChat(request: StartChat): Promise<ChatSession> {
 /** A session and its transcript so far. */
 export function fetchChat(id: string): Promise<ChatTranscript> {
   return api<ChatTranscript>(chatPath(id));
+}
+
+/** A slash command the provider's CLI takes as a message: `/name arguments`. */
+export interface ChatCommand {
+  /** Without the slash, e.g. `compact`. */
+  name: string;
+  /** One line on what it does; empty when the CLI gives none. */
+  description: string;
+  /** What to type after the name, e.g. `<model>`. Null when it takes nothing. */
+  argument_hint: string | null;
+  /** Other names it answers to, without the slash. */
+  aliases: string[];
+}
+
+/**
+ * The slash commands a chat of `provider` takes in `worktree`, as its CLI
+ * last listed them. Empty until a chat of that provider has run since the
+ * daemon started, on a daemon older than slash commands, and for a provider
+ * that lists none.
+ */
+export async function fetchChatCommands(
+  provider: string,
+  worktree: string,
+): Promise<ChatCommand[]> {
+  const query = new URLSearchParams({ provider, worktree });
+  const commands = await api<unknown>(`/api/agents/commands?${query}`);
+  return Array.isArray(commands) ? (commands as ChatCommand[]) : [];
 }
 
 /**

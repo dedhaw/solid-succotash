@@ -293,6 +293,11 @@ pub enum ChatItemBody {
         /// The file, command, pattern or URL. Paths inside the worktree are
         /// relative to it. Null when the tool has no single target.
         target: Option<String>,
+        /// What the call is for, in the agent's own words ("Run the unit
+        /// tests"). Null when the provider gave none. A client shows it in
+        /// place of a command's shell line.
+        #[serde(default)]
+        description: Option<String>,
         status: ToolStatus,
         /// Lines added and removed, for `edit` and `write` once they are done.
         added: Option<u32>,
@@ -444,6 +449,31 @@ pub struct SetChatModel {
     /// Null or absent: back to the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// One entry of `GET /api/agents/commands`: a slash command the provider's
+/// CLI takes as a message (`/name arguments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommand {
+    /// Without the slash, e.g. `compact`.
+    pub name: String,
+    /// One line on what it does. Empty when the CLI gives none.
+    pub description: String,
+    /// What to type after the name, e.g. `<model>` or `[on|off]`. Null when
+    /// it takes nothing.
+    pub argument_hint: Option<String>,
+    /// Other names it answers to, without the slash.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Query of `GET /api/agents/commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommandsQuery {
+    /// Provider id.
+    pub provider: String,
+    /// Absolute path of the worktree the chat is (or will be) in.
+    pub worktree: String,
 }
 
 /// Body of `POST /api/agents/chats/{id}/mode`.
@@ -665,6 +695,7 @@ mod tests {
                 tool: "Edit".into(),
                 kind: ToolKind::Edit,
                 target: Some("lib/auth.ts".into()),
+                description: None,
                 status: ToolStatus::Done,
                 added: Some(9),
                 removed: Some(4),
@@ -678,13 +709,22 @@ mod tests {
             "tool": "Edit",
             "kind": "edit",
             "target": "lib/auth.ts",
+            "description": null,
             "status": "done",
             "added": 9,
             "removed": 4,
             "subagent": null,
         });
         assert_eq!(serde_json::to_value(&item).unwrap(), json);
-        assert_eq!(serde_json::from_value::<ChatItem>(json).unwrap(), item);
+        assert_eq!(
+            serde_json::from_value::<ChatItem>(json.clone()).unwrap(),
+            item
+        );
+
+        // A transcript saved before `description` existed still loads.
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("description");
+        assert_eq!(serde_json::from_value::<ChatItem>(old).unwrap(), item);
     }
 
     #[test]

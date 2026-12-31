@@ -276,6 +276,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
+| `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -332,6 +333,47 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
+- `GET /commands` answers with the slash commands the provider's CLI last
+  listed: the list for that worktree if a chat of the provider has run there
+  since the daemon started, else the newest list the provider gave for any
+  worktree (its built-in and personal commands at least; that worktree's own
+  commands and skills may be missing), else `[]`. It starts nothing to find
+  out: starting the CLI runs the user's session-start hooks. Both parameters
+  are required (`400 invalid` without them); an unknown provider or path is
+  an empty list. See [Slash commands](#slash-commands).
+
+### Slash commands
+
+A slash command is a message: `POST /messages` (or the `prompt` of
+`POST /chats`) with the text `/name arguments`. The provider's CLI runs it;
+the daemon does nothing special with it. What a command prints is an
+`assistant` item, and the turn ends with a `result` as usual.
+
+`GET /commands` says which there are, for a menu. For Claude Code the daemon
+asks the CLI once each time it starts one (a chat started, or carried on
+after a restart): an `initialize` control request, answered before any
+message. Of the answer only `commands` is read; each entry's `name`,
+`description` (cut to one line of 400 characters), `argumentHint` and
+`aliases` are kept, the rest (it names the account) is dropped. The CLI's
+internal commands (`__name`) are left out. When the CLI says its commands
+changed (`system`/`commands_changed`), the new list replaces the old one.
+The lists are kept in memory, per provider and worktree.
+
+Checked with Claude Code 2.1.352:
+
+- Through a daemon: the list (70 commands two seconds after the chat
+  started, 90 a little later, after a `commands_changed`), and `/context`:
+  its table came as one `assistant` item, the turn ended `done`, and the cost
+  stayed as it was.
+- By running the CLI with the same flags: `/cost` (an alias of `/usage`),
+  `/model` (prints the current model and the choices), `/model sonnet` (the
+  CLI then named that model), `/effort` and `/mcp` (one line each),
+  `/compact` ("Not enough messages to compact." in an empty conversation),
+  `/clear` (the CLI goes on under a new conversation id) and a name that is
+  no command (the model answers that it is none). A permission request was
+  still asked, and the allowed command ran, after `initialize`. A command
+  that needs the terminal UI answers with one line saying so (`/help`:
+  "isn't available in this environment").
 
 ### After a restart
 
@@ -406,6 +448,8 @@ chat was last saved:
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms }
     SubagentSummary   { item_id, name, description, status }
+    ChatCommand       { name, description, argument_hint, aliases }
+      name, aliases: without the slash; argument_hint: e.g. "<model>", or null
 
     ChatTranscript { session: ChatSession, items: ChatItem[] }
 
@@ -437,7 +481,7 @@ updated in place), `at_ms`, and `type` with these fields:
 |---|---|---|
 | `user` | `text` | A message a person sent |
 | `assistant` | `text`, `streaming` | The agent's text. While `streaming` is true more arrives as `delta` events |
-| `tool` | `tool`, `kind`, `target`, `status`, `added`, `removed`, `subagent` | One tool call |
+| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent` | One tool call |
 | `subagent` | `name`, `description`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore` |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
@@ -458,6 +502,11 @@ updated in place), `at_ms`, and `type` with these fields:
 
   A path inside the worktree is relative to it (`lib/auth.ts`); any other path
   is absolute. `target` is cut at 2000 characters.
+- `description` on a `tool` item is what the call is for in the agent's own
+  words ("Run the unit tests"), when the provider gives one: Claude Code does
+  for `Bash`. Null otherwise, and absent from a transcript saved before the
+  field existed (read it as null). It is cut at 2000 characters. A
+  `permission` item has none: a person who answers sees the command itself.
 - Tool and sub-agent `status`: `running`, `done`, `failed` (it reported an
   error, was interrupted while running, or the agent died first) or `denied`
   (a person or a permission rule refused it; it did not run).
@@ -515,6 +564,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
+| `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
 | `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. Returns a stop function |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
@@ -544,10 +594,13 @@ What a Claude Code chat does and does not do:
   call those rules already allow runs without a request (seen with a plain
   `echo`). One they forbid should show as `denied` without a request; that
   was not exercised.
-- **No terminal UI features**: slash commands and the `AskUserQuestion` form
-  are not available (that tool is switched off, so the agent asks in plain
-  text instead). The model is picked through the API instead of the CLI's own
-  picker.
+- **Slash commands work**, typed as a message (see
+  [Slash commands](#slash-commands)). The ones that open a screen in the
+  terminal print text instead, or say they are not available here.
+- **No terminal UI features**: the `AskUserQuestion` form is not available
+  (that tool is switched off, so the agent asks in plain text instead). The
+  model is picked through the API instead of the CLI's own picker
+  (`/model <name>` works too).
 - **Changing the model** was checked against Claude Code 2.1.352, without a
   turn (so nothing was asked of a model): after `initialize`, a `set_model`
   request with `"model": "sonnet"` was answered `success` with
@@ -595,7 +648,9 @@ default is `None`: that provider's chats end with the daemon; the id is what
 the codec reported as `Update::ProviderSession`). `ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
-`user_message`, `interrupt` and `answer` produce the lines to write back.
+`user_message`, `interrupt` and `answer` produce the lines to write back;
+`hello` gives lines to write once when the process starts (Claude Code's asks
+for the slash commands, reported as `Update::Commands`).
 `set_mode` and `set_model` are optional: the lines that change the mode or
 the model of the running agent (the default is `None`: `POST /mode` or
 `POST /model` then answers `400`). A codec that implements `set_model`
@@ -763,13 +818,62 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   /messages`. While a turn runs the send button is Stop (`/interrupt`) and
   Enter does nothing. A message sent after the agent's process has gone
   (`running: false`) starts a new chat with the same provider.
+- **Slash commands** (`commands.ts`, `SlashMenu.tsx`): while the message is
+  one word that starts with `/`, a list opens over the text bar with the
+  commands whose name or alias matches what is typed: the app's own first,
+  then the provider's from `GET /commands` for this worktree (asked each time
+  the list opens). Up and Down move the highlight, Tab writes the command's
+  name into the text bar for its arguments, Enter (or a click) runs it, or
+  completes it like Tab when its hint starts with a required `<argument>`,
+  and Escape closes the list until the text changes. A provider's command is
+  sent as the message `/name arguments` like any other (first message, later
+  message, or queued while the agent works), so a command the list does not
+  have still runs when typed in full. The app's own are never sent:
+  `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
+  harness and stops the agent of the chat it leaves (`POST /stop`), unless
+  that agent is in the middle of a turn, which it finishes; the chat itself
+  stays on the daemon. Before any chat of the provider has run since the
+  daemon started the list has only the app's commands. A provider without a
+  chat runs in its terminal, where its own slash menu works as it does in any
+  terminal.
 - **Transcript**: user bubbles, the agent's text as modest markdown
-  (paragraphs, headings, lists, code, bold, italic, `http(s)` links; built as
-  elements, never as HTML), one row per tool call worded from `kind` and
-  `status` ("Read lib/auth.ts", "Running npm test", "Edited lib/auth.ts +9
-  −4"), sub-agents by name with their calls indented, "Done 1m 12s" /
-  "Stopped" / the error at the end of a turn. It follows the end unless the
-  reader has scrolled more than 48px up; sending brings the end back.
+  (paragraphs, headings, lists, tables, code, bold, italic, `http(s)` links; built as
+  elements, never as HTML), tool activity (below), "Done 1m 12s" /
+  "Stopped" / the error at the end of a turn. It follows the end until the
+  reader scrolls up, more than 48px from it; sending brings the end back.
+  (Only scrolling up lets go: content that grows, or a smooth scroll still
+  on its way, does not.)
+- **Tool activity** (`tools.ts`, `ToolRows.tsx`): the agent's words are the
+  content; what it does is one quiet line.
+  - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
+    "Running npm test", "Edited lib/auth.ts +9 −4". A command with a
+    `description` shows that and no verb ("Run the unit tests"). One without
+    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. In
+    both cases the row is then a button that opens the command under it, and
+    its tooltip is the stored `target`. Nothing stored is changed.
+  - A run is tool calls, sub-agents and allowed requests with nothing else
+    between them. In a run, everything before the first call that is still
+    `running` folds into one row, "Ran 3 commands, read 2 files, edited 1
+    file +12 −4": counts by kind in the order they first came, and the lines
+    changed. It is a button (`aria-expanded`) that opens to the rows. Fewer
+    than two calls never fold.
+  - Calls that are `running` stay rows. In the run that ends the transcript,
+    when nothing is running, the last call stays a row too: the next call
+    takes its place, so the transcript keeps its height while the agent works
+    through one call after another. The run folds whole once text or the end
+    of the turn follows it.
+  - Failed and denied calls fold with the rest and are counted in red on the
+    folded row ("2 failed"), whose dot is red too. A request that is pending,
+    denied or withdrawn is never folded: it ends the run.
+  - A sub-agent's calls are drawn under its row and fold there by the same
+    rules while it works. Once it is over it folds with the calls around it
+    as "ran 1 agent"; opened, its row is followed by its own folded calls.
+    Calls that failed inside it count on every fold above them.
+- **Width, and the Environment tray**: rows run the pane's whole width, with
+  24px of padding at the sides and no cap. Where the tray floats over the
+  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  what is level with the tray ends 24px to its left, what is under its
+  bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
   (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
@@ -797,6 +901,46 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, model and cost.
   Context and plan usage are not known to the chat API and are not passed.
+
+#### Wrapping around the tray
+
+The tray is fixed in the window, only as tall as its content, and the
+transcript scrolls past it. So "level with the tray" is a band of the pane,
+not of the content (`trayExclusion.ts`, `useTrayExclusion.ts`).
+
+- **The unit is a block**, not a line: a row, or one paragraph, heading, list
+  item or code block of a message. A block keeps clear of the tray while its
+  top edge is above the tray's bottom edge (plus 12px). So text is wrapped
+  again only when a block crosses that one line, not line by line during a
+  scroll, and a block that changes never moves anything above it: the
+  reader's place holds without correcting the scroll position. The cost: one
+  very tall block (a long code block) stays narrow until its top has passed.
+- **Any row is covered**, with no list of row kinds. The hook marks
+  containers and CSS does the rest: the children of a `[data-tray-wrap]`
+  (`.ag-chat` first) get `margin-right: var(--ag-tray-clear)` and a matching
+  `max-width`, up to the one child marked `[data-tray-free]`; it and all
+  after it are left alone. Two attributes change per crossing, however long
+  the transcript is. The row that the edge cuts becomes a `[data-tray-wrap]`
+  itself if it is a plain stack of blocks (block layout, no text of its own,
+  no border, background or clipping), and so on into a list: three levels.
+  A row that must stay whole can say `data-tray-whole`. A row with its own
+  `max-width` needs a rule like `.ag-user`'s to keep it while level with the
+  tray.
+- **Measured, not assumed**: `exclusion(tray, scroller, content)` gives the
+  edge and how much to leave free (`--ag-tray-clear`, on `.ag-scroll`) from
+  the tray's real box, so the tray's height, `--tray-w` and the window can
+  change. It is null, and nothing is marked, when the tray is hidden, a menu
+  over split panes, or gone (the narrow layout). Text is never squeezed under 200px.
+- **When**: on scroll (a binary search over the rows' tops; nothing is
+  written unless a block crossed), when the tray, the pane or the content
+  changes size (`ResizeObserver`), and after each draw. All in viewport
+  coordinates, so there is no scroll offset to track.
+- **While the agent writes** the end stays in view as before: a block that
+  steps aside gets taller, the content's size changes, and the transcript's
+  own observer scrolls to the end again. Stepping aside never moves the
+  block's own top, so this settles and cannot loop.
+- The text bar is separate: `useUnderTray` ends it left of the tray once the
+  tray has grown down onto it. A terminal agent's panel ends at the tray.
 
 `agentData.ts` holds what the tabs share (providers, the chat list from
 `watchChats`, terminal sessions, the model lists, each tab's picked provider
@@ -877,7 +1021,8 @@ real Claude codec. A word in the user message picks what it does (`hello`,
 `fail`, `crash`, `quit`, and `which`, answered with "resumed <id>" or "fresh" depending on how it was
 started). Its model is `claude-test-1`, or what follows `--model` in its
 arguments; a `set_model` request is answered with `full-<id>`, or with an
-error for the model `no-such-model`.
+error for the model `no-such-model`. Asked to `initialize`, it lists two slash
+commands, `compact` and `usage`.
 Build the service with
 
     agents::Service::with_chat_adapters(

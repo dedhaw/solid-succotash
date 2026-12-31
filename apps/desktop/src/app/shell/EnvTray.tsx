@@ -1,9 +1,11 @@
 /**
  * The Environment tray on the right: a row of tabs and their pages. It goes
- * over a single pane whose visible tab is an agent or an editor, and beside
- * the panes of a split layout; it slides out otherwise but stays mounted. The
- * arrow tab at the window's edge pushes it away and brings it back. The tabs
- * are features/environment's.
+ * over a single pane whose visible tab is an agent or an editor, where the
+ * arrow tab at the window's edge pushes it away and brings it back. In a
+ * split layout it is a menu instead: the top bar's Environment button
+ * (TopBar.tsx) drops it down over the panes, and Escape or a press anywhere
+ * else closes it. It stays mounted either way. The tabs are
+ * features/environment's.
  *
  * Motion (design/prototype/js/env.js): one indicator travels between the
  * tabs, the panel's height animates to the new page, and the pages slide past
@@ -25,12 +27,25 @@ const reducedMotion = () =>
 interface EnvTrayProps {
   /** The tray is open and on screen. */
   shown: boolean;
-  /** This layout has a tray, open or pushed away: the arrow tab shows. Unset: while it is open. */
+  /** This layout has a tray over its pane, open or pushed away: the arrow tab shows. Unset: while it is open. */
   available?: boolean;
+  /** A split layout: the tray is the menu of the top bar's Environment button. */
+  menu?: boolean;
   onToggle?: () => void;
 }
 
-export function EnvTray({ shown, available = shown, onToggle }: EnvTrayProps) {
+/** The top bar button that drops the menu down (TopBar.tsx). */
+export const ENV_MENU_BUTTON = "env-menu-button";
+
+/**
+ * A press here leaves the menu open: the menu, its button (which closes it
+ * itself), and whatever the menu put over the window (a menu, a confirmation, a toast).
+ */
+const MENU_KEEPS = `#tray, #${ENV_MENU_BUTTON}, [role="menu"], .ov-scrim, .ov-layer, .palette`;
+/** Something over the window that takes Escape itself. */
+const OVER_MENU = '.palette, .ov-scrim.ov-open, [role="menu"]:not([inert]), [role="listbox"]';
+
+export function EnvTray({ shown, available = shown, menu = false, onToggle }: EnvTrayProps) {
   const trayTab = useWorkspace((state) => state.trayTab);
   const setTrayTab = useWorkspace((state) => state.setTrayTab);
   const index = Math.max(
@@ -115,6 +130,34 @@ export function EnvTray({ shown, available = shown, onToggle }: EnvTrayProps) {
     },
     [],
   );
+
+  // As a menu: Escape, or a press outside it, closes it. Inside, anything can
+  // be clicked and it stays.
+  const dropped = menu && shown;
+  const close = useRef(onToggle);
+  close.current = onToggle;
+  useEffect(() => {
+    if (!dropped) return;
+    const away = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(MENU_KEEPS)) return;
+      close.current?.();
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector(OVER_MENU)) return;
+      // The keyboard goes back to the button when it was in the menu.
+      const within = document.getElementById("tray")?.contains(document.activeElement);
+      close.current?.();
+      if (within) document.getElementById(ENV_MENU_BUTTON)?.focus();
+    };
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [dropped]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
