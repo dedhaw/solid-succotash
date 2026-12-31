@@ -11,7 +11,7 @@ import { type DaemonTarget, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { isLoopbackUrl } from "../network/address";
 import { hostLabel } from "../network/machines";
-import { fetchProviders, startLogin, startLogout, stopTerminal } from "./api";
+import { fetchProviders, removeTerminal, startLogin, startLogout } from "./api";
 import type { Provider } from "./types";
 import "../terminal/terminal.css";
 import "./accounts.css";
@@ -147,7 +147,7 @@ export function AccountsPanel() {
         setFlow(null);
         setDone(`${Noun(current.kind)} for ${current.providerName} finished.`);
         // So it does not linger in the Terminal tab. Nothing to do if it is gone.
-        stopTerminal(current.terminalId).catch(() => {});
+        removeTerminal(current.terminalId).catch(() => {});
       } else {
         setFlow({ ...current, exit });
       }
@@ -182,7 +182,7 @@ export function AccountsPanel() {
     try {
       const { terminal_id } = await (kind === "login" ? startLogin : startLogout)(provider.id);
       // A flow that ended badly gives way to the new one.
-      if (previous) stopTerminal(previous.terminalId).catch(() => {});
+      if (previous) removeTerminal(previous.terminalId).catch(() => {});
       const next: Flow = {
         kind,
         providerId: provider.id,
@@ -205,7 +205,7 @@ export function AccountsPanel() {
   async function close(current: Flow) {
     setFlow(null);
     try {
-      await stopTerminal(current.terminalId);
+      await removeTerminal(current.terminalId);
     } catch {
       // Already gone (closed in the Terminal tab, or the daemon restarted).
     }
