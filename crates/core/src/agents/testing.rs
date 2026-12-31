@@ -323,6 +323,10 @@ impl ChatAdapter for ScriptedClaude {
         vec!["-c".to_string(), FAKE_CLAUDE_SCRIPT.to_string()]
     }
 
+    fn takes_images(&self) -> bool {
+        ClaudeAdapter.takes_images()
+    }
+
     /// The script sees these as `$0` and `$1`.
     fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
         ClaudeAdapter.resume_args(session_id)
@@ -482,6 +486,8 @@ while IFS= read -r line; do
       text_start; text_end 'Asked to make a worktree'; ok ;;
     *'now has its own worktree'*)
       text_start; text_end 'Told where to work'; ok ;;
+    *'"type":"image"'*)
+      text_start; text_end 'Saw a picture'; ok ;;
     *hello*)
       text_start; delta 'Hel'; delta 'lo'; text_end 'Hello'; ok ;;
     *choose*)

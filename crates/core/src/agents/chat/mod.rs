@@ -19,9 +19,10 @@
 //! sent to it, for as long as it is [`ChatSession::resumable`].
 
 pub mod claude;
+mod images;
 mod store;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -31,11 +32,11 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
-    AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatItem,
-    ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession, ChatStatus,
-    ChatTranscript, ContextUsage, DiffHunk, NoticeLevel, PendingPermission, PendingQuestion,
-    PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion, QuestionAnswer,
-    QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
+    AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatImageRef,
+    ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession,
+    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, NoticeLevel, PendingPermission,
+    PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
+    QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
 use super::models::validate_model;
@@ -44,6 +45,7 @@ use super::{
     validate_title, validate_worktree, CommandRunner, ProviderDef,
 };
 use crate::{Context, Error, EventBus, Result};
+pub use images::ImageData;
 use store::{Saved, Store};
 
 /// Topic of every event published here.
@@ -276,6 +278,11 @@ pub trait ChatAdapter: Send + Sync {
     fn mode_args(&self, _mode: ChatMode) -> Vec<String> {
         Vec::new()
     }
+    /// True if a message can carry pictures: the codec then has
+    /// [`ChatCodec::message_with_images`].
+    fn takes_images(&self) -> bool {
+        false
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
 }
@@ -292,6 +299,12 @@ pub trait ChatCodec: Send {
     fn decode(&mut self, line: &str) -> Vec<Update>;
     /// The line that sends a user message.
     fn user_message(&mut self, text: &str) -> String;
+    /// The line that sends a user message with pictures. `text` is empty
+    /// when it is pictures alone. Only asked of a provider that
+    /// [`ChatAdapter::takes_images`].
+    fn message_with_images(&mut self, text: &str, _images: &[ImageData]) -> String {
+        self.user_message(text)
+    }
     /// The line that interrupts the current turn, if the provider has one.
     fn interrupt(&mut self) -> Option<String>;
     /// The line that changes the mode of the running agent, if the provider
@@ -342,6 +355,8 @@ pub struct Service {
     sessions: Arc<StdMutex<Vec<Arc<Entry>>>>,
     store: Arc<Store>,
     commands: Arc<CommandLists>,
+    /// Where the pictures of messages are kept.
+    images: images::Folder,
 }
 
 /// The slash commands each provider's CLI last listed, per worktree (a
@@ -714,6 +729,7 @@ impl Service {
             }
         }
         Self {
+            images: images::Folder::new(&ctx.data_dir),
             ctx,
             launcher,
             sessions,
@@ -758,6 +774,12 @@ impl Service {
 
     pub fn supports(&self, provider_id: &str, builtin: bool) -> bool {
         self.adapter(provider_id, builtin).is_some()
+    }
+
+    /// True if a chat with this provider takes pictures.
+    pub fn takes_images(&self, provider_id: &str, builtin: bool) -> bool {
+        self.adapter(provider_id, builtin)
+            .is_some_and(|adapter| adapter.takes_images())
     }
 
     fn entry(&self, id: &str) -> Result<Arc<Entry>> {
@@ -806,7 +828,7 @@ impl Service {
             Some(prompt) if !prompt.trim().is_empty() => Some(validate_message(&prompt)?),
             _ => None,
         };
-        let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
+        let title = request.title;
         let model = validate_model(request.model)?;
         let Some(adapter) = self.adapter(&provider.id, provider.builtin) else {
             return Err(Error::Invalid(format!(
@@ -815,6 +837,16 @@ impl Service {
             )));
         };
         takes_model(&provider, model.as_deref())?;
+        if !request.images.is_empty() && !adapter.takes_images() {
+            return Err(no_images(&provider.name));
+        }
+        // Removed again if the chat does not start after all.
+        let kept = self.images.keep(&request.images, &worktree).await?;
+        let title = validate_title(
+            title,
+            prompt.as_deref().or(kept.first_name()),
+            &provider.name,
+        )?;
         let program = locate_installed(self.launcher.runner.as_ref(), &provider)?;
         let mode = adapter
             .default_mode()
@@ -909,8 +941,8 @@ impl Service {
             let mut state = entry.state.lock().unwrap();
             state.publish_session();
             state.greet();
-            if let Some(prompt) = &prompt {
-                state.say(prompt);
+            if prompt.is_some() || kept.first_name().is_some() {
+                state.say_with(prompt.as_deref().unwrap_or_default(), kept);
             }
             sessions.push(entry.clone());
             state.session.clone()
@@ -930,14 +962,44 @@ impl Service {
     /// and is [`ChatSession::resumable`], the agent is first started again on
     /// the same conversation: the chat keeps its id and its transcript.
     pub async fn send(&self, id: &str, text: &str) -> Result<ChatItem> {
-        let text = validate_message(text)?;
+        self.send_with(id, text, &[]).await
+    }
+
+    /// Like [`Service::send`], with pictures. `text` may then be empty.
+    pub async fn send_with(
+        &self,
+        id: &str,
+        text: &str,
+        images: &[ChatImageRef],
+    ) -> Result<ChatItem> {
+        let text = match text.trim() {
+            "" if !images.is_empty() => String::new(),
+            _ => validate_message(text)?,
+        };
         let entry = self.entry(id)?;
+        let kept = if images.is_empty() {
+            images::Kept::default()
+        } else {
+            let (provider, name, worktree) = {
+                let state = entry.state.lock().unwrap();
+                (
+                    state.session.provider.clone(),
+                    state.provider_name.clone(),
+                    state.session.worktree.clone(),
+                )
+            };
+            // Only built-in providers chat.
+            if !self.takes_images(&provider, true) {
+                return Err(no_images(&name));
+            }
+            self.images.keep(images, &worktree).await?
+        };
         loop {
             let ended = {
                 let mut state = entry.state.lock().unwrap();
                 if !state.session.running {
                     revive(&self.launcher, &entry, &mut state)?;
-                    return Ok(state.say(&text));
+                    return Ok(state.say_with(&text, kept));
                 }
                 if state.stdin.is_some() {
                     if state.turn_active {
@@ -945,7 +1007,7 @@ impl Service {
                             "the agent is still working; wait for it or interrupt it first".into(),
                         ));
                     }
-                    return Ok(state.say(&text));
+                    return Ok(state.say_with(&text, kept));
                 }
                 // It is being stopped: once it has gone, it is started again.
                 *entry.ended.borrow()
@@ -1260,8 +1322,27 @@ impl Service {
             self.ctx
                 .events
                 .publish(TOPIC, "removed", ChatRemoved { id: id.to_string() });
+            self.forget_images(&entry);
         }
         Ok(())
+    }
+}
+
+impl Service {
+    /// Removes the pictures of a chat that is not listed any more, less
+    /// those another chat shows too.
+    fn forget_images(&self, gone: &Entry) {
+        let of = |entry: &Entry| -> HashSet<String> {
+            let state = entry.state.lock().unwrap();
+            images::paths(&state.items).map(str::to_string).collect()
+        };
+        let gone = of(gone);
+        if gone.is_empty() {
+            return;
+        }
+        let left = self.sessions.lock().unwrap().clone();
+        let shown = left.iter().flat_map(|entry| of(entry)).collect();
+        self.images.forget(&gone, &shown);
     }
 }
 
@@ -1742,13 +1823,26 @@ impl State {
 
     /// Records a user message and hands it to the agent, which starts a turn.
     fn say(&mut self, text: &str) -> ChatItem {
+        self.say_with(text, images::Kept::default())
+    }
+
+    /// Like [`State::say`], with the message's pictures.
+    fn say_with(&mut self, text: &str, kept: images::Kept) -> ChatItem {
+        let (images, data) = kept.sent();
         let number = self.push(ChatItemBody::User {
             text: text.to_string(),
+            images,
         });
         // The transcript keeps the user's words; the agent also reads the note.
-        let line = match self.note.take() {
-            Some(note) => self.codec.user_message(&format!("{text}\n\n{note}")),
-            None => self.codec.user_message(text),
+        let text = match self.note.take() {
+            Some(note) if text.is_empty() => note,
+            Some(note) => format!("{text}\n\n{note}"),
+            None => text.to_string(),
+        };
+        let line = if data.is_empty() {
+            self.codec.user_message(&text)
+        } else {
+            self.codec.message_with_images(&text, &data)
         };
         self.write(line);
         self.turn_active = true;
@@ -2985,6 +3079,10 @@ async fn supervise(
     }
     let exit_code = status.ok().and_then(|status| status.code());
     entry.finish(exit_code, &launcher);
+}
+
+fn no_images(provider_name: &str) -> Error {
+    Error::Invalid(format!("{provider_name} cannot be sent pictures"))
 }
 
 fn validate_message(text: &str) -> Result<String> {
