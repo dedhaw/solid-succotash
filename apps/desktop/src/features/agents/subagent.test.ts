@@ -119,6 +119,10 @@ describe("subagentView", () => {
         .map((item) => item.id);
     expect(requests("g")).toEqual(["p1"]);
     expect(requests("h")).toEqual(["p2"]);
+    // Codex names the call: what the card says is not what the row says.
+    items.push({ ...asks("p4", "/bin/zsh -lc 'npm i'"), calls: ["t2"] } as ChatItem);
+    expect(requests("h")).toEqual(["p2", "p4"]);
+    expect(requests("g")).toEqual(["p1"]);
   });
 
   it("has the sub-agents it started, each with its calls under it", () => {

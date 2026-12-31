@@ -1,0 +1,148 @@
+/* The setup notice over the top of the stage (SetupNotice.tsx). Prefix su-. */
+/* Beside the sidebar and clear of the Environment tray, as app/shell/stage.css
+   and app/mobile.css say where those are. In a window too narrow for both it
+   lies over the tray rather than get too thin to read. What does not fit
+   scrolls. The room is kept with padding, so that no shadow is cut. */
+.su-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 52px;
+  padding-right: calc(
+    var(--space-4) +
+    min(var(--tray-room), max(0px, 100% - var(--stage-left) - 400px))
+  );
+  padding-bottom: max(var(--space-2), env(safe-area-inset-bottom));
+  padding-left: calc(var(--space-4) + var(--stage-left));
+  overflow: hidden auto;
+  pointer-events: none;
+  transition: padding-left var(--med) var(--ease);
+}
+
+.shell[data-tray="shown"] .su-layer {
+  z-index: 4;
+}
+
+.shell[data-welcome="shown"] .su-layer {
+  display: none;
+}
+
+.su-notice {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+  box-shadow: 0 14px 32px rgba(5, 4, 3, 0.35);
+  color: var(--text-soft);
+  font-size: var(--text-s);
+  pointer-events: auto;
+  animation: ws-fade var(--med) var(--ease);
+}
+
+/* To the right: what it lies over, a terminal's output above all, starts at the left. */
+.su-line {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-self: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px 6px 12px;
+}
+
+.su-buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* A long name is cut, never why it failed: that takes a line of its own. */
+.su-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.3em;
+  min-width: 0;
+}
+
+.su-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.su-how {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.su-line[data-state="failed"] .su-text {
+  color: var(--danger);
+}
+
+/* No higher than the layer: the command's box gives way first, then all of it scrolls. */
+.su-ask {
+  display: flex;
+  flex-direction: column;
+  width: 520px;
+  flex: none;
+  max-height: 100%;
+  overflow: hidden auto;
+  padding: var(--space-4);
+}
+
+.su-ask > * {
+  flex: none;
+}
+
+.su-ask p {
+  margin: 0;
+}
+
+.su-title {
+  color: var(--text);
+  font-size: var(--text-m);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.su-ask .su-hint {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+/* All of it, however long: what is approved must be readable. */
+.su-ask .su-command {
+  flex: 0 1 auto;
+  min-height: calc(min(var(--lines), 3) * 1.5em + 2 * var(--space-2) + 2px);
+  max-height: 240px;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.su-actions .ws-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.su-actions {
+  margin-top: var(--space-3);
+  display: flex;
+  gap: var(--space-2);
+}

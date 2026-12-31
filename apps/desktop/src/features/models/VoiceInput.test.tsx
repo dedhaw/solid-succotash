@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDaemon } from "../../lib/daemon";
-import { VoiceInput } from "./VoiceInput";
+import { MAX_RECORDING_MS, VoiceInput } from "./VoiceInput";
 
 const fetchMock = vi.fn();
 const stopTrack = vi.fn();
@@ -86,7 +86,7 @@ describe("VoiceInput", () => {
 
     // The microphone is released and the button is ready again.
     expect(stopTrack).toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Dictate" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Dictate" })).toBeEnabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -290,5 +290,43 @@ describe("VoiceInput", () => {
   it("can be disabled", () => {
     render(<VoiceInput onText={vi.fn()} disabled label="Speak" />);
     expect(screen.getByRole("button", { name: "Speak" })).toBeDisabled();
+  });
+
+  it("does not touch the microphone until what comes before agrees", async () => {
+    const before = vi.fn().mockResolvedValue(false);
+    render(<VoiceInput onText={vi.fn()} before={before} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    expect(before).toHaveBeenCalledTimes(1);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    before.mockResolvedValue(true);
+    await userEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+  });
+
+  it("ends a recording whose button goes off the screen, and keeps the words", async () => {
+    fetchMock.mockResolvedValue(json({ text: "half a", backend: "whisper", duration_ms: 5 }));
+    const onText = vi.fn();
+    const { rerender } = render(<VoiceInput onText={onText} shown />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    await screen.findByRole("button", { name: "Stop" });
+    rerender(<VoiceInput onText={onText} shown={false} />);
+    await waitFor(() => expect(onText).toHaveBeenCalledWith("half a"));
+    expect(stopTrack).toHaveBeenCalled();
+  });
+
+  it("ends by itself before the recording is too long to be taken", async () => {
+    fetchMock.mockResolvedValue(json({ text: "long", backend: "whisper", duration_ms: 5 }));
+    const onText = vi.fn();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<VoiceInput onText={onText} />);
+      await act(async () => screen.getByRole("button", { name: "Dictate" }).click());
+      expect(recorders[0]?.state).toBe("recording");
+      await act(async () => vi.advanceTimersByTime(MAX_RECORDING_MS));
+      expect(recorders[0]?.state).toBe("inactive");
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(onText).toHaveBeenCalledWith("long"));
   });
 });

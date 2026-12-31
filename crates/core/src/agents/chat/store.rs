@@ -12,10 +12,10 @@
 //! happens to the chat after a restart. A chat that could not be written is
 //! tried again, after longer and longer waits, until it is.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ const VERSION: u32 = 1;
 /// after that doubles the wait, up to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+/// Threads that read the saved chats at the start, at most.
+const MOST_READERS: usize = 8;
 
 /// One chat as it is kept on disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,10 +68,17 @@ pub(super) struct Saved {
     /// What it takes to copy the chat, and to be a copy.
     #[serde(default)]
     pub lineage: Lineage,
+    /// See `State::workflow_dirs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflow_dirs: BTreeMap<String, String>,
     /// When a person last had the chat open, in milliseconds since the Unix
     /// epoch. Kept to the hour.
     #[serde(default)]
     pub opened_at_ms: u64,
+    /// How often the chat has gone on by itself after a usage limit since a
+    /// person last wrote.
+    #[serde(default)]
+    pub limit_tries: u32,
 }
 
 impl Saved {
@@ -95,7 +104,9 @@ impl Saved {
             note: None,
             untold: super::shell::Untold::default(),
             lineage: Lineage::default(),
+            workflow_dirs: BTreeMap::new(),
             opened_at_ms: 0,
+            limit_tries: 0,
         }
     }
 }
@@ -109,17 +120,23 @@ struct Retry {
 pub(super) struct Store {
     dir: PathBuf,
     dirty: Mutex<HashSet<String>>,
+    /// The chats that were dirty and are being written.
+    busy: Mutex<HashSet<String>>,
     /// The chats whose last write failed.
     failed: Mutex<HashMap<String, Retry>>,
     /// Tells [`Store::retry_due`] that `failed` has changed.
     rescheduled: Notify,
     /// [`FIRST_RETRY`], except in tests.
     pub(super) first_retry: Duration,
-    /// Held while files are written or deleted, so that an older copy of a
-    /// chat never lands after a newer one or after its removal.
+    /// Held by whoever writes the dirty chats, from the copy of the first to
+    /// the last file, so that an older copy never lands after a newer one.
+    saving: Mutex<()>,
+    /// Held while a file is written or deleted, so that a copy of a chat never
+    /// lands after its removal. Never held while waiting for a chat.
     writing: Mutex<()>,
-    /// Once set nothing is written any more: the daemon is going away, and
-    /// what happens to the agents from here on is not the chats' story.
+    /// Once set, only the last copy of each chat is written: the daemon is
+    /// going away, and what happens to the agents from here on is not the
+    /// chats' story.
     frozen: AtomicBool,
     closed: AtomicBool,
     /// Wakes the task that writes dirty chats.
@@ -135,6 +152,8 @@ impl Store {
         Self {
             dir,
             dirty: Mutex::new(HashSet::new()),
+            busy: Mutex::new(HashSet::new()),
+            saving: Mutex::new(()),
             failed: Mutex::new(HashMap::new()),
             rescheduled: Notify::new(),
             first_retry: FIRST_RETRY,
@@ -149,9 +168,6 @@ impl Store {
 
     /// The chat changed and should be written soon.
     pub fn mark(&self, id: &str) {
-        if self.frozen() {
-            return;
-        }
         let mut dirty = self.dirty.lock().unwrap();
         if dirty.contains(id) {
             return;
@@ -165,9 +181,6 @@ impl Store {
 
     /// The chat changed in a way that should be on disk at once.
     pub fn mark_now(&self, id: &str) {
-        if self.frozen() {
-            return;
-        }
         self.dirty.lock().unwrap().insert(id.to_string());
         self.urgent.store(true, Ordering::SeqCst);
         self.wake.notify_one();
@@ -186,8 +199,25 @@ impl Store {
         self.urgent.store(false, Ordering::SeqCst);
     }
 
+    /// The changed chats, for whoever writes them now. Each counts as unsaved
+    /// until [`Store::taken_care_of`].
     pub fn take_dirty(&self) -> HashSet<String> {
-        std::mem::take(&mut *self.dirty.lock().unwrap())
+        let mut dirty = self.dirty.lock().unwrap();
+        self.busy.lock().unwrap().extend(dirty.iter().cloned());
+        std::mem::take(&mut *dirty)
+    }
+
+    /// The chat was written, or could not be and is tried again, or is gone.
+    pub fn taken_care_of(&self, id: &str) {
+        self.busy.lock().unwrap().remove(id);
+    }
+
+    /// True if the chat has a change that is not known to be on disk.
+    pub fn unsaved(&self, id: &str) -> bool {
+        // In the order a chat goes through them.
+        self.dirty.lock().unwrap().contains(id)
+            || self.busy.lock().unwrap().contains(id)
+            || self.failed.lock().unwrap().contains_key(id)
     }
 
     /// The chat could not be written at `now`: it is tried again later. True
@@ -233,6 +263,10 @@ impl Store {
         }
     }
 
+    pub fn saving(&self) -> MutexGuard<'_, ()> {
+        self.saving.lock().unwrap()
+    }
+
     pub fn writing(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap()
     }
@@ -243,7 +277,6 @@ impl Store {
 
     pub fn freeze(&self) {
         self.frozen.store(true, Ordering::SeqCst);
-        self.failed.lock().unwrap().clear();
     }
 
     /// The service is gone; the writing task should end.
@@ -322,7 +355,7 @@ impl Store {
                 return (Vec::new(), false);
             }
         };
-        let mut chats = Vec::new();
+        let mut paths = Vec::new();
         let mut complete = true;
         for entry in entries {
             let Ok(entry) = entry else {
@@ -330,10 +363,13 @@ impl Store {
                 continue;
             };
             let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-                continue;
+            if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
+                paths.push(path);
             }
-            match load(&path) {
+        }
+        let mut chats = Vec::with_capacity(paths.len());
+        for (path, loaded) in load_each(&paths) {
+            match loaded {
                 Ok(saved) => chats.push(saved),
                 // Only the file's name and what is wrong with its shape: never
                 // its content.
@@ -352,6 +388,46 @@ impl Store {
         });
         (chats, complete)
     }
+}
+
+/// Reads the files on several threads, in no particular order. Nothing else
+/// happens until every chat is back, and each file is a whole transcript.
+fn load_each(paths: &[PathBuf]) -> Vec<(&Path, Result<Saved>)> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(MOST_READERS)
+        .min(paths.len());
+    if threads < 2 {
+        return paths.iter().map(|path| (&**path, load(path))).collect();
+    }
+    let next = AtomicUsize::new(0);
+    // Each takes the next file when it is done with one: sizes differ a lot.
+    let read = || {
+        let mut loaded = Vec::new();
+        while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            loaded.push((&**path, load(path)));
+        }
+        loaded
+    };
+    std::thread::scope(|scope| {
+        // A thread that cannot be had is done without: this one reads them all.
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("chat-load".into())
+                    .spawn_scoped(scope, read)
+                    .ok()
+            })
+            .collect();
+        let mut loaded = read();
+        for other in others {
+            match other.join() {
+                Ok(more) => loaded.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        loaded
+    })
 }
 
 fn load(path: &Path) -> Result<Saved> {

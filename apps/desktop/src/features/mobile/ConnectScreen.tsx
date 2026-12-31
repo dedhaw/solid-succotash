@@ -1,13 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useCover } from "../../app/covers";
 import { useShell } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
 import { checkDaemon, hasChosenDaemon } from "./connect";
 import { useDaemonTarget, useEmbeddedDaemon } from "./hooks";
+import { PairScreen } from "./PairScreen";
 
 /** How long "connecting" may last before we stop waiting quietly. */
 const STALL_MS = 1500;
+
+/** What can cover the whole app on a phone. */
+export function ConnectScreen() {
+  return (
+    <>
+      <WhichMachine />
+      <PairScreen />
+    </>
+  );
+}
 
 /**
  * Full-screen "which machine?" prompt. Mounted for the life of the main
@@ -19,7 +31,7 @@ const STALL_MS = 1500;
  * Also shown when the daemon answers but refuses the token this app has (or
  * the lack of one): it counts as online then, and every request would fail.
  */
-export function ConnectScreen() {
+function WhichMachine() {
   const status = useShell((state) => state.daemonStatus);
   const embedded = useEmbeddedDaemon();
   const target = useDaemonTarget();
@@ -52,7 +64,10 @@ export function ConnectScreen() {
   }, [ask, url, token]);
 
   const unreachable = status === "offline" || (status === "connecting" && stalled);
-  if (embedded !== null || !(unreachable || refused) || dismissed) return null;
+  const shown = embedded === null && (unreachable || refused) && !dismissed;
+  const screen = useRef<HTMLDivElement>(null);
+  useCover("dialog", shown, screen);
+  if (!shown) return null;
 
   const chosen = hasChosenDaemon();
   // The daemon is expected on this very device: the user picked a loopback
@@ -61,7 +76,13 @@ export function ConnectScreen() {
   // A VPN has no part in reaching it, so the advice below is different.
   const local = isLoopbackUrl(target.url) && (chosen || !isTauri());
   return (
-    <div className="connect-screen" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+    <div
+      className="connect-screen"
+      ref={screen}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="connect-title"
+    >
       <div className="connect-card">
         <h1 id="connect-title">
           {refused

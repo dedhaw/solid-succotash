@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
 import { resetAgentData, useAgentData } from "./agentData";
 import { TerminalAgent } from "./TerminalAgent";
+import { AgentName } from "./tab";
 import type { Provider, Session } from "./types";
 
 const api = vi.hoisted(() => vi.fn());
@@ -135,13 +136,13 @@ describe("a terminal agent's tab with no agent yet", () => {
     const onStarted = vi.fn();
     draw({ onStarted });
     await user.click(start());
-    expect(screen.getByRole("alert")).toHaveTextContent("codex exited at once");
+    expect(await screen.findByRole("alert")).toHaveTextContent("codex exited at once");
     expect(onStarted).not.toHaveBeenCalled();
 
     // A failure with no words of its own.
     api.mockRejectedValueOnce("no");
     await user.click(start());
-    expect(screen.getByRole("alert")).toHaveTextContent("Something went wrong.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong.");
 
     api.mockImplementation(async (_path: string, options?: { method?: string }) =>
       options?.method === "POST" ? started : [started],
@@ -189,7 +190,7 @@ describe("signing in from the tab", () => {
     api.mockRejectedValue(new DaemonError(409, "conflict", "A sign-in is already open"));
     draw();
     await user.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("A sign-in is already open");
+    expect(await screen.findByRole("alert")).toHaveTextContent("A sign-in is already open");
     expect(useShell.getState().activeMain).toBe("editor");
   });
 
@@ -197,5 +198,21 @@ describe("signing in from the tab", () => {
     draw({ provider: { ...codex, auth: "signed_in" } });
     draw({ provider: { ...codex, can_login: false } });
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+});
+
+describe("the tab of a terminal agent", () => {
+  it("has the dot of what the agent says it is doing, and of working when it says nothing", () => {
+    const { container } = render(<AgentName tab={{ id: "tab", kind: "agent", ref: "s1" }} />);
+    const says = (report?: Session["report"]) => {
+      act(() => useAgentData.setState({ sessions: [{ ...started, ...(report && { report }) }] }));
+      return container.querySelector(".st-dot")?.getAttribute("data-status");
+    };
+    const at = { question: false, message: null, at_ms: 1 };
+    expect(says()).toBe("working");
+    expect(says({ ...at, state: "needs" })).toBe("needs");
+    expect(says({ ...at, state: "done" })).toBe("done");
+    expect(says({ ...at, state: "failed" })).toBe("done");
+    expect(says({ ...at, state: "idle" })).toBe("idle");
   });
 });

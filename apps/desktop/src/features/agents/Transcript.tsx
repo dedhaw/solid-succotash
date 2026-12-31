@@ -16,7 +16,7 @@ import {
   useState,
 } from "react";
 import { Loader } from "../../app/ui/Loader";
-import { type Answer, ApprovalRow } from "./Approval";
+import { type Answer, ApprovalRow, type LoadWhole } from "./Approval";
 import { CopyButton } from "./Copy";
 import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
 import { lastOfAgent } from "./composer";
@@ -27,6 +27,7 @@ import { reducedMotion } from "./motion";
 import { Pictures } from "./Pictures";
 import { type AnswerQuestion, QuestionRow } from "./Question";
 import { ShellRow } from "./ShellRow";
+import { isCallOf } from "./subagent";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
 import { activityText, turnSummary, whenText } from "./usage";
@@ -117,20 +118,18 @@ export function arrange(items: ChatItem[]): ChatItem[] {
       out.push(item);
       continue;
     }
-    // Its call: the nearest one before it in this turn, for the same thing.
+    // Its call: the nearest one before it in this turn, or each one it names.
     let at = -1;
     for (let index = out.length - 1; index >= 0; index -= 1) {
       const other = out[index];
       if (!other || other.type === "user" || other.type === "result") break;
-      if (other.type === "permission") continue;
-      if (other.type === "tool" && other.tool === item.tool && other.target === item.target) {
-        at = index;
-        break;
-      }
+      if (!isCallOf(item, other)) continue;
+      at = index;
+      if (item.status !== "allowed") out.splice(index, 1);
+      if (!item.calls?.length) break;
     }
     if (at < 0) out.push(item);
-    else if (item.status === "allowed") out.splice(at, 0, item);
-    else out.splice(at, 1, item);
+    else out.splice(at, 0, item);
   }
   return out;
 }
@@ -140,6 +139,7 @@ interface RowProps {
   fresh: boolean;
   harness: string;
   onAnswer: Answer;
+  onWhole: LoadWhole | undefined;
   onQuestion: AnswerQuestion;
   root: string | null;
   /** On the last row only: sends the turn's message again. */
@@ -175,6 +175,7 @@ const Row = memo(function Row({
   fresh,
   harness,
   onAnswer,
+  onWhole,
   onQuestion,
   root,
   onRetry,
@@ -208,7 +209,14 @@ const Row = memo(function Row({
       );
     case "permission":
       return (
-        <ApprovalRow item={item} fresh={fresh} harness={harness} root={root} onAnswer={onAnswer} />
+        <ApprovalRow
+          item={item}
+          fresh={fresh}
+          harness={harness}
+          root={root}
+          onAnswer={onAnswer}
+          onWhole={onWhole}
+        />
       );
     case "question":
       return <QuestionRow item={item} fresh={fresh} harness={harness} onAnswer={onQuestion} />;
@@ -289,6 +297,8 @@ export interface TranscriptProps {
   root?: string | null;
   /** `message` comes with a denial that says what to do instead. */
   onAnswer: Answer;
+  /** Loads all of a request the daemon cut. Without it, one that was cut cannot be allowed. */
+  onWhole?: LoadWhole | undefined;
   /** Answers a question of the agent; null skips it. */
   onQuestion?: AnswerQuestion;
   /** Shows a sub-agent: its rows are then buttons. */
@@ -330,6 +340,7 @@ export function Transcript({
   entering,
   root = null,
   onAnswer,
+  onWhole,
   onQuestion,
   onAgent,
   onRetry,
@@ -415,11 +426,12 @@ export function Transcript({
         fresh={isNew}
         harness={harness}
         onAnswer={answer}
+        onWhole={onWhole}
         onQuestion={answerQuestion}
         root={root}
       />
     ),
-    [harness, answer, answerQuestion, root],
+    [harness, answer, onWhole, answerQuestion, root],
   );
   const waits = useMemo(
     () =>
@@ -446,13 +458,12 @@ export function Transcript({
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
     if (!node) return;
-    if (smooth && !reducedMotion() && typeof node.scrollTo === "function") {
-      node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
-    } else {
-      node.scrollTop = node.scrollHeight;
-      // Known at once, so the next scroll is compared with where this put it.
-      lastTop.current = node.scrollTop;
-    }
+    const glide = smooth && !reducedMotion() && typeof node.scrollTo === "function";
+    if (!glide) node.scrollTop = node.scrollHeight;
+    // Known at once, so the next scroll is compared with where this put it, or
+    // with where the glide starts.
+    lastTop.current = node.scrollTop;
+    if (glide) node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
   };
 
   // What makes the transcript taller: more rows, more text in the last one, the dots.
@@ -467,12 +478,15 @@ export function Transcript({
   // Where "Retry" goes: a shell command run since is not what failed.
   const lastOfTurn = lastOfAgent(items);
   const counted = useRef(count);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tail, thinking and error are what changes the height
+  // Any other change to a row counts too: to fold an answered card it is laid
+  // out small for a moment, and the browser moves the view up to fit. That is
+  // not the reader leaving the end.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: arranged, tail, thinking and error are what changes the height
   useLayoutEffect(() => {
     const added = count > counted.current;
     counted.current = count;
     if (stick.current) toEnd(added && wasLoaded.current);
-  }, [count, tail, thinking, error]);
+  }, [arranged, count, tail, thinking, error]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `sent` is the trigger
   useLayoutEffect(() => {
@@ -489,6 +503,14 @@ export function Transcript({
     const node = scroller.current;
     if (!node || typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(() => {
+      // Taller (a phone's keyboard closed), the view can show the end without
+      // having scrolled. Without a height it is not on screen.
+      const below = node.scrollHeight - node.scrollTop - node.clientHeight;
+      if (!stick.current && node.clientHeight > 0 && below < STICK_PX) {
+        stick.current = true;
+        setAway(false);
+        setAsking(false);
+      }
       if (stick.current) toEnd(false);
     });
     observer.observe(node);
@@ -544,6 +566,7 @@ export function Transcript({
                   fresh={isFresh(block.item.id)}
                   harness={harness}
                   onAnswer={answer}
+                  onWhole={onWhole}
                   onQuestion={answerQuestion}
                   root={root}
                   onStopShell={stopShell}

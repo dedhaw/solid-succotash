@@ -20,6 +20,7 @@ import {
   watchChats,
 } from "./chat";
 import { effortLevels } from "./effort";
+import { type RunIn, storeRunIn, terminalProviders } from "./runIn";
 import type { Provider, ProviderModels, Session } from "./types";
 
 /** The harness picked last, offered first in the next empty chat. */
@@ -58,6 +59,10 @@ const KNOWN_NAMES: Record<string, string> = {
 interface AgentData {
   /** Null until the daemon has answered once. */
   providers: Provider[] | null;
+  /** The providers the daemon can run as a chat, whatever the person wants. */
+  ableToChat: string[];
+  /** Those the person runs in a terminal all the same (`runIn.ts`). */
+  inTerminal: string[];
   /**
    * The model menu's sections: the providers that are installed and not signed
    * out, each with its models. Null until the daemon has answered once.
@@ -90,6 +95,8 @@ interface AgentData {
 
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
+  /** Runs this provider's next agents as a chat or in a terminal. */
+  setRunIn: (providerId: string, runIn: RunIn) => void;
   loadSessions: () => Promise<void>;
   /** Adds a terminal session ahead of the list that has it, e.g. the answer of `startSession`. */
   noteSession: (session: Session) => void;
@@ -245,8 +252,14 @@ function sectionsOf(providers: Provider[]): ProviderModels[] {
     }));
 }
 
+/** `chat` as the person wants it: false for a provider they run in a terminal. */
+const wanted = (provider: string, able: string[], inTerminal: string[]) =>
+  able.includes(provider) && !inTerminal.includes(provider);
+
 export const useAgentData = create<AgentData>((set, get) => ({
   providers: null,
+  ableToChat: [],
+  inTerminal: terminalProviders(),
   models: null,
   noModels: false,
   chats: null,
@@ -260,7 +273,14 @@ export const useAgentData = create<AgentData>((set, get) => ({
 
   loadProviders: async () => {
     try {
-      const providers = await fetchProviders();
+      const fetched = await fetchProviders();
+      const ableToChat = fetched.filter(providerSupportsChat).map((provider) => provider.id);
+      const { inTerminal } = get();
+      const providers = fetched.map((provider) => ({
+        ...provider,
+        chat: wanted(provider.id, ableToChat, inTerminal),
+      }));
+      set({ ableToChat });
       set(get().noModels ? { providers, models: sectionsOf(providers) } : { providers });
     } catch {
       // Offline or an older daemon: keep what is known.
@@ -268,7 +288,15 @@ export const useAgentData = create<AgentData>((set, get) => ({
   },
   loadModels: async () => {
     try {
-      set({ models: await fetchModels(), noModels: false });
+      const models = await fetchModels();
+      const { inTerminal } = get();
+      set({
+        models: models.map((section) => ({
+          ...section,
+          chat: section.chat && !inTerminal.includes(section.provider),
+        })),
+        noModels: false,
+      });
     } catch (error) {
       // Offline: keep what is known. A daemon from before models answers 404:
       // the providers are the sections, each with its default only.
@@ -277,6 +305,20 @@ export const useAgentData = create<AgentData>((set, get) => ({
       set({ noModels: true, models: providers ? sectionsOf(providers) : null });
       if (!providers) await get().loadProviders();
     }
+  },
+  setRunIn: (providerId, runIn) => {
+    storeRunIn(providerId, runIn);
+    const { ableToChat, inTerminal: before, providers, models } = get();
+    const others = before.filter((id) => id !== providerId);
+    const inTerminal = runIn === "chat" ? others : [...others, providerId];
+    set({
+      inTerminal,
+      providers:
+        providers?.map((one) => ({ ...one, chat: wanted(one.id, ableToChat, inTerminal) })) ?? null,
+      models:
+        models?.map((one) => ({ ...one, chat: wanted(one.provider, ableToChat, inTerminal) })) ??
+        null,
+    });
   },
   loadSessions: async () => {
     sessionsAsked += 1;

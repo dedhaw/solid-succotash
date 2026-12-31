@@ -158,7 +158,7 @@ Rules that matter:
 ## UI notes
 
 - `DiagramCanvas.tsx` is the only file that imports Excalidraw. It is loaded
-  with `React.lazy` the first time a diagram is shown, so the library is not
+  with `lazySource` (`docs/ui-shell.md`) the first time a diagram is shown, so the library is not
   in the main bundle, and it is replaced by a textarea in the panel tests.
   Nothing at all is loaded until the tab is first shown. The frame
   (`frame.tsx`: header, banner, zoom strip; `WorktreeDiagrams.tsx`: list and

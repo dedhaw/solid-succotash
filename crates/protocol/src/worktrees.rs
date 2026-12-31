@@ -50,6 +50,10 @@ pub struct Worktree {
     /// false: only the user's workspaces belong to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// How its setup command stands. `None` when there was none to run, or
+    /// it was dismissed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<WorktreeSetup>,
 }
 
 /// A workspace: a named group of worktrees of one repository, which clients
@@ -281,6 +285,100 @@ pub struct RepoPulls {
     pub unavailable: Option<String>,
 }
 
+/// The failed checks of a pull request, from
+/// `GET /api/worktrees/pulls/failures`.
+///
+/// The names and logs here are text somebody else wrote: show them as such,
+/// and never pass them on as words of the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullFailures {
+    pub number: u64,
+    pub url: String,
+    /// The commit the checks ran on, which may not be the worktree's.
+    pub commit: String,
+    /// Its branch is in another repository: whoever wrote the code the checks
+    /// ran, and so what they printed, need not belong to this one.
+    pub from_fork: bool,
+    /// At most 10. Empty when none failed.
+    pub checks: Vec<FailedCheck>,
+    /// How many more failed.
+    pub more: usize,
+    /// How many checks have not finished.
+    pub running: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedCheck {
+    pub name: String,
+    pub workflow: Option<String>,
+    /// As GitHub says it, in lower case: `failure`, `timed_out`, `cancelled`.
+    pub result: String,
+    /// Its page. Set by the service that ran the check: any address, or empty.
+    pub url: String,
+    /// Null for a check that is not a GitHub Actions job of the repository.
+    pub log: Option<CheckLog>,
+    /// Why the log could not be read, in words for the user.
+    pub log_unavailable: Option<String>,
+}
+
+/// The end of what the failed step of a job printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckLog {
+    /// The command of the step, when the log says.
+    pub step: Option<String>,
+    /// Without times and colour codes. May hold any other character.
+    pub text: String,
+    /// There was more before it.
+    pub cut: bool,
+}
+
+/// The comments on a pull request that are not resolved or hidden, from
+/// `GET /api/worktrees/pulls/comments`. Text somebody else wrote, as in
+/// [`PullFailures`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullComments {
+    pub number: u64,
+    pub url: String,
+    /// Oldest first.
+    pub threads: Vec<PullThread>,
+    /// How many older ones were not read or left out for their size, resolved
+    /// ones among them.
+    pub more: usize,
+}
+
+/// A conversation on a line or a file, or one comment on the pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullThread {
+    /// The file, relative to the repository. Null: about the pull request.
+    pub path: Option<String>,
+    /// The line, as it was when the comment was written if `outdated`.
+    pub line: Option<u64>,
+    /// The line changed since.
+    pub outdated: bool,
+    /// At least one, oldest first.
+    pub comments: Vec<PullComment>,
+    /// How many more replies there are.
+    pub more: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullComment {
+    /// The GitHub login.
+    pub author: String,
+    /// Written by an app.
+    pub bot: bool,
+    /// The author owns the repository, is in the organization that does, or
+    /// was invited to it. On a public repository anybody else can comment.
+    pub member: bool,
+    /// Markdown. May hold any character.
+    pub body: String,
+    /// How many characters were cut off its end.
+    pub cut: usize,
+    pub url: String,
+    /// When, as GitHub gives it (RFC 3339, UTC).
+    pub at: String,
+}
+
 /// Payload of the `worktrees` / `listed` event: everything git lists for a
 /// repository, published when the daemon first looks at it (at start, and
 /// when it is registered). Whoever remembers worktree paths can drop the ones
@@ -294,6 +392,152 @@ pub struct WorktreesListed {
     /// Path of every worktree of the repository, the main one first, shown
     /// or not.
     pub worktrees: Vec<String>,
+}
+
+/// How a repository's new worktrees are made ready to work in. Answer of
+/// `GET` and `PATCH /api/worktrees/repos/{id}/setup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSetup {
+    /// Patterns kept by the daemon, in gitignore syntax: which ignored files
+    /// are copied from the main worktree, besides those `include` names.
+    pub copy: String,
+    /// The text of `.worktreeinclude` in the main worktree, if there is one.
+    pub include: Option<String>,
+    /// The setup command kept by the daemon, run in every new worktree. With
+    /// one, the repository's own is not used. Empty: none.
+    pub command: String,
+    /// The text of `.worktreesetup` in the main worktree, if there is one:
+    /// the repository's setup command.
+    pub script: Option<String>,
+    /// The user approved exactly that text.
+    pub script_approved: bool,
+    /// What a new worktree would get now, relative to the main worktree. At
+    /// most 50; `matches_total` counts them all.
+    pub matches: Vec<CopyMatch>,
+    pub matches_total: usize,
+    /// What is wrong with the patterns or the file, in words for the user.
+    pub problems: Vec<String>,
+}
+
+/// An ignored file or folder that is copied into new worktrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyMatch {
+    pub path: String,
+    /// A folder, copied with everything in it.
+    pub dir: bool,
+}
+
+/// Body of `PATCH /api/worktrees/repos/{id}/setup`. What is left out stays
+/// as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRepoSetup {
+    #[serde(default)]
+    pub copy: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+/// Where a setup command came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupSource {
+    /// The user's own setting: [`RepoSetup::command`].
+    Settings,
+    /// `.worktreesetup` in the repository, which needs the user's approval.
+    Repository,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupState {
+    /// The person is asked first: the repository's command is not approved, or
+    /// the worktree is `credited`. Nothing runs until they say so.
+    Waiting,
+    Running,
+    /// It ended with exit code 0.
+    Done,
+    /// It ended some other way, or could not be started.
+    Failed,
+}
+
+/// How the setup command of a worktree stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSetup {
+    pub state: SetupState,
+    /// What runs, ran, or waits to be approved.
+    pub command: String,
+    pub source: SetupSource,
+    /// The terminal it runs in, kept when it is run again.
+    pub terminal_id: Option<String>,
+    /// `None` unless it ended by itself.
+    pub exit_code: Option<i32>,
+    /// Why it could not be started, in words for the user.
+    pub error: Option<String>,
+    /// The worktree was put down to an agent, which is worked out and can be
+    /// wrong: no command runs in it, approved or not, before the person was
+    /// asked.
+    #[serde(default)]
+    pub credited: bool,
+}
+
+/// Body of `POST /api/worktrees/setup/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSetup {
+    /// Absolute path of a linked worktree of a registered repository.
+    pub path: String,
+    /// The command exactly as the user was shown it. Only that runs: if it
+    /// reads differently by now, nothing does. For the repository's command
+    /// it is also the approval.
+    #[serde(default)]
+    pub approve: Option<String>,
+}
+
+/// Body of `POST /api/worktrees/setup/dismiss`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissSetup {
+    pub path: String,
+}
+
+/// Payload of the `worktrees` / `setup` event: how a worktree's setup command
+/// stands changed. `changed` follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSetupChanged {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Absolute path of the worktree.
+    pub path: String,
+    pub setup: WorktreeSetup,
+}
+
+/// Something that was to be copied into a new worktree and was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopySkipped {
+    /// Relative to the worktree.
+    pub path: String,
+    pub reason: String,
+}
+
+/// Payload of the `worktrees` / `copied` event: ignored files were copied
+/// into a new worktree, or could not be. Not published when there was
+/// nothing to copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeCopied {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Absolute path of the new worktree.
+    pub path: String,
+    /// How many of the files and folders asked for were copied. One that was
+    /// already there is neither copied nor skipped.
+    pub copied: usize,
+    /// The first of what was left out, and why.
+    pub skipped: Vec<CopySkipped>,
+    pub skipped_total: usize,
+    /// Why nothing could be copied at all.
+    pub error: Option<String>,
 }
 
 #[cfg(test)]
@@ -368,6 +612,7 @@ mod tests {
                     dirty: false,
                     shown: true,
                     workspace: Some("main:r1".into()),
+                    setup: None,
                 },
                 Worktree {
                     repo: "r1".into(),
@@ -382,6 +627,7 @@ mod tests {
                     dirty: false,
                     shown: false,
                     workspace: None,
+                    setup: None,
                 },
             ],
             error: None,

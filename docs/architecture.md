@@ -17,7 +17,9 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
 - **Clients** (`apps/desktop`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
   (`subscribe()`). A client behaves the same whether the daemon is embedded or
-  on another machine, which is what makes mobile and remote work.
+  on another machine, which is what makes mobile and remote work. A request
+  that gets no answer fails with "Can't reach the daemon" (`unanswered`), not
+  with the browser's own words.
 
 The daemon listens on loopback by default and refuses any other address
 without a token. On loopback, a daemon started without one makes a token, keeps
@@ -27,6 +29,11 @@ without a token would let every site run commands. Everything under `/api`
 requires the token.
 The token goes in `Authorization: Bearer <token>`, or in a `?token=` query
 parameter (percent-encoded) for WebSockets, where a browser cannot set headers.
+
+One daemon at a time owns a data dir. It locks `<data dir>/daemon.lock` for as
+long as its process lives; a second one waits up to 5 seconds for the first to
+go, and then says which process has the directory instead of starting
+([ADR-019](adr/019-one-daemon-owns-a-data-directory.md)).
 
 A client does not know which daemon it talks to until `initDaemon()` has
 picked one (a remembered choice, else the embedded daemon, else the default
@@ -92,6 +99,21 @@ unchanged.
   `DELETE /api/terminal/{id}` also removes the terminal.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
+- **Waiting for the system**: never on one of the async runtime's threads. The
+  thread that waits for the network runs the task it woke for, and while that
+  task blocks no request may be answered, not even `/health`. Files go through
+  `tokio::fs` or `spawn_blocking`. What can wait for the kernel or another
+  process for long (a pty, a file watch) goes through `blocking()`
+  (`crates/core/src/blocking.rs`), and never with a lock held that requests
+  take. As a net under this, `serve()` wakes the runtime every second, so one
+  stuck call costs its own request and at most a second for the others.
+- **Starting a program**: with `process::spawn` or `process::start`
+  (`crates/core/src/process.rs`), one at a time, or a pipe can leak into
+  another program and stay open (macOS). `make ci-guard` fails otherwise. A
+  start that hangs loses its turn after a second.
+  `process::spawn_later` is for work that comes in crowds (one `git status` per
+  worktree): everything else that wants to start, a terminal or an agent, goes
+  first.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
   `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
   in `src/app/workspace/store.ts` (open repository, workspaces, split layout,
@@ -120,10 +142,13 @@ unchanged.
 | `worktrees` | `removed` | `{ repo, repo_id, path }`. A worktree removed and made again at the same path is `removed`, then `created` |
 | `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list (a branch switch, a lock, a worktree shown or hidden, a change to a workspace: `POST /api/workspaces/move`, `PATCH /api/workspaces/{id}`, a worktree joining or leaving one) |
 | `worktrees` | `listed` | `{ repo, repo_id, worktrees }`: every worktree path of a repository, shown or not, at the daemon's first look at it (at start, and when it is registered). For reconciling remembered paths: what went away meanwhile got no `removed` |
+| `worktrees` | `copied` | `{ repo, repo_id, path, copied, skipped, skipped_total, error }`: ignored files were copied into a new worktree, or could not be (see [features/worktrees.md](features/worktrees.md)) |
+| `worktrees` | `setup` | `{ repo, repo_id, path, setup }`: how a worktree's setup command stands changed: it waits for approval, runs, ended or failed |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `connection` | `lagged` | `{ missed }`. Sent by the daemon to one client, in place of the `missed` events that client was too slow to receive (the bus keeps 1024): read again whatever is shown |
 | `notify` | `history` | `{ unread }` (marked read, cleared, or recorded without announcing) |
+| `heartbeat` | `beat` | `{}`. Sent by the daemon to every client when it connects and each 5 seconds after. `lib/events.ts` keeps it to itself |
 
 A feature that adds an event adds a row here.
 
@@ -131,6 +156,13 @@ A feature that adds an event adds a row here.
 first connect, each reconnect, and after switching daemons. Events published
 while the socket was down are not replayed, so a panel that mirrors daemon
 state subscribes to topic `connection` and refetches.
+
+A connection can die without being closed: the machine slept, the network
+changed, a tunnel dropped. It then looks open for many minutes. `lib/events.ts`
+takes a stream on which nothing came for three checks (15 seconds), not even a
+heartbeat, for dead, and dials again. A feature with a WebSocket of its own
+does the same when `onConnectionLost()` calls. A daemon too old to send
+heartbeats is never taken for dead.
 
 ## Tests
 
@@ -178,7 +210,9 @@ at the files changed and picks:
 
 | You changed | Tests that run |
 |---|---|
-| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests |
+| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests, and for its protocol and core files those of the features whose code uses it |
+| A route file (`crates/daemon/src/routes/`) | Also the daemon's `api` tests: every route wants the token, listed in a test or not |
+| Agents or worktrees; the terminal | Also the daemon's `attach` tests; its `binary` tests |
 | Shared Rust code (`lib.rs`, events, errors, auth, the route table), any `Cargo.toml`, `Cargo.lock` | Every Rust test |
 | UI source under `apps/desktop/src/` | The UI tests that import the changed files |
 | UI config, dependencies or test setup | Every UI test |
@@ -191,7 +225,9 @@ A push to `main` runs the whole fast suite, which catches the rare case where
 a change breaks a feature it does not touch. `make test-changed` does the same
 selection locally; `make test` still runs everything fast.
 
-The rules are tested by `scripts/affected.test.sh`, which CI runs first. A new
+The rules are tested by `scripts/affected.test.sh`, which CI runs first. It
+also fails for a test file of the daemon that no path leads to. Not covered before a merge: the desktop shell, whose tests
+also read `apps/desktop/src/features/windows/Background.tsx`. A new
 feature slot must be added to `FEATURES` in `scripts/affected.sh`; until it
 is, changes to it run every Rust test.
 

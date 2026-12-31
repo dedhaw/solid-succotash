@@ -11,7 +11,8 @@
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 84px;
+  /* Clear of a full agent view's text bar and the model and mode buttons on it. */
+  bottom: 116px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -45,13 +46,13 @@
   color: var(--text-soft);
   font: 400 12.5px var(--font-ui);
   text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* A long path wraps: what is at its end is what one needs to read. */
+  overflow-wrap: anywhere;
   cursor: default;
   pointer-events: auto;
 }
 
-/* A toast with a button: the text shortens, the button stays whole. */
+/* A toast with a button: the text wraps, the button stays whole. */
 .ov-toast-acted {
   display: flex;
   align-items: center;
@@ -61,8 +62,6 @@
 
 .ov-toast-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .ov-toast-act {

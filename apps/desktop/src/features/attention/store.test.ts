@@ -68,6 +68,15 @@ describe("wording", () => {
     expect(wants({ kind: "command", requestId: "r" })).toBe("wants approval to run");
     expect(wants({ kind: "edit", requestId: "r" })).toBe("wants approval to edit");
     expect(wants({ kind: "fetch", requestId: "r" })).toBe("wants approval to fetch");
+    // Codex: a deletion comes as an edit, and the network as a page.
+    const items = attentionItems([
+      waitingChat({ pending: [pendingRequest({ kind: "edit", tool: "Delete", target: "a.ts" })] }),
+      waitingChat({ pending: [pendingRequest({ kind: "fetch", tool: "Network" })] }),
+    ]);
+    expect(items.map(wants)).toEqual([
+      "wants approval to delete",
+      "wants approval to let a command reach",
+    ]);
   });
 
   it("says how long ago", () => {

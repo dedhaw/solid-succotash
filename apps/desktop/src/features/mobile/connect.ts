@@ -6,7 +6,7 @@
  */
 
 import { isLoopbackUrl, normaliseDaemonAddress } from "../network/address";
-import { DEFAULT_DAEMON_PORT } from "../network/types";
+import { DEFAULT_DAEMON_PORT, type PairToken } from "../network/types";
 
 // Which daemon was chosen is the Machines feature's knowledge; this slot only
 // builds screens around it.
@@ -38,19 +38,49 @@ export function normaliseAddress(input: string): string | null {
   return normaliseDaemonAddress(input);
 }
 
-async function get(url: string, token?: string): Promise<Response | null> {
+async function request(url: string, init: RequestInit): Promise<Response | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    return await fetch(url, {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      signal: controller.signal,
-    });
+    return await fetch(url, { ...init, signal: controller.signal });
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+const get = (url: string, token?: string) =>
+  request(url, { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+
+const unreachable = (url: string) =>
+  `Couldn't reach ${url}. Check that your VPN is on, the daemon is running on that machine, and the address and port are right.`;
+
+/**
+ * Trades the one-time code of a pairing link for the token of the daemon at
+ * `url`. `over`: this code will not work any more.
+ */
+export async function claimPairing(
+  url: string,
+  code: string,
+): Promise<{ ok: true; token: string } | { ok: false; message: string; over?: boolean }> {
+  const response = await request(`${url}/pair/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  if (!response) return { ok: false, message: unreachable(url) };
+  if (response.status === 403) {
+    return {
+      ok: false,
+      over: true,
+      message: "This code has expired, or was used already. Show a new one on your computer.",
+    };
+  }
+  const body = (await response.json().catch(() => null)) as Partial<PairToken> | null;
+  return response.ok && typeof body?.token === "string" && body.token !== ""
+    ? { ok: true, token: body.token }
+    : { ok: false, message: `The machine at ${url} did not accept the code.` };
 }
 
 /**
@@ -78,7 +108,7 @@ export async function checkDaemon(address: string, token?: string): Promise<Chec
       // A VPN has no part in reaching this device's own loopback address.
       message: isLoopbackUrl(url)
         ? `Couldn't reach ${url}. Check that the daemon is running on this machine and the port is right.`
-        : `Couldn't reach ${url}. Check that your VPN is on, the daemon is running on that machine, and the address and port are right.`,
+        : unreachable(url),
     };
   }
   let body: Partial<Health> | null = null;

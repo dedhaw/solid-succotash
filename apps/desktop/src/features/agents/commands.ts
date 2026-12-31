@@ -21,6 +21,7 @@ import { CHAT_MODES, type ChatCommand, type ChatMode } from "./chat";
 /** What a command of the app does. The view switches on it. */
 export type AppRun =
   | "clear"
+  | "continue"
   | "model"
   | "effort"
   | "mcp"
@@ -70,6 +71,14 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     aliases: [],
     app: true,
     run: "effort",
+  },
+  {
+    name: "auto-continue",
+    description: "Go on by itself when a usage limit that stopped the agent has reset",
+    argument_hint: "[on|off]",
+    aliases: [],
+    app: true,
+    run: "continue",
   },
   {
     name: "mcp",

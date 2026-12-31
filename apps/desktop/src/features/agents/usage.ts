@@ -118,6 +118,15 @@ function windowName(window: string): string {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** "3:40 PM", or "Fri 9:00 AM" when that is a day or more away. */
+export function clockTime(at: number, now: number): string {
+  return new Date(at).toLocaleString(undefined, {
+    ...(at - now < DAY_MS ? {} : { weekday: "short" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 /** "5-hour limit 92% used, resets 3:40 PM"; "Weekly limit reached, resets Fri 9:00 AM". */
 export function limitText(limit: RateLimit, now: number): string {
   const { utilization, resets_at_ms: resets } = limit;
@@ -127,14 +136,7 @@ export function limitText(limit: RateLimit, now: number): string {
     : utilization === null
       ? "nearly reached"
       : `${Math.round(utilization * 100)}% used`;
-  const when =
-    resets === null
-      ? ""
-      : `, resets ${new Date(resets).toLocaleString(undefined, {
-          ...(resets - now < DAY_MS ? {} : { weekday: "short" }),
-          hour: "numeric",
-          minute: "2-digit",
-        })}`;
+  const when = resets === null ? "" : `, resets ${clockTime(resets, now)}`;
   return `${windowName(limit.window)} ${said}${when}`;
 }
 

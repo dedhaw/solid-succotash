@@ -132,6 +132,17 @@ describe("renaming in the chat history", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
+  it("leaves the keys of an input method alone", async () => {
+    draw();
+    await userEvent.click(screen.getByRole("button", { name: "Rename Login" }));
+    fireEvent.change(field(), { target: { value: "\u65e5\u672c" } });
+    // Safari's, and so the Mac app's: the key code alone says so.
+    fireEvent.keyDown(field(), { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(field(), { key: "Escape", isComposing: true });
+    expect(on.onRename).not.toHaveBeenCalled();
+    expect(field()).toHaveValue("\u65e5\u672c");
+  });
+
   it("gives up on Escape without closing the list, which the next Escape does", async () => {
     const user = userEvent.setup();
     draw();

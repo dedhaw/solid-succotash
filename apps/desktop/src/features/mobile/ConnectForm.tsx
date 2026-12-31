@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { LoaderMark } from "../../app/ui/Loader";
 import { setDaemon } from "../../lib/daemon";
 import { checkDaemon } from "./connect";
+import { ScanButton } from "./Scanner";
 
 export interface ConnectFormProps {
   initialAddress?: string;
@@ -33,6 +34,7 @@ export function ConnectForm({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const addressInput = useRef<HTMLInputElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -42,6 +44,11 @@ export function ConnectForm({
       alive.current = false;
     };
   }, [focusOnMount]);
+
+  // On a phone it appears where the keyboard still covers the form.
+  useEffect(() => {
+    if (error) alert.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -67,6 +74,7 @@ export function ConnectForm({
 
   return (
     <form className="connect-form" onSubmit={submit} noValidate>
+      <ScanButton />
       <label htmlFor={`${id}-address`}>Address</label>
       <input
         id={`${id}-address`}
@@ -103,7 +111,7 @@ export function ConnectForm({
       </p>
 
       {error ? (
-        <p className="connect-error" role="alert">
+        <p ref={alert} className="connect-error" role="alert">
           {error}
         </p>
       ) : null}
