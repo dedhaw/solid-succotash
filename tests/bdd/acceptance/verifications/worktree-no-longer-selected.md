@@ -1,13 +1,14 @@
 ---
 aliases:
   verification:
-    - '{persona} sees that the "{branch}" worktree of "{repo}" is gone and no worktree is selected'
+    - '{persona} sees that the "{branch}" worktree of "{repo}" is gone and is no longer selected'
 ---
 
 # Then: a removed worktree is neither listed nor selected
 
-The sidebar no longer lists the worktree, nothing under the repository is
-highlighted, and the top bar names no worktree.
+The sidebar no longer lists the worktree and does not mark it as the selected
+one. What Workspace shows instead (another worktree, or no repository at all)
+is its own choice; pointing at a directory that is gone is not.
 
 ```yaml runspec=verification
 version: 2
@@ -24,5 +25,5 @@ operations:
       branch: $BRANCH
     assert:
       - expr: ".data.deselected == true"
-        check: the removed worktree is gone and nothing is selected
+        check: the removed worktree is gone and is not the selected one
 ```

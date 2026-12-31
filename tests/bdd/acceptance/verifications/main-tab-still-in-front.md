@@ -1,12 +1,12 @@
 ---
 aliases:
   verification:
-    - '{persona} finds the "{tab}" tab still in front of the main area'
+    - '{persona} finds the "{tab}" tab still in front'
 ---
 
-# Then: the main tab is still in front
+# Then: the tab is still in front
 
-Reads which of the main tabs is the selected one.
+Reads which kind of tab (Editor, Terminal, ...) is in front of the focused pane.
 
 ```yaml runspec=verification
 version: 2

@@ -16,8 +16,7 @@ import type {
  *
  * Selectors are plain CSS and must match exactly one element. Prefer hooks
  * the app already exposes for people: roles, `aria-label`, `title`, labels.
- * When the only stable hook is visible text, use `findByText` to turn it into
- * a selector.
+ * To find a control by what it is called, use `findByText` / `clickText`.
  */
 
 const WAIT_MS = 20_000;
@@ -236,23 +235,45 @@ export async function textContaining(
   return found?.text ?? "";
 }
 
+/** How `findByText` compares an element's name with the text looked for. */
+type TextMatch = { contains?: boolean; endsWith?: boolean };
+
 /**
- * Turns visible text into a selector: among the elements matching
- * `candidates` inside the element matching `within`, finds the one whose text
- * is `text` (or contains it, with `contains`), and returns a CSS path to
- * exactly that element. Waits for it to appear. Use the returned selector at
- * once: it is positional, so a re-render that reorders siblings invalidates it.
+ * Turns a name into a selector: among the elements matching `candidates`
+ * inside the element matching `within`, finds the one a person would call
+ * `text`, and returns a CSS path to exactly that element. Waits for it to
+ * appear. Use the returned selector at once: it is positional, so a re-render
+ * that reorders siblings invalidates it.
+ *
+ * An element's name is its visible text or its `aria-label` (an icon button
+ * has only the latter); either may match. With `contains` or `endsWith` the
+ * name only has to contain or end with `text`. Elements a person cannot
+ * reach are skipped: anything inside an `inert` or `aria-hidden` region,
+ * which is how the shell keeps the welcome screen, a pane's tab strip or a
+ * closing menu in the page while they are off screen.
+ *
+ * This is the preferred way to find a control: by role (`candidates`:
+ * `button`, `[role="tab"]`, `[role="menuitem"]`) and name inside `.shell`,
+ * not by the class of the bar it happens to sit in today.
  */
 export async function findByText(
   ctx: VerbContext,
-  target: { within: string; candidates: string; text: string; contains?: boolean },
+  target: { within: string; candidates: string; text: string } & TextMatch,
   label: string,
 ): Promise<string> {
+  const compare = target.contains
+    ? "name.includes(wanted)"
+    : target.endsWith
+      ? "name.endsWith(wanted)"
+      : "name === wanted";
   const project = `(root) => {
     const wanted = ${JSON.stringify(target.text)};
     const tidy = (value) => (value ?? "").replace(/\\s+/g, " ").trim();
+    const matches = (name) => name.length > 0 && ${compare};
     const hits = Array.from(root.querySelectorAll(${JSON.stringify(target.candidates)})).filter(
-      (element) => ${target.contains ? "tidy(element.textContent).includes(wanted)" : "tidy(element.textContent) === wanted"},
+      (element) =>
+        !element.closest('[inert], [aria-hidden="true"]') &&
+        (matches(tidy(element.textContent)) || matches(tidy(element.getAttribute("aria-label")))),
     );
     if (hits.length !== 1) return { count: hits.length, path: "" };
     const steps = [];
@@ -274,10 +295,10 @@ export async function findByText(
   );
 }
 
-/** Finds an element by its text and clicks it. */
+/** Finds an element by its name (see `findByText`) and clicks it. */
 export async function clickText(
   ctx: VerbContext,
-  target: { within: string; candidates: string; text: string; contains?: boolean },
+  target: { within: string; candidates: string; text: string } & TextMatch,
   label: string,
 ): Promise<void> {
   await click(ctx, await findByText(ctx, target, label), label);

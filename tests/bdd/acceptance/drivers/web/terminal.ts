@@ -1,8 +1,9 @@
 import type { VerbContext } from "@sageox/attest";
 import { click, clickText, press, q, read, see, typeKeys } from "./page.js";
-import { showMainTab } from "./shell.js";
+import { selectedWorktree, showTab } from "./shell.js";
 
-// The Terminal tab (apps/desktop/src/features/terminal).
+// The Terminal tab of the stage (apps/desktop/src/features/terminal): one
+// panel that holds every terminal, each under a tab of its own.
 //
 // Terminals are shared. Scenarios run at the same time against one daemon,
 // and every window lists every terminal on it. Until this window's own new
@@ -19,7 +20,7 @@ const PANE_KEY = "terminal.pane";
 async function tabIds(ctx: VerbContext, label: string): Promise<string[]> {
   const found = await read<{ ids: string[] }>(
     ctx,
-    ".main",
+    "body",
     `(main) => ({ ids: Array.from(main.querySelectorAll(${JSON.stringify(TAB)})).map((tab) => tab.id) })`,
     label,
     { highlight: false },
@@ -34,18 +35,13 @@ async function tabIds(ctx: VerbContext, label: string): Promise<string[]> {
  * before, it is the selected tab, and it started in the selected worktree.
  */
 export async function openTerminal(ctx: VerbContext): Promise<string> {
-  await showMainTab(ctx, "Terminal");
-  const worktree = await read<{ path: string }>(
-    ctx,
-    ".topbar-worktree",
-    '(label) => ({ path: label.getAttribute("title") ?? "" })',
-    "Read the selected worktree",
-  );
-  if (!worktree?.path) {
+  const worktree = { path: await selectedWorktree(ctx) };
+  if (!worktree.path) {
     throw new Error(
       "No worktree is selected. Select one first: a terminal in the home folder cannot be told apart from another scenario's.",
     );
   }
+  await showTab(ctx, "Terminal");
   const before = await tabIds(ctx, "Note the terminals that are already open");
   // By its words, not its class: when the list of terminals failed to load,
   // the same spot holds a "Try again" button with the same class.
@@ -74,7 +70,7 @@ export async function openTerminal(ctx: VerbContext): Promise<string> {
   }
   const mine = await read<{ pane: string }>(
     ctx,
-    ".main",
+    "body",
     `(main) => {
       const before = new Set(${JSON.stringify(before)});
       const tab = Array.from(main.querySelectorAll(${JSON.stringify(TAB)})).find(

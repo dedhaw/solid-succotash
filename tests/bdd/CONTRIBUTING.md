@@ -51,9 +51,9 @@ stops the compile.
 |---|---|
 | `Given <persona> has Workspace open and connected to the machine` | Loads the UI already pointed at the run's daemon. The start of almost every scenario. |
 | `Given <persona> has the repository "repo-NN" in Workspace` | Registers a fixture repository with the daemon. Put it before the step above. |
-| `Given <persona> has selected the "main" worktree of "repo-NN"` | Selects a worktree in the sidebar. Needs the two steps above. |
+| `Given <persona> has selected the "main" worktree of "repo-NN"` | Opens the repository and selects the worktree in the sidebar. Needs the two steps above. |
 | `Given <persona> has Workspace open on a device that has never connected` | A browser with no saved machine: the connect screen is showing. |
-| `When <persona> adds the repository "repo-NN" by its path` | Adds a repository through the sidebar. |
+| `When <persona> adds the repository "repo-NN" by its path` | Adds a repository by typing its path on the welcome screen. |
 | `When <persona> creates a worktree of "repo-NN" for the new branch "<branch>"` | |
 | `When <persona> runs "<command>" in a new terminal` | Lowercase letters, digits and spaces only. |
 | `When <persona> adds "<text>" to the file "<file>" and saves it` | Same limit on the text. |
@@ -216,16 +216,42 @@ report, and throws with its label when the browser could not do it:
 | `typeKeys(ctx, text, label)`, `press(ctx, key, label)` | Type into what has focus (terminal, code editor). |
 | `read(ctx, selector, project, label, { done })` | Read the page, waiting until `done` holds. |
 | `textOf`, `textContaining` | The text of one element. |
-| `findByText`, `clickText` | When visible text is the only stable hook. |
+| `findByText`, `clickText` | Find a control by role and name (its text or `aria-label`). The first choice for buttons, tabs and menu items. Skips anything in an `inert` or `aria-hidden` region. |
 | `q(value)` | Quote a value for an attribute selector. |
 
-From `drivers/web/shell.ts`: `showMainTab(ctx, "Editor")`,
-`openSettings(ctx, "Machines")`, `closeSettings(ctx)`. From
-`drivers/web/worktrees.ts`: `selectWorktree(ctx, repo, branch)`. From
+From `drivers/web/shell.ts`, which knows the window so that area drivers do
+not have to: `openRepository(ctx, repo)`, `selectWorktree(ctx, repo, branch)`,
+`selectedWorktree(ctx)`, `workspaces(ctx, branch, label)`,
+`showTab(ctx, "Editor")`, `tabInFront(ctx)`, `tabView("Terminal")`,
+`openSettings(ctx, "Machines")`, `closeSettings(ctx)`, `connected(ctx, label)`.
+From `drivers/web/worktrees.ts`: `openWorktreesPage(ctx, repo)`. From
 `drivers/web/terminal.ts`: `openTerminal(ctx)`, `runIn(ctx, pane, command)`,
 `screenOf(ctx, pane, wanted)`. From
 `drivers/daemon/api.ts`: `daemonCall(ctx, method, path, { query, body })`,
 `repoPath(ctx, repo)`, `daemonFacts(ctx)`.
+
+### The window changes; go through `shell.ts`
+
+The shell has been redesigned twice since this suite began, and each time
+every driver that named a bar or a layout class broke. So:
+
+- **Never name where a control sits** (`.topbar`, `.sidebar`, `.main .tabs`).
+  Find it by role and name inside `.shell`:
+  `clickText(ctx, { within: ".shell", candidates: "button", text: "Settings" }, …)`.
+- **Use the helpers above for everything about the window**: which repository
+  is open, which worktree is selected, which tab is in front, opening
+  Settings. If the shell changes again, `shell.ts` is the one file to fix.
+- The hooks `shell.ts` itself relies on are the ones `docs/ui-shell.md` gives
+  as the shell's contract: `.shell[data-repo]`, the regions' `aria-label`s
+  (`Welcome`, `Workspace`, `Workspaces`, `Environment`, `Repositories`), and
+  `.st-view[aria-label="<kind>"][aria-hidden="false"]` for the tab in front.
+- **One repository is open at a time.** A worktree is selected by opening its
+  repository first (`selectWorktree` does both). The agents list, the
+  terminal and the editor are tabs of the stage and exist only once a
+  repository is open: call `openRepository` before looking for them.
+- **Hidden things stay in the page.** The welcome screen, a lone pane's tab
+  strip and closed menus are `inert` / `aria-hidden`, not removed. A bare
+  `click` on one times out; `clickText` does not see them.
 
 Things that will cost you an hour if nobody tells you:
 

@@ -1,10 +1,10 @@
 ---
 aliases:
   fast:
-    - '{persona} has brought the "{tab}" tab to the front of the main area'
+    - '{persona} has brought the "{tab}" tab to the front'
 ---
 
-# Given: a main tab is in front
+# Given: a kind of tab is in front
 
 Which tab is in front lives in the window, so this is a click on the tab.
 

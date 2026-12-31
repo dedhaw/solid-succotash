@@ -1,8 +1,10 @@
 import type { VerbContext } from "@sageox/attest";
 import { daemonCall, repoPath } from "../daemon/api.js";
-import { click, press, q, read, see, typeKeys } from "./page.js";
-import { showMainTab } from "./shell.js";
-import { repoEntry } from "./worktrees.js";
+import { click, clickText, press, q, read, see, typeKeys } from "./page.js";
+import { closeSettings, openSettings, showTab } from "./shell.js";
+import { openWorktreesPage } from "./worktrees.js";
+
+const SETTINGS = '[role="dialog"][aria-label="Settings"]';
 
 // Worktrees that change behind the Worktrees panel's back: git run by hand in
 // a terminal, which the daemon does not watch, and the panel catching up
@@ -58,7 +60,7 @@ async function onDisk(
  * that is this scenario's terminal) and types into exactly that pane.
  */
 async function runInTerminal(ctx: VerbContext, cwd: string, command: string): Promise<void> {
-  await showMainTab(ctx, "Terminal");
+  await showTab(ctx, "Terminal");
   try {
     await click(ctx, ".terminal-new", "Open a new terminal");
   } catch {
@@ -91,7 +93,7 @@ async function runInTerminal(ctx: VerbContext, cwd: string, command: string): Pr
   await press(ctx, "Enter", "Press Enter");
 }
 
-/** The sidebar row of one worktree, found by its branch. */
+/** The row of one worktree on the Worktrees page, found by its branch. */
 const ROW = `(repo, branch) =>
   Array.from(repo.querySelectorAll(".wt-list .wt-item")).find(
     (item) => (item.querySelector(".wt-select")?.textContent ?? "").trim() === branch,
@@ -99,7 +101,10 @@ const ROW = `(repo, branch) =>
 
 export const verbs = {
   /** Gives a repository a worktree through the daemon, for a `Given`. */
-  async seed(ctx: VerbContext, body: { repo: string; branch: string }): Promise<{ seeded: boolean }> {
+  async seed(
+    ctx: VerbContext,
+    body: { repo: string; branch: string },
+  ): Promise<{ seeded: boolean }> {
     const root = repoPath(ctx, body.repo);
     const listed = await daemonCall(ctx, "GET", "/api/worktrees");
     const entries = Array.isArray(listed.json) ? listed.json : [];
@@ -161,65 +166,79 @@ export const verbs = {
     return { dirty };
   },
 
-  /** Asks the Worktrees section to read the list again. */
+  /**
+   * Asks Workspace to read the worktree list again: the Refresh button of the
+   * Worktrees page in Settings. Settings is closed again afterwards, so what
+   * the rest of the window shows can be looked at.
+   */
   async refresh(ctx: VerbContext): Promise<{ refreshed: boolean }> {
-    await see(ctx, ".wt-add .wt-refresh", "The worktree list offers a refresh");
-    await click(ctx, ".wt-add .wt-refresh", "Refresh the worktree list");
+    await openSettings(ctx, "Worktrees");
+    await clickText(
+      ctx,
+      { within: SETTINGS, candidates: "button", text: "Refresh worktrees" },
+      "Refresh the worktree list",
+    );
+    await closeSettings(ctx);
     return { refreshed: true };
   },
 
-  /** Whether the sidebar marks a worktree as having uncommitted changes. */
+  /**
+   * Whether Workspace marks a worktree as having uncommitted changes. The
+   * mark is on the worktree's row on the Worktrees page of Settings.
+   */
   async uncommitted(
     ctx: VerbContext,
     body: { repo: string; branch: string },
   ): Promise<{ marked: boolean; listed: boolean }> {
+    const entry = await openWorktreesPage(ctx, body.repo);
     const project = `(repo) => {
       const row = (${ROW})(repo, ${JSON.stringify(body.branch)});
       return { listed: row !== null, marked: row !== null && row.querySelector(".wt-dirty") !== null };
     }`;
     const found = await read<{ listed: boolean; marked: boolean }>(
       ctx,
-      repoEntry(ctx, body.repo),
+      entry,
       project,
       `Look for the uncommitted-changes mark on ${body.branch} of ${body.repo}`,
       { done: "(value) => value.marked" },
     );
+    await closeSettings(ctx);
     return { marked: found?.marked ?? false, listed: found?.listed ?? false };
   },
 
   /**
-   * Whether Workspace has stopped pointing at a worktree: the top bar names
-   * none, and none under the repository is highlighted or even listed.
+   * Whether Workspace has stopped pointing at a worktree that is gone: the
+   * sidebar no longer lists it and does not mark it as the selected one.
+   * `selected` says what is selected instead ("" for nothing: no repository
+   * is open any more).
    */
   async deselected(
     ctx: VerbContext,
     body: { repo: string; branch: string },
-  ): Promise<{ deselected: boolean; topbar: string; stillListed: boolean }> {
-    const entry = repoEntry(ctx, body.repo);
-    const project = `(root) => {
-      const repo = root.querySelector(${JSON.stringify(entry)});
-      const row = repo ? (${ROW})(repo, ${JSON.stringify(body.branch)}) : null;
-      const bar = root.querySelector(".topbar-worktree");
+  ): Promise<{ deselected: boolean; selected: string; stillListed: boolean }> {
+    const gone = `${repoPath(ctx, body.repo)}/${body.branch}`;
+    const project = `(shell) => {
+      const rows = Array.from(
+        shell.querySelectorAll('nav[aria-label="Workspace"] section[aria-label="Workspaces"] li > button'),
+      );
       return {
-        topbar: (bar?.textContent ?? "").trim(),
-        named: bar?.getAttribute("title") ?? "",
-        highlighted: repo ? repo.querySelectorAll('.wt-select[aria-current="true"]').length : -1,
-        stillListed: row !== null,
+        stillListed: rows.some((row) => row.getAttribute("title") === ${JSON.stringify(gone)}),
+        selected: rows.find((row) => row.getAttribute("aria-current") === "true")?.getAttribute("title") ?? "",
       };
     }`;
-    const found = await read<{
-      topbar: string;
-      named: string;
-      highlighted: number;
-      stillListed: boolean;
-    }>(ctx, "body", project, "Read which worktree Workspace says is selected", {
-      done: '(value) => value.named === "" && value.highlighted === 0 && !value.stillListed',
-      highlight: false,
-    });
+    const found = await read<{ stillListed: boolean; selected: string }>(
+      ctx,
+      ".shell",
+      project,
+      "Read which worktrees the sidebar lists and which one is selected",
+      {
+        done: `(value) => !value.stillListed && value.selected !== ${JSON.stringify(gone)}`,
+        highlight: false,
+      },
+    );
     return {
-      deselected:
-        found !== null && found.named === "" && found.highlighted === 0 && !found.stillListed,
-      topbar: found?.topbar ?? "",
+      deselected: found !== null && !found.stillListed && found.selected !== gone,
+      selected: found?.selected ?? "",
       stillListed: found?.stillListed ?? true,
     };
   },

@@ -6,7 +6,8 @@ aliases:
 
 # Then: a worktree is marked as having uncommitted changes
 
-The sidebar shows the uncommitted-changes mark beside that worktree.
+The Worktrees page of Settings shows the uncommitted-changes mark beside that
+worktree. (The sidebar's own rows carry no such mark.)
 
 ```yaml runspec=verification
 version: 2

@@ -98,9 +98,27 @@ export function useWorkspaceSync(): void {
   }, [daemonStatus]);
 
   useEffect(() => {
+    // Git is the source of truth and the daemon does not watch it: a commit,
+    // an edit or `git worktree add` in a terminal reaches the sidebar only by
+    // asking again. These are the moments something has probably changed
+    // (docs/features/worktrees.md, "Keeping the list current").
+    const returned = () => {
+      if (document.visibilityState === "hidden") return;
+      if (useShell.getState().daemonStatus === "offline") return;
+      void refreshWorktrees();
+    };
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+
     const stops = [
       subscribe(() => void refreshWorktrees(), "worktrees"),
-      subscribe(() => void refreshSessions(), "agents"),
+      subscribe((event) => {
+        void refreshSessions();
+        if (event.kind === "finished") void refreshWorktrees();
+      }, "agents"),
+      subscribe((event) => {
+        if (event.kind === "exited") void refreshWorktrees();
+      }, "terminal"),
       subscribe(() => {
         void refreshWorktrees();
         void refreshSessions();
@@ -114,6 +132,8 @@ export function useWorkspaceSync(): void {
     return () => {
       latestWorktrees++;
       latestSessions++;
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
       for (const stop of stops) stop();
     };
   }, []);

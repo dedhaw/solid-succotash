@@ -1,8 +1,7 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, q, read, see, textContaining, typeKeys } from "./page.js";
-import { showMainTab } from "./shell.js";
-import { selectWorktree } from "./worktrees.js";
+import { selectWorktree, showTab } from "./shell.js";
 
 // The Editor tab's open files (apps/desktop/src/features/editor): how tabs are
 // named when files come from several worktrees, the Files header, and what a
@@ -22,10 +21,15 @@ async function openFileOf(
   target: { repo: string; branch: string; file: string; folder: string },
 ): Promise<void> {
   await selectWorktree(ctx, target.repo, target.branch);
-  await showMainTab(ctx, "Editor");
+  await showTab(ctx, "Editor");
   // The tree is redrawn for the new worktree; wait until the panel says whose
   // files it lists before choosing one, or the click could land on the old tree.
-  await textContaining(ctx, ".editor-files-title", target.folder, "The file list is this worktree's");
+  await textContaining(
+    ctx,
+    ".editor-files-title",
+    target.folder,
+    "The file list is this worktree's",
+  );
   await click(
     ctx,
     `.tree .tree-file[title=${q(target.file)}]`,

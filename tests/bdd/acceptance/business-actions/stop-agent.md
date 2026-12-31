@@ -6,7 +6,8 @@ aliases:
 
 # When: stop an agent
 
-The user presses Stop on the running agent's row in the sidebar.
+The user opens the agent's repository and presses Stop on the running agent's
+row in the agents list of the Agent tab.
 
 ```yaml runspec=primary
 version: 2

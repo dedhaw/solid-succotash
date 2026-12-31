@@ -1,10 +1,18 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, q, read, see, textContaining, textOf } from "./page.js";
+import { openRepository, showTab } from "./shell.js";
 
-// The Agents section of the sidebar (apps/desktop/src/features/agents). Each
-// scenario has one agent, in its own repository, so a session is found by the
-// group of the worktree it runs in.
+// The agents list (apps/desktop/src/features/agents), which the Agent tab of
+// the stage shows once a repository is open. Each scenario has one agent, in
+// its own repository, so a session is found by the group of the worktree it
+// runs in.
+
+/** Opens the agent's repository and brings the agents list to the front. */
+async function showAgents(ctx: VerbContext, repo: string): Promise<void> {
+  await openRepository(ctx, repo);
+  await showTab(ctx, "Agent");
+}
 
 /** The one agent session of a fixture repository's main worktree. */
 function sessionRow(ctx: VerbContext, repo: string): string {
@@ -46,6 +54,7 @@ async function agentTab(ctx: VerbContext, repo: string): Promise<string> {
 export const verbs = {
   /** Stops the running agent of a repository with the Stop button on its row. */
   async stop(ctx: VerbContext, body: { repo: string }): Promise<{ stopped: boolean; row: string }> {
+    await showAgents(ctx, body.repo);
     const row = sessionRow(ctx, body.repo);
     await rowSaying(ctx, body.repo, "Running", "The agent is listed as running");
     // A running session's only icon button is Stop.
@@ -61,8 +70,7 @@ export const verbs = {
   ): Promise<{ closed: boolean }> {
     const stopped = await verbs.stop(ctx, body);
     if (!stopped.stopped) return { closed: false };
-    // The way a user gets there: the agent's row opens its terminal, also
-    // from the welcome screen, where the main tabs are not on screen.
+    // The way a user gets there: the agent's row opens its terminal.
     await click(
       ctx,
       `${sessionRow(ctx, body.repo)} button.agents-session-main`,
@@ -82,6 +90,7 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; text: string },
   ): Promise<{ readable: boolean; row: string; front: string; screen: string }> {
+    await showAgents(ctx, body.repo);
     const row = await rowSaying(ctx, body.repo, "Stopped", "The agent is listed as stopped");
     await click(
       ctx,
@@ -122,6 +131,7 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string },
   ): Promise<{ closed: boolean; link: boolean; row: string }> {
+    await showAgents(ctx, body.repo);
     const row = sessionRow(ctx, body.repo);
     const link = `${row} button.agents-session-main`;
     if (

@@ -1,6 +1,6 @@
 import type { VerbContext } from "@sageox/attest";
 import { click, open, press, read, see, typeKeys } from "./page.js";
-import { showMainTab } from "./shell.js";
+import { showTab } from "./shell.js";
 
 // More of the Terminal tab (apps/desktop/src/features/terminal): what a burst
 // of output leaves in the scrollback, how a tab says its process ended, and
@@ -96,7 +96,7 @@ const FRONT_TAB = `(panel) => ({
  * now in front of them, so this tries once more.
  */
 async function openNewTerminal(ctx: VerbContext, label: string): Promise<void> {
-  await showMainTab(ctx, "Terminal");
+  await showTab(ctx, "Terminal");
   await see(ctx, ".terminal-new", "New terminal is on screen");
   const before = await read<{ id: string }>(
     ctx,
@@ -256,7 +256,7 @@ export const verbs = {
   /** Reloads Workspace and waits for the terminals to be listed again. */
   async reloadWithTerminals(ctx: VerbContext): Promise<{ reloaded: boolean }> {
     await open(ctx, "Reload Workspace");
-    await showMainTab(ctx, "Terminal");
+    await showTab(ctx, "Terminal");
     await see(ctx, SCREEN, "The terminals are back");
     return { reloaded: true };
   },
@@ -269,7 +269,7 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string },
   ): Promise<{ kept: boolean; screen: string }> {
-    await showMainTab(ctx, "Terminal");
+    await showTab(ctx, "Terminal");
     await click(ctx, await firstTabIn(ctx, body.repo), `Show the first terminal of ${body.repo}`);
     const replayed = await read<{ text: string }>(ctx, SCREEN, SCREEN_TEXT, "Read the terminal", {
       done: '(value) => value.text.includes("started")',
