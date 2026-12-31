@@ -169,4 +169,26 @@ describe("event stream", () => {
     expect(FakeSocket.opened).toHaveLength(2);
     expect(FakeSocket.last.url).toBe("ws://127.0.0.1:7433/api/events");
   });
+
+  it("does not come back for a retry nobody waits for any more", async () => {
+    const { subscribe } = await load();
+    const stop = subscribe(vi.fn());
+    await settle();
+    FakeSocket.last.close();
+    stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(FakeSocket.opened).toHaveLength(1);
+  });
+
+  it("dials a new daemon at once while waiting to retry the old one, and only once", async () => {
+    const { subscribe, setDaemon } = await load();
+    subscribe(vi.fn());
+    await settle();
+    FakeSocket.last.close();
+    setDaemon({ url: "http://100.64.0.2:7433" });
+    expect(FakeSocket.opened).toHaveLength(2);
+    expect(FakeSocket.last.url).toBe("ws://100.64.0.2:7433/api/events");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(FakeSocket.opened).toHaveLength(2);
+  });
 });

@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDaemon } from "./daemon";
-import { filesOf, guardStrayDrops, hasFiles, keepFile, shellQuote } from "./drops";
+import {
+  dropFailure,
+  filesOf,
+  guardStrayDrops,
+  hasFiles,
+  keepFile,
+  keepFiles,
+  shellQuote,
+} from "./drops";
 
 describe("shellQuote", () => {
   it("leaves a plain path as it is", () => {
@@ -23,6 +31,14 @@ describe("files of a drop or paste", () => {
     expect(hasFiles({ types: ["Files"], files: [] } as unknown as DataTransfer)).toBe(true);
     expect(hasFiles({ types: ["text/plain"], files: [] } as unknown as DataTransfer)).toBe(false);
     expect(hasFiles(null)).toBe(false);
+  });
+
+  it("reads a transfer that lists its files but no types, and none from nothing", () => {
+    const bare = { files: [file] } as unknown as DataTransfer;
+    expect(hasFiles(bare)).toBe(true);
+    expect(filesOf(bare)).toEqual([file]);
+    expect(filesOf({} as DataTransfer)).toEqual([]);
+    expect(filesOf(null)).toEqual([]);
   });
 
   it("leaves out a dropped folder, which has no bytes to send", () => {
@@ -78,6 +94,50 @@ describe("keepFile", () => {
     answer(200, { path: "/p", name: "n", size: 1 });
     await keepFile(new File(["x"], "image.png", { type: "image/jpeg" }));
     expect(fetched.mock.calls[0]?.[0]).toContain("name=pasted-20261230-211502.jpg");
+  });
+
+  it("names a pasted picture of an odd type .png rather than put the type in a path", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-30T21:15:02Z"));
+    for (const type of ["image/svg+xml", ""]) {
+      fetched.mockClear();
+      answer(200, { path: "/p", name: "n", size: 1 });
+      await keepFile(new File(["x"], "image.png", { type }));
+      expect(fetched.mock.calls[0]?.[0]).toMatch(/name=pasted-20261230-211502\.png$/);
+    }
+  });
+
+  it("fails with the status when the answer is not the daemon's", async () => {
+    fetched.mockResolvedValue(new Response("<html>", { status: 502, statusText: "Bad Gateway" }));
+    await expect(keepFile(new File(["x"], "a.png"))).rejects.toMatchObject({
+      status: 502,
+      code: "internal",
+      message: "Bad Gateway",
+    });
+    // Accepted, says the status, but there is no path to give anybody.
+    fetched.mockResolvedValue(new Response("<html>", { status: 200, statusText: "OK" }));
+    await expect(keepFile(new File(["x"], "a.png"))).rejects.toThrow();
+  });
+
+  it("sends several files, answers in their order, and fails as a whole", async () => {
+    const files = [new File(["1"], "one.txt"), new File(["2"], "two.txt")];
+    const named = (url: string) => new URL(url).searchParams.get("name") ?? "";
+    fetched.mockImplementation(async (url: string) => {
+      // The first is the slower one.
+      if (named(url) === "one.txt") await new Promise((resolve) => setTimeout(resolve, 5));
+      return new Response(JSON.stringify({ path: `/drops/${named(url)}`, name: "", size: 1 }));
+    });
+    const kept = await keepFiles(files);
+    expect(kept.map((file) => file.path)).toEqual(["/drops/one.txt", "/drops/two.txt"]);
+
+    fetched.mockImplementation(async (url: string) =>
+      named(url) === "two.txt"
+        ? new Response(JSON.stringify({ code: "io", message: "disk full" }), { status: 500 })
+        : new Response(JSON.stringify({ path: "/drops/one.txt", name: "", size: 1 })),
+    );
+    const failure = await keepFiles(files).catch((error: unknown) => error);
+    expect(dropFailure(failure)).toBe("Could not add the file: disk full");
+    expect(dropFailure("cancelled")).toBe("Could not add the file: cancelled");
   });
 
   it("fails with what the daemon said", async () => {

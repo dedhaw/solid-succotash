@@ -419,6 +419,46 @@ describe("App shell", () => {
     expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
   });
 
+  it("moves between the pages of settings, and opens on the one asked for", async () => {
+    render(<App />);
+    // The person in the pill is this app's machines.
+    await userEvent.click(screen.getByRole("button", { name: "Account" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    expect(dialog.getByRole("button", { name: "Machines" })).toHaveClass("active");
+    await userEvent.click(dialog.getByRole("button", { name: "Keyboard shortcuts" }));
+    expect(dialog.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("active");
+    expect(dialog.getByRole("button", { name: "Machines" })).not.toHaveClass("active");
+    expect(useShell.getState().settings).toBe("shortcuts");
+  });
+
+  it("keeps settings open while a menu over them takes Escape", async () => {
+    render(<App />);
+    act(() => useShell.getState().openSettings("shortcuts"));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    try {
+      await userEvent.keyboard("{Escape}");
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    } finally {
+      menu.remove();
+    }
+    await userEvent.keyboard("a{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("brings the open page's name to the middle of the strip on a narrow screen", async () => {
+    render(<App />);
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(900);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    act(() => useShell.getState().openSettings("shortcuts"));
+    const nav = document.querySelector(".settings-nav");
+    // 100px of room on each side of a 100px name in a 300px strip.
+    expect(nav?.scrollLeft).toBe(400);
+  });
+
   it("goes back to the welcome screen when the repository is closed", async () => {
     const { container } = render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Switch repository" }));
@@ -506,6 +546,13 @@ describe("App shell", () => {
     const { container } = render(<App />);
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(container.querySelector(".single.widget")).not.toBeNull();
+  });
+
+  it("shows the whole shell for a view it does not know", () => {
+    window.history.replaceState(null, "", "/?view=retired");
+    const { container } = render(<App />);
+    expect(container.querySelector(".single")).toBeNull();
+    expect(container.querySelector(".shell")).toBeInTheDocument();
   });
 });
 
