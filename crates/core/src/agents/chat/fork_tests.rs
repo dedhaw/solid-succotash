@@ -62,6 +62,7 @@ while IFS= read -r line; do
     *) continue ;;
   esac
   text=$(printf '%s' "$line" | sed 's/.*"text":"//; s/".*//')
+  case "$line" in *'"type":"image"'*) text="$text with a picture" ;; esac
   if [ "$text" = "/clear" ]; then
     n=$((n + 1)); sid="talk-$$-$n"; : > ".$sid"; total=0
     say "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\"}"
@@ -365,6 +366,46 @@ async fn a_copy_not_yet_spoken_to_survives_a_restart_and_two_copies_do_not_mix()
     assert_eq!(h.say(&whole, "FIG").await, "PLUM+ROCKET+MANGO+FIG");
     let last = h.starts().pop().unwrap();
     assert!(!last.contains("--fork-session"), "{last}");
+}
+
+#[tokio::test]
+async fn a_copy_can_be_sent_pictures_first_and_keeps_those_it_shows() {
+    let h = Harness::new();
+    let file = h.tmp.path().join("shot.png");
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend([0, 0, 0, 4, 0, 0, 0, 3, 8, 2, 0, 0, 0]);
+    std::fs::write(&file, png).unwrap();
+    let id = h.start_as(false).await.id;
+    h.say(&id, "PLUM").await;
+
+    // The first message of a copy, which starts its agent, has a picture.
+    let picture = |path: &str| {
+        vec![workspace_protocol::agents::ChatImageRef {
+            path: path.into(),
+            name: None,
+        }]
+    };
+    let fork = h.fork(&id, None).id;
+    let images = picture(file.to_str().unwrap());
+    let chat = &h.agents.chat;
+    chat.send_with(&fork, "LOOK", &images).await.unwrap();
+    let heard = |body: &ChatItemBody| matches!(body, ChatItemBody::Assistant { text, .. } if text == "PLUM+LOOK with a picture");
+    h.until(&fork, |now| {
+        now.session.status == ChatStatus::Done && now.items.iter().any(|item| heard(&item.body))
+    })
+    .await;
+
+    // A copy of that one shows the picture when its source has gone.
+    let again = h.fork(&fork, None).id;
+    chat.remove(&fork).await.unwrap();
+    let kept = h
+        .items(&again)
+        .into_iter()
+        .find_map(|item| match item.body {
+            ChatItemBody::User { images, .. } if !images.is_empty() => Some(images[0].path.clone()),
+            _ => None,
+        });
+    assert!(std::path::Path::new(&kept.unwrap()).exists());
 }
 
 #[tokio::test]
