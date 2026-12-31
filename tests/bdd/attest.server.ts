@@ -17,8 +17,8 @@ import { shuruProvider } from "@sageox/attest/backends/shuru";
 // travels into a session.
 //
 // Why a LAN address: each scenario runs in its own microVM, where `localhost`
-// is the VM itself. A plain IPv4 literal (not an sslip.io name) keeps the run
-// off public DNS and inside Vite's host check.
+// is the VM itself. The sessions know it by a made-up name, so that a published
+// run does not show it: `knowMachine` in acceptance/drivers/daemon/api.ts.
 // ---------------------------------------------------------------------------
 function lanAddress(): string {
   for (const nets of Object.values(networkInterfaces())) {
@@ -35,6 +35,12 @@ const uiUrl =
 // Written by scripts/bdd.sh into its temp dir; absent for commands that run
 // no session (`attest report`, `attest export`).
 const runFacts = process.env.BDD_RUN_FACTS ? pathToFileURL(process.env.BDD_RUN_FACTS) : undefined;
+
+// The daemons a scenario may restart, `spare-1` to `spare-5`: BDD_SPARE_1_URL ...
+const SPARES = ["1", "2", "3", "4", "5"];
+const spareUrls = Object.fromEntries(
+  SPARES.map((n) => [`BDD_SPARE_${n}_URL`, process.env[`BDD_SPARE_${n}_URL`] ?? ""]),
+);
 
 const app = createAttestApp({
   project: {
@@ -64,7 +70,7 @@ const app = createAttestApp({
     // The one channel for the UI's address: drivers read `ctx.session.baseUrl`.
     baseUrl: uiUrl,
     // Where the rest-api executor sends calls to the daemon's API.
-    env: { BDD_DAEMON_URL: process.env.BDD_DAEMON_URL ?? "" },
+    env: { BDD_DAEMON_URL: process.env.BDD_DAEMON_URL ?? "", ...spareUrls },
     // The run's deployment facts for the drivers (daemon address, token,
     // fixture directory), staged read-only into each session as a file that
     // acceptance/drivers/daemon/api.ts reads. They change every run, so they
@@ -118,9 +124,15 @@ app.registerDrivers({
 
 // No model: every browser step is a deterministic action (goto, click, fill,
 // press, waitFor, inspect), so the suite needs no API key.
-app.registerExecutor(webExecutor);
+// Robin's browser is a phone (acceptance/personas.md); everyone else's a desktop.
+app.registerExecutor(webExecutor, { browser: { devices: { robin: "phone" } } });
 // Calls to the daemon's API go to the address in the session's environment.
-app.registerExecutor(restApiExecutor, { baseUrl: { fromEnv: "BDD_DAEMON_URL" } });
+app.registerExecutor(restApiExecutor, {
+  baseUrl: { fromEnv: "BDD_DAEMON_URL" },
+  targets: Object.fromEntries(
+    SPARES.map((n) => [`spare-${n}`, { baseUrl: { fromEnv: `BDD_SPARE_${n}_URL` } }]),
+  ),
+});
 
 // Each scenario gets its own Shuru microVM booted from the `attest-base`
 // image, which carries Node and Chromium.

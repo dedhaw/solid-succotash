@@ -15,6 +15,7 @@ export function SearchBackground() {
       title: "Search in files",
       group: "Search",
       shortcut: "Mod+Shift+F",
+      over: ["palette"],
       keywords: ["find", "text", "grep"],
       // The search is over the selected worktree's files.
       enabled: worktree !== null,

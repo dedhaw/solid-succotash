@@ -170,6 +170,32 @@ export function ChatsPanel() {
           </p>
         </section>
       ) : null}
+      {settings?.keep_awake !== undefined ? (
+        <section aria-labelledby="chats-awake">
+          <h3 id="chats-awake">Sleep</h3>
+          <label className="chats-row">
+            Keep the Mac awake while agents work
+            <input
+              type="checkbox"
+              checked={settings.keep_awake}
+              onChange={(event) => void change({ keep_awake: event.target.checked })}
+            />
+          </label>
+          <p className="chats-muted">
+            This is the Mac the agents run on. It does not go to sleep by itself while an agent is
+            in a turn, also when that agent waits for your answer. The display can still turn off,
+            and closing the lid still puts a Mac to sleep. Agents that run in a terminal do not
+            count.
+          </p>
+          {settings.keep_awake ? (
+            <p role="status">
+              {settings.awake_now
+                ? "An agent is working: the Mac is being kept awake now."
+                : "No agent is working: the Mac may sleep."}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
       {settings?.delete_unused_days !== undefined ? (
         <section aria-labelledby="chats-old">
           <h3 id="chats-old">Old chats</h3>

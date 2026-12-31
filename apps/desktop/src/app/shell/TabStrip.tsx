@@ -155,7 +155,8 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
         tabIndex={0}
         aria-selected={active}
         className="st-tab-main"
-        title={worktree !== null ? `${title} · ${worktree}` : undefined}
+        // A kind's own label says its name in full itself.
+        title={worktree !== null ? `${title} · ${worktree}` : Label ? undefined : title}
         ref={main}
         onClick={() => activateTab(pane.id, tab.id)}
         onDoubleClick={(event) => {
@@ -247,6 +248,8 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
   const settled = useRef(false);
   /** The active tab the row was last scrolled to, and the row's width then. */
   const revealed = useRef<string | undefined>(undefined);
+  /** Where the active tab ended at the last look. */
+  const ended = useRef(0);
   const firstId = pane.tabs[0]?.id;
 
   // The highlight is one element per strip that slides under the active tab;
@@ -262,15 +265,22 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
       if (bar.style.left !== left) bar.style.left = left;
       if (bar.style.width !== width) bar.style.width = width;
       // With more tabs than fit the row scrolls: a tab that was just made
-      // active (or is still growing in) is brought into view, clear of the
-      // "+". So is the active tab when the pane changes width.
+      // active (or is still growing in) is brought into view. So is the active
+      // tab when the pane changes width, and one in full view that grew: a
+      // longer model name would push its close button out.
       const growing = "anim" in active.dataset && !("src" in active.dataset);
       const shown = `${active.dataset.tab} ${tabsElement.clientWidth}`;
       const overflows = tabsElement.scrollWidth > tabsElement.clientWidth;
-      if (overflows && (shown !== revealed.current || growing)) {
+      // The highlight's corner goes on past the tab.
+      const room = tabsElement.clientWidth - 10;
+      const end = active.offsetLeft + active.offsetWidth;
+      const inView =
+        active.offsetLeft >= tabsElement.scrollLeft &&
+        ended.current <= tabsElement.scrollLeft + room;
+      const grew = inView && end > ended.current;
+      ended.current = end;
+      if (overflows && (shown !== revealed.current || growing || grew)) {
         revealed.current = shown;
-        const room = tabsElement.clientWidth - (add.current ? add.current.offsetWidth + 8 : 0);
-        const end = active.offsetLeft + active.offsetWidth;
         if (active.offsetLeft < tabsElement.scrollLeft) tabsElement.scrollLeft = active.offsetLeft;
         else if (end > tabsElement.scrollLeft + room) tabsElement.scrollLeft = end - room;
       }
@@ -383,19 +393,19 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
               onGone={gone}
             />
           ))}
-          <button
-            type="button"
-            ref={add}
-            className={open ? "st-add st-open" : "st-add"}
-            aria-label="New tab"
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <PlusIcon size={13} />
-          </button>
           <span className="st-mark" aria-hidden="true" />
         </div>
+        <button
+          type="button"
+          ref={add}
+          className={open ? "st-add st-open" : "st-add"}
+          aria-label="New tab"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <PlusIcon size={13} />
+        </button>
       </div>
       {open ? (
         <div
