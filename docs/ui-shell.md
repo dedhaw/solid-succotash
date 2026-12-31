@@ -1070,7 +1070,44 @@ One confirm at a time; Escape, Cancel, a press on the scrim or a second
 `confirm()` resolve the first as `false`. The dialog stays in the DOM (`inert`
 and `aria-hidden` while closed, `.ov-open` while open) so it animates both
 ways. Focus starts on the confirm button, or on Cancel when `danger`; Tab
-stays inside; focus returns to where it was on close.
+stays inside; focus returns to where it was on close (`useCover`, below).
+
+### Covers: `app/covers.ts` (shared)
+
+Whatever covers a view must take the keyboard from it: what was typed over a
+terminal ran in it. A new dialog, menu or full-window screen calls one hook:
+
+```tsx
+useCover("dialog", open, element);
+```
+
+| Kind | Used by | What it makes `inert` |
+|---|---|---|
+| `dialog` | `confirm()`, New workspace, a picture shown large, the connect screen | all of `.shell-behind`: the top bar, stage, sidebar, tray and Settings |
+| `palette` | the command palette | the same; keys that change what it lists still work |
+| `settings` | Settings | the stage, the welcome screen, the sidebar, the tray |
+| `drawer` | the phone's sidebar | the stage and the welcome screen |
+| `opening` | the loader while a repository opens | the stage and the welcome screen |
+| `menu` | the bell's list, the repository menu, the Environment dropped down | nothing: a press outside closes it |
+
+- When it opens, the focus moves to the element, unless a field inside took it.
+- What is behind stays mounted and goes on updating: a terminal's output and
+  an agent's answer arrive as before. Nothing is unmounted or paused.
+- When it closes, the focus goes back to what had it. If that is gone, or
+  nothing had it, it goes to the terminal, text bar or editor in front (not on
+  a touch screen, where that would bring the keyboard up). Something that took
+  the focus as the cover closed keeps it.
+- Covers stack. Escape is for the one on top (`topCover()`); one that closes
+  under another leaves the way back to the view. `opening` is always at the
+  bottom, as it is drawn: a repository that opens behind Settings takes nothing
+  from it.
+- App shortcuts that act on what is hidden do nothing: see "Shortcuts" in
+  docs/features/commands.md.
+- Text that loses the focus loses the selection too: WebKit types into the
+  selected text of an editor even while a button has the focus.
+
+A small menu that opens at its own button and moves the focus in and out itself
+(a tab's **+**, the model menu, a row's "Move to…") needs none of this.
 
 ### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
 
@@ -1214,7 +1251,8 @@ docs/features/commands.md.
   "Daemon offline".
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
-  menu is open over it.
+  menu is open over it. While it is open it has the keyboard, whatever is
+  behind it (see "Covers").
 - While Settings is open the top bar is its own (`.tb-in-settings`): the
   centre says "Settings" in place of the repository switcher, and there is no
   sidebar toggle, drawer button or Environment button. Their commands and keys
