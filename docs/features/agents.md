@@ -2819,7 +2819,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
     ("text" when none is given) and Copy; an agent's message that is
     finished has Copy under it, for its markdown as written; a user bubble
-    has Copy to its left. The last two show when the message is pointed at
+    has Copy under its right end (beside "Show more" on a long one), never
+    beside it, where a wide bubble leaves no room. The last two show when the message is pointed at
     or has the keyboard (always, where there is no pointer). The button says
     "Copied" for 1.5 seconds, or "Could not copy".
   - **A long user message** (more than 14 lines or 1400 characters) shows
