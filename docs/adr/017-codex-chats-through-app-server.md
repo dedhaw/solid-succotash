@@ -91,7 +91,9 @@ Three things Codex does that the codec works around, each seen in a recording:
 
 - `crates/core/src/agents/chat/codex_tests.rs`:
   `asks_first_and_says_so_for_this_conversation_only`,
-  `nothing_is_allowed_without_a_person`,
+  `what_cannot_be_shown_is_refused`,
+  `what_goes_beyond_the_command_is_shown_too`,
+  `a_change_is_shown_with_every_file_it_touches`,
   `an_interrupted_turn_takes_its_commands_along`.
 - Review only for registering the adapter.
 
