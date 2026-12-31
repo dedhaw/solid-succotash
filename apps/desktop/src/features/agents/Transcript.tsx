@@ -4,6 +4,7 @@
  * agent writes, unless the reader has scrolled up.
  */
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { Loader } from "../../app/ui/Loader";
 import type {
   ChatItem,
   PermissionDecision,
@@ -324,6 +325,8 @@ export interface TranscriptProps {
   items: ChatItem[];
   /** False until the chat's transcript has been loaded: what comes with it is not "new". */
   loaded: boolean;
+  /** A chat is bound and its transcript has not come yet: the loader shows. */
+  loading?: boolean;
   /** A message on its way to the daemon, shown until the transcript has it. */
   pending: string | null;
   /** The agent works and nothing on screen says so yet. */
@@ -344,6 +347,7 @@ export interface TranscriptProps {
 export function Transcript({
   items,
   loaded,
+  loading = false,
   pending,
   thinking,
   error,
@@ -422,6 +426,7 @@ export function Transcript({
         stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX;
       }}
     >
+      {loading ? <Loader label="Loading conversation…" fill /> : null}
       <div className="ag-chat" role="log" aria-live="polite" aria-label="Chat">
         {arrange(items).map((item) =>
           row(item, fresh.current.get(item.id) ?? false, harness, onAnswer),

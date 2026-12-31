@@ -4,6 +4,7 @@ import { useModelsAsk } from "./commands";
 import type { Backend, ModelsConfig, TaskConfig, TestResult } from "./types";
 import { VoiceInput } from "./VoiceInput";
 import "./models.css";
+import { Loader, LoaderMark } from "../../app/ui/Loader";
 
 /** The form's fields, all as text, for both kinds at once. */
 interface Draft {
@@ -319,6 +320,7 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
 
       <div className="models-actions models-form-wide">
         <button type="submit" className="models-button models-primary" disabled={saving}>
+          {saving ? <LoaderMark /> : null}
           {saving ? "Saving…" : "Save"}
         </button>
         <button type="button" className="models-button" onClick={onCancel}>
@@ -408,8 +410,8 @@ export function ModelsPanel() {
     return (
       <div className="models">
         <h2>Local models</h2>
-        <p className="models-hint" role="status">
-          Loading…
+        <p className="models-hint">
+          <Loader size="inline" label="Loading…" />
         </p>
       </div>
     );
@@ -526,7 +528,7 @@ export function ModelsPanel() {
                     </p>
                   ) : test.running ? (
                     <p role="status" className="models-result models-hint">
-                      Testing with a short silent recording…
+                      <LoaderMark /> Testing with a short silent recording…
                     </p>
                   ) : (
                     <p

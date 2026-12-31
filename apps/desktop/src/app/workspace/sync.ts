@@ -89,10 +89,31 @@ function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
  * in its main worktree. Rejects with the daemon's own message.
  */
 export async function openRepoByPath(path: string): Promise<void> {
-  const repo = await addRepo(path);
-  await refreshWorktrees();
-  useWorkspace.getState().openRepo(repo.id);
+  const mine = ++latestOpening;
+  const name = trimSlash(path.trim()).split(/[\\/]/).pop() || path;
+  useRepoOpening.setState({ opening: { name } });
+  try {
+    const repo = await addRepo(path);
+    await refreshWorktrees();
+    useWorkspace.getState().openRepo(repo.id);
+  } finally {
+    // A newer open owns the state now; this one, done or failed, leaves it be.
+    if (mine === latestOpening) useRepoOpening.setState({ opening: null });
+  }
 }
+
+let latestOpening = 0;
+
+interface RepoOpening {
+  /**
+   * The repository being opened by path, from the moment it is picked until
+   * its workspace is on screen or the daemon refused it. Null otherwise. The
+   * shell shows the stage loader ("Opening <name>…") while it is set.
+   */
+  opening: { name: string } | null;
+}
+
+export const useRepoOpening = create<RepoOpening>(() => ({ opening: null }));
 
 /**
  * "Open a repository" (the welcome prompt, Mod+O). Where the window can show

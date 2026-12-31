@@ -201,22 +201,6 @@
   color: var(--danger);
 }
 
-.models-spin {
-  animation: models-spin 1s linear infinite;
-}
-
-@keyframes models-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .models-spin {
-    animation: none;
-  }
-}
-
 .models-heard {
   display: block;
   align-self: stretch;

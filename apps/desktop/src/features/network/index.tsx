@@ -23,6 +23,7 @@ import {
   saveMachine,
 } from "./machines";
 import "./network.css";
+import { Loader, LoaderMark } from "../../app/ui/Loader";
 import type { Peer, PeersResponse, ProviderStatus, SelfInfo } from "./types";
 
 function useDaemonTarget(): DaemonTarget {
@@ -177,6 +178,7 @@ function PeerRow({
             className="net-button net-button-primary"
             disabled={attempt.state === "checking"}
           >
+            {attempt.state === "checking" ? <LoaderMark /> : null}
             {attempt.state === "checking" ? "Checking…" : "Connect"}
           </button>
           <AttemptMessage attempt={attempt} />
@@ -245,8 +247,8 @@ function Discovered({
 }) {
   if (discovery.state === "loading") {
     return (
-      <p className="net-note" role="status">
-        Looking for machines…
+      <p className="net-note">
+        <Loader size="inline" label="Looking for machines…" />
       </p>
     );
   }
@@ -380,8 +382,8 @@ function SavedMachines({
         ))}
       </ul>
       {attempt.state === "checking" ? (
-        <p className="net-note" role="status">
-          Checking…
+        <p className="net-note">
+          <Loader size="inline" label="Checking…" />
         </p>
       ) : null}
       <AttemptMessage attempt={attempt} />
@@ -458,6 +460,7 @@ function ManualConnect({ onSaved }: { onSaved: (machines: SavedMachine[]) => voi
           className="net-button net-button-primary"
           disabled={attempt.state === "checking"}
         >
+          {attempt.state === "checking" ? <LoaderMark /> : null}
           {attempt.state === "checking" ? "Checking…" : "Connect"}
         </button>
       </div>

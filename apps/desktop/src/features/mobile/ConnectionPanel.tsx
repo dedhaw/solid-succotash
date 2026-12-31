@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useShell } from "../../app/store";
+import { LoaderMark } from "../../app/ui/Loader";
 import { resetDaemon } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
@@ -57,7 +58,10 @@ export function ConnectionPanel() {
         <dt>Kind</dt>
         <dd>{kind}</dd>
         <dt>Status</dt>
-        <dd className={`connection-status connection-status-${status}`}>{STATUS_TEXT[status]}</dd>
+        <dd className={`connection-status connection-status-${status}`}>
+          {status === "connecting" ? <LoaderMark /> : null}
+          {STATUS_TEXT[status]}
+        </dd>
         <dt>Token</dt>
         <dd>{target.token ? "Set" : "None"}</dd>
       </dl>
