@@ -49,6 +49,36 @@
   pointer-events: auto;
 }
 
+/* A toast with a button: the text shortens, the button stays whole. */
+.ov-toast-acted {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 8px;
+}
+
+.ov-toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-toast-act {
+  flex: none;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--bg-hover);
+  color: var(--text);
+  font: 500 12px var(--font-ui);
+  cursor: pointer;
+  transition: background-color var(--fast) ease;
+}
+
+.ov-toast-act:hover {
+  background: var(--bg-active);
+}
+
 .ov-toast.ov-leaving {
   /* biome-ignore lint/complexity/noImportantStyles: must beat the inline height the collapse starts from. */
   height: 0 !important;

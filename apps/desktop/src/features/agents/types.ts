@@ -30,6 +30,8 @@ export interface Session {
   /** Null while running, and when the process was killed. */
   exit_code: number | null;
   started_at_ms: number;
+  /** Paths of the worktrees this agent created. */
+  spawned?: string[];
 }
 
 export interface StartSession {

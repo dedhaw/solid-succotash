@@ -119,9 +119,25 @@ function ToastItem({ toast }: { toast: Toast }) {
 
   return (
     <div className="ov-toast" ref={row} inert={toast.leaving}>
-      <button type="button" className="ov-toast-in" onClick={() => dismissToast(toast.id)}>
-        {toast.text}
-      </button>
+      {toast.action ? (
+        <div className="ov-toast-in ov-toast-acted">
+          <span className="ov-toast-text">{toast.text}</span>
+          <button
+            type="button"
+            className="ov-toast-act"
+            onClick={() => {
+              toast.action?.run();
+              dismissToast(toast.id);
+            }}
+          >
+            {toast.action.label}
+          </button>
+        </div>
+      ) : (
+        <button type="button" className="ov-toast-in" onClick={() => dismissToast(toast.id)}>
+          {toast.text}
+        </button>
+      )}
     </div>
   );
 }

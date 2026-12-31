@@ -370,3 +370,51 @@ describe("chat sessions", () => {
     expect(describeWorktree("/elsewhere")).toBeUndefined();
   });
 });
+
+describe("a worktree an agent created", () => {
+  const SPAWNED: RepoWorktrees = {
+    ...APP,
+    worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")],
+  };
+  const cart = () => workspace().workspaces.find((candidate) => candidate.id === "/code/app-cart");
+
+  beforeEach(() => workspace().openRepo("r1"));
+
+  it("gets its own row, showing the agent that made it as working there", () => {
+    workspace().syncDaemon(
+      [SPAWNED, SITE],
+      [{ ...session("/code/app", "running", 7), spawned: ["/code/app-cart/"] }],
+    );
+    expect(cart()).toMatchObject({
+      branch: "fix/cart",
+      harness: "claude",
+      status: "working",
+      since: 7,
+      opener: "claude",
+    });
+    // The agent still counts where it started, and nobody opened that one.
+    expect(workspace().workspaces[0]).toMatchObject({ status: "working", opener: null });
+    expect(workspace().workspaces[1]).toMatchObject({ harness: null, opener: null });
+  });
+
+  it("follows a chat that made it: waiting there too, and done when it ends", () => {
+    workspace().syncDaemon([SPAWNED, SITE], []);
+    expect(cart()).toMatchObject({ harness: null, status: "idle", opener: null });
+
+    workspace().syncChats([chat("/code/app", "needs", { spawned: ["/code/app-cart"] })]);
+    expect(cart()).toMatchObject({ harness: "codex", status: "needs", opener: "codex" });
+
+    workspace().syncChats([chat("/code/app", "done", { spawned: ["/code/app-cart"] })]);
+    expect(cart()).toMatchObject({ status: "done", since: null, opener: "codex" });
+  });
+
+  it("does not move the selection", () => {
+    workspace().selectWorkspace("/code/app-login");
+    workspace().syncDaemon(
+      [SPAWNED, SITE],
+      [{ ...session("/code/app-login", "running", 7), spawned: ["/code/app-cart"] }],
+    );
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+  });
+});

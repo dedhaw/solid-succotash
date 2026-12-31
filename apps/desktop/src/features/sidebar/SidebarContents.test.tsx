@@ -158,6 +158,27 @@ describe("Workspaces", () => {
     expect(login.querySelector(".sb-dot")).toHaveAttribute("data-status", "working");
   });
 
+  it("marks a workspace an agent opened, and says which agent", async () => {
+    daemon((url) =>
+      url.pathname === "/api/agents/providers"
+        ? json([{ id: "claude", name: "Claude Code" }])
+        : undefined,
+    );
+    open(
+      [MAIN, LOGIN, CART],
+      [{ ...session("/code/app", "running", Date.now()), spawned: ["/code/app-cart"] }],
+    );
+    render(<SidebarContents />);
+    const [, login, cart] = rows("Workspaces") as HTMLElement[];
+    await waitFor(() => expect(cart).toHaveTextContent("fix/cart, opened by Claude Code"));
+    expect(cart).toHaveTextContent("Claude Code · working");
+    expect(cart?.querySelector(".sb-ico-opened")).not.toBeNull();
+    expect(login).not.toHaveTextContent("opened by");
+    expect(login?.querySelector(".sb-ico-opened")).toBeNull();
+    // Nothing was selected for the user.
+    expect(store().workspaceId).toBe("/code/app");
+  });
+
   it("offers Reveal only where the folder is on this computer, and never Close on main", async () => {
     open();
     const view = render(<SidebarContents />);
