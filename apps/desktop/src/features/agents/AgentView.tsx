@@ -53,6 +53,7 @@ import {
   useAgentFeed,
 } from "./agentData";
 import { ChatHistory } from "./ChatHistory";
+import { ContextNote } from "./ContextNote";
 import {
   adoptWorktree,
   answerPermission,
@@ -1714,6 +1715,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               </button>
             ) : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
+            {chatMode ? <ContextNote context={session?.context} /> : null}
             {worktree && chatMode ? (
               <StatusPills
                 worktree={worktree}

@@ -15,6 +15,7 @@
  * and for what a row opens to: `stripAnsi(item.output)`, `agentStats(agent)`.
  */
 import type { ChatItem, PermissionItem, SubagentItem, ToolItem, ToolKind } from "./chat";
+import { formatTokens } from "./usage";
 
 /** One shell word: quoted parts, escaped characters and plain ones. */
 const WORD = String.raw`(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|<>()'"\\])+`;
@@ -56,13 +57,6 @@ export function stripAnsi(text: string): string {
 export function toolName(tool: string): string {
   const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
   return server && name ? `${server} · ${name}` : tool;
-}
-
-/** "18.4k": a count of tokens, short. */
-export function formatTokens(count: number): string {
-  const short = (value: number) => value.toFixed(1).replace(/\.0$/, "");
-  if (count >= 999_950) return `${short(count / 1_000_000)}M`;
-  return count >= 1000 ? `${short(count / 1000)}k` : String(Math.round(count));
 }
 
 /** "48s", "1m 02s", "1h 05m". */

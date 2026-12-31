@@ -2,7 +2,7 @@
  * What a chat used, in words: the end of a turn, the context window and the
  * account's limits. Pure functions, no React.
  */
-import type { ChatActivity, ChatSession, RateLimit, ResultItem } from "./chat";
+import type { ChatActivity, ChatSession, ContextUsage, RateLimit, ResultItem } from "./chat";
 
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
@@ -91,6 +91,15 @@ export function statusExtra(
   );
   if (windows.length > 0) extra.rate_limits = Object.fromEntries(windows);
   return Object.keys(extra).length > 0 ? extra : undefined;
+}
+
+/** The context window is worth a word from here on, as full as this in percent. */
+const CONTEXT_SHOWN_FROM = 60;
+
+/** "Context 72% full". Null while there is plenty of room, or it is not known. */
+export function contextText(context: ContextUsage | null | undefined): string | null {
+  if (!context || context.percent < CONTEXT_SHOWN_FROM) return null;
+  return `Context ${Math.round(context.percent)}% full`;
 }
 
 const WINDOWS: Record<string, string> = { five_hour: "5-hour", seven_day: "Weekly" };
