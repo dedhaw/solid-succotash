@@ -249,7 +249,6 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
       className={open ? "ws-menu tb-menu tb-repo-menu" : "ws-menu tb-menu tb-repo-menu tb-closing"}
       role="menu"
       aria-label="Repositories"
-      tabIndex={-1}
       aria-hidden={!open}
       inert={!open}
       onKeyDown={onKeyDown}

@@ -51,7 +51,7 @@ export function topCover(): CoverKind | null {
 
 let nextId = 0;
 
-/** Says that `element` covers what is behind it while `open`. It needs a `tabIndex`. */
+/** Says that `element` covers what is behind it while `open`. */
 export function useCover(
   kind: CoverKind,
   open: boolean,
@@ -73,9 +73,16 @@ export function useCover(
       before: before.current,
     };
     useCovers.setState((state) => ({ covers: [...state.covers, cover], closed: null }));
+    // Only while open: a press on a sidebar that can always take the focus would take it from the view.
+    const reachable = cover.element?.hasAttribute("tabindex");
+    if (!reachable) cover.element?.setAttribute("tabindex", "-1");
     cover.element?.setAttribute("data-cover", kind);
     if (!cover.element?.contains(document.activeElement)) focus(cover.element);
-    return () => remove(cover.id);
+    return () => {
+      cover.element?.removeAttribute("data-cover");
+      if (!reachable) cover.element?.removeAttribute("tabindex");
+      remove(cover.id);
+    };
   }, [kind, open, element]);
 }
 

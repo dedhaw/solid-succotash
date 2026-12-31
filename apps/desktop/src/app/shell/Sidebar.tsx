@@ -41,7 +41,6 @@ export function Sidebar({
       id="sidebar"
       aria-label="Sidebar"
       ref={box}
-      tabIndex={-1}
       inert={drawer === "closed" || covered}
     >
       <div className="sb-content" inert={!contentsShown} aria-hidden={!contentsShown}>

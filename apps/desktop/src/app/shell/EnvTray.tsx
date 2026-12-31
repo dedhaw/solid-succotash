@@ -210,7 +210,6 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
         id="env-tray"
         className="env-tray"
         aria-label="Environment"
-        tabIndex={-1}
         inert={!shown}
         aria-hidden={!shown}
       >

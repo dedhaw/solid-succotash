@@ -336,10 +336,10 @@
 }
 
 /* A pop-out window is the view alone. */
-.single > .shell-behind > .tl-web {
+.single > .tl-web {
   background: var(--surf);
 }
 
-.single.widget > .shell-behind > .tl-web {
+.single.widget > .tl-web {
   background: none;
 }

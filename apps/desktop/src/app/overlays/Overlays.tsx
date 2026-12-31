@@ -66,7 +66,6 @@ function ConfirmDialog() {
       <div
         className="ov-modal"
         ref={modal}
-        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="ov-confirm-title"

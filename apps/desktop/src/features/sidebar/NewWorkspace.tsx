@@ -94,7 +94,6 @@ function BranchPrompt({ repoId, onClose }: { repoId: string; onClose: () => void
       <form
         className="sb-new"
         ref={dialog}
-        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="New workspace"

@@ -68,7 +68,6 @@ export function ConnectScreen() {
     <div
       className="connect-screen"
       ref={screen}
-      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="connect-title"

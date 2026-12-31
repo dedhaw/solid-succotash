@@ -91,7 +91,7 @@ function SettingsView() {
   const current = findFeature(settings) ?? panels[0];
 
   return (
-    <div className="settings" role="dialog" aria-label="Settings" ref={dialog} tabIndex={-1}>
+    <div className="settings" role="dialog" aria-label="Settings" ref={dialog}>
       <nav className="settings-nav" ref={nav}>
         <div className="settings-title">Settings</div>
         {panels.map((feature) => (
@@ -166,7 +166,7 @@ function Shell() {
           <Stage shown={!welcome} covered={stageCovered} />
           {/* A repository is being opened: over the welcome screen or the stage until it is ready. */}
           {opening ? (
-            <div className="shell-opening" ref={loading} tabIndex={-1}>
+            <div className="shell-opening" ref={loading}>
               <Loader size="stage" label={`Opening ${opening.name}…`} immediate />
             </div>
           ) : null}
@@ -195,7 +195,6 @@ function Shell() {
 export function App() {
   useDaemonConnection();
   const { view, widget } = requestedView();
-  const behindDialog = useCovered("dialog", "palette");
   const single = findFeature(view);
   if (single) {
     return (
@@ -206,9 +205,7 @@ export function App() {
         className={widget ? "single widget" : "single"}
         data-tauri-drag-region={widget || undefined}
       >
-        <div className="shell-behind" inert={behindDialog}>
-          <single.Panel />
-        </div>
+        <single.Panel />
         {/* A pop-out window runs its own panel's commands; a widget is too small. */}
         {widget ? null : <CommandLayer />}
       </div>

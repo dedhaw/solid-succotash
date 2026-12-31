@@ -65,7 +65,7 @@ function PictureView({ url, name, onClose }: { url: string; name: string; onClos
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: a press beside the picture closes it, as Escape and the button do
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape is handled on the window
-    <div className="ag-pic-view" ref={view} tabIndex={-1} onClick={onClose}>
+    <div className="ag-pic-view" ref={view} onClick={onClose}>
       <div className="ag-pic-large" role="dialog" aria-modal="true" aria-label={name}>
         <img src={url} alt={name} />
       </div>

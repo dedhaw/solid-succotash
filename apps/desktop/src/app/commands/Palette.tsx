@@ -246,7 +246,6 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
       <motion.div
         className="palette"
         ref={dialog}
-        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
