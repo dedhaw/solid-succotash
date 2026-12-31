@@ -156,7 +156,10 @@ mod tests {
             json!({ "tokens": { "http://sesame": long } }),
         ] {
             let error = parse_tokens(&args).unwrap_err();
-            assert!(!error.contains("sesame") && !error.contains("sss"), "{error}");
+            assert!(
+                !error.contains("sesame") && !error.contains("sss"),
+                "{error}"
+            );
         }
     }
 
