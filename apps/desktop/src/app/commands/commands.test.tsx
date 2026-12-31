@@ -11,7 +11,7 @@ import {
   usePaletteMode,
 } from ".";
 import { modeFor, score } from "./Palette";
-import { leftToText } from "./shortcuts";
+import { leftToTerminal, leftToText } from "./shortcuts";
 import type { Command, PaletteItem, PaletteMode } from "./types";
 
 function platform(value: string) {
@@ -227,6 +227,33 @@ describe("command layer", () => {
     expect(run).not.toHaveBeenCalled();
     await userEvent.keyboard("{Meta>}n{/Meta}");
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("keys that a focused terminal keeps", () => {
+  const kept = (shortcut: string) => {
+    const screen = document.createElement("div");
+    screen.className = "xterm";
+    const input = screen.appendChild(document.createElement("textarea"));
+    expect(leftToTerminal(shortcut, document.createElement("textarea"))).toBe(false);
+    return leftToTerminal(shortcut, input);
+  };
+
+  it("are the plain Control keys where the app's own key is Control", () => {
+    platform("Linux x86_64");
+    for (const key of ["K", "B", "T", "N", "O", "W", "R", "\\", "1", "9"]) {
+      expect(kept(`Mod+${key}`), key).toBe(true);
+    }
+    // With Shift or Alt they are the app's, and so is the one a shell has no use for.
+    for (const key of ["Mod+Shift+P", "Mod+Shift+T", "Mod+Alt+ArrowRight", "Mod+,"]) {
+      expect(kept(key), key).toBe(false);
+    }
+  });
+
+  it("are not the Command keys of a Mac", () => {
+    for (const key of ["Mod+K", "Mod+T", "Mod+1", "Mod+Shift+P"])
+      expect(kept(key), key).toBe(false);
+    expect(kept("Ctrl+N")).toBe(true);
   });
 });
 
