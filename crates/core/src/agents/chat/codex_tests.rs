@@ -372,6 +372,103 @@ fn input_for_a_running_command_is_shown() {
 }
 
 #[test]
+fn the_accounts_usage_limits_are_told() {
+    let mut codec = working();
+    let mut told = |limits: Value| {
+        let params = json!({ "rateLimits": limits });
+        codec.decode(
+            &json!({ "method": "account/rateLimits/updated", "params": params }).to_string(),
+        )
+    };
+    let limit = |window: &str, used, resets_at_ms, status: &str| RateLimit {
+        window: window.into(),
+        utilization: Some(used),
+        resets_at_ms,
+        status: status.into(),
+    };
+    // As Codex 0.180.0 wrote it, without a conversation's id.
+    let updates = told(json!({
+        "limitId": "codex", "limitName": null, "normalModelSlug": null,
+        "primary": { "usedPercent": 92, "windowDurationMins": 300, "resetsAt": 1798740827 },
+        "secondary": { "usedPercent": 31, "windowDurationMins": 10080, "resetsAt": 1799137227 },
+        "credits": null, "individualLimit": null, "spendControlReached": null,
+        "planType": null, "rateLimitReachedType": null,
+    }));
+    let five = limit(
+        "five_hour",
+        0.92,
+        Some(1_798_740_827_000),
+        "allowed_warning",
+    );
+    let week = limit("seven_day", 0.31, Some(1_799_137_227_000), "allowed");
+    assert_eq!(updates, vec![Update::Limits(vec![five, week])]);
+    // Another limit does not take the place of the account's.
+    let updates = told(json!({
+        "limitId": "codex_other", "limitName": "Fast",
+        "primary": { "usedPercent": 100, "windowDurationMins": 1440, "resetsAt": null },
+    }));
+    let own = limit("1_day_Fast", 1.0, None, "rejected");
+    assert_eq!(updates, vec![Update::Limits(vec![own])]);
+    assert!(told(json!({ "limitId": "new", "primary": null, "secondary": null })).is_empty());
+}
+
+#[test]
+fn a_turn_that_a_usage_limit_refused_says_when_it_resets() {
+    let window = |used: u32, resets: u64| json!({ "usedPercent": used, "windowDurationMins": 300, "resetsAt": resets });
+    // As Codex 0.180.0 ends such a turn.
+    let refused = |info: &str| {
+        let error = json!({ "message": "You’ve hit your usage limit.", "codexErrorInfo": info });
+        let turn = json!({ "id": "turn-1", "status": "failed", "error": error });
+        said("turn/completed", json!({ "turn": turn }))
+    };
+    let ended = |said: &[Value], info: &str| {
+        let mut codec = working();
+        for limits in said {
+            let params = json!({ "rateLimits": limits });
+            let line = json!({ "method": "account/rateLimits/updated", "params": params });
+            codec.decode(&line.to_string());
+        }
+        let updates = codec.decode(&refused(info));
+        let end = updates
+            .iter()
+            .position(|one| matches!(one, Update::TurnEnd { ok: false, .. }));
+        match updates.get(end.unwrap() + 1) {
+            Some(Update::LimitReached { resets_at_ms }) => Some(*resets_at_ms),
+            _ => None,
+        }
+    };
+    let when = |said: &[Value]| ended(said, "usageLimitExceeded").expect("a limit refused it");
+    let used_up =
+        json!({ "limitId": "codex", "primary": window(100, 4), "secondary": window(31, 9) });
+    assert_eq!(when(std::slice::from_ref(&used_up)), Some(4000));
+    assert_eq!(
+        ended(std::slice::from_ref(&used_up), "serverOverloaded"),
+        None
+    );
+    // Not guessed.
+    assert_eq!(when(&[]), None);
+    assert_eq!(when(&[json!({ "primary": window(99, 5) })]), None);
+    // What an update leaves out still holds: the week is used up too.
+    let week = json!({ "limitId": "codex", "secondary": window(100, 9) });
+    let five = json!({ "limitId": "codex", "primary": window(100, 4), "secondary": null });
+    assert_eq!(when(&[week, five]), Some(9000));
+    // Time does not help here, also when only an earlier update said so.
+    let mut credits = used_up.clone();
+    credits["rateLimitReachedType"] = "workspace_member_credits_depleted".into();
+    assert_eq!(when(&[credits, used_up.clone()]), None);
+    let mut spent = used_up.clone();
+    spent["spendControlReached"] = true.into();
+    assert_eq!(when(&[spent.clone()]), None);
+    spent["spendControlReached"] = false.into();
+    assert_eq!(when(&[spent]), Some(4000));
+    // Another limit does not take the place of the account's, and with both
+    // used up it is not known which one it was.
+    let other = |used| json!({ "limitId": "codex_other", "primary": window(used, 7) });
+    assert_eq!(when(&[used_up.clone(), other(20)]), Some(4000));
+    assert_eq!(when(&[used_up, other(100)]), None);
+}
+
+#[test]
 fn it_says_that_the_conversation_is_compacted() {
     let mut codec = working();
     let item = json!({ "item": { "type": "contextCompaction", "id": "01a2cd15" } });
