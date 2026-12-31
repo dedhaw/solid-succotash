@@ -594,7 +594,7 @@ chat was last saved:
 | Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
 
 - In every restored chat nothing is left open: unanswered permission requests
-  are `cancelled` and `pending` is empty (the process that asked is gone; the
+  and questions are `cancelled` and `pending` is empty (the process that asked is gone; the
   agent asks again if it still wants to), running tool calls and sub-agents
   are `stopped` (the restart cut them off; they did not fail), and streamed
   text is closed.
