@@ -15,6 +15,7 @@ import {
 import { activeTab } from "../../app/workspace/model";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { type Entry, listDir } from "../editor/api";
+import { openFile as openEditorFile, parseFileRef } from "../editor/open";
 import { type ChangeStatus, changeMarks, type FileChange } from "./changes";
 import { useEnv } from "./data";
 import { Fold } from "./motion";
@@ -69,18 +70,11 @@ export function FileIcon({ path }: { path: string }) {
 
 /**
  * Opens a file of a workspace in an editor tab, or jumps to the tab already
- * showing it. `path` is relative to the worktree: the tab's `ref`
- * (docs/ui-shell.md). The `workspace:open-file` event is for the editor panel
- * that still keeps its own open files (docs/features/editor.md).
+ * showing it. `path` is relative to the worktree. The tab's `ref` names both
+ * (docs/ui-shell.md, "Editor tabs").
  */
 export function openFile(worktree: string, path: string): void {
-  const state = useWorkspace.getState();
-  state.openTab("editor", { ref: path });
-  const absolute = `${worktree.replace(/\/+$/, "")}/${path}`;
-  // After the tab's view has mounted and is listening.
-  setTimeout(() => {
-    window.dispatchEvent(new CustomEvent("workspace:open-file", { detail: { path: absolute } }));
-  }, 0);
+  openEditorFile(worktree, path);
 }
 
 /** New files are green, every other change amber. */
@@ -107,7 +101,9 @@ export function FilesTab({ active }: { active: boolean }) {
   const shownFile = useWorkspace((state) => {
     const pane = state.panes.find((candidate) => candidate.id === state.focusedPane);
     const tab = pane ? activeTab(pane) : undefined;
-    return tab?.kind === "editor" ? (tab.ref ?? null) : null;
+    const file = tab?.kind === "editor" ? parseFileRef(tab.ref) : null;
+    // A file of another worktree is not a row of this tree.
+    return file && root && file.root === root.replace(/\/+$/, "") ? file.path : null;
   });
   const [picked, setPicked] = useState<string | null>(null);
   const selected = shownFile ?? picked;

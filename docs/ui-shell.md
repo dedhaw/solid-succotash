@@ -345,11 +345,11 @@ too, and mounts `useEnvFeed(shown)`.
 - `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
   listed when first opened, listed again when files appear or go), change dots
   from `changeMarks` (amber; green for a new file; a folder's dot shows while
-  it is closed). A click calls `openFile(worktree, path)`:
-  `openTab("editor", { ref: path })` with the worktree-relative path, and the
-  `workspace:open-file` event with the absolute path for the editor panel
-  that still keeps its own open files (docs/features/editor.md). The row of
-  the file the editor in front shows (`tab.ref`) is marked.
+  it is closed). A click calls `openFile(worktree, path)`,
+  which is the editor's `openFile` (`features/editor/open.ts`: the tab's `ref`
+  names the worktree and the path, so the same path in two workspaces is two
+  tabs). The row of the file the editor in front shows (`parseFileRef(tab.ref)`,
+  when it is in this worktree) is marked.
 - `AgentsTab.tsx`: the selected workspace's chats (provider name, status dot,
   "Needs you" / "Failed"), each with its sub-agents beneath and, while it
   waits, what it asks for with Allow / Deny (`answerPermission`); then agents
