@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkflowItem } from "./chat";
+import { useTrayExclusion } from "./useTrayExclusion";
 import { WorkflowRow, WorkflowView } from "./Workflow";
+
+vi.mock("./useTrayExclusion", () => ({ useTrayExclusion: vi.fn() }));
 
 const flow = (more: Partial<WorkflowItem> = {}): WorkflowItem => ({
   id: "wf",
@@ -54,6 +57,12 @@ describe("WorkflowView", () => {
     expect(card).toHaveTextContent("Read a.txt2 tools");
     fireEvent.click(card);
     expect(within(read).getByText("Task").nextSibling).toHaveTextContent("Read a.txt");
+  });
+
+  it("keeps clear of the Environment tray, as the chat does", () => {
+    render(<WorkflowView item={flow()} />);
+    const scroller = vi.mocked(useTrayExclusion).mock.lastCall?.[0].current;
+    expect(scroller).toContainElement(screen.getByRole("region", { name: "Read" }));
   });
 
   it("says why it failed", () => {
