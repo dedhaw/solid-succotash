@@ -27,6 +27,7 @@ import {
 import { type Command, formatShortcut, useCommands } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
+import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
 import { everyTab, tabWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
@@ -757,7 +758,11 @@ function ToolRow({
           className={active ? "sb-row sb-active" : "sb-row"}
           aria-current={active ? "true" : undefined}
           title={`${called}\nDouble-click to rename`}
-          onClick={() => activateTab(paneId, tab.id)}
+          onClick={() => {
+            // Without a repository the welcome screen is over the tabs.
+            useShell.getState().dismissWelcome();
+            activateTab(paneId, tab.id);
+          }}
           onDoubleClick={() => startRename(tab.id, "sidebar")}
           onKeyDown={(event) => {
             if (event.key !== "F2") return;

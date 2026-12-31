@@ -974,6 +974,19 @@ describe("Terminals and Browsers", () => {
     expect(browser).not.toHaveAttribute("aria-current");
   });
 
+  it("leave the welcome screen, which is over the tabs without a repository", async () => {
+    act(() => store().openTab("term"));
+    render(<SidebarContents />);
+    expect(useShell.getState().welcomeDismissed).toBe(false);
+
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+        name: "Terminal",
+      }),
+    );
+    expect(useShell.getState().welcomeDismissed).toBe(true);
+  });
+
   it("show the title and the quieter second line a tab's feature gave it", () => {
     open();
     render(<SidebarContents />);
