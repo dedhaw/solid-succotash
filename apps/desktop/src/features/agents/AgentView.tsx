@@ -1,7 +1,7 @@
 /**
  * One agent tab: one chat in one workspace. The transcript, the line of
- * status pills, the text bar and the harness selector; or, for a provider
- * that cannot chat, its terminal.
+ * status pills, the mode switch, the text bar and the harness selector; or,
+ * for a provider that cannot chat, its terminal.
  *
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
@@ -16,6 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { formatShortcut, useCommands } from "../../app/commands";
 import { useUnderTray } from "../../app/shell/useUnderTray";
 import { paneRects, type Tab } from "../../app/workspace/model";
 import { tabWorkspace, useSolo, useWorkspace, worksIn } from "../../app/workspace/store";
@@ -25,13 +26,19 @@ import type { TabViewProps } from "../tabs";
 import { freshKey, harnessFor, providerName, useAgentData, useAgentFeed } from "./agentData";
 import {
   answerPermission,
+  type ChatMode,
   type ChatSession,
   type ChatTranscript,
+  chatModeDoes,
+  chatModeName,
+  DEFAULT_CHAT_MODE,
   interruptChat,
+  nextChatMode,
   type PermissionDecision,
   type PermissionItem,
   providerSupportsChat,
   sendChatMessage,
+  setChatMode,
   startChat,
   watchChat,
 } from "./chat";
@@ -40,6 +47,9 @@ import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { Provider } from "./types";
 import "./agent.css";
+
+/** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
+const MODE_SHORTCUT = "Mod+Shift+M";
 
 /** The text bar grows with its text up to this height, then scrolls. */
 const INPUT_MAX_PX = 160;
@@ -181,6 +191,39 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (pending !== null && !pendingShown) setPending(null);
   }, [pending, pendingShown]);
 
+  // The mode switch. A running chat's mode is the daemon's; it is kept here
+  // too, so a press shows at once and the next chat of this tab starts in it.
+  const [mode, setMode] = useState<ChatMode>(DEFAULT_CHAT_MODE);
+  const alive = session?.running === true;
+  const liveMode = alive ? session?.mode : undefined;
+  useEffect(() => {
+    if (liveMode) setMode(liveMode);
+  }, [liveMode]);
+  // A running chat without a mode: its provider has none, or the daemon is older.
+  const hasModes = chatMode && worktree !== null && (alive ? liveMode != null : true);
+  const cycleMode = () => {
+    if (!hasModes) return;
+    const next = nextChatMode(mode);
+    setMode(next);
+    if (!session || !alive) return;
+    setError(null);
+    setChatMode(session.id, next).catch((cause: unknown) => {
+      setMode(session.mode ?? DEFAULT_CHAT_MODE);
+      setError(message(cause));
+    });
+  };
+  useCommands([
+    {
+      id: "agents.cycleMode",
+      title: "Change agent mode",
+      group: "Agents",
+      shortcut: MODE_SHORTCUT,
+      keywords: ["auto", "ask", "plan", "accept edits", "permission", "approve"],
+      enabled: focused && visible && hasModes,
+      run: cycleMode,
+    },
+  ]);
+
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
   const last = items[items.length - 1];
@@ -223,7 +266,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         // The first message starts the chat. So does one after the agent has gone.
         clear();
         setPending({ text: value, after: 0 });
-        const started = await startChat({ provider: providerId, worktree, prompt: value });
+        const started = await startChat({
+          provider: providerId,
+          worktree,
+          prompt: value,
+          ...(hasModes ? { mode } : {}),
+        });
         noteChat(started);
         updateTab(tab.id, { ref: started.id });
       }
@@ -240,6 +288,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Tab" && event.shiftKey && hasModes) {
+      event.preventDefault();
+      cycleMode();
+      return;
+    }
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     void submit();
@@ -330,6 +383,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             ) : null}
           </div>
           <div className="ag-pills">
+            {hasModes ? (
+              <button
+                type="button"
+                className="ag-mode"
+                data-mode={mode}
+                aria-label={`Mode: ${chatModeName(mode)}`}
+                title={`${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`}
+                onClick={cycleMode}
+              >
+                <span className="ag-mode-dot" aria-hidden="true" />
+                {chatModeName(mode)}
+              </button>
+            ) : null}
             {worktree && chatMode ? (
               <StatusPills
                 worktree={worktree}

@@ -444,6 +444,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "running": true,
             "model": "claude-test-1",
             "cost_usd": null,
+            "mode": "auto",
             "pending": [pending],
             "subagents": [],
             "spawned": [],
@@ -762,4 +763,33 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
     assert_eq!(spawned[0]["provider"], "claude");
     assert_eq!(spawned[0]["kind"], "terminal");
     assert!(spawned[0]["at_ms"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn a_chats_mode_is_changed_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = json!({ "provider": "claude", "worktree": h.worktree(), "mode": "plan" });
+    let (status, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(session["mode"], "plan");
+    let id = session["id"].as_str().unwrap();
+
+    let path = format!("/api/agents/chats/{id}/mode");
+    let (status, changed) = h.send("POST", &path, Some(json!({ "mode": "auto" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["mode"], "auto");
+
+    // Only the modes there are: none switches every check off.
+    let (status, error) = h
+        .send("POST", &path, Some(json!({ "mode": "bypass_permissions" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    let (status, _) = h
+        .send(
+            "POST",
+            "/api/agents/chats/nope/mode",
+            Some(json!({ "mode": "ask" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
