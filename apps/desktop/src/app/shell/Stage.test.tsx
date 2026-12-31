@@ -333,6 +333,21 @@ describe("a strip with more tabs than fit", () => {
     expect(FakeResizeObserver.watches(row)).toBe(false);
   });
 
+  it("keeps the tab in front in full view when it grows, unless a person scrolled it away", () => {
+    const { row } = crowded();
+    const last = tabElement(/Diagrams/);
+    const grow = (width: number) => {
+      vi.spyOn(last, "offsetWidth", "get").mockReturnValue(width);
+      act(() => FakeResizeObserver.resize(last));
+    };
+    // A longer model name, say: its close button stays in reach.
+    grow(140);
+    expect(row.scrollLeft).toBe(200);
+    row.scrollLeft = 20;
+    grow(160);
+    expect(row.scrollLeft).toBe(20);
+  });
+
   it("turns a mouse wheel's up and down into sideways, and leaves a sideways swipe alone", () => {
     const { row } = crowded();
     row.scrollLeft = 50;

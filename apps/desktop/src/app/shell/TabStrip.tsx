@@ -248,6 +248,8 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
   const settled = useRef(false);
   /** The active tab the row was last scrolled to, and the row's width then. */
   const revealed = useRef<string | undefined>(undefined);
+  /** Where the active tab ended at the last look. */
+  const ended = useRef(0);
   const firstId = pane.tabs[0]?.id;
 
   // The highlight is one element per strip that slides under the active tab;
@@ -264,15 +266,18 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
       if (bar.style.width !== width) bar.style.width = width;
       // With more tabs than fit the row scrolls: a tab that was just made
       // active (or is still growing in) is brought into view. So is the active
-      // tab when the pane changes width.
+      // tab when the pane changes width, and one in full view that grew: a
+      // longer model name would push its close button out.
       const growing = "anim" in active.dataset && !("src" in active.dataset);
       const shown = `${active.dataset.tab} ${tabsElement.clientWidth}`;
       const overflows = tabsElement.scrollWidth > tabsElement.clientWidth;
-      if (overflows && (shown !== revealed.current || growing)) {
+      // The highlight's corner goes on past the tab.
+      const room = tabsElement.clientWidth - 10;
+      const end = active.offsetLeft + active.offsetWidth;
+      const grew = end > ended.current && ended.current <= tabsElement.scrollLeft + room;
+      ended.current = end;
+      if (overflows && (shown !== revealed.current || growing || grew)) {
         revealed.current = shown;
-        // The highlight's corner goes on past the tab.
-        const room = tabsElement.clientWidth - 10;
-        const end = active.offsetLeft + active.offsetWidth;
         if (active.offsetLeft < tabsElement.scrollLeft) tabsElement.scrollLeft = active.offsetLeft;
         else if (end > tabsElement.scrollLeft + room) tabsElement.scrollLeft = end - room;
       }
