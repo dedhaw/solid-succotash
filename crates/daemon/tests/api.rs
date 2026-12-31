@@ -171,12 +171,7 @@ async fn events_websocket_streams_bus_events() {
         }
     });
 
-    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
-        .await
-        .expect("an event within 5s")
-        .unwrap()
-        .unwrap();
-    let event: Event = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+    let event = next_event(&mut socket).await;
     assert_eq!(
         (event.topic.as_str(), event.kind.as_str()),
         ("agents", "finished")
@@ -204,6 +199,30 @@ where
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
 }
 
+/// The next event that is not a heartbeat. One of those can come at any time.
+async fn next_event<S>(socket: &mut S) -> Event
+where
+    S: futures_util::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    // One limit for all of it: the heartbeats alone never let `next_frame` give up.
+    let event = async {
+        loop {
+            let event = next_frame(socket).await;
+            if event.topic != "heartbeat" {
+                return event;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), event)
+        .await
+        .expect("an event within 10s")
+}
+
 /// The bus keeps a limited number of events for a client that is slow to
 /// read. What it missed is not sent later; it is told that there was a gap.
 #[tokio::test]
@@ -228,7 +247,7 @@ async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
             }
         }
     });
-    next_frame(&mut socket).await;
+    next_event(&mut socket).await;
     publisher.abort();
     let _ = publisher.await;
 
@@ -240,7 +259,7 @@ async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
     }
 
     let lagged = loop {
-        let event = next_frame(&mut socket).await;
+        let event = next_event(&mut socket).await;
         if event.topic == "connection" {
             break event;
         }
@@ -250,7 +269,7 @@ async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
     let missed = lagged.payload["missed"].as_u64().unwrap();
     assert!(missed > 0 && missed <= 5000, "{missed}");
     // What the bus still had follows.
-    assert_eq!(next_frame(&mut socket).await.kind, "burst");
+    assert_eq!(next_event(&mut socket).await.kind, "burst");
     server.abort();
 }
 
@@ -681,6 +700,6 @@ async fn an_events_client_that_talks_still_gets_events() {
         .expect("a pong within 10s");
 
     core.ctx.events.publish("test", "after", ());
-    assert_eq!(next_frame(&mut socket).await.kind, "after");
+    assert_eq!(next_event(&mut socket).await.kind, "after");
     server.abort();
 }
