@@ -3,8 +3,9 @@
  * shows as pressed. The text is the document: nothing here goes through
  * another model, so only what was asked for changes.
  */
-import { insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown";
+
 import { redoDepth, undoDepth } from "@codemirror/commands";
+import { insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import {
   type ChangeSpec,

@@ -103,6 +103,11 @@ export function cellChange(
   return { from, to: from + old.length, insert };
 }
 
+/** A copy of `list` with `count` items at `at` replaced by `items`. */
+function splice<T>(list: T[], at: number, count: number, ...items: T[]): T[] {
+  return [...list.slice(0, at), ...items, ...list.slice(at + count)];
+}
+
 export type TableEdit = "rowBelow" | "columnRight" | "deleteRow" | "deleteColumn";
 
 /** The table after adding or removing a row or column at a cell; null when nothing is left. */
@@ -114,21 +119,29 @@ export function editTable(
 ): TableModel | null {
   switch (edit) {
     case "rowBelow":
-      return { align, rows: rows.toSpliced(row + 1, 0, align.map(() => "")) };
+      return {
+        align,
+        rows: splice(
+          rows,
+          row + 1,
+          0,
+          align.map(() => ""),
+        ),
+      };
     case "columnRight":
       return {
-        align: align.toSpliced(column + 1, 0, null),
-        rows: rows.map((cells) => cells.toSpliced(column + 1, 0, "")),
+        align: splice(align, column + 1, 0, null),
+        rows: rows.map((cells) => splice(cells, column + 1, 0, "")),
       };
     case "deleteRow":
       // Without its header row a table's next row becomes the header.
-      return rows.length <= 1 ? null : { align, rows: rows.toSpliced(row, 1) };
+      return rows.length <= 1 ? null : { align, rows: splice(rows, row, 1) };
     case "deleteColumn":
       return align.length <= 1
         ? null
         : {
-            align: align.toSpliced(column, 1),
-            rows: rows.map((cells) => cells.toSpliced(column, 1)),
+            align: splice(align, column, 1),
+            rows: rows.map((cells) => splice(cells, column, 1)),
           };
   }
 }

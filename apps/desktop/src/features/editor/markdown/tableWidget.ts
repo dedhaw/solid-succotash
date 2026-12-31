@@ -1,0 +1,381 @@
+/**
+ * Tables in the rendered view: a real table whose cells are typed in. Each
+ * keystroke is written to the markdown behind it, so saving, undo and the
+ * unsaved mark work as for any other text.
+ */
+import { redo, undo } from "@codemirror/commands";
+import { syntaxTree } from "@codemirror/language";
+import { type EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { isMac } from "../../../app/commands";
+import type { InlineMark } from "./commands";
+import { frontMatterEnd } from "./frontMatter";
+import { renderInline } from "./inline";
+import { cellChange, editTable, parseTable, type TableEdit, writeTable } from "./tables";
+
+/** The cell with the keyboard: its table's position in the text, and where in the table. */
+export interface ActiveCell {
+  table: number;
+  row: number;
+  column: number;
+}
+
+const setActiveCell = StateEffect.define<ActiveCell | null>();
+
+export const activeCell = StateField.define<ActiveCell | null>({
+  create: () => null,
+  update(value, transaction) {
+    let next = value && { ...value, table: transaction.changes.mapPos(value.table, -1) };
+    for (const effect of transaction.effects) if (effect.is(setActiveCell)) next = effect.value;
+    return next;
+  },
+});
+
+const cellSelector = (row: number, column: number) =>
+  `[data-row="${row}"][data-column="${column}"]`;
+
+/** The table at a position, as it is in the text now. */
+function tableAt(state: EditorState, from: number): { from: number; to: number } | null {
+  let found: { from: number; to: number } | null = null;
+  state.field(tables).between(from, from, (start, to) => {
+    if (start === from) found = { from: start, to };
+  });
+  return found;
+}
+
+/** Puts the keyboard in a cell, once the table is drawn. */
+export function focusCell(view: EditorView, { table, row, column }: ActiveCell): boolean {
+  for (const element of view.contentDOM.querySelectorAll<HTMLElement>(".md-table")) {
+    if (view.posAtDOM(element) !== table) continue;
+    const cell = element.querySelector<HTMLElement>(cellSelector(row, column));
+    if (!cell) return false;
+    cell.focus();
+    caretToEnd(cell);
+    return true;
+  }
+  return false;
+}
+
+function caretToEnd(cell: HTMLElement): void {
+  const selection = window.getSelection();
+  selection?.selectAllChildren(cell);
+  if (cell.firstChild) selection?.collapseToEnd();
+}
+
+/** Adds or removes a row or column at the cell with the keyboard. */
+export function changeTable(view: EditorView, edit: TableEdit): void {
+  const active = view.state.field(activeCell, false);
+  const range = active && tableAt(view.state, active.table);
+  if (!active || !range) return;
+  const model = parseTable(view.state.sliceDoc(range.from, range.to));
+  const next = editTable(model, edit, active.row, active.column);
+  view.dispatch({
+    changes: { from: range.from, to: range.to, insert: next ? writeTable(next) : "" },
+    userEvent: "input.table",
+  });
+  if (!next) {
+    view.dispatch({ selection: { anchor: range.from } });
+    view.focus();
+    return;
+  }
+  const row = edit === "rowBelow" ? active.row + 1 : Math.min(active.row, next.rows.length - 1);
+  const column =
+    edit === "columnRight" ? active.column + 1 : Math.min(active.column, next.align.length - 1);
+  focusCell(view, { table: range.from, row, column });
+}
+
+/** Takes the whole table out. */
+export function deleteTable(view: EditorView): void {
+  const active = view.state.field(activeCell, false);
+  const range = active && tableAt(view.state, active.table);
+  if (!range) return;
+  view.dispatch({
+    changes: { from: range.from, to: range.to },
+    selection: { anchor: range.from },
+    userEvent: "delete.table",
+  });
+  view.focus();
+}
+
+/** Bold and the like in the cell with the keyboard. False when no cell has it. */
+export function toggleInCell(view: EditorView, mark: InlineMark): boolean {
+  const cell = document.activeElement;
+  if (!(cell instanceof HTMLElement) || !cell.matches(".md-cell")) return false;
+  if (!view.contentDOM.contains(cell)) return false;
+  const text = cell.textContent ?? "";
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  const offset = (node: Node, at: number) => {
+    const before = document.createRange();
+    before.selectNodeContents(cell);
+    before.setEnd(node, at);
+    return before.toString().length;
+  };
+  const inside = range !== null && cell.contains(range.commonAncestorContainer);
+  let from = inside ? offset(range.startContainer, range.startOffset) : text.length;
+  let to = inside ? offset(range.endContainer, range.endOffset) : text.length;
+  if (from === to) {
+    while (from > 0 && /[\p{L}\p{N}_]/u.test(text[from - 1] ?? "")) from -= 1;
+    while (to < text.length && /[\p{L}\p{N}_]/u.test(text[to] ?? "")) to += 1;
+  }
+  const size = mark.length;
+  const marked = text.slice(from - size, from) === mark && text.slice(to, to + size) === mark;
+  // One star next to another is bold, not italic.
+  const single = mark !== "*" || text[from - 2] !== "*" || text[from - 3] === "*";
+  let start = from + size;
+  if (from >= size && marked && single) {
+    cell.textContent = text.slice(0, from - size) + text.slice(from, to) + text.slice(to + size);
+    start = from - size;
+  } else {
+    cell.textContent = text.slice(0, from) + mark + text.slice(from, to) + mark + text.slice(to);
+  }
+  const node = cell.firstChild;
+  if (node) selection?.setBaseAndExtent(node, start, node, start + to - from);
+  cell.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
+class TableWidget extends WidgetType {
+  constructor(readonly source: string) {
+    super();
+  }
+
+  override eq(other: TableWidget): boolean {
+    return other.source === this.source;
+  }
+
+  override get estimatedHeight(): number {
+    return (this.source.split("\n").length - 1) * 35 + 20;
+  }
+
+  /** The cells handle their own keys and clicks. */
+  override ignoreEvent(): boolean {
+    return true;
+  }
+
+  override toDOM(view: EditorView): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "md-table";
+    box.append(document.createElement("table"));
+    this.fill(box);
+    listen(box, view);
+    return box;
+  }
+
+  /** The text changed: the same table, so the cell being typed in keeps the keyboard. */
+  override updateDOM(dom: HTMLElement): boolean {
+    if (!dom.matches(".md-table")) return false;
+    this.fill(dom);
+    return true;
+  }
+
+  private fill(box: HTMLElement): void {
+    const table = box.querySelector("table");
+    if (!table) return;
+    const { rows, align } = parseTable(this.source);
+    const shape = `${rows.length}x${align.length}`;
+    if (box.dataset.shape !== shape) {
+      box.dataset.shape = shape;
+      const head = document.createElement("thead");
+      const body = document.createElement("tbody");
+      rows.forEach((cells, row) => {
+        const line = document.createElement("tr");
+        cells.forEach((_, column) => {
+          const outer = document.createElement(row === 0 ? "th" : "td");
+          const cell = document.createElement("div");
+          cell.className = "md-cell";
+          cell.contentEditable = "plaintext-only";
+          cell.dataset.row = String(row);
+          cell.dataset.column = String(column);
+          cell.setAttribute("role", "textbox");
+          cell.setAttribute("aria-label", `Row ${row + 1}, column ${column + 1}`);
+          outer.append(cell);
+          line.append(outer);
+        });
+        (row === 0 ? head : body).append(line);
+      });
+      table.replaceChildren(head, body);
+    }
+    rows.forEach((cells, row) => {
+      cells.forEach((text, column) => {
+        const cell = table.querySelector<HTMLElement>(cellSelector(row, column));
+        if (!cell) return;
+        cell.style.textAlign = align[column] ?? "";
+        if (cell === document.activeElement) {
+          // Typed here, it is there already. After an undo it is not.
+          if (clean(cell.textContent ?? "") === text) return;
+          cell.textContent = text;
+          caretToEnd(cell);
+        } else if (cell.dataset.text !== text || cell.dataset.raw) {
+          delete cell.dataset.raw;
+          renderInline(cell, text);
+        }
+        cell.dataset.text = text;
+      });
+    });
+  }
+}
+
+const clean = (text: string) => text.replace(/[\s\u00a0]+/g, " ").trim();
+
+const cellOf = (target: EventTarget | null) =>
+  target instanceof Element ? target.closest<HTMLElement>(".md-cell") : null;
+
+function listen(box: HTMLElement, view: EditorView): void {
+  const place = (cell: HTMLElement): ActiveCell => ({
+    table: view.posAtDOM(box),
+    row: Number(cell.dataset.row),
+    column: Number(cell.dataset.column),
+  });
+  /** Focus moves while the editor redraws too, when it must not be changed: tell it after. */
+  const tell = () =>
+    setTimeout(() => {
+      if (!view.dom.isConnected) return;
+      const cell = box.isConnected ? cellOf(document.activeElement) : null;
+      if (cell && box.contains(cell)) view.dispatch({ effects: setActiveCell.of(place(cell)) });
+      else if (!cellOf(document.activeElement) && view.state.field(activeCell, false)) {
+        view.dispatch({ effects: setActiveCell.of(null) });
+      }
+    }, 0);
+
+  box.addEventListener("focusin", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell) return;
+    const text = cell.dataset.text ?? "";
+    // The cell being typed in shows its markdown, the others what it means.
+    if (cell.textContent !== text) {
+      cell.textContent = text;
+      caretToEnd(cell);
+    }
+    cell.dataset.raw = "yes";
+    tell();
+  });
+
+  box.addEventListener("focusout", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell) return;
+    delete cell.dataset.raw;
+    renderInline(cell, cell.dataset.text ?? "");
+    tell();
+  });
+
+  box.addEventListener("input", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell) return;
+    const { table, row, column } = place(cell);
+    const range = tableAt(view.state, table);
+    if (!range) return;
+    const source = view.state.sliceDoc(range.from, range.to);
+    const change = cellChange(source, row, column, cell.textContent ?? "");
+    if (!change) return;
+    view.dispatch({
+      changes: {
+        from: range.from + change.from,
+        to: range.from + change.to,
+        insert: change.insert,
+      },
+      userEvent: "input.type",
+    });
+  });
+
+  box.addEventListener("keydown", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell || event.isComposing) return;
+    const at = place(cell);
+    const range = tableAt(view.state, at.table);
+    if (!range) return;
+    const { rows, align } = parseTable(view.state.sliceDoc(range.from, range.to));
+    const mod = isMac() ? event.metaKey : event.ctrlKey;
+    const go = (row: number, column: number) => focusCell(view, { table: range.from, row, column });
+    /** Back to the text above or below the table. */
+    const leave = (side: -1 | 1) => {
+      const { doc } = view.state;
+      if (side > 0 && range.to === doc.length) {
+        view.dispatch({ changes: { from: range.to, insert: "\n\n" }, userEvent: "input" });
+      }
+      const anchor = side > 0 ? range.to + 1 : Math.max(0, range.from - 1);
+      view.dispatch({ selection: { anchor }, scrollIntoView: true, userEvent: "select" });
+      view.focus();
+    };
+    const marks: Record<string, InlineMark> = { b: "**", i: "*", e: "`" };
+    const mark =
+      mod && !event.altKey
+        ? event.shiftKey
+          ? event.key.toLowerCase() === "x"
+            ? "~~"
+            : undefined
+          : marks[event.key.toLowerCase()]
+        : undefined;
+    if (mark) toggleInCell(view, mark);
+    else if (mod && event.key.toLowerCase() === "z") (event.shiftKey ? redo : undo)(view);
+    else if (mod && event.key.toLowerCase() === "y" && !isMac()) redo(view);
+    else if (event.key === "Tab") {
+      const next = at.row * align.length + at.column + (event.shiftKey ? -1 : 1);
+      if (next < 0) leave(-1);
+      else if (next < rows.length * align.length) {
+        go(Math.floor(next / align.length), next % align.length);
+      } else {
+        const longer = { align, rows: [...rows, align.map(() => "")] };
+        view.dispatch({
+          changes: { from: range.from, to: range.to, insert: writeTable(longer) },
+          userEvent: "input.table",
+        });
+        go(rows.length, 0);
+      }
+    } else if (event.key === "Enter" || event.key === "ArrowDown") {
+      if (at.row + 1 < rows.length) go(at.row + 1, at.column);
+      else leave(1);
+    } else if (event.key === "ArrowUp") {
+      if (at.row > 0) go(at.row - 1, at.column);
+      else leave(-1);
+    } else if (event.key === "Escape") leave(1);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+}
+
+function build(state: EditorState): DecorationSet {
+  const start = frontMatterEnd(state);
+  const found = [];
+  for (let node = syntaxTree(state).topNode.firstChild; node; node = node.nextSibling) {
+    if (node.name !== "Table" || node.from < start) continue;
+    const from = state.doc.lineAt(node.from).from;
+    const to = state.doc.lineAt(node.to).to;
+    const widget = new TableWidget(state.sliceDoc(from, to));
+    found.push(Decoration.replace({ widget, block: true }).range(from, to));
+  }
+  return Decoration.set(found);
+}
+
+/** The tables of the document. Only those that stand by themselves, not in a list or quote. */
+export const tables = StateField.define<DecorationSet>({
+  create: build,
+  update(value, transaction) {
+    const { startState, state } = transaction;
+    const same = !transaction.docChanged && syntaxTree(startState) === syntaxTree(state);
+    return same ? value : build(state);
+  },
+  provide: (field) => [
+    EditorView.decorations.from(field),
+    EditorView.atomicRanges.of((view) => view.state.field(field)),
+  ],
+});
+
+/** Up or down out of the text and into a table's row next to it. */
+export function enterTable(view: EditorView, side: -1 | 1): boolean {
+  const { main } = view.state.selection;
+  if (!main.empty) return false;
+  const line = view.state.doc.lineAt(main.head);
+  const edge = side > 0 ? line.to : line.from;
+  const here = view.coordsAtPos(main.head);
+  const there = view.coordsAtPos(edge);
+  // A wrapped line: the caret still has rows of it to go through.
+  if (here && there && Math.abs(here.top - there.top) > 4) return false;
+  let target: ActiveCell | null = null;
+  view.state.field(tables).between(edge + side, edge + side, (from, to) => {
+    const { rows } = parseTable(view.state.sliceDoc(from, to));
+    target = { table: from, row: side > 0 ? 0 : rows.length - 1, column: 0 };
+  });
+  return target !== null && focusCell(view, target);
+}
