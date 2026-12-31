@@ -474,6 +474,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
+| `GET /chats/{id}/permissions/{request_id}` | | All that a pending request asks for, when its `detail` is `truncated` | `200` `PermissionDetail` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
@@ -621,9 +622,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   like the answer. When a turn ends well while a sub-agent still runs in the
   background, that sub-agent, its calls and its text stay `running`; they
   end when the CLI says so.
-- `POST /interrupt` does nothing, and still answers `204`, when no turn is
-  running. The turn's end arrives afterwards as events: a `result` item with
-  `interrupted: true` and status `idle`.
+- `POST /interrupt` answers `204`. The turn's end arrives afterwards as events:
+  a `result` item with `interrupted: true` and status `idle`. When no turn is
+  running it does nothing, unless a sub-agent in the background waits for the
+  person: then it stops what runs there, the status is `idle` at once, and no
+  `result` item comes.
+- `GET /permissions/{request_id}` answers with the request's `detail`, of the
+  same `type`, without the limits that keep it small in the transcript. A
+  client must not offer to allow a request whose `detail` is `truncated`
+  before the person has seen all of this. `404 not_found` when the daemon no
+  longer has it (the request is not pending), `400 invalid` when it is over
+  1 MiB: such a request can only be denied.
 - `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
   `message` (optional, with `deny`) is told to the agent as the reason.
   Answers `404 not_found` when the request is not pending: already answered
@@ -651,8 +660,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `mode` says how much the agent does without asking: `"auto"` (the default:
   it acts by itself, and the provider's own safety check stops what looks
   risky, so routine commands are not asked about), `"ask"` (edits and commands
-  are asked about), `"accept_edits"` (file edits are made, the rest is asked
-  about) or `"plan"` (it reads and plans and changes nothing). There is no
+  are asked about), `"accept_edits"` (file edits are made, also with commands
+  such as `mv` and `mkdir` in the folder, and the rest is asked about) or
+  `"plan"` (it reads and plans and changes nothing). There is no
   mode that skips every check. `POST /mode` works in the middle of a turn and
   holds from the agent's next action. In an ended chat that is `resumable` it
   starts nothing: the mode is kept on the session (and `session` published),
@@ -1316,7 +1326,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 - A chat keeps at most 4 MiB of such detail (`output`, `diff`, a request's
   `detail`). Past that the oldest items lose theirs: the rows stay, what was
   behind them is gone the next time the transcript is fetched. No event says
-  so.
+  so. A request that is still `pending` keeps its own.
 - `subagent` on a `tool` item is the `id` of the `subagent` item that made the
   call; null when the agent itself made it.
 - `subagent` on an `assistant` item is the `id` of the `subagent` item that
@@ -1362,6 +1372,13 @@ null, an empty list or false); a daemon from before the field never sends it:
   with one, what the agent said and called can be
   [asked for](#the-transcript-of-an-agent-in-a-workflow). It is not in the
   chat's transcript.
+- A permission request or question outlives a turn while a sub-agent goes on
+  after it, since it may be that sub-agent's. The chat stays `needs` until it is
+  answered, the CLI withdraws it, or the chat is interrupted. An interrupt then
+  stops that sub-agent and all else in the background, and the chat is `idle`.
+  Recorded with Claude Code 2.1.352: between turns the CLI answers an interrupt
+  with `control_cancel_request` and a `stopped` `task_notification`, and prints
+  no `result`. So the daemon does not wait for one.
 - What was left in the background (`background` on a `tool` or `subagent`, and
   every `workflow`) goes on when a turn fails, and ends with an interrupt:
   Claude Code stops it then (recorded).
@@ -1380,18 +1397,28 @@ null, an empty list or false); a daemon from before the field never sends it:
   | `diff` | `path`, `hunks` (`DiffHunk[]`), `truncated`? | An edit: the text it replaces and what it puts there, with up to 3 unchanged lines around. The line numbers are 0: the agent does not say where in the file |
   | `content` | `path`, `text`, `truncated`? | A file written whole. At most 8 KiB of it |
   | `plan` | `text`, `truncated`? | The plan the agent wants to carry out (Claude Code's `ExitPlanMode`), Markdown. At most 24 KiB |
-  | `command` | `text`, `truncated`? | A command longer than `target` holds, whole. At most 16 KiB |
+  | `command` | `text`, `truncated`? | A command longer than `target` holds, or one with `notes`, whole. At most 16 KiB |
   | `json` | `text`, `truncated`? | Any other tool: its input as indented JSON. At most 4 KiB |
 
-  Absent for a command that fits in `target`, for a read, and for a call
-  with no input. A client that does not know a `type` shows the target only.
+  Each also has `notes`? (`{ text, warning? }[]`): what else the call has that
+  is not shown otherwise. Above all that a command runs outside the sandbox;
+  also that it runs in the background or how long it may, that an edit changes
+  every place with its text, and any field the daemon does not know, as
+  "`name`: value". `warning`: the request allows more than it seems to. Show
+  them wherever the request can be allowed. At most 2 KiB; more of them sets
+  `truncated`.
+
+  Absent for a command that fits in `target` and has no `notes`, for a read,
+  and for a call with no input. A client that does not know a `type` shows the target only.
 - `suggestions` are the ways to allow the request and not be asked again in
   this chat: `{ id, label }[]`, at most 8. `label` is the daemon's wording
   for a button ("Always allow `npm test *` in this chat", "Always allow
   edits in this chat", "Always allow access to `/path` in this chat"). Send
   the `id` as `suggestion` with `allow`. They are only of use while the
   request is `pending`. Which are offered is the provider's choice; see
-  [Providers](#providers).
+  [Providers](#providers). `label` is never cut: one that a button cannot show
+  whole is not offered (over 1000 characters or 10 lines, an empty line, or a
+  character that does not show, `core/src/unseen.rs`).
 - `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
   null); `ok` false otherwise carries the reason in `error`, for example that
   the CLI is not signed in. `duration_ms` is the provider's own figure.
@@ -1608,11 +1635,26 @@ What a Claude Code chat does and does not do:
   `addRules` entry rewritten to `session`, a second `touch x1` ran without a
   request; after a `setMode` entry, the CLI said `permissionMode:
   "acceptEdits"` (the session's `mode` follows) and an `Edit` and a `Write`
-  ran without a request. `addDirectories` was not sent back in any run. A
+  ran without a request. A rule that allows also covers a command with
+  `dangerouslyDisableSandbox: true`, without a request (documented, and seen
+  with 2.1.352); see "Leaving the sandbox" below. For a request that is itself
+  outside the sandbox, or has a field the daemon does not know, no suggestion
+  is offered. `addDirectories` was not sent back in any run. A
   `setMode` to a mode the app does not have (`bypassPermissions`, `dontAsk`),
   to `default` or to `plan`, a rule that denies, and any kind not named here
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
   suggestions.
+- **Leaving the sandbox is always asked about.** The CLI lets a command with
+  `dangerouslyDisableSandbox: true` run without a request when a rule allows
+  the command, in accept-edits mode when it only touches files in the folder,
+  and in auto mode. So the daemon gives every process it starts a rule to ask
+  about `Bash(dangerouslyDisableSandbox:true)`, right after `initialize`, with
+  an `apply_flag_settings` request. It wins over all of these. It is not
+  written anywhere, ends with the process and leaves the person's own settings
+  and `--settings` flag as they are. Checked with 2.1.352 and a stand-in API:
+  in all four modes, at the start, after a resume and a fork, and after a
+  change of mode or effort. If the CLI refuses the rule, the chat says so.
+  Agents in a terminal are not given it.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a
@@ -2356,9 +2398,21 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `detail.type`: `diff` as a diff (`DiffView`) under the file's path,
   `content` as the path and the file's text, `command` as the whole command,
   `json` as the tool's name and its input. Without a `detail`, or with a
-  type the app does not know, it shows the target. Nothing is shortened in
+  type the app does not know, it shows the target. Above it are the `notes`,
+  the warnings among them in the warning colour ("Runs outside the
+  sandbox: …"). Nothing is shortened in
   silence: each block scrolls in a box of its own (with the arrow keys too),
-  and a `truncated` one says "There is more than is shown here."
+  and a `truncated` one says "There is more than is shown here." Such a
+  request has no Allow, no "Always allow" and no A or Y key, only Deny and
+  **Show all of it**, which loads the whole (`GET /permissions/{request_id}`)
+  in the same, taller, box. Allow comes once the end of it has been in sight.
+  When the daemon no longer has all of it, or it is too long to show, the card
+  says so and the request can only be denied. Under a text
+  of several lines is their number ("13 lines."), and under a box that scrolls
+  "Scroll to see all of it.", as scrollbars can hide themselves. Long lines
+  wrap. A character that does not show, or that turns the text around, is
+  written as its code (`‹U+202E›`, `lib/unseen.ts`; the daemon has the same
+  set in `core/src/unseen.rs`), in the "Always allow" buttons too.
   Deny opens a field, "Tell the agent what to do instead": Enter (or Deny)
   sends the denial, with what was written as its `message`, or with none;
   Escape (or Back) goes back to the two buttons. With the keyboard on one of
