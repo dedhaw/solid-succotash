@@ -11,8 +11,15 @@ import {
   LAYOUT_LABELS,
   type TabKind,
 } from "../workspace/model";
-import { selectCanReopen, selectTrayHost, selectTrayPlace, useWorkspace } from "../workspace/store";
+import {
+  selectCanReopen,
+  selectSolo,
+  selectTrayHost,
+  selectTrayPlace,
+  useWorkspace,
+} from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
+import { startRename } from "./rename";
 import { useTray } from "./useTray";
 import { useTrayFits } from "./useTrayFits";
 
@@ -52,6 +59,11 @@ export function ShellCommands() {
     state.panes.reduce((sum, pane) => sum + pane.tabs.length, 0),
   );
   const canReopen = useWorkspace(selectCanReopen);
+  // A name is typed in the tab strip, or in the sidebar when the pane is alone.
+  const canRename = useWorkspace(
+    (state) => focusedTab(state) !== undefined && (!selectSolo(state) || state.repo !== null),
+  );
+  const frontNamed = useWorkspace((state) => Boolean(focusedTab(state)?.name));
   // A single pane showing a terminal has no tray, but its agent tab would.
   const trayHost = useWorkspace((state) => selectTrayHost(state) !== undefined);
   const trayFits = useTrayFits();
@@ -194,6 +206,29 @@ export function ShellCommands() {
         useShell.getState().dismissWelcome();
         releaseFocus();
         useWorkspace.getState().reopenClosedTab();
+      },
+    },
+    {
+      id: "shell.renameTab",
+      title: "Rename tab",
+      group: "Workspace",
+      keywords: ["name", "title", "label"],
+      enabled: onStage && canRename,
+      run: () => {
+        const tab = focusedTab(useWorkspace.getState());
+        if (tab) startRename(tab.id);
+      },
+    },
+    {
+      id: "shell.resetTabName",
+      title: "Reset tab name",
+      group: "Workspace",
+      keywords: ["rename", "automatic", "default", "clear"],
+      enabled: onStage && frontNamed,
+      run: () => {
+        const state = useWorkspace.getState();
+        const tab = focusedTab(state);
+        if (tab) state.renameTab(tab.id, null);
       },
     },
     ...(

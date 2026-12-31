@@ -1,7 +1,8 @@
 /**
  * What the sidebar tray lists: Workspaces (one per git worktree, main first,
- * then the drafts: workspaces that have no worktree yet), Agents, Terminals
- * and Browsers (the open tabs of those kinds). The box around it (pill <->
+ * then the drafts: workspaces that have no worktree yet), then what is open
+ * in the selected one: Agents, Terminals, Browsers, Editors and Drawings (its
+ * tabs of those kinds, each with a close button and a name that can be typed). The box around it (pill <->
  * tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
@@ -23,12 +24,14 @@ import {
 } from "react";
 import { type Command, formatShortcut, useCommands } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
+import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
 import { LoaderMark } from "../../app/ui/Loader";
-import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
-import { useWorkspace, type Workspace } from "../../app/workspace/store";
+import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
+import { everyTab, tabWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { canReveal, fileManagerName } from "../../lib/native";
+import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
@@ -351,7 +354,7 @@ function DraftRow({
           type="button"
           className="ws-iconbtn sb-act sb-act-close"
           aria-label="Discard the new workspace"
-          title="Discard (nothing was created)"
+          title="Discard this workspace (its open tabs move to the main workspace)"
           disabled={busy}
           // The press must not take the focus from the name field first: leaving it names the draft.
           onPointerDown={(event) => event.preventDefault()}
@@ -502,7 +505,191 @@ interface ToolTab {
   paneId: string;
 }
 
-/** The open tabs of one kind, and a button to open another. */
+/** What a row says for a drawing that has no name of its own: its file's. */
+function fallbackTitle(tab: Tab): string | undefined {
+  if (tab.kind !== "draw" || !tab.ref) return undefined;
+  return (
+    tab.ref
+      .split("/")
+      .pop()
+      ?.replace(/\.excalidraw$/, "") || undefined
+  );
+}
+
+/** The harness an agent tab talks to, by name: what its row says until a name is typed. */
+function useHarnessName(tab: Tab): string | undefined {
+  const fallback = useWorkspace((state) =>
+    tab.kind === "agent" ? tabWorkspace(state, tab)?.harness : undefined,
+  );
+  const provider = useAgentData((state) =>
+    tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref)?.provider : undefined,
+  );
+  const providers = useAgentData((state) => state.providers);
+  const models = useAgentData((state) => state.models);
+  const picked = useAgentData((state) => state.picked);
+  if (tab.kind !== "agent") return undefined;
+  return providerName(
+    providers,
+    provider ?? harnessFor(tab.id, { providers, models, picked }, fallback),
+  );
+}
+
+/** Where the keyboard goes when a row's tab was closed with it: the next row, the one before, the list's "+". */
+function afterClose(from: HTMLElement): HTMLElement | null {
+  const item = from.closest("li");
+  const row = (sibling: Element | null | undefined, step: "next" | "previous") => {
+    let at = sibling;
+    while (at) {
+      const button = at.matches(".sb-leaving")
+        ? null
+        : at.querySelector<HTMLElement>("button.sb-row");
+      if (button) return button;
+      at = step === "next" ? at.nextElementSibling : at.previousElementSibling;
+    }
+    return null;
+  };
+  return (
+    row(item?.nextElementSibling, "next") ??
+    row(item?.previousElementSibling, "previous") ??
+    from.closest("section")?.querySelector<HTMLElement>(".sb-head button") ??
+    null
+  );
+}
+
+/**
+ * One open tab: a button that shows it, and a close button laid over the
+ * row's right edge on hover. Double-click (or F2) turns the name into a field.
+ */
+function ToolRow({
+  row,
+  at,
+  active,
+  RowLabel,
+}: {
+  row: Presence<ToolTab>;
+  at: number;
+  active: boolean;
+  RowLabel?: ComponentType<{ tab: Tab }>;
+}) {
+  const { tab, paneId } = row.item;
+  const activateTab = useWorkspace((state) => state.activateTab);
+  const closeTab = useWorkspace((state) => state.closeTab);
+  const renaming = useIsRenaming(tab.id, "sidebar") && !row.leaving;
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const harness = useHarnessName(tab);
+  const { Icon, Label, label } = tabKind(tab.kind);
+  /** The name the tab gives itself. */
+  const automatic = tab.title ?? fallbackTitle(tab) ?? harness ?? label;
+  const title = tabTitle(tab) ?? fallbackTitle(tab);
+  const called = title ?? automatic;
+
+  // Back on the row once the name was typed with the keyboard.
+  useEffect(() => {
+    if (renaming || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  }, [renaming]);
+
+  return (
+    <Row
+      entering={row.entering}
+      leaving={row.leaving}
+      instant={row.instant}
+      order={at}
+      className="sb-tool"
+    >
+      {renaming ? (
+        <div className={active ? "sb-row sb-active sb-renaming" : "sb-row sb-renaming"}>
+          <span className="sb-ico">
+            <Icon size={14} />
+          </span>
+          <RenameField
+            tab={tab}
+            className="sb-name sb-tab-name"
+            placeholder={automatic}
+            onDone={(byKey) => {
+              refocus.current = byKey;
+            }}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          ref={button}
+          className={active ? "sb-row sb-active" : "sb-row"}
+          aria-current={active ? "true" : undefined}
+          title={`${called}\nDouble-click to rename`}
+          onClick={() => activateTab(paneId, tab.id)}
+          onDoubleClick={() => startRename(tab.id, "sidebar")}
+          onKeyDown={(event) => {
+            if (event.key !== "F2") return;
+            event.preventDefault();
+            startRename(tab.id, "sidebar");
+          }}
+        >
+          {/* A label made for a row (the agent's: its status dot, and the typed name) comes first. */}
+          {RowLabel ? (
+            <span className="sb-tab">
+              <RowLabel tab={tab} />
+            </span>
+          ) : title ? (
+            <>
+              <span className="sb-ico">
+                <Icon size={14} />
+              </span>
+              <span className="sb-title">{title}</span>
+              {tab.sub ? (
+                <>
+                  <span className="sr-only">, </span>
+                  <span className="sb-sub">{tab.sub}</span>
+                </>
+              ) : null}
+            </>
+          ) : Label ? (
+            <span className="sb-tab">
+              <Label tab={tab} active={active} />
+            </span>
+          ) : (
+            <>
+              <span className="sb-ico">
+                <Icon size={14} />
+              </span>
+              <span className="sb-title">{label}</span>
+            </>
+          )}
+          {tab.dirty ? (
+            <>
+              <span className="sb-unsaved" aria-hidden="true" />
+              <span className="sr-only">, unsaved changes</span>
+            </>
+          ) : null}
+        </button>
+      )}
+      {renaming ? null : (
+        <div className="sb-acts sb-acts-tab">
+          <button
+            type="button"
+            className="ws-iconbtn sb-act sb-act-close"
+            aria-label={`Close ${called}${tab.dirty ? " (unsaved changes)" : ""}`}
+            title="Close"
+            onClick={(event) => {
+              // Closed with the keyboard, the keyboard needs somewhere to be.
+              const next = event.detail === 0 ? afterClose(event.currentTarget) : null;
+              closeTab(paneId, tab.id);
+              const gone = !everyTab(useWorkspace.getState()).some((other) => other.id === tab.id);
+              if (gone) next?.focus();
+            }}
+          >
+            <XIcon size={13} />
+          </button>
+        </div>
+      )}
+    </Row>
+  );
+}
+
+/** The open tabs of one kind in the selected workspace, and a button to open another. */
 function ToolList({
   kind,
   title,
@@ -521,7 +708,7 @@ function ToolList({
   /** What the "+" does. Default: opens a new tab of the kind. */
   onAdd?: () => void;
   /**
-   * What a row shows for a tab without a `title`, in place of the kind's
+   * What a row shows for a tab without a name, in place of the kind's
    * `Label`. A row is a button: a `Label` that holds a button needs this.
    */
   RowLabel?: ComponentType<{ tab: Tab }>;
@@ -530,13 +717,16 @@ function ToolList({
 }) {
   // The tab in front in the focused pane: its row is lit.
   const front = useWorkspace((state) => (state.repo ? focusedTab(state)?.id : undefined));
-  const activateTab = useWorkspace((state) => state.activateTab);
   const openTab = useWorkspace((state) => state.openTab);
-  const { Icon, Label, label } = tabKind(kind);
 
   return (
     <section aria-label={title}>
-      <div className="sb-item sb-head sb-head-add" style={order(from)}>
+      <div
+        className={
+          rows.some((row) => !row.leaving) ? "sb-item sb-head" : "sb-item sb-head sb-head-empty"
+        }
+        style={order(from)}
+      >
         <h2 className="sb-label">{title}</h2>
         <button
           type="button"
@@ -549,50 +739,15 @@ function ToolList({
         </button>
       </div>
       <ul className="sb-list">
-        {rows.map((row, index) => {
-          const { tab, paneId } = row.item;
-          const active = !row.leaving && front === tab.id;
-          return (
-            <Row
-              key={tab.id}
-              entering={row.entering}
-              leaving={row.leaving}
-              order={from + 1 + index}
-            >
-              <button
-                type="button"
-                className={active ? "sb-row sb-active" : "sb-row"}
-                aria-current={active ? "true" : undefined}
-                onClick={() => activateTab(paneId, tab.id)}
-              >
-                {tab.title ? (
-                  <>
-                    <span className="sb-ico">
-                      <Icon size={14} />
-                    </span>
-                    <span className="sb-title">{tab.title}</span>
-                    {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
-                  </>
-                ) : RowLabel ? (
-                  <span className="sb-tab">
-                    <RowLabel tab={tab} />
-                  </span>
-                ) : Label ? (
-                  <span className="sb-tab">
-                    <Label tab={tab} active={active} />
-                  </span>
-                ) : (
-                  <>
-                    <span className="sb-ico">
-                      <Icon size={14} />
-                    </span>
-                    <span className="sb-title">{label}</span>
-                  </>
-                )}
-              </button>
-            </Row>
-          );
-        })}
+        {rows.map((row, index) => (
+          <ToolRow
+            key={row.item.id}
+            row={row}
+            at={from + 1 + index}
+            active={!row.leaving && front === row.item.tab.id}
+            RowLabel={RowLabel}
+          />
+        ))}
       </ul>
     </section>
   );
@@ -600,6 +755,8 @@ function ToolList({
 
 function useToolTabs(kind: TabKind): Presence<ToolTab>[] {
   const panes = useWorkspace((state) => state.panes);
+  // Another workspace's tabs are another list: swapped, not collapsed and grown.
+  const scope = useWorkspace((state) => state.workspaceId);
   const open = useMemo(
     () =>
       panes.flatMap((pane) =>
@@ -609,7 +766,7 @@ function useToolTabs(kind: TabKind): Presence<ToolTab>[] {
       ),
     [panes, kind],
   );
-  return usePresence(open);
+  return usePresence(open, scope);
 }
 
 /** One repository's lists. Keyed by repository, so switching does not animate every row. */
@@ -624,8 +781,13 @@ function Lists() {
   const agents = useToolTabs("agent");
   const terminals = useToolTabs("term");
   const browsers = useToolTabs("browser");
+  const editors = useToolTabs("editor");
+  const drawings = useToolTabs("draw");
   const afterWorkspaces = 1 + workspaces.length;
   const afterAgents = afterWorkspaces + 1 + agents.length;
+  const afterTerminals = afterAgents + 1 + terminals.length;
+  const afterBrowsers = afterTerminals + 1 + browsers.length;
+  const afterEditors = afterBrowsers + 1 + editors.length;
   // A draft needs the repository's main worktree to stand on: not before the daemon has listed it.
   const canAdd = useWorkspace((state) => state.repo !== null && !state.repo.provisional);
   const newDraft = useWorkspace((state) => state.newDraft);
@@ -645,7 +807,7 @@ function Lists() {
   return (
     <>
       <section aria-label="Workspaces">
-        <div className="sb-item sb-head sb-head-add sb-head-first" style={order(0)}>
+        <div className="sb-item sb-head sb-head-first" style={order(0)}>
           <h2 className="sb-label">Workspaces</h2>
           <button
             type="button"
@@ -683,7 +845,21 @@ function Lists() {
         title="Browsers"
         add="New browser tab"
         rows={browsers}
-        from={afterAgents + 1 + terminals.length}
+        from={afterTerminals}
+      />
+      <ToolList
+        kind="editor"
+        title="Editors"
+        add="New editor tab"
+        rows={editors}
+        from={afterBrowsers}
+      />
+      <ToolList
+        kind="draw"
+        title="Drawings"
+        add="New drawing"
+        rows={drawings}
+        from={afterEditors}
       />
     </>
   );

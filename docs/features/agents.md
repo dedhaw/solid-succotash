@@ -1165,11 +1165,16 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (nothing bound, the daemon forgot it, or the tab moved to another
   workspace), a tab that follows the selection takes the chat it showed in
   that workspace last, else the newest chat of that workspace, in both cases
-  only one that no other agent tab shows; with none, a terminal agent that
-  runs there (below), else it is an empty chat. A tab looks again when
-  another agent tab lets go of a chat (it closed, or moved on). After `/clear`
-  or a pick of another harness the tab takes no older chat in that workspace
-  until it is bound again (its next chat started, or it was shown one). A
+  only one that no other agent tab of the same stage shows; with none, a
+  terminal agent that runs there (below), else it is an empty chat. Each
+  workspace has its own stage (docs/ui-shell.md), and the tab's workspace is
+  the one whose stage holds it, also while that workspace is not the selected
+  one. A tab looks again when another agent tab of its stage lets go of a
+  chat (it closed, or moved on). After `/clear` or a pick of another harness
+  the tab takes no older chat in that workspace until it is bound again (its
+  next chat started, or it was shown one). `showAgentTab` selects the
+  workspace it is given first, so the tab is found or opened in that
+  workspace's stage. A
   tab opened for one workspace (`ws` set: a second agent tab, a split)
   always starts as an empty chat. No error is shown for a chat the
   daemon no longer has. A tab keeps its binding until the daemon's list of

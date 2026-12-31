@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TabLabelProps, TabViewProps } from "../../features/tabs";
+import { useShell } from "../store";
 import type { SplitTree, TabKind } from "../workspace/model";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
 import { Stage } from "./Stage";
@@ -270,6 +271,65 @@ describe("a pane's tab strip", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     await userEvent.click(screen.getByRole("button", { name: "Close Terminal tab" }));
     expect(kinds()).toEqual([["agent"]]);
+  });
+});
+
+describe("renaming a tab in the strip", () => {
+  const term = () => state().panes[0]?.tabs.find((tab) => tab.kind === "term");
+
+  it("double-click turns the title into a field; Enter keeps the name and hands the focus back", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    await userEvent.dblClick(screen.getByRole("tab", { name: "Terminal" }));
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "dev server{Enter}");
+    expect(term()?.name).toBe("dev server");
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "dev server" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Close dev server tab" })).toBeInTheDocument();
+  });
+
+  it("F2 renames the focused tab, whatever its kind's label; Escape cancels; empty clears", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const agent = screen.getByRole("tab", { name: /Claude Code/ });
+    agent.focus();
+    await userEvent.keyboard("{F2}");
+    // The strip draws the field in place of the kind's own label.
+    expect(within(agent).queryByText("Claude Code")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: /^Name for / }), "reviewer{Escape}");
+    expect(state().panes[0]?.tabs[0]?.name).toBeUndefined();
+    expect(within(agent).getByText("Claude Code")).toBeInTheDocument();
+
+    act(() => state().renameTab(term()?.id ?? "", "mine"));
+    screen.getByRole("tab", { name: "mine" }).focus();
+    await userEvent.keyboard("{F2}");
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    expect(field).toHaveValue("mine");
+    await userEvent.clear(field);
+    await userEvent.keyboard("{Enter}");
+    expect(term()?.name).toBeUndefined();
+    expect(screen.getByRole("tab", { name: "Terminal" })).toBeInTheDocument();
+  });
+
+  it("typing a space or an arrow in the field does not show or leave the tab", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    await userEvent.dblClick(screen.getByRole("tab", { name: "Terminal" }));
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    await userEvent.type(field, "a b{ArrowLeft}");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("a b");
+  });
+
+  it("a double-click on a control inside a kind's label is not a rename", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    await userEvent.dblClick(screen.getByRole("button", { name: "Change model" }));
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).not.toBeInTheDocument();
   });
 });
 
@@ -786,5 +846,166 @@ describe("with motion", () => {
     expect(container.querySelectorAll(".st-pane")).toHaveLength(1);
     expect(host?.parentElement).toBe(body);
     expect(unmounts).toEqual({});
+  });
+});
+
+describe("a stage per workspace", () => {
+  const tree = (path: string, branch: string, main = false) => ({
+    repo: "r1",
+    path,
+    branch,
+    head: "abc1234def",
+    detached: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    main,
+    dirty: false,
+  });
+  const APP = {
+    repo: { id: "r1", path: "/code/app", name: "app" },
+    worktrees: [tree("/code/app", "main", true), tree("/code/app-login", "feat/login")],
+    error: null,
+  };
+  const live = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll<HTMLElement>(".st-panes:not(.st-parked) .st-view"));
+
+  beforeEach(() => {
+    fakeLayout();
+    useShell.setState({ activeWorktree: null });
+    act(() => {
+      state().syncDaemon([APP], []);
+      state().openRepo("r1");
+    });
+  });
+
+  afterEach(() => {
+    act(() => useShell.setState({ activeWorktree: null }));
+  });
+
+  it("shows the selected workspace's tabs only, and keeps the others' views mounted and hidden", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    const term = state().panes[0]?.tabs[1]?.id ?? "";
+    fireEvent.change(screen.getByLabelText("term field"), { target: { value: "npm test" } });
+    const host = container.querySelector<HTMLElement>(`.st-view[data-tab="${term}"]`);
+    const body = host?.parentElement;
+
+    act(() => state().selectWorkspace("/code/app-login"));
+    // The workspace starts with its agent view: nothing of main's is on screen.
+    expect(live(container).map((view) => view.dataset.kind)).toEqual(["agent"]);
+    expect(screen.queryByRole("tab", { name: /Terminal/ })).toBeNull();
+    expect(container.querySelectorAll(".st-panes")).toHaveLength(2);
+    const parked = container.querySelector<HTMLElement>(".st-panes.st-parked");
+    expect(parked).toHaveAttribute("inert");
+    expect(parked).toHaveAttribute("aria-hidden", "true");
+
+    // Main's terminal is still mounted, where it was, hidden and told so.
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBe(host);
+    expect(host?.parentElement).toBe(body);
+    expect(host).toHaveAttribute("aria-hidden", "true");
+    expect(host).not.toHaveClass("st-on");
+    expect(within(host as HTMLElement).getByTestId("view-term")).toHaveAttribute(
+      "data-visible",
+      "false",
+    );
+    expect(mounts[term]).toBe(1);
+    expect(unmounts[term]).toBeUndefined();
+
+    act(() => state().selectWorkspace("/code/app"));
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBe(host);
+    expect(host?.parentElement).toBe(body);
+    expect(host).toHaveClass("st-on");
+    expect(screen.getByLabelText("term field")).toHaveValue("npm test");
+    expect(within(host as HTMLElement).getByTestId("view-term")).toHaveAttribute(
+      "data-visible",
+      "true",
+    );
+    expect(mounts[term]).toBe(1);
+    expect(unmounts[term]).toBeUndefined();
+  });
+
+  it("a parked pane keeps its place and its strip's room, without a tab strip to press", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    act(() => state().setLayout("cols2"));
+    const before = Array.from(container.querySelectorAll<HTMLElement>(".st-pane")).map(
+      (pane) => pane.style.cssText,
+    );
+    act(() => state().selectWorkspace("/code/app-login"));
+    const parked = Array.from(
+      container.querySelectorAll<HTMLElement>(".st-panes.st-parked .st-pane"),
+    );
+    expect(parked.map((pane) => pane.style.cssText)).toEqual(before);
+    for (const pane of parked) {
+      expect(pane.querySelector(".st-strip")).not.toBeNull();
+      expect(pane.querySelector("[role='tablist']")).toBeNull();
+      expect(pane).not.toHaveClass("st-leaving");
+    }
+    // The split handle is the shown stage's, which has no split.
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(0);
+    expect(container.querySelectorAll(".st-pane.st-focused")).toHaveLength(1);
+  });
+
+  it("drops a view only when its tab closes or its workspace goes", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    const pane = state().panes[0]?.id ?? "";
+    const term = state().panes[0]?.tabs[1]?.id ?? "";
+    act(() => state().selectWorkspace("/code/app-login"));
+    act(() => state().closeTab(pane, term));
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBeNull();
+    expect(unmounts[term]).toBe(1);
+
+    const agent = state().parked["/code/app"]?.panes[0]?.tabs[0]?.id ?? "";
+    expect(container.querySelector(`.st-view[data-tab="${agent}"]`)).not.toBeNull();
+    act(() =>
+      state().syncDaemon([{ ...APP, worktrees: APP.worktrees.filter((item) => !item.main) }], null),
+    );
+    expect(container.querySelector(`.st-view[data-tab="${agent}"]`)).toBeNull();
+    expect(container.querySelectorAll(".st-panes")).toHaveLength(1);
+  });
+
+  it("keeps a draft's layer and views in place when the draft gets its worktree", () => {
+    const { container } = render(<Stage shown />);
+    act(() => {
+      state().newDraft();
+    });
+    act(() => state().openTab("term", { fresh: true }));
+    const term = state().panes[0]?.tabs[1]?.id ?? "";
+    const layer = container.querySelector(".st-panes:not(.st-parked)");
+    const host = container.querySelector<HTMLElement>(`.st-view[data-tab="${term}"]`);
+    const body = host?.parentElement;
+    const CART = { ...APP, worktrees: [...APP.worktrees, tree("/code/app-cart", "fix/cart")] };
+    act(() => state().syncDaemon([CART], []));
+    act(() => {
+      state().resolveDraft("draft:1", "/code/app-cart");
+    });
+    expect(state().workspaceId).toBe("/code/app-cart");
+    expect(container.querySelector(".st-panes:not(.st-parked)")).toBe(layer);
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBe(host);
+    expect(host?.parentElement).toBe(body);
+    expect(body?.isConnected).toBe(true);
+    expect(mounts[term]).toBe(1);
+
+    // Parked and back: still the same layer.
+    act(() => state().selectWorkspace("/code/app"));
+    act(() => state().selectWorkspace("/code/app-cart"));
+    expect(container.querySelector(".st-panes:not(.st-parked)")).toBe(layer);
+    expect(host?.parentElement).toBe(body);
+  });
+
+  it("drags tabs within the shown stage only", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    act(() => state().selectWorkspace("/code/app-login"));
+    act(() => state().openTab("browser", { fresh: true }));
+    const parked = state().parked;
+    drag(/Browser/, [
+      [300, 300],
+      [950, 300],
+    ]);
+    expect(kinds()).toEqual([["agent"], ["browser"]]);
+    expect(state().parked).toBe(parked);
   });
 });

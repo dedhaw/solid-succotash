@@ -1416,15 +1416,20 @@ describe("what a tab shows as the selection and the other tabs change", () => {
     await show();
     act(() => newAgentTab());
     await settle();
-    const pinned = tabs().find((tab) => tab.ws === WT);
-    const label = () =>
-      screen.getByTestId(`view-${pinned?.id}`).querySelector(".ag-tab-ws")?.textContent ?? null;
+    const own = tabs().find((tab) => tab.ws === WT);
+    const label = (id: string | undefined) =>
+      screen.getByTestId(`view-${id}`).querySelector(".ag-tab-ws")?.textContent ?? null;
     // In its own workspace it reads like any agent tab.
-    expect(label()).toBeNull();
+    expect(label(own?.id)).toBeNull();
 
+    // Each workspace has its own stage: a tab pinned to main that is open in
+    // another workspace's stage says so there.
     act(() => workspace().selectWorkspace(WT2));
+    act(() => workspace().openTab("agent", { ws: WT, fresh: true }));
     await settle();
-    expect(label()).toBe("main");
+    const pinned = tabs().find((tab) => tab.ws === WT);
+    expect(label(pinned?.id)).toBe("main");
+    act(() => workspace().activateTab(workspace().panes[0]?.id ?? "", tabs()[0]?.id ?? ""));
     // The tab that follows the selection never says one.
     expect(screen.getByTestId(`view-${onlyTab().id}`).querySelector(".ag-tab-ws")).toBeNull();
   });
@@ -1501,9 +1506,8 @@ describe("one home per agent, and tabs that outlive their workspace", () => {
 
   it("unpins a tab whose worktree was removed: it has a workspace to show again", async () => {
     await show();
-    act(() => workspace().selectWorkspace(WT2));
-    act(() => newAgentTab());
-    act(() => workspace().selectWorkspace(WT));
+    // A tab of main's stage, pinned to the other workspace.
+    act(() => workspace().openTab("agent", { ws: WT2, fresh: true }));
     await settle();
     const pinned = tabs().find((tab) => tab.ws === WT2);
     expect(pinned).toBeDefined();
@@ -2062,11 +2066,16 @@ describe("the text bar and its queue", () => {
     expect(queued()).toEqual(["And the tests"]);
     expect(messages()).toHaveLength(0);
 
+    // Each workspace has its own stage, and so its own agent tab.
     const tab = onlyTab();
+    const parked = workspace().parked[WT2]?.panes[0];
+    const other = parked?.tabs[0];
     expect(Object.keys(useDrafts.getState().drafts).sort()).toEqual(
-      [draftKey(tab.id, WT), draftKey(tab.id, WT2)].sort(),
+      [draftKey(tab.id, WT), draftKey(other?.id ?? "", WT2)].sort(),
     );
     act(() => workspace().closeTab(workspace().panes[0]?.id ?? "", tab.id));
+    expect(Object.keys(useDrafts.getState().drafts)).toEqual([draftKey(other?.id ?? "", WT2)]);
+    act(() => workspace().closeTab(parked?.id ?? "", other?.id ?? ""));
     expect(useDrafts.getState().drafts).toEqual({});
     expect(localStorage.getItem("agents.drafts")).toBeNull();
   });

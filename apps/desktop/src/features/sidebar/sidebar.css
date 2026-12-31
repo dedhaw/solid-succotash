@@ -84,11 +84,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 10px 5px;
+  padding: 10px 2px 0 10px;
 }
 
-.sb-head-add {
-  padding: 13px 2px 1px 10px;
+/* A list with nothing open keeps its heading and "+", quieter. */
+.sb-label {
+  transition: opacity var(--med) ease;
+}
+
+.sb-head-empty .sb-label {
+  opacity: 0.55;
 }
 
 /* The first heading has no list above it to keep clear of. */
@@ -123,7 +128,8 @@
 }
 
 /* A workspace row: a wide button, and hover actions laid over its right edge. */
-.sb-ws {
+.sb-ws,
+.sb-tool {
   position: relative;
   border-radius: 10px;
 }
@@ -327,6 +333,130 @@
   color: var(--danger);
 }
 
+/* The workspace list clips what is outside it: a focus ring there is drawn
+   inside its row or button. */
+.sb-ws-list .sb-row:focus-visible,
+.sb-ws-list .sb-act:focus-visible {
+  outline-offset: -2px;
+}
+
+/* A workspace's second line: the subtitle and, after it, the pull request of
+   its branch (features/worktrees/PullBadge.tsx). The subtitle gives way
+   first, and the badge is shorter than the line, so a row keeps its height
+   when the badge arrives. */
+.sb-subline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sb-subline > .sb-sub {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* A tab's row: the close button lies over its right edge on hover, or when
+   the keyboard is on the row. */
+.sb-acts-tab {
+  top: 4px;
+  right: 4px;
+}
+
+.sb-tool:hover .sb-acts,
+.sb-tool:has(:focus-visible) .sb-acts {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* The pointer on the close button is still on the row. */
+.sb-tool:hover > .sb-row:not(.sb-active) {
+  background: var(--bg-raised);
+  color: var(--text-soft);
+}
+
+/* Every row draws its icon alike, whether it is the row's own or a kind's label. */
+.sb-tab .st-tab-icon {
+  width: 14px;
+  color: var(--text-faint);
+}
+
+.sb-tab .st-tab-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Unsaved changes. */
+.sb-unsaved {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: opacity var(--fast) ease;
+}
+
+.sb-tool:hover .sb-unsaved,
+.sb-tool:has(:focus-visible) .sb-unsaved {
+  opacity: 0;
+}
+
+/* Only what lies under the close button fades: the end of the second line,
+   or of the name when the row has none. */
+.sb-tool:hover .sb-row > .sb-sub,
+.sb-tool:has(:focus-visible) .sb-row > .sb-sub,
+.sb-tool:hover .sb-row > :is(.sb-title, .sb-tab):not(:has(~ .sb-sub)),
+.sb-tool:has(:focus-visible) .sb-row > :is(.sb-title, .sb-tab):not(:has(~ .sb-sub)) {
+  -webkit-mask-image: linear-gradient(to left, transparent 14px, #000 34px);
+  mask-image: linear-gradient(to left, transparent 14px, #000 34px);
+}
+
+/* A row swapped in for another workspace's is simply there. */
+.sb-box .sb-item.sb-instant {
+  transition: none;
+}
+
+/* No hover on a touch screen: the close button is always there, and the row keeps clear of it. */
+@media (hover: none) {
+  .sb-tool .sb-acts-tab {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+
+  .sb-tool > .sb-row {
+    padding-right: 34px;
+  }
+
+  .sb-tool .sb-unsaved {
+    opacity: 1;
+  }
+
+  .sb-tool .sb-row > :is(.sb-sub, .sb-title, .sb-tab) {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* The field a tab's name is typed in (double-click, F2). */
+.sb-renaming {
+  cursor: default;
+}
+
+.sb-renaming:active {
+  transform: none;
+}
+
+.sb-tab-name {
+  flex: 1;
+  height: 22px;
+  color: var(--text);
+  font: inherit;
+  line-height: 22px;
+}
+
 /* A draft: a workspace with no worktree yet. Its name is a field in the row. */
 .sb-draft {
   cursor: default;
@@ -422,29 +552,6 @@
   color: var(--danger);
   font-size: 12px;
   overflow-wrap: anywhere;
-}
-
-/* The workspace list clips what is outside it: a focus ring there is drawn
-   inside its row or button. */
-.sb-ws-list .sb-row:focus-visible,
-.sb-ws-list .sb-act:focus-visible {
-  outline-offset: -2px;
-}
-
-/* A workspace's second line: the subtitle and, after it, the pull request of
-   its branch (features/worktrees/PullBadge.tsx). The subtitle gives way
-   first, and the badge is shorter than the line, so a row keeps its height
-   when the badge arrives. */
-.sb-subline {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.sb-subline > .sb-sub {
-  flex: 0 1 auto;
-  min-width: 0;
 }
 
 /* Three hover actions (reveal, pull request, close) reach further over the

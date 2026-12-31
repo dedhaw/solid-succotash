@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvTray } from "../../app/shell/EnvTray";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
@@ -368,10 +368,13 @@ describe("Changes", () => {
     // Another workspace has a review of its own.
     act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
     await userEvent.click(await changes.findByRole("button", { name: "Review changes" }));
-    expect(reviews().map(({ tab }) => tab.ref)).toEqual([
-      "review:/code/app",
-      "review:/code/app-feature",
-    ]);
+    // In its own stage; the first workspace's review waits in its.
+    expect(reviews().map(({ tab }) => tab.ref)).toEqual(["review:/code/app-feature"]);
+    expect(
+      everyTab(useWorkspace.getState())
+        .filter((tab) => tab.kind === "editor")
+        .map((tab) => tab.ref),
+    ).toEqual(["review:/code/app-feature", "review:/code/app"]);
   });
 
   it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {

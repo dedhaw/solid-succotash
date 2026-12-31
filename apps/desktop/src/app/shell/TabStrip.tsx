@@ -15,8 +15,9 @@ import {
 import { newAgentTab } from "../../features/agents/show";
 import { tabKind, tabKinds } from "../../features/tabKinds";
 import { PlusIcon, XIcon } from "../icons/ws";
-import type { Pane, Tab, TabKind } from "../workspace/model";
+import { type Pane, type Tab, type TabKind, tabTitle } from "../workspace/model";
 import { useWorkspace } from "../workspace/store";
+import { RenameField, startRename, useIsRenaming } from "./rename";
 import { type Kept, keepLeaving, menuPlace } from "./stageGeometry";
 import { armTabDrag, growTab, motionOk, registerStrip, startTrack } from "./tabDrag";
 
@@ -43,9 +44,10 @@ export function useLeaving<T extends { id: string }>(
   return [list, gone];
 }
 
-/** The tab's title where its kind gives no `Label`: its own, or an editor tab's file. */
+/** The tab's title where its kind gives no `Label`: the user's name for it, the feature's, or an editor tab's file. */
 function titleOf(tab: Tab, label: string): string {
-  if (tab.title) return tab.title;
+  const own = tabTitle(tab);
+  if (own) return own;
   if (tab.kind === "editor" && tab.ref) return tab.ref.split("/").pop() || label;
   return label;
 }
@@ -65,6 +67,8 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
   const activateTab = useWorkspace((state) => state.activateTab);
   const closeTab = useWorkspace((state) => state.closeTab);
   const element = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLDivElement>(null);
+  const renaming = useIsRenaming(tab.id, "strip") && !leaving && !solo;
   const active = !leaving && pane.active === tab.id;
   const { Icon, Label, label } = tabKind(tab.kind);
   const title = titleOf(tab, label);
@@ -90,6 +94,11 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
+    if (event.key === "F2") {
+      event.preventDefault();
+      startRename(tab.id, "strip");
+      return;
+    }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       activateTab(pane.id, tab.id);
@@ -126,10 +135,31 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
         tabIndex={0}
         aria-selected={active}
         className="st-tab-main"
+        ref={main}
         onClick={() => activateTab(pane.id, tab.id)}
+        onDoubleClick={(event) => {
+          // A button inside a kind's label (the agent tab's model menu) is not the name.
+          if ((event.target as Element).closest("button, a, input, [role='menu']")) return;
+          startRename(tab.id, "strip");
+        }}
         onKeyDown={onKeyDown}
       >
-        {Label ? (
+        {renaming ? (
+          // The strip draws the field itself, so no kind's label has to know about renaming.
+          <>
+            <span className="st-tab-icon">
+              <Icon size={13} />
+            </span>
+            <RenameField
+              tab={tab}
+              className="st-tab-name"
+              placeholder={tab.title ?? label}
+              onDone={(byKey) => {
+                if (byKey) main.current?.focus();
+              }}
+            />
+          </>
+        ) : Label ? (
           <Label tab={tab} active={active} />
         ) : (
           <>
@@ -143,7 +173,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
       <button
         type="button"
         className="st-tab-btn st-tab-x"
-        aria-label={`Close ${tab.title ?? label} tab${tab.dirty ? " (unsaved changes)" : ""}`}
+        aria-label={`Close ${tabTitle(tab) ?? label} tab${tab.dirty ? " (unsaved changes)" : ""}`}
         onClick={(event) => {
           event.stopPropagation();
           closeTab(pane.id, tab.id);

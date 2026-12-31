@@ -170,13 +170,39 @@ describe("browser tab kind", () => {
       id: "b1",
       kind: "browser",
       ref: "http://localhost:5173/checkout",
-      title: "localhost:5173",
-      sub: "storefront",
+      title: "storefront",
+      sub: "localhost:5173",
     });
     expect(frames()[0]).toHaveAttribute("src", "http://localhost:5173/checkout");
     expect(address()).toHaveValue("http://localhost:5173/checkout");
     // The last known document title stays until the page says otherwise.
-    expect(browserTabs()[0]).toMatchObject({ title: "localhost:5173", sub: "storefront" });
+    expect(browserTabs()[0]).toMatchObject({ title: "storefront", sub: "localhost:5173" });
+  });
+
+  it("reads a tab saved when the host led its name", () => {
+    render(<Views />);
+    show({
+      id: "b1",
+      kind: "browser",
+      ref: "http://localhost:5173/checkout",
+      title: "localhost:5173",
+      sub: "storefront",
+    });
+    expect(browserTabs()[0]).toMatchObject({ title: "storefront", sub: "localhost:5173" });
+  });
+
+  it("shows the name the user gave a tab in its label", () => {
+    const Label = tab.Label;
+    if (!Label) throw new Error("the browser kind has a label");
+    const named: Tab = {
+      id: "b1",
+      kind: "browser",
+      ref: "http://localhost:5173/",
+      title: "storefront",
+      name: "Shop preview",
+    };
+    render(<Label tab={named} active />);
+    expect(screen.getByText("Shop preview")).toBeInTheDocument();
   });
 
   it("names a tab that was opened on a page, and empties one whose address is not allowed", () => {
@@ -243,7 +269,7 @@ describe("browser tab kind", () => {
     expect(focused()?.id).toBe("a1");
   });
 
-  it("keeps the document title as the tab's second line, and opens a page's new-window request as a tab beside it", async () => {
+  it("names the tab after the document title with the host beneath, and opens a page's new-window request as a tab beside it", async () => {
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     const rect = { x: 10, y: 10, width: 800, height: 600 };
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
@@ -266,7 +292,7 @@ describe("browser tab kind", () => {
     expect(id).toMatch(/^b1-[A-Za-z0-9]{1,16}$/);
 
     act(() => tauri.handlers.get("browser:title")?.({ payload: { id, title: "storefront" } }));
-    expect(browserTabs()[0]).toMatchObject({ title: "localhost:5173", sub: "storefront" });
+    expect(browserTabs()[0]).toMatchObject({ title: "storefront", sub: "localhost:5173" });
     expect(listCommands().map((command) => command.title)).toContain(
       "Switch to browser tab: storefront",
     );

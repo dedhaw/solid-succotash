@@ -150,7 +150,11 @@ let dnd: Drag | null = null;
 const liveTabs = (scope: Element) =>
   Array.from(scope.querySelectorAll<HTMLElement>(".st-tab[data-tab]:not([data-leaving])"));
 const livePanes = (root: Element) =>
-  Array.from(root.querySelectorAll<HTMLElement>(".st-pane[data-pane]:not(.st-leaving)"));
+  Array.from(
+    root.querySelectorAll<HTMLElement>(
+      ".st-panes:not(.st-parked) > .st-pane[data-pane]:not(.st-leaving)",
+    ),
+  );
 const paneOf = (root: Element, paneId: string) =>
   livePanes(root).find((pane) => pane.dataset.pane === paneId) ?? null;
 const tabOf = (root: Element, tabId: string) =>

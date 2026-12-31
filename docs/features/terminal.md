@@ -101,12 +101,17 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
 | `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `activity` | `{ id, command, live_cwd }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
   through this API, the terminal was removed, or a signal ended it.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
+- `activity` says that `command` or `live_cwd` of a running terminal changed
+  (see "What runs in a terminal" below) and carries the new values, `null`
+  for one that is not known. It is published only on a change, never for a
+  terminal that has ended.
 
 ## HTTP API
 
@@ -114,8 +119,8 @@ All under `/api/terminal`, with the daemon token like every `/api` route.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /` | | `200` `[{ id, title, cwd, running, exit_code, shell }]`, oldest first |
-| `POST /` | `CreateTerminal`, see below | `201` `{ id, title, cwd, running, exit_code, shell }` |
+| `GET /` | | `200` `[{ id, title, cwd, running, exit_code, shell, command?, live_cwd? }]`, oldest first |
+| `POST /` | `CreateTerminal`, see below | `201` `{ id, title, cwd, running, exit_code, shell, command?, live_cwd? }` |
 | `DELETE /{id}` | | `204`. Kills the process if running, then forgets the terminal |
 | `POST /{id}/kill` | | `204`. Ends the process; the terminal stays listed with its scrollback. Fine to repeat |
 | `POST /{id}/resize` | `{ cols, rows }` | `204` |
@@ -130,6 +135,44 @@ valid JSON.
 an exit: a shell the user left just "ended", whatever its status (on macOS a
 plain `exit` in a fresh shell reports 1), while a command that exits non-zero
 is shown as a warning.
+
+### What runs in a terminal
+
+So that a tab can name itself after what it is doing, each terminal says:
+
+- `command`: what the job in the pty's foreground is, as a few words
+  (`npm run dev`, `cargo test`, `vim notes.md`). **It is not the command
+  line.** It is the program's name without its folder, then the plain words
+  that follow, three words at most. The words stop at the first argument that
+  starts with `-`, or contains `=`, `://` or `@`, or contains white space; an
+  argument that is a path is shown by its last part. So `mysql -pS3cret shop`
+  is `mysql`, `curl -H "Authorization: Bearer x" https://…` is `curl`,
+  `ssh user@host` is `ssh`, and `python manage.py runserver 0.0.0.0:8000` is
+  `python manage.py runserver`. The reason: this text is broadcast on
+  `/api/events`, returned by `GET /api/terminal`, shown as a tab's name and
+  saved by the window, and command lines carry passwords, tokens and
+  addresses. Do not widen the rule without that in mind
+  (`format_command` in `terminal/activity.rs`).
+  It is left out while the terminal's own process is in front, which is a
+  shell waiting at its prompt, or the command a terminal was started for (its
+  `title` already names that). It is also left out once the process has ended
+  and when the daemon cannot read the process (another user's, as under
+  `sudo`). A pipeline is named after its first program and keeps that name
+  while the rest of it runs, even after the first program has ended.
+- `live_cwd`: the folder the foreground process is in now. It follows `cd`,
+  unlike `cwd`, which stays where the terminal started. After the process has
+  ended it is where the process last was.
+
+The daemon samples every running terminal twice a second from one thread
+(`terminal/activity.rs`: the foreground process group of the pty, then
+`sysctl` and `proc_pidinfo` on macOS, `/proc` on Linux). A command is reported
+once two samples in a row saw it, so it shows after about a second and what a
+prompt runs for a moment never shows; going back to the prompt shows at the
+next sample. A new folder is reported the same way, once two samples in a row
+saw it, so a script that changes folder at every step is not reported at
+every step. A change publishes `terminal` / `activity`; nothing is published
+for a terminal once it has been removed. On Windows, and on a
+daemon older than these fields, both are left out: use `title` and `cwd`.
 
 Killing (through either route) sends a hang-up to the process and everything
 in its process group, then force-kills the group if the process is still there
@@ -276,15 +319,31 @@ tests depend on neither timing nor the developer's shell.
 
 One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 
+- **A terminal tab belongs to the workspace it was opened in** (each
+  workspace has its own stage, docs/ui-shell.md). Selecting another workspace
+  takes the tab off the screen and leaves its shell running, its view
+  mounted and hidden; it is there on return.
 - **New terminal** (`Mod+T`, the palette, or any `openTab("term", { fresh:
-  true })`): the tab opens at once and starts a shell in the selected
-  workspace's worktree, or in the home folder when no repository is open (the
-  welcome screen gives way). The tab is named "Terminal N" (`tab.title`), with
-  the shell's name as its second line (`tab.sub`, "zsh"); both are in the
-  workspace store for the tab strip and the sidebar.
+  true })`): the tab opens at once and starts a shell in the worktree of the
+  workspace the tab is in (`tabWorkspace`, not whatever is selected by the
+  time the shell is asked for), or in the home folder when no repository is
+  open (the welcome screen gives way).
+- **Its name** is kept in the workspace store (`tab.title`, `tab.sub`) for the
+  tab strip and the sidebar, and follows the daemon's `command` and
+  `live_cwd` (`autoName` in `terminals.ts`), also while its workspace is not
+  selected: while a command runs, the command ("npm run dev") with the folder
+  as the second line; at the prompt, the folder the shell is in ("app") with
+  the shell's name ("zsh"). A terminal something else started keeps the
+  daemon's title, with its folder. A name the user typed (`tab.name`,
+  `renameTab`) is another field and always shows instead. A daemon that
+  reports neither field: "Terminal N" and the shell's name, as before.
 - **Closing the tab ends its shell** (no question asked, as in the
-  prototype). A command something else started (an agent, a login) that is
-  still running is left alone: closing only takes the tab away.
+  prototype), in whichever workspace the tab is; so does its workspace going
+  away (a draft discarded, a worktree removed), because its stage goes.
+  Selecting another workspace or switching repository ends nothing
+  (`watchClosedTabs` compares the terminal tabs of every stage). A command
+  something else started (an agent, a login) that is still running is left
+  alone: closing only takes the tab away.
 - **Ended**: when the process exits, what it printed stays and a note says
   "Ended" (or "Exit 2" for a command that failed) with **Restart**, which
   starts a new shell in the same folder in the same tab and removes the old
@@ -301,9 +360,12 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   nothing.
 - **Terminals without a tab** (started by an agent or another window) are in
   the command palette: "Open terminal: <name> (<folder>)", one per terminal
-  the daemon has.
+  the daemon has. A terminal that has a tab in another workspace is shown
+  there (`showTab`: that workspace is selected); it never gets a second tab.
+  `workspace:focus-terminal` does the same.
 - Commands: `terminal.new` (`Mod+T`), `terminal.close` (`Mod+W` on a Mac),
-  `terminal.next` / `terminal.previous` (`Mod+Shift+]` / `[`, across panes),
+  `terminal.next` / `terminal.previous` (`Mod+Shift+]` / `[`, across the
+  selected workspace's panes),
   `terminal.show.<id>`. The last three need a terminal tab in front.
 - A hidden tab stays mounted (the stage hides it with `visibility`), so output
   keeps arriving. The terminal is fitted when it is first laid out, when its

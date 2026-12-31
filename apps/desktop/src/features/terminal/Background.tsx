@@ -7,9 +7,10 @@
 import { useEffect } from "react";
 import { type Command, isMac, useCommands } from "../../app/commands";
 import { useIsFront } from "../../app/store";
-import { findTab, focusedTab } from "../../app/workspace/model";
+import { findTab, focusedTab, tabTitle } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import {
+  allTerminalTabs,
   focusTerminal,
   folderName,
   newTerminalTab,
@@ -21,7 +22,7 @@ import {
 } from "./terminals";
 import type { FocusTerminalDetail } from "./types";
 
-/** Shows the next or the previous terminal tab, across panes, round and round. */
+/** Shows the next or the previous terminal tab of the selected workspace, across panes, round and round. */
 function cycle(delta: -1 | 1): void {
   const workspace = useWorkspace.getState();
   const tabs = terminalTabs(workspace);
@@ -38,7 +39,11 @@ export function TerminalBackground() {
   // The tab shortcuts are shared with the editor and the browser: whichever
   // tab is in front answers them. The welcome screen covers all three.
   const front = useIsFront("terminal");
+  const parked = useWorkspace((state) => state.parked);
+  // On screen: what the tab shortcuts move through.
   const tabs = terminalTabs({ panes });
+  // In any workspace: a terminal's tab keeps its name while it is parked.
+  const everywhere = allTerminalTabs({ panes, parked });
 
   useEffect(() => watchClosedTabs(), []);
 
@@ -99,11 +104,12 @@ export function TerminalBackground() {
     // Every terminal the daemon has, with a tab or without: one an agent or
     // another window started is reached from here.
     ...(list ?? []).map((terminal): Command => {
-      const name = tabs.find((tab) => tab.ref === terminal.id)?.title ?? terminal.title;
+      const tab = everywhere.find((candidate) => candidate.ref === terminal.id);
+      const name = (tab && tabTitle(tab)) ?? terminal.title;
       return {
         id: `terminal.show.${terminal.id}`,
         // Titles repeat ("zsh"); the folder tells them apart.
-        title: `Open terminal: ${name} (${folderName(terminal.cwd)})`,
+        title: `Open terminal: ${name} (${folderName(terminal.live_cwd ?? terminal.cwd)})`,
         group: "Terminal",
         keywords: ["switch", "show", terminal.title, terminal.cwd],
         run: () => openTerminalTab(terminal.id),

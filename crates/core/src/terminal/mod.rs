@@ -27,6 +27,7 @@
 //! itself; a feature that knows how to continue one (an agent session) does it
 //! through [`Spawner::respawn`].
 
+mod activity;
 mod scrollback;
 #[cfg(unix)]
 pub(crate) mod signal;
@@ -62,13 +63,15 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::watch;
-use workspace_protocol::terminal::{CreateTerminal, TerminalCreated, TerminalExited, TerminalInfo};
+use workspace_protocol::terminal::{
+    CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo,
+};
 
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 use scrollback::Scrollback;
@@ -89,6 +92,11 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// cursor, no mouse reporting, no bracketed paste, normal cursor keys.
 const RESTORE_RESET: &str =
     "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l";
+
+/// How often running terminals are asked what is in their foreground. A
+/// command is reported once two samples in a row saw it, so what a prompt
+/// runs for a moment (a git status) never shows.
+const ACTIVITY_POLL: Duration = Duration::from_millis(500);
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
@@ -191,7 +199,7 @@ impl LiveOutput {
 
 pub struct Service {
     ctx: Context,
-    terminals: Mutex<HashMap<String, Terminal>>,
+    terminals: Arc<Mutex<HashMap<String, Terminal>>>,
     next_seq: AtomicU64,
     store: Arc<Store>,
 }
@@ -205,6 +213,10 @@ pub struct Options {
     pub save_debounce: Option<Duration>,
     /// Extra environment for the shells started in place of restored ones.
     pub restored_shell_env: Vec<(String, String)>,
+    /// How often running terminals are asked what runs in them (`command`
+    /// and `live_cwd` of [`TerminalInfo`]). With `None` nobody asks, and both
+    /// stay as they were when the terminal started.
+    pub activity_poll: Option<Duration>,
 }
 
 impl Default for Options {
@@ -212,6 +224,7 @@ impl Default for Options {
         Self {
             save_debounce: Some(SAVE_DEBOUNCE),
             restored_shell_env: Vec::new(),
+            activity_poll: Some(ACTIVITY_POLL),
         }
     }
 }
@@ -230,6 +243,8 @@ struct Terminal {
 /// interest in it.
 struct Process {
     master: Mutex<Box<dyn MasterPty + Send>>,
+    /// The process the terminal started, when the system gave it an id.
+    pid: Option<i32>,
     input: Mutex<mpsc::Sender<Vec<u8>>>,
     kill: Mutex<mpsc::Sender<()>>,
 }
@@ -253,6 +268,32 @@ struct Shared {
     /// When the process last printed something or was sent input, in
     /// milliseconds since the Unix epoch. 0: neither yet.
     active_at_ms: AtomicU64,
+    /// True once the terminal was removed. `activity` is published under
+    /// this lock, so none follows a removal.
+    removed: Mutex<bool>,
+    /// What runs in the terminal, as last sampled.
+    activity: Mutex<Activity>,
+}
+
+/// What a terminal's process is doing, as the sampler last saw it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Activity {
+    /// Command line of the foreground job, when it is not the terminal's own
+    /// process (a shell at its prompt).
+    command: Option<String>,
+    /// Folder the foreground process is in.
+    live_cwd: Option<String>,
+    /// The foreground process the last sample saw that was not the
+    /// terminal's own: a command is only reported the second time running.
+    seen: Option<i32>,
+    /// The process `command` was read from. While that job is still in
+    /// front and can no longer be read (the first program of a pipeline has
+    /// ended, the rest runs on), the command stands.
+    named: Option<i32>,
+    /// A folder the last sample saw that is not `live_cwd` yet: it becomes
+    /// that when the next sample sees it too, so a script that changes
+    /// folder all the time is not reported at every step.
+    moving: Option<String>,
 }
 
 struct State {
@@ -304,10 +345,13 @@ impl Service {
         let (store, saved) = Store::open(ctx.data_dir.join("terminal"), options.save_debounce);
         let service = Self {
             ctx,
-            terminals: Mutex::new(HashMap::new()),
+            terminals: Arc::new(Mutex::new(HashMap::new())),
             next_seq: AtomicU64::new(0),
             store,
         };
+        if let Some(every) = options.activity_poll {
+            watch_activity(Arc::downgrade(&service.terminals), every);
+        }
         for terminal in saved.into_iter().take(MAX_TERMINALS) {
             service.restore(terminal, &options.restored_shell_env);
         }
@@ -415,6 +459,8 @@ impl Service {
             store: self.store.clone(),
             dirty: Arc::new(AtomicBool::new(false)),
             active_at_ms: AtomicU64::new(0),
+            removed: Mutex::new(false),
+            activity: Mutex::new(Activity::default()),
         });
         // Not written back: the files already say all of this, and a command
         // that was cut off stays "running" on disk until something (an agent
@@ -486,6 +532,8 @@ impl Service {
         let terminal = lock(&self.terminals)
             .remove(id)
             .ok_or_else(|| not_found(id))?;
+        // Whatever the sampler is looking at, it says nothing more about it.
+        *lock(&terminal.shared.removed) = true;
         terminal.kill();
         self.store.forget(id);
         Ok(())
@@ -554,6 +602,7 @@ impl Service {
         // The process has its own copy. Holding ours open would keep the
         // reader from ever seeing end-of-file.
         drop(pair.slave);
+        let pid = child.process_id().and_then(|pid| i32::try_from(pid).ok());
 
         let reader = pair.master.try_clone_reader();
         let writer = pair.master.take_writer();
@@ -585,6 +634,11 @@ impl Service {
             store: self.store.clone(),
             dirty: Arc::new(AtomicBool::new(false)),
             active_at_ms: AtomicU64::new(0),
+            removed: Mutex::new(false),
+            activity: Mutex::new(Activity {
+                live_cwd: pid.and_then(activity::working_dir),
+                ..Activity::default()
+            }),
         });
 
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
@@ -599,6 +653,7 @@ impl Service {
                 shared: shared.clone(),
                 process: Some(Process {
                     master: Mutex::new(pair.master),
+                    pid,
                     input: Mutex::new(input_tx),
                     kill: Mutex::new(kill_tx),
                 }),
@@ -781,6 +836,7 @@ impl Shared {
 
     fn info(&self) -> TerminalInfo {
         let exit = lock(&self.state).exit;
+        let activity = lock(&self.activity).clone();
         TerminalInfo {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -788,7 +844,134 @@ impl Shared {
             running: exit.is_none(),
             exit_code: exit.flatten(),
             shell: self.shell,
+            // Nothing is in the foreground of a process that has ended.
+            command: activity.command.filter(|_| exit.is_none()),
+            live_cwd: activity.live_cwd,
         }
+    }
+}
+
+/// Starts the one thread that keeps every running terminal's `command` and
+/// `live_cwd` current, and publishes `terminal` / `activity` when either
+/// changed. It ends when the service that owns `terminals` is gone.
+fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Duration) {
+    let started = std::thread::Builder::new()
+        .name("terminal-activity".into())
+        .spawn(move || loop {
+            std::thread::sleep(every);
+            let Some(terminals) = terminals.upgrade() else {
+                return;
+            };
+            // Only the cheap part under the lock: which process each pty has
+            // in front. Asking about those processes comes after.
+            let running: Vec<(Arc<Shared>, Option<i32>, Option<i32>)> = lock(&terminals)
+                .values()
+                .filter_map(|terminal| {
+                    let process = terminal.process.as_ref()?;
+                    Some((terminal.shared.clone(), foreground_of(process), process.pid))
+                })
+                .collect();
+            // Not held while sampling: the service may be dropped meanwhile,
+            // and its terminals must go with it, not with this thread.
+            drop(terminals);
+            for (shared, foreground, own) in running {
+                shared.sample(foreground, own);
+            }
+        });
+    if let Err(error) = started {
+        tracing::warn!(%error, "could not start the terminal activity thread; tabs keep their first names");
+    }
+}
+
+/// The process group in the pty's foreground, where the system can tell.
+fn foreground_of(process: &Process) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        lock(&process.master)
+            .process_group_leader()
+            .filter(|group| *group > 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = process;
+        None
+    }
+}
+
+impl Shared {
+    /// Takes one sample of what runs in the terminal. `foreground` is the
+    /// leader of the pty's foreground process group, `own` the process the
+    /// terminal started.
+    fn sample(&self, foreground: Option<i32>, own: Option<i32>) {
+        if lock(&self.state).exit.is_some() {
+            return;
+        }
+        // The terminal's own process in front is a shell at its prompt, or
+        // the command the terminal is titled after: nothing more to say.
+        let job = foreground.filter(|pid| Some(*pid) != own);
+        let before = lock(&self.activity).clone();
+        let (command, named) = match job {
+            None => (None, None),
+            // Seen twice running: it is what the terminal is busy with.
+            Some(pid) if before.seen == Some(pid) => match activity::command_line(pid) {
+                Some(command) => (Some(command), Some(pid)),
+                // It can no longer be read, and its group is still in front:
+                // the first program of a pipeline ended and the rest runs
+                // on. What it was called stands. A job that never could be
+                // read (another user's) has no name.
+                None if before.named == Some(pid) => (before.command.clone(), Some(pid)),
+                None => (None, None),
+            },
+            // New this sample: whatever was said before stands for now.
+            Some(_) => (before.command.clone(), before.named),
+        };
+        let sampled = foreground
+            .and_then(activity::working_dir)
+            .or_else(|| own.and_then(activity::working_dir));
+        let (live_cwd, moving) = match sampled {
+            // Unknown just now, or where it already is.
+            None => (before.live_cwd.clone(), None),
+            Some(folder) if before.live_cwd.as_deref() == Some(folder.as_str()) => {
+                (before.live_cwd.clone(), None)
+            }
+            // Seen there twice running (or not known before): it moved.
+            Some(folder)
+                if before.live_cwd.is_none() || before.moving.as_ref() == Some(&folder) =>
+            {
+                (Some(folder), None)
+            }
+            Some(folder) => (before.live_cwd.clone(), Some(folder)),
+        };
+        let after = Activity {
+            command,
+            live_cwd,
+            seen: job,
+            named,
+            moving,
+        };
+        if after == before {
+            return;
+        }
+        let told = after.command != before.command || after.live_cwd != before.live_cwd;
+        *lock(&self.activity) = after.clone();
+        if !told {
+            return;
+        }
+        // Held while publishing: `remove` waits, and nothing is said after it.
+        let removed = lock(&self.removed);
+        // Ended while it was being looked at: `exited` says all there is.
+        if *removed || lock(&self.state).exit.is_some() {
+            return;
+        }
+        self.events.publish(
+            "terminal",
+            "activity",
+            TerminalActivity {
+                id: self.id.clone(),
+                command: after.command,
+                live_cwd: after.live_cwd,
+            },
+        );
     }
 }
 

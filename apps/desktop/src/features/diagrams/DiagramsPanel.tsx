@@ -16,14 +16,20 @@ export interface DiagramsViewProps {
   file?: string | null;
   /** Called with the file that is shown now, or null when none is. */
   onFile?: (file: string | null) => void;
+  /**
+   * The worktree whose diagrams these are. Default: the selected one. A tab
+   * gives its own workspace's, which stays the same while another is selected.
+   */
+  worktree?: string | null;
 }
 
 /**
  * The diagrams of the selected workspace: the list, the open diagram and the
  * frame around the canvas. Without a workspace it is the scratch diagram.
  */
-export function DiagramsView({ visible, file, onFile }: DiagramsViewProps) {
-  const worktree = useShell((state) => state.activeWorktree);
+export function DiagramsView({ visible, file, onFile, worktree: own }: DiagramsViewProps) {
+  const active = useShell((state) => state.activeWorktree);
+  const worktree = own === undefined ? active : own;
 
   const [seen, setSeen] = useState(visible);
   useEffect(() => {

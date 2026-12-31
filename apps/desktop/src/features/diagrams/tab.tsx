@@ -1,22 +1,35 @@
 /**
- * The "draw" tab kind: one Diagrams tab browses every diagram of the selected
+ * The "draw" tab kind: one Diagrams tab browses every diagram of its
  * workspace, as in the design (its tab is labelled "Diagrams", with the list
  * inside). The diagram it shows is the tab's `ref`, so it survives a reload
  * and a move to another pane. See docs/ui-shell.md.
  */
 import { useCallback } from "react";
 import { ShapesIcon } from "../../app/icons/ws";
+import { useWorkspace } from "../../app/workspace/store";
+import { useTabRoot } from "../../app/workspace/useTabRoot";
 import type { TabKindDef, TabViewProps } from "../tabs";
 import { DiagramsView } from "./DiagramsPanel";
-import { fileToRef, refToFile, setTabRef } from "./ref";
+import { displayName } from "./names";
+import { fileToRef, refToFile } from "./ref";
 
 function DiagramsTab({ tab, visible }: TabViewProps) {
   const tabId = tab.id;
+  // The tab's own workspace, not the selected one: the view stays mounted,
+  // hidden, while another workspace is selected, and keeps its diagram.
+  const worktree = useTabRoot(tab);
   const onFile = useCallback(
-    (file: string | null) => setTabRef(tabId, file ? fileToRef(file) : undefined),
+    (file: string | null) =>
+      // The tab is named after the diagram it shows, for the strip and the sidebar.
+      useWorkspace.getState().updateTab(tabId, {
+        ref: file ? fileToRef(file) : undefined,
+        title: file ? displayName(file) : undefined,
+      }),
     [tabId],
   );
-  return <DiagramsView visible={visible} file={refToFile(tab.ref)} onFile={onFile} />;
+  return (
+    <DiagramsView visible={visible} file={refToFile(tab.ref)} onFile={onFile} worktree={worktree} />
+  );
 }
 
 const tab: TabKindDef = {

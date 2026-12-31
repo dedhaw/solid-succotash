@@ -1,11 +1,16 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatShortcut, listCommands, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { Overlays } from "../../app/overlays/Overlays";
 import { useShell } from "../../app/store";
-import { resetWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
+import {
+  resetWorkspace,
+  setCloseGuard,
+  useWorkspace,
+  type Workspace,
+} from "../../app/workspace/store";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
@@ -523,7 +528,8 @@ describe("New workspace", () => {
     });
     const dialog = await screen.findByRole("dialog", { name: "New workspace" });
     const field = within(dialog).getByRole("textbox", { name: "Branch name" });
-    expect(field).toHaveFocus();
+    // The field takes the focus in an effect: under a loaded run that can be a turn later.
+    await waitFor(() => expect(field).toHaveFocus());
     await userEvent.type(field, "fix/cart{Enter}");
 
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
@@ -734,7 +740,7 @@ describe("A workspace with no worktree yet", () => {
 
 describe("Agents", () => {
   const rowButtons = () =>
-    rows("Agents").map((row) => within(row as HTMLElement).getByRole("button"));
+    rows("Agents").map((row) => (row as HTMLElement).querySelector("button.sb-row") as HTMLElement);
 
   it("lists the open agent tabs by harness, and shows one on click", async () => {
     open();
@@ -784,7 +790,7 @@ describe("Agents", () => {
     ]);
     // The new one is in front, and its row is lit.
     expect(store().panes[0]?.active).toBe(tabs()[1]?.id);
-    expect(within(rows("Agents")[1] as HTMLElement).getByRole("button")).toHaveAttribute(
+    expect((rows("Agents")[1] as HTMLElement).querySelector("button.sb-row")).toHaveAttribute(
       "aria-current",
       "true",
     );
@@ -799,7 +805,7 @@ describe("Agents", () => {
     render(<SidebarContents />);
     expect(
       screen.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
-    ).toEqual(["Workspaces", "Agents", "Terminals", "Browsers"]);
+    ).toEqual(["Workspaces", "Agents", "Terminals", "Browsers", "Editors", "Drawings"]);
   });
 });
 
@@ -834,7 +840,7 @@ describe("Terminals and Browsers", () => {
     const tab = store().panes[0]?.tabs.find((candidate) => candidate.kind === "term");
     act(() => store().updateTab(tab?.id ?? "", { title: "Terminal 2", sub: "zsh" }));
     const [row] = rows("Terminals");
-    expect(within(row as HTMLElement).getByRole("button")).toHaveTextContent("Terminal 2");
+    expect((row as HTMLElement).querySelector("button.sb-row")).toHaveTextContent("Terminal 2");
     expect((row as HTMLElement).querySelector(".sb-sub")).toHaveTextContent("zsh");
   });
 
@@ -854,6 +860,229 @@ describe("Terminals and Browsers", () => {
     await waitFor(() => expect(document.querySelector(".sb-leaving")).toBeNull(), {
       timeout: ROW_MS + 1000,
     });
+  });
+});
+
+describe("The open tabs belong to the selected workspace", () => {
+  const rowOf = (region: string, at = 0) =>
+    (rows(region)[at] as HTMLElement | undefined)?.querySelector<HTMLElement>("button.sb-row") ??
+    null;
+  const firstTab = (kind: string) =>
+    store()
+      .panes.flatMap((pane) => pane.tabs)
+      .find((tab) => tab.kind === kind);
+
+  it("lists only what is open in the selected workspace, and finds it again on the way back", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "npm run dev" }));
+    expect(rows("Terminals")).toHaveLength(1);
+
+    act(() => store().selectWorkspace("/code/app-login"));
+    // Swapped at once: no row of the other workspace collapses, none grows in.
+    expect(rows("Terminals")).toHaveLength(0);
+    expect(document.querySelector(".sb-leaving, .sb-entering")).toBeNull();
+    expect(rows("Agents")[0]).toHaveClass("sb-instant");
+    // A workspace with nothing open shows the default: one agent.
+    expect(rows("Agents")).toHaveLength(1);
+
+    act(() => store().selectWorkspace("/code/app"));
+    expect(rowOf("Terminals")).toHaveTextContent("npm run dev");
+    expect(document.querySelector(".sb-leaving, .sb-entering")).toBeNull();
+    // A tab opened afterwards still grows in, and a closed one still collapses.
+    act(() => store().openTab("term", { fresh: true }));
+    expect(document.querySelector(".sb-entering")).not.toBeNull();
+  });
+
+  it("lists editors and drawings too, each opened with its +", async () => {
+    open();
+    render(<SidebarContents />);
+    expect(rows("Editors")).toHaveLength(0);
+    expect(rows("Drawings")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "New editor tab" }));
+    await userEvent.click(screen.getByRole("button", { name: "New drawing" }));
+    expect(rows("Editors")).toHaveLength(1);
+    expect(rows("Drawings")).toHaveLength(1);
+    act(() =>
+      store().updateTab(firstTab("draw")?.id ?? "", { ref: "diagrams/login flow.excalidraw" }),
+    );
+    expect(rowOf("Drawings")).toHaveTextContent("login flow");
+  });
+
+  it("closes a tab with the row's x, and a close guard can keep it", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "vim" }));
+    const kept = vi.fn(() => false);
+    setCloseGuard("term", kept);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Close vim" }));
+      expect(kept).toHaveBeenCalledTimes(1);
+      expect(firstTab("term")).toBeDefined();
+      setCloseGuard("term", null);
+      await userEvent.click(screen.getByRole("button", { name: "Close vim" }));
+      expect(firstTab("term")).toBeUndefined();
+    } finally {
+      setCloseGuard("term", null);
+    }
+  });
+
+  it("marks a tab with unsaved changes", () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "notes" }));
+    act(() => store().setTabDirty(firstTab("term")?.id ?? "", true));
+    expect(rowOf("Terminals")?.querySelector(".sb-unsaved")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Close notes (unsaved changes)" })).toBeDefined();
+  });
+
+  it("renames on double-click: Enter keeps the name, which wins over the tab's own", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "zsh", sub: "app" }));
+    await userEvent.dblClick(rowOf("Terminals") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    expect(field).toHaveValue("zsh");
+    expect(field).toHaveFocus();
+    await userEvent.clear(field);
+    await userEvent.type(field, "  dev server {Enter}");
+    expect(firstTab("term")?.name).toBe("dev server");
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).toBeNull();
+    expect(rowOf("Terminals")).toHaveTextContent("dev server");
+    // The keyboard is back on the row.
+    expect(rowOf("Terminals")).toHaveFocus();
+    // The tab renaming itself does not change what the row says.
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "vim" }));
+    expect(rowOf("Terminals")).toHaveTextContent("dev server");
+  });
+
+  it("F2 renames too; Escape leaves the name alone and an empty name goes back to the automatic one", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    const id = firstTab("term")?.id ?? "";
+    act(() => store().updateTab(id, { title: "zsh" }));
+    act(() => store().renameTab(id, "mine"));
+
+    (rowOf("Terminals") as HTMLElement).focus();
+    await userEvent.keyboard("{F2}");
+    await userEvent.type(screen.getByRole("textbox", { name: /^Name for / }), "x{Escape}");
+    expect(firstTab("term")?.name).toBe("mine");
+
+    await userEvent.keyboard("{F2}");
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    await userEvent.clear(field);
+    await userEvent.keyboard("{Enter}");
+    expect(firstTab("term")?.name).toBeUndefined();
+    expect(rowOf("Terminals")).toHaveTextContent("zsh");
+  });
+
+  it("a typed name wins over an agent's harness name, and leaving the field keeps it", async () => {
+    open();
+    render(<SidebarContents />);
+    await userEvent.dblClick(rowOf("Agents") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    await userEvent.type(field, "reviewer");
+    act(() => field.blur());
+    expect(firstTab("agent")?.name).toBe("reviewer");
+    expect(rowOf("Agents")).toHaveTextContent("reviewer");
+  });
+
+  it("a renamed agent keeps its status dot, and its field offers the harness name", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().renameTab(firstTab("agent")?.id ?? "", "reviewer"));
+    expect(rowOf("Agents")).toHaveTextContent("reviewer");
+    expect(rowOf("Agents")?.querySelector(".st-dot")).not.toBeNull();
+    await userEvent.dblClick(rowOf("Agents") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: "Name for reviewer" });
+    expect(field.getAttribute("placeholder")).not.toBe("Agent");
+    // No close button to press by mistake while a name is typed.
+    expect(
+      within(screen.getByRole("region", { name: "Agents" })).queryByRole("button", {
+        name: /^Close /,
+      }),
+    ).toBeNull();
+  });
+
+  it("selecting another workspace while a name is typed keeps it, and no field comes back", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    const id = firstTab("term")?.id ?? "";
+    act(() => store().updateTab(id, { title: "zsh" }));
+    await userEvent.dblClick(rowOf("Terminals") as HTMLElement);
+    await userEvent.type(screen.getByRole("textbox", { name: "Name for zsh" }), "x");
+    act(() => store().selectWorkspace("/code/app-login"));
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).toBeNull();
+    act(() => store().selectWorkspace("/code/app"));
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).toBeNull();
+    expect(firstTab("term")?.name).toBe("zshx");
+  });
+
+  it("does not take the Enter that picks a word, nor a blur to another app, as done", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "zsh" }));
+    await userEvent.dblClick(rowOf("Terminals") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: "Name for zsh" });
+    await userEvent.type(field, "x");
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    expect(screen.getByRole("textbox", { name: "Name for zsh" })).toBeInTheDocument();
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    fireEvent.blur(field);
+    expect(screen.getByRole("textbox", { name: "Name for zsh" })).toBeInTheDocument();
+    expect(firstTab("term")?.name).toBeUndefined();
+    focused.mockRestore();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(firstTab("term")?.name).toBe("zshx");
+  });
+
+  it("closing a row with the keyboard moves on to the next row, the one before, then the +", async () => {
+    open();
+    render(<SidebarContents />);
+    for (const title of ["one", "two", "three"]) {
+      act(() => store().openTab("term", { fresh: true }));
+      const tabs = store()
+        .panes.flatMap((pane) => pane.tabs)
+        .filter((tab) => tab.kind === "term");
+      act(() => store().updateTab(tabs[tabs.length - 1]?.id ?? "", { title }));
+    }
+    const close = (name: string) => {
+      screen.getByRole("button", { name: `Close ${name}` }).focus();
+      return userEvent.keyboard("{Enter}");
+    };
+    const named = (name: string) =>
+      rows("Terminals")
+        .map((row) => (row as HTMLElement).querySelector<HTMLElement>("button.sb-row"))
+        .find((button) => button?.textContent === name);
+    await close("two");
+    expect(named("three")).toHaveFocus();
+    await close("three");
+    expect(named("one")).toHaveFocus();
+    await close("one");
+    expect(screen.getByRole("button", { name: "New terminal" })).toHaveFocus();
+  });
+
+  it("does not pin the automatic name the field started with when it changed meanwhile", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    const id = firstTab("term")?.id ?? "";
+    act(() => store().updateTab(id, { title: "npm run dev" }));
+    await userEvent.dblClick(rowOf("Terminals") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    // The command ended while the field was open.
+    act(() => store().updateTab(id, { title: "app" }));
+    await userEvent.type(field, "x{Backspace}");
+    act(() => field.blur());
+    expect(firstTab("term")?.name).toBeUndefined();
+    expect(rowOf("Terminals")).toHaveTextContent("app");
   });
 });
 

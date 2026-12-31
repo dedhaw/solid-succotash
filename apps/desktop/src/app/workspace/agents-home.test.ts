@@ -16,12 +16,14 @@ import {
   draftBecame,
   draftWorktreeAnnounced,
   draftWorktreeOfChat,
+  everyTab,
   homeOf,
   homeOfAgent,
   isWorkspace,
   leaveWorktree,
   resetWorkspace,
   samePath,
+  tabHome,
   tabWorkspace,
   useWorkspace,
   worksIn,
@@ -316,7 +318,9 @@ describe("a draft becomes its worktree from what the lists say", () => {
     store().syncDaemon([WITH_CART, SITE], null);
     expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
     store().openRepo("r1");
-    const tab = tabs().find((candidate) => candidate.ref === "c1");
+    // In the stage the draft's became: the new workspace's, wherever the repository opened.
+    const tab = everyTab(store()).find((candidate) => candidate.ref === "c1");
+    expect(tabHome(store(), tab?.id ?? "")).toBe("/code/app-cart");
     expect(tab?.ws).toBe("/code/app-cart");
     expect(tabWorkspace(store(), tab ?? {})?.id).toBe("/code/app-cart");
   });
@@ -493,20 +497,28 @@ describe("selecting a workspace with another workspace's agent tab in front", ()
     expect(tabWorkspace(store(), front() ?? {})?.id).toBe("/code/app-login");
   });
 
+  // Each workspace has its own stage: the rule works on the stage that
+  // comes on screen, so the tabs are set up in that workspace's.
   it("prefers nothing over a tab pinned to the new selection only when there is no follower", () => {
+    store().selectWorkspace("/code/app-login");
     const pane = store().panes[0];
     const follower = pane?.tabs.find((tab) => !tab.ws);
-    store().closeTab(pane?.id ?? "", follower?.id ?? "");
+    store().openTab("agent", { ws: "/code/app", fresh: true, ref: "c2" });
     store().openTab("agent", { ws: "/code/app-login", fresh: true });
+    store().closeTab(pane?.id ?? "", follower?.id ?? "");
     store().activateTab(pane?.id ?? "", tabs().find((tab) => tab.ws === "/code/app")?.id ?? "");
+    store().selectWorkspace("/code/app");
     store().selectWorkspace("/code/app-login");
     expect(front()?.ws).toBe("/code/app-login");
   });
 
   it("does nothing when the pane has no agent tab of that workspace, or another kind is in front", () => {
+    store().selectWorkspace("/code/app-login");
     const pane = store().panes[0];
     const follower = pane?.tabs.find((tab) => !tab.ws);
+    store().openTab("agent", { ws: "/code/app", fresh: true, ref: "c2" });
     store().closeTab(pane?.id ?? "", follower?.id ?? "");
+    store().selectWorkspace("/code/app");
     store().selectWorkspace("/code/app-login");
     expect(front()?.ws).toBe("/code/app");
 

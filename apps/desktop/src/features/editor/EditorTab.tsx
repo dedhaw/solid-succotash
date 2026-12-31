@@ -8,12 +8,11 @@
 import { useEffect, useRef, useState } from "react";
 import { CodeIcon } from "../../app/icons/ws";
 import { confirm } from "../../app/overlays";
-import { useShell } from "../../app/store";
-import { findTab } from "../../app/workspace/model";
-import { useWorkspace } from "../../app/workspace/store";
+import { everyTab, findTabAnywhere, showTab, useWorkspace } from "../../app/workspace/store";
 import type { TabLabelProps, TabViewProps } from "../tabs";
 import { fileDiff } from "./api";
 import { CodeEditor } from "./CodeEditor";
+import { useTabRoot } from "./home";
 import { languageLabel, languageName } from "./language";
 import { type LineMark, marksFromDiff } from "./marks";
 import { fileRef, parseFileRef, parseReviewRef } from "./open";
@@ -74,7 +73,8 @@ export function guardClose(tab: { id: string; ref?: string }, paneId: string): b
   const doc = file && findDoc(tabId(file.root, file.path));
   const untitled = !file && untitledText(tab.id) !== "";
   if (!untitled && (!doc || !isDirty(doc))) return true;
-  useWorkspace.getState().activateTab(paneId, tab.id);
+  // The tab may be in the stage of a workspace that is not the selected one.
+  if (!showTab(tab.id)) useWorkspace.getState().activateTab(paneId, tab.id);
   void confirm({
     title: `Close ${doc ? doc.name : "Untitled"}?`,
     body: doc ? "It has unsaved changes." : "Its text has not been saved to a file.",
@@ -86,7 +86,7 @@ export function guardClose(tab: { id: string; ref?: string }, paneId: string): b
     else dropUntitled(tab.id);
     // The tab may have moved to another pane while the question was open.
     const workspace = useWorkspace.getState();
-    const hit = findTab(workspace, (candidate) => candidate.id === tab.id);
+    const hit = findTabAnywhere(workspace, (candidate) => candidate.id === tab.id);
     if (hit) workspace.closeTab(hit.pane.id, tab.id, true);
   });
   return false;
@@ -255,7 +255,7 @@ function FileView({
 }: TabViewProps & { root: string; path: string }) {
   const id = tabId(root, path);
   const doc = useEditor((state) => state.tabs.find((candidate) => candidate.id === id));
-  const worktree = useShell((state) => state.activeWorktree);
+  const worktree = useTabRoot(tab);
   const element = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
 
@@ -267,7 +267,8 @@ function FileView({
       // Unsaved text is kept (the tab went with its repository, not by choice);
       // so is a document another tab still shows.
       const ref = fileRef(root, path);
-      const shared = findTab(useWorkspace.getState(), (other) => other.ref === ref);
+      // In any workspace's stage: a tab that is hidden with its workspace is still open.
+      const shared = everyTab(useWorkspace.getState()).some((other) => other.ref === ref);
       if (left && !isDirty(left) && !shared) useEditor.getState().close(id, true);
     };
   }, [id, root, path]);
@@ -336,6 +337,12 @@ function FileView({
   const name = parts.pop() ?? path;
   const foreign = doc?.gone != null || !sameRoot(root, worktree);
   const language = languageName(path);
+
+  // What the tab is called in lists (the sidebar): the file, and where it lives.
+  const folder = foreign ? rootName(root) : parts[parts.length - 1];
+  useEffect(() => {
+    useWorkspace.getState().updateTab(tab.id, { title: name, sub: folder || undefined });
+  }, [tab.id, name, folder]);
 
   let status: Status = "saved";
   if (doc?.saving) status = "saving";
@@ -430,9 +437,10 @@ export function EditorTabLabel(props: TabLabelProps) {
 function FileTabLabel({ tab }: TabLabelProps) {
   const file = parseFileRef(tab.ref);
   const doc = useDoc(tab.ref);
-  const worktree = useShell((state) => state.activeWorktree);
+  const worktree = useTabRoot(tab);
   const foreign = file !== null && (doc?.gone != null || !sameRoot(file.root, worktree));
-  const name = file ? file.path.split("/").pop() || file.path : "Untitled";
+  // A name the user typed wins over the file's.
+  const name = tab.name ?? (file ? file.path.split("/").pop() || file.path : "Untitled");
   return (
     <>
       <span className="st-tab-icon">

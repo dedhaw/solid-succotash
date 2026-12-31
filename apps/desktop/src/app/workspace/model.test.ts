@@ -15,6 +15,7 @@ import {
   LAYOUT_IDS,
   LAYOUT_PANES,
   moveTab,
+  nameTab,
   openTab,
   type PaneState,
   paneRects,
@@ -26,6 +27,7 @@ import {
   setTabDirty,
   splitPane,
   TAB_KINDS,
+  tabTitle,
   treePanes,
   treeSplits,
 } from "./model";
@@ -257,11 +259,11 @@ describe("changing the layout", () => {
     expect(kinds(state)).toEqual([["agent"], ["term"], ["browser"], ["draw"]]);
   });
 
-  it("adds an agent for a workspace that is not on screen once the tools are", () => {
+  it("adds a new agent tab of the workspace once the tools are on screen", () => {
     let state = initialPanes();
     for (const kind of ["term", "browser", "draw"] as const) state = openTab(state, kind);
-    state = setLayout(state, "cols2", { workspaces: ["/repo", "/repo-x"], workspaceId: "/repo" });
-    expect(state.panes[1]?.tabs).toMatchObject([{ kind: "agent", ws: "/repo-x" }]);
+    state = setLayout(state, "cols2", { workspaceId: "/repo" });
+    expect(state.panes[1]?.tabs).toMatchObject([{ kind: "agent", ws: "/repo" }]);
   });
 
   it("merges the extra panes' tabs into the last pane kept, losing none", () => {
@@ -476,5 +478,33 @@ describe("bringing a closed tab back", () => {
     const back = reopenTab(again, closed);
     expect(kinds(back)).toEqual([["agent", "editor"]]);
     expect(focusedTab(back)?.kind).toBe("editor");
+  });
+});
+
+describe("a tab's name", () => {
+  it("is what the user typed, and wins over the feature's title", () => {
+    let state = openTab(initialPanes(), "term");
+    const id = state.panes[0]?.tabs[1]?.id ?? "";
+    state = patchTab(state, id, { title: "zsh" });
+    expect(tabTitle(state.panes[0]?.tabs[1] ?? {})).toBe("zsh");
+    state = nameTab(state, id, "  dev server ");
+    expect(state.panes[0]?.tabs[1]).toMatchObject({ title: "zsh", name: "dev server" });
+    expect(tabTitle(state.panes[0]?.tabs[1] ?? {})).toBe("dev server");
+    expect(nameTab(state, id, "dev server")).toBe(state);
+  });
+
+  it("goes back to the feature's when cleared, and is kept by storage and by a reopened tab", () => {
+    let state = openTab(initialPanes(), "term");
+    const pane = state.panes[0]?.id ?? "";
+    const id = state.panes[0]?.tabs[1]?.id ?? "";
+    state = nameTab(patchTab(state, id, { title: "zsh" }), id, "logs");
+    expect(sanitizePanes(JSON.parse(JSON.stringify(state)))?.panes[0]?.tabs[1]?.name).toBe("logs");
+    expect(closedTabOf(state, pane, id)?.tab.name).toBe("logs");
+    for (const empty of [null, "", "   "]) {
+      const cleared = nameTab(state, id, empty);
+      expect(cleared.panes[0]?.tabs[1]).not.toHaveProperty("name");
+      expect(tabTitle(cleared.panes[0]?.tabs[1] ?? {})).toBe("zsh");
+    }
+    expect(nameTab(state, "nope", "x")).toBe(state);
   });
 });

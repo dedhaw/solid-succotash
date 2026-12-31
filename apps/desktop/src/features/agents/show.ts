@@ -4,7 +4,13 @@
  * do not list it.
  */
 import { findTab, type Tab } from "../../app/workspace/model";
-import { agentsOf, tabWorkspace, useWorkspace } from "../../app/workspace/store";
+import {
+  agentsOf,
+  findTabAnywhere,
+  showTab,
+  tabWorkspace,
+  useWorkspace,
+} from "../../app/workspace/store";
 import { useAgentData } from "./agentData";
 import { knownChats } from "./chat";
 
@@ -41,9 +47,9 @@ export interface ShownAgent {
  * to their tab by `tab.ref`:
  *
  * - the tab that has it and shows `workspaceId`;
- * - else the tab that has it and is pinned to another workspace: that
- *   workspace is selected with it, since the agent is already on screen there
- *   and a second tab would show it twice;
+ * - else the tab that has it and is pinned to another workspace: the
+ *   workspace whose stage holds that tab is selected with it, since the agent
+ *   is already open there and a second tab would show it twice;
  * - else an agent tab of the workspace with nothing of this workspace to
  *   show, which is bound to it;
  * - else a new tab, bound to it.
@@ -52,6 +58,14 @@ export interface ShownAgent {
  * would let go of it at once.
  */
 export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
+  // Each workspace has its own stage: the tab is looked for, and opened, in that one.
+  const before = useWorkspace.getState();
+  if (
+    before.workspaceId !== workspaceId &&
+    before.workspaces.some((workspace) => workspace.id === workspaceId)
+  ) {
+    before.selectWorkspace(workspaceId);
+  }
   const state = useWorkspace.getState();
   const workspace = state.workspaces.find((candidate) => candidate.id === workspaceId);
   const path = workspace?.path;
@@ -91,16 +105,21 @@ export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
   // stayed at home): no tab here is bound to it. The workspace is on screen.
   if (!belongs()) return;
 
-  const here = findTab(state, (tab) => has(tab) && ofWorkspace(tab));
+  // On this workspace's stage first, then in any other (a tab pinned to this
+  // workspace can be open in another workspace's stage).
+  const here =
+    findTab(state, (tab) => has(tab) && ofWorkspace(tab)) ??
+    findTabAnywhere(state, (tab) => has(tab) && ofWorkspace(tab));
   if (here) {
-    state.activateTab(here.pane.id, here.tab.id);
+    showTab(here.tab.id);
     return;
   }
-  const elsewhere = findTab(state, has);
+  // A tab pinned to another workspace has the agent: it shows there, in the
+  // workspace whose stage holds the tab. A tab that follows its own stage's
+  // workspace does not count: the agent is no longer that workspace's.
+  const elsewhere = findTabAnywhere(state, (tab) => has(tab) && typeof tab.ws === "string");
   if (elsewhere) {
-    const own = tabWorkspace(state, elsewhere.tab);
-    if (own && own.id !== state.workspaceId) state.selectWorkspace(own.id);
-    useWorkspace.getState().activateTab(elsewhere.pane.id, elsewhere.tab.id);
+    showTab(elsewhere.tab.id);
     return;
   }
   let hit = findTab(state, (tab) => ofWorkspace(tab) && free(tab));

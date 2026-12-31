@@ -22,11 +22,13 @@ import {
 import { formatShortcut, useCommands } from "../../app/commands";
 import { confirm } from "../../app/overlays";
 import { useUnderTray } from "../../app/shell/useUnderTray";
-import { findTab, paneRects, type Tab } from "../../app/workspace/model";
+import { type PaneState, paneRects, type Tab } from "../../app/workspace/model";
 import {
   agentsOf,
   chatsOf,
   draftBecame,
+  findTabAnywhere,
+  showTab,
   tabWorkspace,
   useSolo,
   useWorkspace,
@@ -100,7 +102,6 @@ import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
-import { showAgentTab } from "./show";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
@@ -132,11 +133,20 @@ function message(error: unknown): string {
 }
 
 /**
- * What the other agent tabs show (chat ids and terminal session ids), as a
- * set and as one string that changes when any of them does: a tab does not
- * take another tab's agent, and looks again when one is let go.
+ * What the other agent tabs of the same stage show (chat ids and terminal
+ * session ids), sorted: a tab does not take the agent of another tab beside
+ * it, and looks again when one is let go. The stage is the tab's own, which
+ * is a parked one while another workspace is selected.
  */
-function takenBy(panes: { tabs: Tab[] }[], exceptTabId: string): string[] {
+function takenBy(
+  state: { panes: PaneState["panes"]; parked: Record<string, PaneState> },
+  exceptTabId: string,
+): string[] {
+  const holds = (panes: { tabs: Tab[] }[]) =>
+    panes.some((pane) => pane.tabs.some((tab) => tab.id === exceptTabId));
+  const panes = holds(state.panes)
+    ? state.panes
+    : (Object.values(state.parked).find((stage) => holds(stage.panes))?.panes ?? state.panes);
   const taken: string[] = [];
   for (const pane of panes) {
     for (const other of pane.tabs) {
@@ -251,7 +261,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   );
   const picked = useAgentData((state) => state.picked[tab.id]);
   /** What the other agent tabs show: this tab looks again when one of them lets go. */
-  const others = useWorkspace((state) => takenBy(state.panes, tab.id).join("\n"));
+  const others = useWorkspace((state) => takenBy(state, tab.id).join("\n"));
   const dropChat = useAgentData((state) => state.dropChat);
   const setFresh = useAgentData((state) => state.setFresh);
   const updateTab = useWorkspace((state) => state.updateTab);
@@ -845,7 +855,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (!next || busy || !ready || held || stalled || !chatsKnown) return;
     // The tab is about to show another chat (the one it had before a reload,
     // say): the message is for that one, once it is here.
-    const bound = findTab(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
+    const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
     if (bound !== tab.ref) return;
     editDraft(key, (draft) => ({
       ...draft,
@@ -888,7 +898,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    */
   const stopLeft = () => {
     if (!session?.running || turn) return;
-    const shown = findTab(
+    const shown = findTabAnywhere(
       useWorkspace.getState(),
       (other) => other.kind === "agent" && other.id !== tab.id && other.ref === session.id,
     );
@@ -934,12 +944,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const openChat = (chat: ChatSession) => {
     closeHistory();
     if (!worktree || !workspace || chat.id === session?.id) return;
-    const taken = findTab(
+    const taken = findTabAnywhere(
       useWorkspace.getState(),
       (other) => other.kind === "agent" && other.id !== tab.id && other.ref === chat.id,
     );
     if (taken) {
-      showAgentTab(workspace.id, { id: chat.id, kind: "chat" });
+      // Wherever that tab is: it may be in another workspace's stage.
+      showTab(taken.tab.id);
       return;
     }
     setError(null);
@@ -973,7 +984,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       danger: true,
     });
     if (!sure) return;
-    const bound = () => findTab(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
+    const bound = () =>
+      findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
     const mine = worktree !== null && bound() === chat.id;
     if (mine && worktree) {
       // Before the daemon says it is gone: the tab takes no older chat in its place.

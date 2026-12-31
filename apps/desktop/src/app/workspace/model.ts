@@ -39,6 +39,13 @@ export interface Tab {
   title?: string;
   /** A second, quieter line for lists that show one (the sidebar): "zsh". Kept by the feature. */
   sub?: string;
+  /** A name the user typed for the tab. It wins over `title` wherever the tab is named. Remembered. */
+  name?: string;
+}
+
+/** What a tab is called: the name the user gave it, else the one its feature gave it. */
+export function tabTitle(tab: Pick<Tab, "name" | "title">): string | undefined {
+  return tab.name || tab.title;
 }
 
 export interface Pane {
@@ -314,6 +321,44 @@ export function patchTab(state: PaneState, tabId: string, patch: TabPatch): Pane
   });
 }
 
+/** Gives a tab the name the user typed. Null, or nothing but spaces: back to the feature's own name. */
+export function nameTab(state: PaneState, tabId: string, name: string | null): PaneState {
+  const hit = findTab(state, (tab) => tab.id === tabId);
+  if (!hit) return state;
+  const wanted = name?.trim() ?? "";
+  if ((hit.tab.name ?? "") === wanted) return state;
+  const { name: _was, ...rest } = hit.tab;
+  const next: Tab = wanted ? { ...rest, name: wanted } : rest;
+  return replacePane(state, {
+    ...hit.pane,
+    tabs: hit.pane.tabs.map((tab) => (tab.id === tabId ? next : tab)),
+  });
+}
+
+/**
+ * Takes in tabs that were open in another stage: they go last in the focused
+ * pane, and what was in front stays in front. The tabs keep their ids, so
+ * their views are not remounted.
+ */
+export function adoptTabs(state: PaneState, tabs: Tab[]): PaneState {
+  const pane = focusedPane(state);
+  if (!pane || tabs.length === 0) return state;
+  return replacePane(state, { ...pane, tabs: [...pane.tabs, ...tabs] });
+}
+
+/** A stage made of these tabs alone: one pane, the first tab in front. Null without tabs. */
+export function stageOfTabs(tabs: Tab[]): PaneState | null {
+  const first = tabs[0];
+  if (!first) return null;
+  const pane: Pane = { id: newId("p"), tabs, active: first.id };
+  return {
+    layout: "single",
+    tree: { type: "pane", id: pane.id },
+    panes: [pane],
+    focusedPane: pane.id,
+  };
+}
+
 export function activateTab(state: PaneState, paneId: string, tabId: string): PaneState {
   const pane = findPane(state, paneId);
   if (!pane?.tabs.some((tab) => tab.id === tabId)) return state;
@@ -379,7 +424,7 @@ export function closeTab(state: PaneState, paneId: string, tabId: string): PaneS
 
 /** A closed tab, as much of it as is needed to bring it back. */
 export interface ClosedTab {
-  /** What the tab was: its kind and, where it had them, `ws`, `ref`, `title` and `sub`. */
+  /** What the tab was: its kind and, where it had them, `ws`, `ref`, `title`, `sub` and `name`. */
   tab: Omit<Tab, "id" | "dirty">;
   /** Where it was: the pane, and its place among that pane's tabs. */
   paneId: string;
@@ -556,21 +601,19 @@ export function setSplitRatio(state: PaneState, splitId: string, ratio: number):
 const NEW_PANE_KINDS: TabKind[] = ["term", "browser", "draw"];
 
 export interface LayoutContext {
-  /** Ids of the open repository's workspaces. */
-  workspaces: string[];
-  /** The selected workspace. */
+  /** The selected workspace: the one whose stage this is. */
   workspaceId: string | null;
 }
 
 /**
  * Applies a preset. Extra panes are merged into the last one kept; missing
- * panes are added, each with a tool that is not on screen yet, or else an
- * agent for a workspace that is not.
+ * panes are added, each with a tool that is not on screen yet, or else a new,
+ * empty agent tab of this workspace.
  */
 export function setLayout(
   state: PaneState,
   layout: LayoutPreset,
-  context: LayoutContext = { workspaces: [], workspaceId: null },
+  context: LayoutContext = { workspaceId: null },
 ): PaneState {
   const count = LAYOUT_PANES[layout];
   // In the order they are on screen, so a preset keeps panes where they were.
@@ -591,17 +634,8 @@ export function setLayout(
   while (next.panes.length < count) {
     const current = next;
     const kind = NEW_PANE_KINDS.find((wanted) => !findTab(current, (tab) => tab.kind === wanted));
-    let tab: Tab;
-    if (kind) {
-      tab = newTab(kind);
-    } else {
-      const shown = (id: string) =>
-        findTab(
-          current,
-          (other) => other.kind === "agent" && (other.ws ?? context.workspaceId) === id,
-        );
-      tab = newTab("agent", { ws: context.workspaces.find((id) => !shown(id)) ?? null });
-    }
+    // Pinned to its workspace, an agent tab starts as an empty chat.
+    const tab = kind ? newTab(kind) : newTab("agent", { ws: context.workspaceId });
     next = { ...next, panes: [...next.panes, { id: newId("p"), tabs: [tab], active: tab.id }] };
   }
   const tree = presetTree(
@@ -671,6 +705,7 @@ export function sanitizePanes(value: unknown): PaneState | null {
       if (typeof tab.ref === "string") clean.ref = tab.ref;
       if (typeof tab.title === "string") clean.title = tab.title;
       if (typeof tab.sub === "string") clean.sub = tab.sub;
+      if (typeof tab.name === "string" && tab.name.trim()) clean.name = tab.name.trim();
       tabs.push(clean);
     }
     if (tabs.length === 0 || seen.has(pane.id)) continue;
