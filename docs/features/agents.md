@@ -2334,8 +2334,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
   phases in order, also those not started or not reached, each with its agents.
   A click on an agent shows its task, its model, and its answer or error, as
-  far as the CLI reports them. What such an agent says and does is not in the
-  CLI's stream, so there is no transcript of it.
+  far as the CLI reports them, and "Open transcript" once it has begun and the
+  CLI has given its id.
+- **An agent's transcript** (`WorkflowTranscript.tsx`) lies over the workflow's
+  view, which is as it was on the way back. It is asked for when it opens and
+  again when the agent's entry in the item changes, at most every 1.5 seconds.
+  It rests on
+  [files the CLI does not promise](#the-transcript-of-an-agent-in-a-workflow):
+  when there is nothing to read it says why, over the previews.
 - Agents that run in a terminal have no panel: their own screen shows what they
   start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
