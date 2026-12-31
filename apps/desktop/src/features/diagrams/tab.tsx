@@ -4,8 +4,8 @@
  * inside). The diagram it shows is the tab's `ref`, so it survives a reload
  * and a move to another pane. See docs/ui-shell.md.
  */
-import { Shapes } from "lucide-react";
 import { useCallback } from "react";
+import { ShapesIcon } from "../../app/icons/ws";
 import type { TabKindDef, TabViewProps } from "../tabs";
 import { DiagramsView } from "./DiagramsPanel";
 import { fileToRef, refToFile, setTabRef } from "./ref";
@@ -23,7 +23,7 @@ const tab: TabKindDef = {
   kind: "draw",
   feature: "diagrams",
   label: "Diagrams",
-  Icon: Shapes,
+  Icon: ShapesIcon,
   View: DiagramsTab,
 };
 

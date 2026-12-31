@@ -3,7 +3,6 @@
  * highlight that slides between tabs, a "+" that opens the new-tab menu.
  * Hidden (height 0) for a solo pane. Tabs are dragged with `tabDrag.ts`.
  */
-import { Plus, X } from "lucide-react";
 import {
   type KeyboardEvent,
   type RefObject,
@@ -14,6 +13,7 @@ import {
   useState,
 } from "react";
 import { tabKind, tabKinds } from "../../features/tabKinds";
+import { PlusIcon, XIcon } from "../icons/ws";
 import type { Pane, Tab, TabKind } from "../workspace/model";
 import { useWorkspace, type WorkspaceState } from "../workspace/store";
 import { type Kept, keepLeaving, menuPlace } from "./stageGeometry";
@@ -148,7 +148,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
           closeTab(pane.id, tab.id);
         }}
       >
-        <X size={10} aria-hidden="true" />
+        <XIcon size={10} />
         <span className="st-tab-dirty" aria-hidden="true" />
       </button>
     </div>
@@ -325,7 +325,7 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
             aria-expanded={open}
             onClick={() => setOpen(!open)}
           >
-            <Plus size={13} aria-hidden="true" />
+            <PlusIcon size={13} />
           </button>
           <span className="st-mark" aria-hidden="true" />
         </div>
