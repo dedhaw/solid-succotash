@@ -10,6 +10,8 @@ export interface Row {
   keys: string[];
   /** Why the keys do nothing at the moment, when they do nothing. */
   note?: string;
+  /** The key is a command's as well, elsewhere: list both. */
+  shared?: boolean;
 }
 
 /**
@@ -57,6 +59,16 @@ export function alsoRows(): Row[] {
       keys: ["Shift+Tab"],
     },
   ].map((row) => ({ ...row, group: ALSO }));
+  if (isMac()) {
+    // features/terminal/Xterm.tsx
+    rows.push({
+      id: "also.clearTerminal",
+      title: "Clear the terminal, while typing in it",
+      group: ALSO,
+      keys: ["Mod+K"],
+      shared: true,
+    });
+  }
   if (isTauri() && isMac()) {
     // The Mac menu bar: src-tauri/src/features/windows.rs (`menu::build`).
     // Close Window has its key there; the others are the menu items' own.

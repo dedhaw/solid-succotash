@@ -94,7 +94,8 @@ The keymap is assigned here, so features do not collide:
 
 | Keys | Command | Owner |
 |---|---|---|
-| `Mod+Shift+P`, `Mod+K` | Show all commands | shell |
+| `Mod+Shift+P`, `Mod+K` | Show all commands (`Mod+K` not from a terminal on a Mac: next row) | shell |
+| `Mod+K` on a Mac, while a terminal has the focus | Clear the terminal. Not a command: xterm's key handler has it, and `data-own-keys` keeps it from the palette | terminal |
 | `Mod+,` | Open settings | shell |
 | `Mod+B` | Show or hide the sidebar (not while Settings is open) | shell |
 | `Mod+Alt+B` | Show or hide the environment (not while Settings is open) | shell |

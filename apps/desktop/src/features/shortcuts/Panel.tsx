@@ -31,7 +31,7 @@ export function ShortcutsPanel() {
   const rows = [
     ...commands.filter((row) => keyless || row.keys.length > 0),
     // A key that has since become a command is listed once, as the command.
-    ...alsoRows().filter((row) => !row.keys.some((key) => taken.has(key))),
+    ...alsoRows().filter((row) => row.shared || !row.keys.some((key) => taken.has(key))),
   ].filter((row) => matches(row, query));
 
   return (

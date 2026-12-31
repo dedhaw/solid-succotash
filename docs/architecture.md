@@ -92,6 +92,14 @@ unchanged.
   `DELETE /api/terminal/{id}` also removes the terminal.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
+- **Waiting for the system**: never on one of the async runtime's threads. The
+  thread that waits for the network runs the task it woke for, and while that
+  task blocks no request may be answered, not even `/health`. Files go through
+  `tokio::fs` or `spawn_blocking`. What can wait for the kernel or another
+  process for long (a pty, a file watch) goes through `blocking()`
+  (`crates/core/src/blocking.rs`), and never with a lock held that requests
+  take. As a net under this, `serve()` wakes the runtime every second, so one
+  stuck call costs its own request and at most a second for the others.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
   `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
   in `src/app/workspace/store.ts` (open repository, workspaces, split layout,
@@ -126,6 +134,7 @@ unchanged.
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `connection` | `lagged` | `{ missed }`. Sent by the daemon to one client, in place of the `missed` events that client was too slow to receive (the bus keeps 1024): read again whatever is shown |
 | `notify` | `history` | `{ unread }` (marked read, cleared, or recorded without announcing) |
+| `heartbeat` | `beat` | `{}`. Sent by the daemon to every client when it connects and each 5 seconds after. `lib/events.ts` keeps it to itself |
 
 A feature that adds an event adds a row here.
 
@@ -133,6 +142,13 @@ A feature that adds an event adds a row here.
 first connect, each reconnect, and after switching daemons. Events published
 while the socket was down are not replayed, so a panel that mirrors daemon
 state subscribes to topic `connection` and refetches.
+
+A connection can die without being closed: the machine slept, the network
+changed, a tunnel dropped. It then looks open for many minutes. `lib/events.ts`
+takes a stream on which nothing came for three checks (15 seconds), not even a
+heartbeat, for dead, and dials again. A feature with a WebSocket of its own
+does the same when `onConnectionLost()` calls. A daemon too old to send
+heartbeats is never taken for dead.
 
 ## Tests
 
