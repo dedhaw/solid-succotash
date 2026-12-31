@@ -659,7 +659,8 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
 | `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. A fetch that fails with anything but `not_found` is tried again after 0.5s, 1s, 2s … up to every 15s, and at most 2000 events are kept while it waits. Returns a stop function |
-| `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. Returns a stop function |
+| `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. A request that fails leaves the list as it was, with events still applied, and is made again after 1 s, 2 s, 4 s… (at most 30 s; not after a `404`). Returns a stop function |
+| `knownChats()`, `forgetChat(id)` | The list as far as it is known (null: not yet), for code with no watcher of its own; and dropping a chat whose own route answered `not_found`, so the next event does not bring it back |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
 | `CHAT_TOPIC` | `"agent_chat"` |
 
@@ -918,20 +919,34 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   and the command `agents.newTab` ("New agent tab", `Mod+N` and `Ctrl+N`;
   registered in `Background.tsx`, so it works with the sidebar hidden; a
   focused terminal keeps `Ctrl+N`). It is off with no repository open.
-- **An agent belongs in every workspace it created**, as well as the one it
-  started in (`worksIn`: the session's `worktree`, or a path in its
-  `spawned`). Wherever "of that worktree" is said below, such a chat or
-  terminal session counts. So a tab keeps its chat when the selection moves
-  into a workspace that chat's agent opened, and `showAgentTab(workspaceId,
-  agent)` (`show.ts`) brings an agent's tab to the front in a workspace: the
-  tab that has the chat, else an agent tab there with no chat of that
-  workspace, else a new tab. The Environment tray's Agents tab and the
-  "opened" toast's Show use it.
+- **An agent has one home workspace** (docs/ui-shell.md, "Which workspace
+  an agent belongs to"): the worktree it runs its work in, which for a chat
+  started in a workspace with no worktree yet becomes the first worktree it
+  makes or is handed. A worktree an agent *created* does not list that agent;
+  it only says who opened it. The tab asks the store which agents are a
+  workspace's (`chatsOf`, `agentsOf`), so a tab in the main workspace never
+  takes or keeps a chat a draft still holds, and a draft has no terminal
+  agents. Wherever "of that workspace" is said below, that is what is meant.
+- **Showing an agent**: `showAgentTab(workspaceId, agent)` (`show.ts`) brings
+  an agent's tab to the front in a workspace, for a chat and for a terminal
+  agent alike: the tab that has it there; else, for an agent the lists do not
+  have yet, the tab that has it pinned to another workspace, which is then
+  selected too (a second tab would show the agent twice); else an agent tab
+  there with nothing of that workspace to show; else a new tab. Asked to show
+  an agent in a workspace that is not its home (it made that worktree and
+  stayed where it was), it binds nothing: a tab there would let go of it at
+  once. The Environment tray's Agents tab and the "opened" toast's Show use
+  it.
 - **Which chat**: `tab.ref` holds the chat's id, so the chat survives moving
-  or splitting the tab and a reload. If the tab has no chat for its worktree
+  or splitting the tab and a reload. If the tab has no chat of its workspace
   (nothing bound, the daemon forgot it, or the tab moved to another
-  workspace), a tab that follows the selection takes the newest chat of that
-  worktree that no other agent tab shows; with none, it is an empty chat. A
+  workspace), a tab that follows the selection takes the chat it showed in
+  that workspace last, else the newest chat of that workspace, in both cases
+  only one that no other agent tab shows; with none, a terminal agent that
+  runs there (below), else it is an empty chat. A tab looks again when
+  another agent tab lets go of a chat (it closed, or moved on). After `/clear`
+  or a pick of another harness the tab takes no older chat in that workspace
+  until it is bound again (its next chat started, or it was shown one). A
   tab opened for one workspace (`ws` set: a second agent tab, a split)
   always starts as an empty chat. No error is shown for a chat the
   daemon no longer has. A tab keeps its binding until the daemon's list of
@@ -1079,10 +1094,23 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `localStorage["agents.model"]` for the model), else the first listed
   provider with `chat: true` and its default. A daemon without `GET /models`
   gets one section per installed provider with "Default" only.
-- **A provider without a chat** (`chat: false`): the tab shows that
-  provider's running terminal session in the worktree (`GET /sessions`,
-  `TerminalEmbed`), or "Start <name>" (`POST /sessions`) and, when signed
-  out, "Sign in". There is no text bar.
+- **A provider without a chat** (`chat: false`): the tab shows a terminal
+  agent (`GET /sessions`, `TerminalEmbed`), or "Start <name>"
+  (`POST /sessions`) and, when signed out, "Sign in". There is no text bar.
+  A terminal session is bound to its tab like a chat (`tab.ref` holds the
+  session's id; `agentForTab`, AgentView.tsx): one session shows in one tab,
+  the session a tab starts is that tab's, and a second agent tab can start a
+  second agent. A tab that follows the selection, with no chat to show and no
+  other harness picked for it by hand, takes the newest running session of
+  the workspace that no other tab shows, whatever harness the tab would
+  otherwise have: a workspace whose agent runs in a terminal shows that
+  terminal. A session that ended lets go of its tab. Picking another harness
+  on such a tab leaves the agent running and makes the tab an empty one.
+- **A tab opened for one workspace** (`ws`) keeps showing it when another
+  workspace is selected. Its label then names its workspace's branch after
+  the harness (`.ag-tab-ws`), in the tab strip and in the sidebar's Agents
+  rows; in its own workspace, and on a tab that follows the selection, there
+  is no branch.
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, model and cost.
   Context and plan usage are not known to the chat API and are not passed.
@@ -1208,11 +1236,15 @@ The older panel for agents that run in terminals (`AgentsPanel.tsx`; also the
 `?view=agents` pop-out) shows:
 
 - **New agent**: pick an installed provider, optionally type a prompt, and it
-  starts in the active worktree (`useShell().activeWorktree`). Disabled, with
+  starts in the active worktree (`useShell().activeWorktree`). With a
+  workspace that has no worktree yet selected that is the main worktree, and
+  the form says so ("Runs in main, the main worktree: this workspace has no
+  worktree yet"): a terminal agent is never a draft's. Disabled, with
   the reason shown, when no worktree is selected, no agent CLI is installed,
   the providers are still being checked ("Checking installed agents…", which
   can take a few seconds) or that check failed (the reason, and "Try again").
-- **Sessions** grouped by worktree, the active worktree first, each with its
+- **Sessions** grouped by the worktree that is their home (one group however
+  the path is written), the active worktree first, each with its
   provider and state (Running, Finished, Failed (exit N), Stopped). Clicking
   one dispatches `workspace:focus-terminal` with `{ id: terminal_id }` and
   switches the main area to the terminal. A session whose terminal no longer

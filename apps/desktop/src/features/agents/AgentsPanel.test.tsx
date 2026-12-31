@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { DaemonEvent } from "../../lib/events";
 import { AgentsPanel } from "./AgentsPanel";
 import type { Provider, Session } from "./types";
@@ -170,6 +171,63 @@ describe("AgentsPanel", () => {
     // The worktree being looked at comes first.
     const groups = screen.getAllByRole("region", { name: /^Agents in/ });
     expect(groups[0]).toHaveAccessibleName("Agents in /repos/app/main");
+  });
+
+  it("puts a worktree's agents in one group however its path is written", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [
+      session({}),
+      session({ id: "s2", worktree: "/repos/app/main/", terminal_id: "t2", title: "Write docs" }),
+      session({ id: "s3", worktree: "/repos/app/feature-x/", terminal_id: "t3", title: "Port" }),
+    ];
+    useShell.setState({ activeWorktree: "/repos/app/feature-x" });
+    render(<AgentsPanel />);
+
+    const groups = await screen.findAllByRole("region", { name: /^Agents in/ });
+    expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Agents in /repos/app/feature-x",
+      "Agents in /repos/app/main",
+    ]);
+    expect(within(groups[1] as HTMLElement).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("says that an agent started from a workspace with no worktree yet runs in the main one", async () => {
+    fakeDaemon();
+    resetWorkspace();
+    useWorkspace.getState().syncDaemon(
+      [
+        {
+          repo: { id: "r1", path: "/repos/app/main", name: "app" },
+          worktrees: [
+            {
+              repo: "r1",
+              path: "/repos/app/main",
+              branch: "main",
+              head: "abc1234def",
+              detached: false,
+              bare: false,
+              locked: false,
+              prunable: false,
+              main: true,
+              dirty: false,
+            },
+          ],
+          error: null,
+        },
+      ],
+      [],
+    );
+    useWorkspace.getState().openRepo("r1");
+    render(<AgentsPanel />);
+    await screen.findByText("No agents yet. Start one to see it here.");
+    await userEvent.click(screen.getByRole("button", { name: "New agent" }));
+    expect(screen.getByText("Runs in main")).toBeInTheDocument();
+
+    act(() => void useWorkspace.getState().newDraft());
+    expect(
+      screen.getByText("Runs in main, the main worktree: this workspace has no worktree yet"),
+    ).toBeInTheDocument();
+    resetWorkspace();
   });
 
   it("shows a session's terminal when it is clicked", async () => {

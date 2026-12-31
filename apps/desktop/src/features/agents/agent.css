@@ -1593,6 +1593,19 @@
 }
 
 /* The model menu's button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
+/* The workspace a pinned tab stays in, said while another one is selected. */
+.ag-tab-ws {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .ag-tab-chev {
   margin-left: -4px;
   color: var(--text-muted);
