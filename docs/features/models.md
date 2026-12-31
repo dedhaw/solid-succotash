@@ -38,6 +38,18 @@ The program is started directly with the argument array. No shell is involved,
 so nothing in an argument is split or interpreted. For pipes or several steps,
 point `program` at a script.
 
+`program` is a full path or a bare name. A bare name is looked up on the
+daemon's `PATH` and then in `/opt/homebrew/bin`, `/usr/local/bin` and the usual
+bin directories in the home folder (`~/.local/bin`, `~/.cargo/bin`, ...): the
+same list agents are found on (`crates/core/src/path.rs`). The desktop app
+started from Finder or the Dock has a `PATH` without any of these, so the
+daemon's own `PATH` is not enough. The program also runs with that wider
+`PATH`, so a wrapper script can call `ffmpeg` by name.
+
+In the panel, the arguments box takes one argument per line. A line such as
+`-m model.bin` would reach the program as a single argument, so the form warns
+about it and offers to split it.
+
 - `{input}` becomes the path of a temporary file holding the audio. At least
   one argument must contain it. The file is private to the daemon's user and is
   deleted when the run ends, however it ends.
@@ -96,7 +108,7 @@ Errors use the usual `{ code, message }` body:
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid` | empty audio, missing or malformed content type, bad language, invalid config |
+| 400 | `invalid` | empty audio, missing or malformed content type, bad language, invalid config, a `PUT /config` or `POST /test` body that is not the expected JSON |
 | 404 | `not_found` | `POST /test` names a backend that does not exist |
 | 409 | `not_configured` | no backend is selected for the task |
 | 413 | `too_large` | audio over 25 MiB |
@@ -125,8 +137,12 @@ import { transcribe, VoiceInput } from "../models";
 const text = await transcribe(blob);
 ```
 
-`VoiceInput` shows its own short error text (microphone denied, no model set
-up, the model's error) and also passes it to an optional `onError`.
+`VoiceInput` shows its own short error text and also passes it to an optional
+`onError`. Each cause has its own wording: microphone access denied, no
+microphone found, microphone in use by another app, a page that is not a secure
+context (plain `http` on anything but localhost, where browsers do not offer
+the microphone at all: the phone UI reached by IP address, for one), no model
+set up, and the model's own error.
 `transcribe` throws `DaemonError` with the codes above. Before sending, it
 converts the recording to 16 kHz mono WAV in the browser when it can, and sends
 the original otherwise; pass `{ raw: true }` to skip the conversion.
@@ -153,9 +169,11 @@ Text-to-speech, completion and embeddings fit the same shape:
 
 ## Not done yet
 
-- The desktop app does not yet declare microphone use
-  (`NSMicrophoneUsageDescription` in the Tauri bundle's `Info.plist`). Until it
-  does, macOS will refuse recording inside the packaged app and `VoiceInput`
-  will show its "access was denied" message. Recording works in a browser tab.
+- The desktop app declares microphone use (`NSMicrophoneUsageDescription` in
+  `apps/desktop/src-tauri/Info.plist`, which Tauri merges into the bundle and
+  embeds in the `tauri dev` binary), so macOS can ask instead of refusing.
+  Not yet confirmed on a real Mac: under `make run-local` macOS may attribute
+  the request to the terminal that launched the app, in which case that
+  terminal needs microphone access.
 - No streaming or live partial transcripts: one recording in, one text out.
 - No model downloads or management; you install and run the model yourself.

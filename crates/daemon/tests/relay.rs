@@ -875,6 +875,139 @@ async fn the_real_daemon_is_reachable_through_the_relay_with_its_token() {
     assert_eq!(reply.error().code, "unknown_machine");
 }
 
+/// Connects a real daemon to `relay` over its own API; returns the machine id.
+async fn connect_real_daemon(daemon: &RealDaemon, relay: &RunningRelay) -> String {
+    let headers = [
+        ("authorization", format!("Bearer {TOKEN}")),
+        ("content-type", "application/json".to_string()),
+    ];
+    let body = serde_json::to_vec(&connect_request(relay)).unwrap();
+    let reply = http(daemon.addr, "POST", "/api/relay/connect", &headers, &body).await;
+    assert_eq!(reply.status, 200);
+    let status = wait_for_state(&daemon.core.relay, RelayState::Connected).await;
+    status.machine_id.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_body_the_daemon_refuses_early_is_its_413_and_never_a_502() {
+    let relay = start_relay(relay_config()).await;
+    let daemon = start_real_daemon(Some(TOKEN)).await;
+    let machine = connect_real_daemon(&daemon, &relay).await;
+    let through = format!("/m/{machine}/api/relay/connect");
+    let json = [
+        ("authorization", format!("Bearer {TOKEN}")),
+        ("content-type", "application/json".to_string()),
+    ];
+
+    // Under the relay's 8 MiB limit, over what the daemon takes as JSON. The
+    // daemon answers and hangs up while most of the body is still on its way;
+    // the caller must get that answer, exactly as it would directly.
+    for round in 0..12 {
+        let mib = 3 + round % 5;
+        let padding = "a".repeat(mib * 1024 * 1024);
+        let body = format!(r#"{{"relay_url": "{padding}"}}"#);
+
+        let direct = http(
+            daemon.addr,
+            "POST",
+            "/api/relay/connect",
+            &json,
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(direct.status, 413);
+        let reply = http(relay.addr, "POST", &through, &json, body.as_bytes()).await;
+        let text = String::from_utf8_lossy(&reply.body).to_string();
+        assert_eq!(reply.status, 413, "round {round}, {mib} MiB: {text}");
+        assert!(!reply.is_from_relay(), "round {round}: {text}");
+        assert!(!text.contains("could not reach its own HTTP port"));
+    }
+
+    // The same with no token: the daemon's 401, not the relay's guess.
+    let body = vec![b'a'; 4 * 1024 * 1024];
+    for _ in 0..4 {
+        let reply = http(relay.addr, "POST", &through, &[], &body).await;
+        assert_eq!(
+            reply.status,
+            401,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert!(!reply.is_from_relay());
+    }
+
+    // The link survived all of it.
+    let status = format!("/m/{machine}/api/relay/status");
+    let reply = http(relay.addr, "GET", &status, &json[..1], b"").await;
+    assert_eq!(reply.status, 200);
+}
+
+/// A local server that answers as soon as it has read the request head and
+/// hangs up at once, leaving the body unread: the worst case of a daemon
+/// refusing a request early. It reads at least `read_first` bytes before it
+/// answers.
+async fn start_hasty_daemon(read_first: usize) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                let mut buffer = [0u8; 16 * 1024];
+                // The relay's own probe is a GET with no body to wait for.
+                while !seen.windows(4).any(|window| window == b"\r\n\r\n")
+                    || (seen.len() < read_first && !seen.starts_with(b"GET"))
+                {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                // The probe must see a 401 before the service will connect.
+                let answer: &[u8] = if seen.starts_with(b"GET") {
+                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 413 Payload Too Large\r\ncontent-type: text/plain\r\n\
+                      content-length: 9\r\nconnection: close\r\n\r\ntoo large"
+                };
+                let _ = stream.write_all(answer).await;
+            });
+        }
+    });
+    (addr, task)
+}
+
+#[tokio::test]
+async fn an_answer_sent_before_the_body_was_read_still_reaches_the_caller() {
+    for read_first in [0, 64 * 1024, 2 * 1024 * 1024] {
+        let relay = start_relay(relay_config()).await;
+        let (local, _daemon) = start_hasty_daemon(read_first).await;
+        let (service, _events, _tmp) = new_service();
+        service
+            .connect(connect_request(&relay), &format!("http://{local}"))
+            .await
+            .unwrap();
+        let machine = wait_for_state(&service, RelayState::Connected)
+            .await
+            .machine_id
+            .unwrap();
+        let body = vec![b'a'; 5 * 1024 * 1024];
+        for round in 0..6 {
+            let target = format!("/m/{machine}/api/anything");
+            let reply = http(relay.addr, "POST", &target, &[], &body).await;
+            let text = String::from_utf8_lossy(&reply.body).to_string();
+            assert_eq!(
+                reply.status, 413,
+                "read {read_first}, round {round}: {text}"
+            );
+            assert_eq!(text, "too large");
+            assert!(!reply.is_from_relay());
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_daemon_with_no_token_refuses_to_be_connected_to_a_relay() {
     let relay = start_relay(relay_config()).await;

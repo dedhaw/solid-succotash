@@ -97,7 +97,14 @@ export function VoiceInput({
   const start = useCallback(async () => {
     setProblem(null);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      report("Recording is not available in this window.");
+      // Browsers only offer the microphone to pages loaded over https or from
+      // this machine. On a plain http address (the phone UI reached by IP,
+      // say) the API is simply absent, which is not a permission problem.
+      report(
+        window.isSecureContext === false
+          ? "The browser only allows recording on a secure page. Open Workspace over https, or on the machine itself (localhost), to dictate."
+          : "Recording is not available in this window.",
+      );
       return;
     }
     setPhase("starting");

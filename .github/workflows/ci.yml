@@ -1,5 +1,9 @@
 # Fast checks, on every pull request (including stacked ones) and on pushes to
 # main. Slow tests and the full platform matrix run in production.yml.
+#
+# A pull request runs only the tests its change needs: scripts/affected.sh
+# decides, from the files changed. A push to main runs the whole fast suite, so
+# anything the selection missed is caught right after merge.
 name: CI
 
 on:
@@ -19,11 +23,38 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  rust:
-    name: Rust
+  changes:
+    name: What changed
     runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+      rust_features: ${{ steps.plan.outputs.rust_features }}
+      web: ${{ steps.plan.outputs.web }}
+    env:
+      AFFECTED_FULL: ${{ github.event_name == 'push' && '1' || '' }}
+      BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'origin/main' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the selection rules
+        run: scripts/affected.test.sh
+      - name: Decide which tests to run
+        id: plan
+        run: scripts/affected.sh plan "$BASE" | tee -a "$GITHUB_OUTPUT"
+
+  rust:
+    name: Rust
+    needs: changes
+    if: needs.changes.outputs.rust != 'none'
+    runs-on: ubuntu-latest
+    env:
+      AFFECTED_FULL: ${{ github.event_name == 'push' && '1' || '' }}
+      BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'origin/main' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -32,14 +63,21 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings
-      - name: Fast tests
-        run: cargo test
+      - name: Fast tests (${{ needs.changes.outputs.rust == 'all' && 'all' || needs.changes.outputs.rust_features }})
+        run: scripts/affected.sh rust "$BASE"
 
   web:
     name: UI
+    needs: changes
+    if: needs.changes.outputs.web != 'none'
     runs-on: ubuntu-latest
+    env:
+      AFFECTED_FULL: ${{ github.event_name == 'push' && '1' || '' }}
+      BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'origin/main' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
@@ -49,8 +87,8 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
-      - name: Fast tests
-        run: npm test
+      - name: Fast tests (${{ needs.changes.outputs.web }})
+        run: scripts/affected.sh web "$BASE"
       - name: Build
         run: npm run build
 
@@ -85,7 +123,7 @@ jobs:
   required:
     name: All checks passed
     if: always()
-    needs: [rust, web, desktop]
+    needs: [changes, rust, web, desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Check the result of every job

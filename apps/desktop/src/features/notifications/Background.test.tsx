@@ -55,7 +55,9 @@ function stubWebNotification(permission: NotificationPermission) {
 function emit(payload: unknown, overrides: Partial<DaemonEvent> = {}) {
   const event = { topic: "notify", kind: "notification", payload, ts_ms: Date.now(), ...overrides };
   act(() => {
-    for (const { handler } of [...mocks.handlers]) handler(event);
+    for (const { handler, topic } of [...mocks.handlers]) {
+      if (!topic || topic === event.topic) handler(event);
+    }
   });
 }
 
@@ -85,7 +87,7 @@ afterEach(() => {
 describe("notification toasts", () => {
   it("listens to the notify topic and shows nothing until something happens", () => {
     render(<Background />);
-    expect(mocks.handlers.map((entry) => entry.topic)).toEqual(["notify"]);
+    expect(mocks.handlers.map((entry) => entry.topic)).toEqual(["notify", "connection"]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -168,11 +170,56 @@ describe("notification toasts", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Half a payload");
   });
 
+  it("does not announce a change to the history, such as an agent the user stopped", async () => {
+    stubWebNotification("granted");
+    render(<Background />);
+    emit({ unread: 1 }, { kind: "history" });
+    // Even if a daemon sent the entry along with it.
+    emit({ ...done, title: "claude stopped in feat-login", level: "info" }, { kind: "history" });
+    emit({ ...done, id: "fresh", title: "fresh one" });
+    await waitFor(() => expect(webShown).toHaveBeenCalledTimes(1));
+    expect(webShown).toHaveBeenLastCalledWith("fresh one", expect.anything());
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.queryByText("claude stopped in feat-login")).not.toBeInTheDocument();
+  });
+
+  it("does not announce old notifications again when the stream reconnects", async () => {
+    stubWebNotification("granted");
+    render(<Background />);
+    emit(done);
+    await waitFor(() => expect(webShown).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    emit({}, { topic: "connection", kind: "open" });
+    emit(done);
+    emit({ ...done, id: "n2", title: "gemini finished in docs" });
+    await waitFor(() => expect(webShown).toHaveBeenCalledTimes(2));
+    expect(webShown).toHaveBeenLastCalledWith("gemini finished in docs", expect.anything());
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+  });
+
+  it("reloads the sound setting when the stream reconnects", async () => {
+    stubWebNotification("granted");
+    render(<Background />);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(1));
+    // Turned off on another device while this one was disconnected.
+    mocks.api.mockResolvedValue({ agents: true, terminals: "off", sound: false });
+    emit({}, { topic: "connection", kind: "open" });
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(2));
+    emit(done);
+    await waitFor(() => expect(webShown).toHaveBeenCalledTimes(1));
+    expect(webShown).toHaveBeenLastCalledWith(
+      done.title,
+      expect.objectContaining({ silent: true }),
+    );
+  });
+
   it("stops listening when unmounted", () => {
     const { unmount } = render(<Background />);
     unmount();
     expect(mocks.handlers).toHaveLength(0);
-    expect(mocks.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(mocks.unsubscribe).toHaveBeenCalledTimes(2);
   });
 });
 

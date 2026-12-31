@@ -7,14 +7,22 @@
 //! happened before it arrived.
 //!
 //! Each terminal runs three plain threads, because pty I/O is blocking:
-//! a reader (pty output into scrollback and the live broadcast), a writer
-//! (queued input into the pty) and a waiter (owns the child, notices the exit,
-//! carries out kills).
+//! a reader (pty output into the scrollback), a writer (queued input into the
+//! pty) and a waiter (owns the child, notices the exit, carries out kills).
+//!
+//! Attached clients do not get a queue each. A client remembers how far into
+//! the terminal's output it has read and takes everything newer from the
+//! scrollback whenever it is ready for more ([`LiveOutput`]). A burst of output
+//! therefore reaches a client as a few large pieces, a slow client costs no
+//! memory and holds nobody back, and a client that falls further behind than
+//! the scrollback is told so instead of silently missing bytes.
 //!
 //! Other features start processes through [`Spawner`], which this service
 //! implements. See `docs/features/terminal.md`.
 
 mod scrollback;
+#[cfg(unix)]
+mod signal;
 
 #[cfg(test)]
 mod tests;
@@ -29,7 +37,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use tokio::sync::broadcast;
+use tokio::sync::watch;
 use workspace_protocol::terminal::{CreateTerminal, TerminalCreated, TerminalExited, TerminalInfo};
 
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
@@ -51,6 +59,9 @@ const EXIT_POLL: Duration = Duration::from_millis(20);
 /// before announcing the exit. Only reached when something else (a background
 /// job) still holds the terminal open.
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a process gets to end after a hang-up before it is force-killed.
+#[cfg(unix)]
+const KILL_GRACE: Duration = Duration::from_millis(250);
 
 /// Held while a pty is opened and its process started. Opening a pty is not
 /// safe to do from several threads at once on macOS (it fails now and then),
@@ -59,11 +70,17 @@ const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 /// keep the pty open after its own process ended.
 static PTY_SETUP: Mutex<()> = Mutex::new(());
 
-/// Something a terminal emitted, delivered to every attached client.
+/// Something a terminal emitted, as one attached client receives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
-    /// Raw bytes written by the process.
-    Data(Arc<[u8]>),
+    /// Raw bytes written by the process: everything since this client's
+    /// previous `Data` or `Reset`.
+    Data(Vec<u8>),
+    /// The client fell further behind than the scrollback reaches, so some
+    /// output can no longer be given to it. These bytes are the whole current
+    /// scrollback: the client should discard what it has shown and start again
+    /// from them.
+    Reset(Vec<u8>),
     /// The process ended; the code is `None` when it was killed.
     Exited(Option<i32>),
 }
@@ -76,7 +93,59 @@ pub struct Attachment {
     /// `Some` if the process had already ended: `Some(None)` means killed.
     pub exit: Option<Option<i32>>,
     /// Live output from here on.
-    pub output: broadcast::Receiver<Output>,
+    pub output: LiveOutput,
+}
+
+/// One client's view of a terminal's output from the moment it attached.
+pub struct LiveOutput {
+    state: Arc<Mutex<State>>,
+    changed: watch::Receiver<()>,
+    /// Position in the terminal's output this client has been given up to.
+    position: u64,
+    /// Whether this client has been told that the process ended.
+    exit_seen: bool,
+}
+
+impl LiveOutput {
+    /// Waits for the next thing to tell this client. Returns `None` once the
+    /// terminal has been removed and everything it produced was delivered.
+    ///
+    /// All output produced since the previous call comes back as one piece, so
+    /// a client that takes a while over each piece still keeps up with a
+    /// burst. Safe to use in `tokio::select!`: nothing is lost if the future
+    /// is dropped before it completes.
+    pub async fn recv(&mut self) -> Option<Output> {
+        loop {
+            if let Some(output) = self.take() {
+                return Some(output);
+            }
+            if self.changed.changed().await.is_err() {
+                // The terminal is gone. Its last output and its exit may have
+                // landed since the check above.
+                return self.take();
+            }
+        }
+    }
+
+    fn take(&mut self) -> Option<Output> {
+        let state = lock(&self.state);
+        let end = state.scrollback.end();
+        if end > self.position {
+            let output = match state.scrollback.since(self.position) {
+                Some(bytes) => Output::Data(bytes),
+                None => Output::Reset(state.scrollback.to_vec()),
+            };
+            self.position = end;
+            return Some(output);
+        }
+        match state.exit {
+            Some(exit_code) if !self.exit_seen => {
+                self.exit_seen = true;
+                Some(Output::Exited(exit_code))
+            }
+            _ => None,
+        }
+    }
 }
 
 pub struct Service {
@@ -102,8 +171,11 @@ struct Shared {
     cwd: String,
     /// Creation order, for a stable list.
     seq: u64,
-    state: Mutex<State>,
-    output: broadcast::Sender<Output>,
+    /// True for the user's own shell: a terminal started without a program.
+    shell: bool,
+    state: Arc<Mutex<State>>,
+    /// Signalled, after `state` changed, to wake attached clients.
+    changed: watch::Sender<()>,
     events: EventBus,
 }
 
@@ -213,13 +285,18 @@ impl Service {
     /// clients can be attached at once.
     pub fn attach(&self, id: &str) -> Result<Attachment> {
         self.with(id, |terminal| {
-            // Subscribing under the same lock the reader publishes under means
-            // every byte is in exactly one of `scrollback` and `output`.
+            // The copy and the position are taken under one lock, so every
+            // byte is in exactly one of `scrollback` and `output`.
             let state = lock(&terminal.shared.state);
             Ok(Attachment {
                 scrollback: state.scrollback.to_vec(),
                 exit: state.exit,
-                output: terminal.shared.output.subscribe(),
+                output: LiveOutput {
+                    state: terminal.shared.state.clone(),
+                    changed: terminal.shared.changed.subscribe(),
+                    position: state.scrollback.end(),
+                    exit_seen: state.exit.is_some(),
+                },
             })
         })
     }
@@ -268,17 +345,18 @@ impl Service {
             }
         };
 
-        let (output, _) = broadcast::channel(1024);
+        let (changed, _) = watch::channel(());
         let shared = Arc::new(Shared {
             id: uuid::Uuid::new_v4().to_string(),
             title,
             cwd: cwd.to_string_lossy().into_owned(),
             seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
-            state: Mutex::new(State {
+            shell: spec.program.is_none(),
+            state: Arc::new(Mutex::new(State {
                 scrollback: Scrollback::new(SCROLLBACK_BYTES),
                 exit: None,
-            }),
-            output,
+            })),
+            changed,
             events: self.ctx.events.clone(),
         });
 
@@ -363,6 +441,7 @@ impl Shared {
             cwd: self.cwd.clone(),
             running: exit.is_none(),
             exit_code: exit.flatten(),
+            shell: self.shell,
         }
     }
 }
@@ -474,18 +553,16 @@ fn resolve_title(title: Option<String>, program: Option<&str>, command: &Command
     }
 }
 
-/// Reader thread: pty output into scrollback and out to attached clients,
-/// until the pty reports end-of-file.
+/// Reader thread: pty output into the scrollback, where attached clients pick
+/// it up, until the pty reports end-of-file.
 fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc::Sender<()>) {
     let mut buffer = [0u8; 8192];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
-                let mut state = lock(&shared.state);
-                state.scrollback.push(&buffer[..read]);
-                // No receivers just means nobody is watching right now.
-                let _ = shared.output.send(Output::Data(buffer[..read].into()));
+                lock(&shared.state).scrollback.push(&buffer[..read]);
+                shared.changed.send_replace(());
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             // Linux reports a closed pty as EIO rather than end-of-file.
@@ -528,11 +605,9 @@ fn wait_for_exit(
                 Err(_) => break None,
             },
             // Asked to kill, or the terminal was dropped (the service went
-            // away). `kill` hangs up first, then forces the issue if the
-            // process ignores that.
+            // away).
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end_process(child.as_mut());
                 break None;
             }
         }
@@ -541,11 +616,8 @@ fn wait_for_exit(
     // Let the reader finish, so the last output comes before the exit.
     let _ = drained.recv_timeout(DRAIN_TIMEOUT);
 
-    {
-        let mut state = lock(&shared.state);
-        state.exit = Some(exit_code);
-        let _ = shared.output.send(Output::Exited(exit_code));
-    }
+    lock(&shared.state).exit = Some(exit_code);
+    shared.changed.send_replace(());
     shared.events.publish(
         "terminal",
         "exited",
@@ -554,4 +626,38 @@ fn wait_for_exit(
             exit_code,
         },
     );
+}
+
+/// Ends the process and whatever it started: a hang-up for its whole process
+/// group, then a forced kill of the group if the process is still there after
+/// `KILL_GRACE`. Returns once the process has been reaped.
+///
+/// The process is the leader of its own session and process group (the pty
+/// layer starts it that way), so the group is the command a program was
+/// started with plus its children. Signalling only the process would leave a
+/// child that ignores the hang-up running with nobody watching it.
+///
+/// If the process itself ends on the hang-up, the group is not force-killed:
+/// a child that chose to ignore hang-ups (`nohup`) is left alone, as it would
+/// be when any other terminal closes.
+fn end_process(child: &mut (dyn Child + Send + Sync)) {
+    #[cfg(unix)]
+    if let Some(group) = child.process_id().and_then(|pid| i32::try_from(pid).ok()) {
+        signal::send_to_group(group, signal::Signal::HangUp);
+        let deadline = std::time::Instant::now() + KILL_GRACE;
+        while std::time::Instant::now() < deadline {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(EXIT_POLL);
+        }
+        // Not reaped yet, so the id still names this group and nothing else.
+        signal::send_to_group(group, signal::Signal::Kill);
+        let _ = child.wait();
+        return;
+    }
+    // Elsewhere, or without a process id: the pty layer's own kill, which
+    // reaches the process only.
+    let _ = child.kill();
+    let _ = child.wait();
 }

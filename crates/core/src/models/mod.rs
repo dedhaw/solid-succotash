@@ -19,6 +19,7 @@ mod wav;
 #[cfg(test)]
 mod tests;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -51,7 +52,10 @@ pub enum ModelError {
     Invalid(String),
     #[error("the audio is too large: {size} bytes, and the limit is {limit}")]
     TooLarge { size: usize, limit: usize },
-    #[error("program not found: {0}. Use a full path, or a name on the daemon's PATH.")]
+    #[error(
+        "program not found: {0}. Use a full path, or a name on the daemon's PATH \
+         (Homebrew and the usual bin directories in your home folder are searched too)."
+    )]
     ProgramNotFound(String),
     #[error("timed out after {secs} seconds")]
     Timeout { secs: u64 },
@@ -100,13 +104,22 @@ pub struct Service {
     ctx: Context,
     /// Serialises writes of the config file.
     writing: tokio::sync::Mutex<()>,
+    /// Where command backends are looked up, and the `PATH` they run with.
+    search_path: OsString,
 }
 
 impl Service {
     pub fn new(ctx: Context) -> Self {
+        let search_path = crate::path::search_path(std::env::var_os("PATH"), dirs::home_dir());
+        Self::with_search_path(ctx, search_path)
+    }
+
+    /// As [`Service::new`], with the program search path given.
+    fn with_search_path(ctx: Context, search_path: OsString) -> Self {
         let service = Self {
             ctx,
             writing: tokio::sync::Mutex::new(()),
+            search_path,
         };
         // Audio left behind by a daemon that was killed mid-run.
         let _ = std::fs::remove_dir_all(service.tmp_dir());
@@ -234,6 +247,7 @@ impl Service {
                     args,
                     input.path(),
                     language.as_deref(),
+                    &self.search_path,
                     timeout,
                     command::STDOUT_CAP,
                 )
