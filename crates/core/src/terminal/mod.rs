@@ -29,7 +29,7 @@
 
 mod activity;
 #[cfg(unix)]
-mod family;
+pub(crate) mod family;
 mod modes;
 mod scrollback;
 #[cfg(unix)]
@@ -1313,7 +1313,5 @@ fn end_process(child: &mut (dyn Child + Send + Sync), shell: bool) {
 /// kill of what is still there after `KILL_GRACE`.
 #[cfg(unix)]
 fn end_family(started: &[family::Member]) {
-    family::hang_up(started);
-    family::wait_until_gone(started, std::time::Instant::now() + KILL_GRACE);
-    family::kill(started);
+    family::end(started, KILL_GRACE);
 }

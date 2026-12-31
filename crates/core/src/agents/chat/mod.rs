@@ -26,6 +26,8 @@ mod commands;
 mod fork;
 mod housekeeping;
 mod images;
+#[cfg(unix)]
+mod leftovers;
 mod mcp;
 mod shell;
 mod store;
@@ -3902,18 +3904,36 @@ async fn supervise(
     launcher: Arc<Launcher>,
     stop: Arc<Notify>,
 ) {
+    #[cfg(unix)]
+    let mut leftovers = leftovers::Leftovers::of(child.id());
+    #[cfg(unix)]
+    let watching = leftovers.watch(|| {
+        let state = entry.state.lock().unwrap();
+        state.turn_active || state.something_runs()
+    });
+    #[cfg(not(unix))]
+    let watching = std::future::pending::<()>();
+    let mut killed = false;
     let status = tokio::select! {
         status = child.wait() => status,
+        () = watching => unreachable!("it watches until the agent has gone"),
         _ = stop.notified() => {
             match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                 Ok(status) => status,
                 Err(_) => {
+                    killed = true;
                     let _ = child.start_kill();
                     child.wait().await
                 }
             }
         }
     };
+    // An agent that left as asked has ended its commands itself. One that
+    // crashed, or was killed because it would not go, has not.
+    #[cfg(unix)]
+    if killed || !entry.state.lock().unwrap().stopping {
+        leftovers.end().await;
+    }
     // Whatever it printed before going is part of the transcript.
     for mut task in [reader, errors] {
         if tokio::time::timeout(DRAIN_LIMIT, &mut task).await.is_err() {
