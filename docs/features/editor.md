@@ -35,7 +35,9 @@ and a remote one.
   green for added, amber for changed (from `/api/changes/diff`, refetched when
   the file is loaded, saved or picked up from disk; edits not saved yet are
   not marked).
-- A dot on the tab marks unsaved changes. Cmd+S / Ctrl+S saves. Closing a tab
+- A dot on the tab marks unsaved changes. Cmd+S / Ctrl+S saves. On a
+  narrow or touch screen, where there may be no such key, the header has a
+  **Save** button while there is something to save. Closing a tab
   with unsaved changes asks first (**Discard** or Cancel), wherever the close
   came from.
 - Unsaved text survives a reload of the window: it is kept in

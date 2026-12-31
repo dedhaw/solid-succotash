@@ -208,6 +208,22 @@ describe("EditorTabView", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
   });
 
+  it("has a Save button while there are unsaved changes, for a phone without Cmd or Ctrl", async () => {
+    const daemon = repo();
+    const { editor } = await renderMain();
+    // The style sheet is not loaded here, so the button counts as drawn.
+    const save = () => screen.queryByRole("button", { name: "Save main.rs" });
+    expect(save()).toBeNull();
+    await userEvent.type(editor, "// more");
+    await waitFor(() => expect(save()).toBeInTheDocument());
+
+    await userEvent.click(save() as HTMLElement);
+    await waitFor(() => expect(save()).toBeNull());
+    const [put] = daemon.sent("PUT", "/api/fs/file");
+    expect(put?.body).toMatchObject({ path: "src/main.rs", content: "fn main() {}\n// more" });
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+  });
+
   it("marks the tab while the file has unsaved changes", async () => {
     repo();
     const { at, editor } = await renderMain();
