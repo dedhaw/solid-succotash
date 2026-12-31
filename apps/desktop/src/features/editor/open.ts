@@ -1,7 +1,8 @@
 /**
  * Opening files in editor tabs. One editor tab is one file, and the tab's
  * `ref` says which: the root (a worktree, or any folder) and the path inside
- * it. This module has no editor code in it, so any feature can import it.
+ * it. A tab whose `ref` is `review:<worktree>` shows that worktree's
+ * uncommitted changes instead. This module has no editor code in it, so any feature can import it.
  * See docs/ui-shell.md and docs/features/editor.md.
  */
 import { useShell } from "../../app/store";
@@ -25,6 +26,35 @@ export function parseFileRef(ref: string | undefined): { root: string; path: str
   return { root: ref.slice(0, cut), path: ref.slice(cut + 1) };
 }
 
+/** What a review tab's `ref` starts with; the worktree's path follows. */
+const REVIEW = "review:";
+
+/** The `ref` of the editor tab that reviews a worktree's uncommitted changes. */
+export function reviewRef(worktree: string): string {
+  return `${REVIEW}${trimRoot(worktree)}`;
+}
+
+/** The worktree a review tab's `ref` names, or null for any other tab. */
+export function parseReviewRef(ref: string | undefined): string | null {
+  // A file's ref has a newline in it (and a root, which is absolute).
+  if (!ref?.startsWith(REVIEW) || ref.includes("\n")) return null;
+  return ref.slice(REVIEW.length) || null;
+}
+
+/** True for an editor tab with nothing in it yet: no file, and not a review. */
+export function isUntitled(tab: { kind: string; ref?: string }): boolean {
+  return tab.kind === "editor" && !parseFileRef(tab.ref) && !parseReviewRef(tab.ref);
+}
+
+/**
+ * Shows every uncommitted change of a worktree in one tab (`ReviewView.tsx`):
+ * the tab that already reviews it, else a new one in the focused pane.
+ */
+export function openReview(worktree: string): void {
+  if (!worktree) return;
+  useWorkspace.getState().openTab("editor", { ws: worktree, ref: reviewRef(worktree) });
+}
+
 /**
  * Shows a file in an editor tab: the tab that already has it, else a new one
  * in `paneId` or the focused pane. An editor tab with no file is used up,
@@ -32,10 +62,7 @@ export function parseFileRef(ref: string | undefined): { root: string; path: str
  */
 export function openFile(root: string, path: string, paneId?: string): void {
   const workspace = useWorkspace.getState();
-  const blank = findTab(
-    workspace,
-    (tab) => tab.kind === "editor" && !parseFileRef(tab.ref) && untitledText(tab.id) === "",
-  );
+  const blank = findTab(workspace, (tab) => isUntitled(tab) && untitledText(tab.id) === "");
   workspace.openTab("editor", { ref: fileRef(root, path), paneId: paneId ?? blank?.pane.id });
   if (blank) useWorkspace.getState().closeTab(blank.pane.id, blank.tab.id, true);
 }

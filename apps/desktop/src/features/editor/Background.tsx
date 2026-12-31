@@ -11,7 +11,7 @@ import { useWorkspace } from "../../app/workspace/store";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { saveDoc } from "./EditorTab";
-import { openFileAt, parseFileRef } from "./open";
+import { isUntitled, openFileAt, parseFileRef } from "./open";
 import { filesMode, lineMode, setFrontFile } from "./quickOpen";
 import { tabId, useEditor } from "./store";
 import { SAVE_AS_SHORTCUT } from "./UntitledView";
@@ -84,7 +84,7 @@ export function EditorBackground() {
   const file = focused?.kind === "editor" ? parseFileRef(focused.ref) : null;
   const docId = file ? tabId(file.root, file.path) : null;
   // An editor tab with no file yet: saving it asks where to.
-  const untitled = focused?.kind === "editor" && !file && worktree !== null ? focused.id : null;
+  const untitled = focused && isUntitled(focused) && worktree !== null ? focused.id : null;
 
   // "Go to file" and "Go to line" are modes of the command palette.
   usePaletteMode(filesMode);
@@ -184,7 +184,7 @@ export function EditorBackground() {
       run: () => {
         // An editor tab with no file: an untitled buffer, named when it is saved.
         const workspace = useWorkspace.getState();
-        const blank = findTab(workspace, (tab) => tab.kind === "editor" && !parseFileRef(tab.ref));
+        const blank = findTab(workspace, isUntitled);
         if (blank) workspace.activateTab(blank.pane.id, blank.tab.id);
         else workspace.openTab("editor", { fresh: true });
       },
