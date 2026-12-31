@@ -11,7 +11,7 @@
 #
 #   1. builds `workspaced` and starts it with a fresh data dir and a token
 #      generated for this run (the daemon refuses a non-loopback address
-#      without one);
+#      without one), and four spare daemons that scenarios may restart;
 #   2. creates throwaway fixture git repositories (repo-01 .. repo-NN);
 #   3. builds the UI and serves it with Vite on the same address;
 #   4. compiles the corpus and runs `attest exec`;
@@ -20,8 +20,9 @@
 # Environment:
 #   BDD_UI_PORT      UI port (default 1520). Never 1420: that is `make dev-web`.
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
+#                    The four ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
-#   BDD_REPOS        how many fixture repositories to create (default 40).
+#   BDD_REPOS        how many fixture repositories to create (default 50).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
 #                    `dev`: the Vite dev server, exactly as `make dev-web`.
 #   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
@@ -38,7 +39,7 @@ cd "$ROOT"
 
 UI_PORT="${BDD_UI_PORT:-1520}"
 DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
-REPOS="${BDD_REPOS:-40}"
+REPOS="${BDD_REPOS:-50}"
 ATTEST=(npx --no-install attest)
 
 say() { printf 'bdd: %s\n' "$*" >&2; }
@@ -67,20 +68,26 @@ HOST="${BDD_HOST:-$(lan_address)}"
 
 port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 port_free "$UI_PORT" || die "port $UI_PORT is in use; set BDD_UI_PORT to a free one."
-port_free "$DAEMON_PORT" || die "port $DAEMON_PORT is in use; set BDD_DAEMON_PORT to a free one."
+SPARES=(1 2 3 4)
+for n in 0 "${SPARES[@]}"; do
+  port=$((DAEMON_PORT + n))
+  port_free "$port" || die "port $port is in use; set BDD_DAEMON_PORT to the first of five free ones."
+done
 
 WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/workspace-bdd.XXXXXX")" && pwd -P)"
 DAEMON_PID=""
 UI_PID=""
+SPARE_PIDS=()
 
 cleanup() {
   local code=$?
   trap - EXIT INT TERM
-  # Only the two processes this script started, by pid.
-  for pid in "$UI_PID" "$DAEMON_PID"; do
+  # Only the processes this script started, by pid. `${a[@]+...}`: an empty
+  # list is an unset variable to the bash macOS has.
+  for pid in "$UI_PID" "$DAEMON_PID" ${SPARE_PIDS[@]+"${SPARE_PIDS[@]}"}; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
-  for pid in "$UI_PID" "$DAEMON_PID"; do
+  for pid in "$UI_PID" "$DAEMON_PID" ${SPARE_PIDS[@]+"${SPARE_PIDS[@]}"}; do
     [ -n "$pid" ] && wait "$pid" 2>/dev/null || true
   done
   if [ "${BDD_KEEP:-}" = 1 ]; then
@@ -133,15 +140,77 @@ TOKEN="$(openssl rand -hex 24)"
 # prompt, so no scenario depends on anyone's dotfiles and no run report or
 # screenshot carries this machine's host or user name.
 mkdir -p "$WORK/home"
+# Settings shows the machine's name and its VPN, and so do the screenshots of
+# a published run. The daemons describe a made-up machine: the name below, and
+# what the stand-ins for the VPN tools say (tests/bdd/fakes).
+MACHINE="danas-laptop"
+mkdir -p "$WORK/vpn"
+for tool in tailscale zerotier-cli netbird; do
+  printf '#!/bin/sh\nexec /bin/sh "%s" %s "$@"\n' "$ROOT/tests/bdd/fakes/vpn.sh" "$tool" \
+    >"$WORK/vpn/$tool"
+  chmod +x "$WORK/vpn/$tool"
+done
 printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
 say "starting workspaced on $HOST:$DAEMON_PORT"
 # The token goes in through the environment, never the command line, so it
 # does not show up in `ps`.
-HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
-  "$DAEMON_BIN" --host "$HOST" --port "$DAEMON_PORT" --data-dir "$WORK/data" \
-  >"$WORK/daemon.log" 2>&1 &
+serve() { # port, data dir
+  HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
+    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" \
+    exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
+}
+# No text in a run's report names the machine, only its pictures do, so nothing
+# could find a real name afterwards. The token goes in through stdin.
+made_up() { # url
+  local facts what
+  for what in self providers; do
+    facts="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
+      curl -fsS --max-time 20 -H @- "$1/api/network/$what")" || return 1
+    case "$facts" in *"\"$MACHINE\""*) ;; *) return 1 ;; esac
+  done
+}
+real_machine="shows this computer's own name or VPN, which would end up in the screenshots."
+serve "$DAEMON_PORT" "$WORK/data" >"$WORK/daemon.log" 2>&1 &
 DAEMON_PID=$!
 wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
+made_up "http://$HOST:$DAEMON_PORT" || die "the daemon $real_machine"
+
+# The spare daemons: one per scenario that restarts its machine's daemon,
+# which the shared one cannot be. Each is stopped (SIGTERM, as a reboot does)
+# and started again on the same data when a file called `restart` appears in
+# its folder; `starts` counts how often it was started. They have a stand-in
+# for the `claude` CLI, so a scenario can talk to an agent.
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/claude.mjs" \
+  >"$WORK/bin/claude"
+chmod +x "$WORK/bin/claude"
+keep_spare() { # port, folder
+  local pid="" starts=0
+  trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait; exit 0' TERM INT
+  PATH="$WORK/bin:$PATH"
+  while :; do
+    serve "$1" "$2/data" >>"$2/daemon.log" 2>&1 &
+    pid=$!
+    starts=$((starts + 1))
+    echo "$starts" >"$2/starts"
+    while [ ! -e "$2/restart" ]; do sleep 0.2; done
+    rm -f "$2/restart"
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+}
+SPARE_FACTS=""
+for n in "${SPARES[@]}"; do
+  dir="$WORK/spare-$n"
+  mkdir -p "$dir"
+  keep_spare $((DAEMON_PORT + n)) "$dir" &
+  SPARE_PIDS+=($!)
+  url="http://$HOST:$((DAEMON_PORT + n))"
+  wait_for "$url/health" "Spare daemon $n" "$dir/daemon.log"
+  made_up "$url" || die "spare daemon $n $real_machine"
+  export "BDD_SPARE_${n}_URL=$url"
+  SPARE_FACTS="$SPARE_FACTS${SPARE_FACTS:+,}\"spare-$n\":{\"url\":\"$url\",\"dir\":\"$dir\"}"
+done
 
 # 3. The UI. By default the same code `make dev-web` serves, built once and
 #    served as static files: a page load is then a few dozen requests. The dev
@@ -167,8 +236,8 @@ wait_for "http://$HOST:$UI_PORT/" "The UI" "$WORK/ui.log"
 export BDD_UI_URL="http://$HOST:$UI_PORT"
 export BDD_DAEMON_URL="http://$HOST:$DAEMON_PORT"
 export BDD_RUN_FACTS="$WORK/bdd-run.json"
-(umask 077 && printf '{"url":"%s","token":"%s","fixtures":"%s"}\n' \
-  "$BDD_DAEMON_URL" "$TOKEN" "$FIXTURES" >"$BDD_RUN_FACTS")
+(umask 077 && printf '{"url":"%s","token":"%s","fixtures":"%s","spares":{%s}}\n' \
+  "$BDD_DAEMON_URL" "$TOKEN" "$FIXTURES" "$SPARE_FACTS" >"$BDD_RUN_FACTS")
 
 "${ATTEST[@]}" compile --strict --app tests/bdd >&2 || exit 2
 

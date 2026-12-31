@@ -88,6 +88,7 @@ impl Fixture {
             prompt: None,
             title: None,
             model: None,
+            effort: None,
         }
     }
 
@@ -334,12 +335,12 @@ async fn antigravity_starts_with_its_interactive_prompt_flag() {
     assert_eq!(requests[0].program, "/fake/bin/agy");
     assert_eq!(
         requests[0].args,
-        ["--prompt-interactive", "Fix the flaky test"]
+        ["--no-server", "--prompt-interactive", "Fix the flaky test"]
     );
 
     let idle = fx.service.start(fx.request("agy")).await.unwrap();
     assert_eq!(idle.title, "Antigravity");
-    assert!(fx.spawner.requests()[1].args.is_empty());
+    assert_eq!(fx.spawner.requests()[1].args, ["--no-server"]);
 }
 
 #[tokio::test]
@@ -347,7 +348,7 @@ async fn titles_default_to_the_provider_and_long_prompts_are_shortened() {
     let fx = Fixture::new(all_installed());
     let plain = fx.service.start(fx.request("codex")).await.unwrap();
     assert_eq!(plain.title, "Codex");
-    assert!(fx.spawner.requests()[0].args.is_empty());
+    assert_eq!(fx.spawner.requests()[0].args, ["--no-daemon"]);
 
     let mut long = fx.request("codex");
     long.prompt = Some("word ".repeat(40));
@@ -1767,7 +1768,7 @@ async fn a_running_session_is_started_again_in_its_terminal_with_the_resume_argu
             reports: true,
         }
     );
-    assert_eq!(respawns[1].1.args, ["resume", "--last"]);
+    assert_eq!(respawns[1].1.args, ["--no-daemon", "resume", "--last"]);
     assert_eq!(respawns[1].1.cwd, PathBuf::from(fx.worktree("wt-b")));
     // No known way to carry on: started afresh, again without the prompt.
     assert!(respawns[2].1.args.is_empty());
@@ -1829,8 +1830,8 @@ async fn a_session_is_started_with_the_model_asked_for_and_again_after_a_restart
         requests[0].args,
         ["--model", "sonnet", "--", "Refactor auth"]
     );
-    assert_eq!(requests[1].args, ["--model", "gpt-6-luna"]);
-    assert!(requests[2].args.is_empty());
+    assert_eq!(requests[1].args, ["--no-daemon", "--model", "gpt-6-luna"]);
+    assert_eq!(requests[2].args, ["--no-server"]);
     assert_eq!(
         fx.service.sessions().await[0].model.as_deref(),
         Some("sonnet")
@@ -1848,13 +1849,92 @@ async fn a_session_is_started_with_the_model_asked_for_and_again_after_a_restart
     assert_eq!(respawns[1].0, codex.terminal_id);
     assert_eq!(
         respawns[1].1.args,
-        ["resume", "--last", "--model", "gpt-6-luna"]
+        ["--no-daemon", "resume", "--last", "--model", "gpt-6-luna"]
     );
-    assert_eq!(respawns[2].1.args, ["--continue"]);
+    assert_eq!(respawns[2].1.args, ["--no-server"]);
     assert_eq!(
         fx.service.sessions().await[1].model.as_deref(),
         Some("gpt-6-luna")
     );
+}
+
+#[tokio::test]
+async fn opencode_gets_its_model_in_the_environment_at_the_start_and_after_a_restart() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("opencode");
+    request.prompt = Some("Fix it".into());
+    request.model = Some("opencode/big-pickle".into());
+    fx.service.start(request).await.unwrap();
+    let env = [
+        ("PATH".to_string(), FAKE_PATH.to_string()),
+        (
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            r#"{"model":"opencode/big-pickle"}"#.to_string(),
+        ),
+    ];
+    let started = &fx.spawner.requests()[0];
+    assert_eq!(started.args, ["--standalone", "--prompt", "Fix it"]);
+    assert_eq!(started.env, env);
+
+    let fx = fx.restart(all_installed());
+    let again = &fx.spawner.respawns()[0].1;
+    assert_eq!(again.args, ["--standalone", "--continue"]);
+    assert_eq!(again.env, env);
+}
+
+#[tokio::test]
+async fn claude_code_that_was_never_used_comes_back_afresh() {
+    let fx = Fixture::new(all_installed());
+    let used = fx.start_in("claude", "wt-a").await;
+    fx.start_in("claude", "wt-b").await;
+    let home = fx.root().join("home");
+    let name = used
+        .worktree
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "-");
+    let kept = home.join(".claude/projects").join(name);
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("1.jsonl"), "{}").unwrap();
+
+    let fx = fx.restart(all_installed().home(home));
+    let respawns = fx.spawner.respawns();
+    assert_eq!(respawns[0].1.args, ["--continue"]);
+    assert!(respawns[1].1.args.is_empty());
+}
+
+#[tokio::test]
+async fn antigravity_comes_back_in_its_folders_own_conversation_or_afresh() {
+    let fx = Fixture::new(all_installed());
+    let used = fx.start_in("agy", "wt-a").await;
+    fx.start_in("agy", "wt-b").await;
+    let home = fx.root().join("home");
+    let cache = home.join(".gemini/antigravity-cli/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    // The folder above both has one as well, which `--continue` would open.
+    let known = json!({ used.worktree.as_str(): "conv-1", fx.root().to_str().unwrap(): "conv-2" });
+    std::fs::write(cache.join("last_conversations.json"), known.to_string()).unwrap();
+
+    let fx = fx.restart(all_installed().home(home));
+    let respawns = fx.spawner.respawns();
+    assert_eq!(
+        respawns[0].1.args,
+        ["--no-server", "--conversation", "conv-1"]
+    );
+    assert_eq!(respawns[1].1.args, ["--no-server"]);
+}
+
+#[tokio::test]
+async fn an_older_cli_is_not_given_a_flag_it_does_not_know() {
+    let fx = Fixture::new(all_installed().old("codex"));
+    fx.service.start(fx.request("codex")).await.unwrap();
+    fx.service.start(fx.request("agy")).await.unwrap();
+    let requests = fx.spawner.requests();
+    assert!(requests[0].args.is_empty());
+    assert_eq!(requests[1].args, ["--no-server"]);
+
+    let fx = fx.restart(all_installed().old("codex"));
+    let respawns = fx.spawner.respawns();
+    assert_eq!(respawns[0].1.args, ["resume", "--last"]);
+    assert_eq!(respawns[1].1.args, ["--no-server"]);
 }
 
 #[tokio::test]
@@ -1866,8 +1946,7 @@ async fn a_model_that_cannot_go_on_a_command_line_is_refused_and_starts_nothing(
         ("claude", "-m".to_string()),
         ("claude", "a\0b".to_string()),
         ("claude", "x".repeat(201)),
-        // These have no flag for a model, so none can be passed.
-        ("opencode", "opencode/big-pickle".to_string()),
+        // It has no flag for a model, so none can be passed.
         ("plain", "anything".to_string()),
     ] {
         let mut request = fx.request(provider);
@@ -1885,6 +1964,42 @@ async fn a_model_that_cannot_go_on_a_command_line_is_refused_and_starts_nothing(
     let mut request = fx.request("claude");
     request.model = Some("x".repeat(200));
     assert!(fx.service.start(request).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_session_is_started_with_the_effort_asked_for_and_again_after_a_restart() {
+    let fx = Fixture::new(listing_runner(Some(0)));
+    let mut request = fx.request("codex");
+    request.model = Some("gpt-6-luna".into());
+    request.effort = Some(" High ".into());
+    let codex = fx.service.start(request.clone()).await.unwrap();
+    assert_eq!(codex.effort.as_deref(), Some("high"));
+    let effort = ["-c", "model_reasoning_effort=high"];
+    assert_eq!(fx.spawner.requests()[0].args[..2], effort);
+
+    // Codex itself takes any word, so one its model does not have is refused here.
+    request.effort = Some("ultra".into());
+    let refused = fx.service.start(request).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(why)) if why.contains("low, high")),
+        "{refused:?}"
+    );
+    // Antigravity's models say their level themselves.
+    let mut request = fx.request("agy");
+    request.effort = Some("high".into());
+    let refused = fx.service.start(request).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(why)) if why.contains("effort")),
+        "{refused:?}"
+    );
+    assert_eq!(fx.spawner.requests().len(), 1);
+
+    let fx = fx.restart(listing_runner(Some(0)));
+    assert_eq!(fx.spawner.respawns()[0].1.args[..2], effort);
+    assert_eq!(
+        fx.service.sessions().await[0].effort.as_deref(),
+        Some("high")
+    );
 }
 
 #[tokio::test]
@@ -2139,6 +2254,7 @@ async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
             prompt: Some("the-prompt".into()),
             title: Some("Echo at work".into()),
             model: None,
+            effort: None,
         })
         .await
         .unwrap();
@@ -2186,7 +2302,7 @@ async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
 const CLAUDE_ANSWER: &str = r#"{"type":"system","subtype":"hook_started"}
 not json
 {"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"account":{"email":"someone@example.com"},"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"sonnet","displayName":"Sonnet 5.5","description":"Most efficient","resolvedModel":"claude-sonnet-5-5"}]}}}"#;
-const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Hidden","visibility":"hide"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast","visibility":"list"}]}"#;
+const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Hidden","visibility":"hide"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#;
 const AGY_MODELS: &str = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n";
 
 /// Every built-in installed and able to list its models; `codex` is signed
@@ -2239,15 +2355,14 @@ async fn models_are_listed_per_provider_as_each_cli_reports_them() {
     assert_eq!(codex.models[0].name, "GPT-6-Luna");
     assert_eq!(codex.default_label, None);
 
-    // Nothing lists Gemini CLI's models, and opencode cannot be started
-    // with one: both are there, with only their default to pick.
+    // Nothing lists Gemini CLI's models: only its default to pick.
     assert_eq!(
         (models[2].name.as_str(), models[2].models.len()),
         ("Gemini CLI", 0)
     );
     assert_eq!(
-        (models[3].name.as_str(), models[3].models.len()),
-        ("opencode", 0)
+        model_ids(&models[3]),
+        ["opencode/big-pickle", "ollama/qwen4:35b"]
     );
 
     let agy = &models[4];
@@ -2260,6 +2375,7 @@ async fn models_are_listed_per_provider_as_each_cli_reports_them() {
     for command in [
         "/fake/bin/claude -p --input-format stream-json --output-format stream-json --verbose",
         "/fake/bin/codex debug models",
+        "/fake/bin/opencode models",
         "/fake/bin/agy models",
     ] {
         assert!(
@@ -2267,9 +2383,8 @@ async fn models_are_listed_per_provider_as_each_cli_reports_them() {
             "{command}: {calls:?}"
         );
     }
-    assert!(!calls.iter().any(|call| call == "/fake/bin/opencode models"));
     let data_dir = fx.tmp.path().join("data");
-    assert_eq!(fx.runner.directories(), vec![data_dir; 3]);
+    assert_eq!(fx.runner.directories(), vec![data_dir; 4]);
 }
 
 #[tokio::test]
@@ -2304,17 +2419,17 @@ async fn providers_that_are_signed_out_or_not_installed_have_no_models_entry() {
 async fn model_lists_are_kept_until_asked_to_refresh_or_the_sign_in_state_changes() {
     let fx = Fixture::new(listing_runner(Some(0)));
     let first = fx.service.models(false).await;
-    assert_eq!(listings(&fx.runner), 3);
+    assert_eq!(listings(&fx.runner), 4);
 
     // Again at once: the same answer, and no CLI is run for it.
     assert_eq!(fx.service.models(false).await, first);
-    assert_eq!(listings(&fx.runner), 3);
+    assert_eq!(listings(&fx.runner), 4);
 
     // `refresh` asks every CLI again.
     fx.runner.print("agy", Some("new-model\tNew\n"));
     assert_eq!(fx.service.models(false).await, first);
     let refreshed = fx.service.models(true).await;
-    assert_eq!(listings(&fx.runner), 6);
+    assert_eq!(listings(&fx.runner), 8);
     assert_eq!(model_ids(&refreshed[4]), ["new-model"]);
     assert_eq!(refreshed[..4], first[..4]);
 
@@ -2325,7 +2440,7 @@ async fn model_lists_are_kept_until_asked_to_refresh_or_the_sign_in_state_change
     );
     fx.runner.sign("codex", None);
     let changed = fx.service.models(false).await;
-    assert_eq!(listings(&fx.runner), 7);
+    assert_eq!(listings(&fx.runner), 9);
     assert_eq!(model_ids(&changed[1]), ["other"]);
 
     // Signed out: gone, without being asked. Signed in again: asked again.
@@ -2333,10 +2448,10 @@ async fn model_lists_are_kept_until_asked_to_refresh_or_the_sign_in_state_change
     let without = fx.service.models(false).await;
     assert_eq!(without.len(), 4);
     assert!(without.iter().all(|entry| entry.provider != "codex"));
-    assert_eq!(listings(&fx.runner), 7);
+    assert_eq!(listings(&fx.runner), 9);
     fx.runner.sign("codex", Some(0));
     assert_eq!(fx.service.models(false).await.len(), 5);
-    assert_eq!(listings(&fx.runner), 8);
+    assert_eq!(listings(&fx.runner), 10);
 }
 
 #[tokio::test]
@@ -2348,6 +2463,7 @@ async fn a_cli_that_gives_no_list_is_there_with_no_models() {
         .print("agy", Some("error: something about someone@example.com\n"));
     fx.runner
         .print("claude", Some("{\"type\":\"system\"}\nnot json\n"));
+    fx.runner.print("opencode", None);
     let models = fx.service.models(false).await;
     assert_eq!(models.len(), 5);
     for entry in &models {
@@ -2355,13 +2471,13 @@ async fn a_cli_that_gives_no_list_is_there_with_no_models() {
         assert_eq!(entry.default_label, None);
     }
     assert!(!format!("{models:?}").contains("someone@example.com"));
-    assert_eq!(listings(&fx.runner), 3);
+    assert_eq!(listings(&fx.runner), 4);
 
     // It is left alone for a moment, not asked again with every call, and a
     // refresh asks it at once.
     fx.runner.print("codex", Some(CODEX_MODELS));
     assert!(fx.service.models(false).await[1].models.is_empty());
-    assert_eq!(listings(&fx.runner), 3);
+    assert_eq!(listings(&fx.runner), 4);
     assert_eq!(model_ids(&fx.service.models(true).await[1]), ["gpt-6-luna"]);
 }
 

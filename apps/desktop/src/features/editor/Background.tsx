@@ -162,6 +162,7 @@ export function EditorBackground() {
       title: "Go to file",
       group: "Editor",
       shortcut: "Mod+P",
+      over: ["palette"],
       keywords: ["quick open", "find", "search", "open"],
       enabled: worktree !== null,
       run: () => openPalette(""),
@@ -172,6 +173,7 @@ export function EditorBackground() {
       group: "Editor",
       // VS Code's key on every platform, the Mac included.
       shortcut: "Ctrl+G",
+      over: ["palette"],
       keywords: ["jump", "line number", "column"],
       run: () => openPalette(":"),
     },

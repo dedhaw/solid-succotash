@@ -78,7 +78,7 @@ export function AgentName({
   const lines = [title ? `${shown}: ${title}` : shown];
   if (menu) lines.push(`Model: ${model}`);
   if (worktree) lines.push(`Worktree: ${worktree}`);
-  const full = title || lines.length > 1 ? lines.join("\n") : undefined;
+  const full = lines.join("\n");
   return (
     <>
       <span className="st-tab-icon">

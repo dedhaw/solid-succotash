@@ -560,6 +560,9 @@ export async function openRepoByPath(path: string): Promise<void> {
   try {
     const repo = await addRepo(path);
     await refreshWorktrees();
+    // Answered on the welcome screen: with a repository open, the switcher
+    // would take the prompt for its own, and open with the keyboard in it.
+    if (!useWorkspace.getState().repo) useRepoPrompt.getState().setOpen(false);
     useWorkspace.getState().openRepo(repo.id);
   } finally {
     // A newer open owns the state now; this one, done or failed, leaves it be.

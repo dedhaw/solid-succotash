@@ -1,7 +1,6 @@
 import type { VerbContext } from "@sageox/attest";
-import { repoPath } from "../daemon/api.js";
-import { click, clickText, q, read } from "./page.js";
-import { selectWorktree, showTab, tabView } from "./shell.js";
+import { click, clickText, read } from "./page.js";
+import { selectWorktree, showTab, tabView, WORKSPACE_ROW, WORKSPACES } from "./shell.js";
 import { SCREEN_TEXT } from "./terminal.js";
 
 // An agent that creates a worktree moves to it (docs/ui-shell.md, "When an
@@ -20,12 +19,14 @@ import { SCREEN_TEXT } from "./terminal.js";
 // one per repository.
 
 const SHELL = ".shell";
-const WORKSPACES = `${SHELL} nav[aria-label="Workspace"] section[aria-label="Workspaces"]`;
 const TRAY = `${SHELL} aside[aria-label="Environment"]`;
 /** Toasts are a status region of their own, over the window. */
 const TOASTS = '.ov-toasts[role="status"]';
 /** The stand-in provider's name, as ../daemon/agents.ts defines it. */
 const AGENT = "Stand-in agent";
+
+/** The button that shows an agent in the Agents tab; its row also has one that closes its tab. */
+const AGENT_BUTTON = 'button[aria-label]:not([aria-label^="Close "])';
 
 /**
  * The worktree watcher's regular look (10 s, when the folder watch missed
@@ -39,10 +40,6 @@ const NAMES_AGENT = "(text) => /stand-?in/i.test(text)";
 
 interface Row {
   branch: string;
-  /** The worktree's path: the first line of the row's tooltip. */
-  path: string;
-  /** The whole tooltip: an agent's worktree also says who opened it. */
-  title: string;
   selected: boolean;
   /** The line under the branch: the workspace's agent and what it is doing. */
   says: string;
@@ -53,10 +50,8 @@ const ROWS = `(list) => {
   const reachable = (row) => !row.closest('[inert], [aria-hidden="true"]');
   const tidy = (element) => (element?.textContent ?? "").replace(/\\s+/g, " ").trim();
   return {
-    rows: Array.from(list.querySelectorAll("li > button")).filter(reachable).map((row) => ({
+    rows: Array.from(list.querySelectorAll(${JSON.stringify(WORKSPACE_ROW)})).filter(reachable).map((row) => ({
       branch: tidy(row.querySelector(".sb-branch")),
-      path: (row.getAttribute("title") ?? "").split("\\n")[0],
-      title: row.getAttribute("title") ?? "",
       selected: row.getAttribute("aria-current") === "true",
       says: tidy(row.querySelector(".sb-sub")),
     })),
@@ -81,38 +76,6 @@ async function rows(
 }
 
 const selectedBranch = (list: Row[]) => list.find((row) => row.selected)?.branch ?? "";
-
-/** Selects a workspace of the open repository by its branch, unless it is selected. */
-async function selectBranch(ctx: VerbContext, repo: string, branch: string): Promise<void> {
-  const wanted = JSON.stringify(branch);
-  const list = await rows(
-    ctx,
-    `Find the ${branch} workspace of ${repo} in the sidebar`,
-    `(value) => value.rows.some((row) => row.branch === ${wanted})`,
-  );
-  const row = list.find((candidate) => candidate.branch === branch);
-  if (!row) {
-    throw new Error(
-      `The sidebar lists no ${branch} workspace; it lists: ${list.map((each) => each.branch).join(", ") || "nothing"}.`,
-    );
-  }
-  if (row.selected) return;
-  // A tooltip that also says who opened the worktree has a second line, which
-  // a selector cannot spell: such a row is the one whose tooltip starts with
-  // the path and is more than the path.
-  const path = `${repoPath(ctx, repo)}${branch === "main" ? "" : `/${branch}`}`;
-  const button =
-    row.title === path
-      ? `${WORKSPACES} li > button[title=${q(path)}]`
-      : `${WORKSPACES} li > button[title^=${q(path)}]:not([title=${q(path)}])`;
-  await click(ctx, button, `Select the ${branch} workspace of ${repo}`);
-  await rows(
-    ctx,
-    `The ${branch} workspace is selected`,
-    `(value) => value.rows.some((row) => row.selected && row.branch === ${wanted})`,
-    10_000,
-  );
-}
 
 /**
  * The agents the Environment tray lists for the selected workspace, once
@@ -140,7 +103,7 @@ async function trayAgents(ctx: VerbContext, label: string, done: string): Promis
   );
   const project = `(tray) => {
     const page = tray.querySelector('[role="tabpanel"][aria-hidden="false"]');
-    const names = Array.from(page?.querySelectorAll("button[aria-label]") ?? [])
+    const names = Array.from(page?.querySelectorAll(${JSON.stringify(AGENT_BUTTON)}) ?? [])
       .filter((button) => !button.closest('[inert], [aria-hidden="true"]'))
       .map((button) => button.getAttribute("aria-label") ?? "");
     return { names };
@@ -165,7 +128,7 @@ async function showAgent(ctx: VerbContext): Promise<void> {
     ctx,
     {
       within: `${TRAY} [role="tabpanel"][aria-hidden="false"]`,
-      candidates: "button",
+      candidates: AGENT_BUTTON,
       text,
       contains: true,
     },
@@ -344,7 +307,7 @@ export const verbs = {
   }> {
     const wanted = JSON.stringify(body.branch);
     const named = `(row) => row !== undefined && (${NAMES_AGENT})(row.says)`;
-    await selectBranch(ctx, body.repo, body.branch);
+    await selectWorktree(ctx, body.repo, body.branch);
     const agentsThere = await trayAgents(
       ctx,
       `Read the agents of the ${body.branch} workspace`,
@@ -363,7 +326,7 @@ export const verbs = {
     const names = (text: string) => /stand-?in/i.test(text);
     const says = (branch: string) => list.find((row) => row.branch === branch)?.says ?? "";
 
-    await selectBranch(ctx, body.repo, "main");
+    await selectWorktree(ctx, body.repo, "main");
     // The tray stands beside an agent tab. When the agent's tab left main
     // with it and a file is in front, main has no agent tab to bring forward,
     // so the tray (which lists the agents of open tabs) has nobody of main to
