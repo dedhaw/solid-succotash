@@ -5,6 +5,7 @@ import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { setDaemon } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { TOUCH_QUERY } from "../../lib/touch";
 import { TerminalView } from "./TerminalView";
 import type { XtermHandle, XtermProps } from "./Xterm";
 
@@ -12,6 +13,7 @@ import type { XtermHandle, XtermProps } from "./Xterm";
 const xterm = vi.hoisted(() => ({
   calls: [] as string[],
   props: null as null | Pick<XtermProps, "onInput" | "onResize" | "onLink">,
+  applicationCursor: false,
   /** What the terminal says its size is; null while it was never laid out. */
   size: { cols: 100, rows: 30 } as { cols: number; rows: number } | null,
 }));
@@ -29,6 +31,7 @@ vi.mock("./Xterm", () => ({
         reset: () => xterm.calls.push("reset"),
         focus: () => xterm.calls.push("focus"),
         paste: (text) => xterm.calls.push(`paste:${text}`),
+        applicationCursor: () => xterm.applicationCursor,
         fit: () => xterm.calls.push("fit"),
         size: () => xterm.size,
       }),
@@ -117,12 +120,66 @@ beforeEach(() => {
   xterm.calls = [];
   xterm.props = null;
   xterm.size = { cols: 100, rows: 30 };
+  xterm.applicationCursor = false;
   vi.stubGlobal("WebSocket", FakeSocket);
   setDaemon({ url: "http://127.0.0.1:9", token: "tok" });
 });
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("the key row", () => {
+  const touch = () =>
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === TOUCH_QUERY }));
+  const type = (text: string) => act(() => xterm.props?.onInput(new TextEncoder().encode(text)));
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  /** What reached the process, without the size sent on connect. */
+  const sent = () =>
+    socket()
+      .sent.filter((data) => typeof data !== "string")
+      .map((data) => new TextDecoder().decode(data as Uint8Array));
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is only there on a touch screen", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    expect(screen.queryByRole("button", { name: "Esc" })).toBeNull();
+  });
+
+  it("holds Ctrl for one key, typed or in the row", () => {
+    touch();
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+
+    press("Ctrl");
+    expect(screen.getByRole("button", { name: "Ctrl" })).toHaveAttribute("aria-pressed", "true");
+    type("c");
+    type("c");
+    expect(sent()).toEqual(["\x03", "c"]);
+    expect(screen.getByRole("button", { name: "Ctrl" })).toHaveAttribute("aria-pressed", "false");
+
+    press("Ctrl");
+    press("Left");
+    press("Left");
+    expect(sent().slice(2)).toEqual(["\x1b[1;5D", "\x1b[D"]);
+  });
+
+  it("asks the terminal which arrow keys the program wants", () => {
+    touch();
+    xterm.applicationCursor = true;
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    press("Up");
+    press("Esc");
+    expect(sent()).toEqual(["\x1bOA", "\x1b"]);
+  });
+
+  it("leaves the focus in the terminal, so the keyboard stays", () => {
+    touch();
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Up" }))).toBe(false);
+  });
 });
 
 describe("TerminalView", () => {

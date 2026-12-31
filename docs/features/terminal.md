@@ -382,6 +382,10 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - Rows are the font's own line height (`lineHeight: 1`). xterm multiplies
   that height, not the font size, so a larger value pulls the rows apart and
   breaks the boxes programs draw.
+- On a touch screen a row under the terminal has the keys the on-screen
+  keyboard lacks: Esc, Tab, Ctrl and the arrows (`KeyRow.tsx`). Ctrl goes with
+  the next key only, typed or from the row: Ctrl then `c` interrupts. Tapping
+  the row leaves the keyboard open.
 - Shift+Enter sends Escape then Return, which command-line agents read as a
   new line. A plain Return would send the prompt.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
