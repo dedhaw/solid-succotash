@@ -188,12 +188,12 @@ const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
 const MAX_ORIGIN_CHARS: usize = 64;
 /// How much of a question to the person is kept.
-const MAX_QUESTIONS: usize = 8;
-const MAX_QUESTION_OPTIONS: usize = 20;
-const MAX_QUESTION_CHARS: usize = 1000;
-const MAX_QUESTION_HEADER_CHARS: usize = 100;
-const MAX_OPTION_LABEL_CHARS: usize = 200;
-const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
+pub(super) const MAX_QUESTIONS: usize = 8;
+pub(super) const MAX_QUESTION_OPTIONS: usize = 20;
+pub(super) const MAX_QUESTION_CHARS: usize = 1000;
+pub(super) const MAX_QUESTION_HEADER_CHARS: usize = 100;
+pub(super) const MAX_OPTION_LABEL_CHARS: usize = 200;
+pub(super) const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
 /// Tools that have the CLI wake the agent at a later time. The timer is in
 /// the CLI's memory only and nothing says when the last one is done, so an
 /// agent that used one is not shut down for being idle.

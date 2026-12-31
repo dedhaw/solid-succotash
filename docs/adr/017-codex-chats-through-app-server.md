@@ -79,6 +79,11 @@ Five things Codex does that the codec works around, each seen in a recording:
    about.** Codex tells it afterwards (`terminalInteraction`), and the chat
    shows it. To allow `bash` or `python3` is to allow what is typed into it.
 
+One switch that Codex calls "under development" is turned on for the
+conversation: `default_mode_request_user_input`, without which Codex cannot
+ask the person anything. If Codex drops it, it is ignored with a warning, and
+there are no questions.
+
 ## Consequences
 
 ### Positive

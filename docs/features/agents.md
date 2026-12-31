@@ -1990,9 +1990,8 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   A change has every file in it: one file as `diff` or `content`; several
   files, a deleted or a moved one as one patch in `json`.
 - **What cannot be shown whole is refused** and a notice says so: a request
-  for a whole folder, for more permissions in general, a question of Codex's
-  own, a change with a field this version does not know, and more than 50
-  requests at once.
+  for a whole folder, for more permissions in general, a change with a field
+  this version does not know, and more than 50 requests at once.
 - **A tool of an MCP server** is asked about with its name and input as Codex
   gave them when the call began (`mcpToolCall`), not as the request has them:
   Codex passes on what a server writes, and a server can make its own question
@@ -2006,6 +2005,13 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   the card says that the server can have written the request.
 - A file that a change would replace is named. It is looked up on a thread of
   its own; without an answer in 50 ms the request says that it is not known.
+- **Codex can ask the person to choose** (`item/tool/requestUserInput`), shown
+  like a question of Claude Code. Outside its plan mode it does that only with
+  the feature `default_mode_request_user_input`, which the daemon switches on
+  for the conversation and Codex calls "under development". Codex waits for
+  the answer; dismissed, it reads that nothing was answered. A question with a
+  secret answer is refused, since the chat keeps answers, and so is one that
+  is too long or has a field this version does not know.
 - **There is no "Always allow".** What Codex offers for it is a rule that
   reaches further than the chat.
 - An allowed command runs in Codex's sandbox unless the model asked for more

@@ -777,6 +777,108 @@ fn a_sub_agents_request_outlives_the_turn_that_started_it() {
     assert_eq!(steer["params"]["input"][0]["text"], "wrong name");
 }
 
+fn asks_to_choose(questions: Value) -> String {
+    json!({ "method": "item/tool/requestUserInput", "id": 7, "params": { "threadId": THREAD,
+        "turnId": "turn-1", "itemId": "call_4", "isBlocking": false, "autoResolutionMs": null,
+        "questions": questions } })
+    .to_string()
+}
+
+#[test]
+fn the_person_answers_a_question() {
+    let colour = json!({ "id": "colour", "header": "Colour", "question": "Which colour?",
+        "isOther": true, "isSecret": false, "options": [
+            { "label": "Red (Recommended)", "description": "Warm" },
+            { "label": "Blue", "description": "Cold" }] });
+    let name = json!({ "id": "name", "header": "", "question": "What name?", "isOther": true,
+        "isSecret": false, "options": null });
+    let line = asks_to_choose(json!([colour, name]));
+    let mut codec = working();
+    let ask = |codec: &mut CodexCodec| match &codec.decode(&line)[..] {
+        [Update::Question {
+            request_id,
+            questions,
+        }] => (request_id.clone(), questions.clone()),
+        other => panic!("{other:?}"),
+    };
+    let (first, questions) = ask(&mut codec);
+    assert_eq!(questions[0].options[1].label, "Blue");
+    assert_eq!(questions[1].header, None);
+    assert_eq!(questions[1].options, []);
+    let (second, _) = ask(&mut codec);
+
+    // It is no permission, and stays there to be answered.
+    let allow = PermissionDecision::Allow;
+    assert_eq!(codec.answer(&first, allow, None, None), None);
+    let said = [vec!["Blue".to_string()], vec!["cart".to_string()]];
+    let line = codec.answer_question(&first, Some(&said)).unwrap();
+    let line: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        line,
+        json!({ "id": 7, "result": { "answers": {
+            "colour": { "answers": ["Blue"] }, "name": { "answers": ["cart"] } } } })
+    );
+    assert_eq!(codec.answer_question(&first, None), None);
+    // Dismissed.
+    let line = codec.answer_question(&second, None).unwrap();
+    let line: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(line["result"], json!({ "answers": {} }));
+}
+
+#[test]
+fn a_question_that_cannot_be_kept_or_shown_is_refused() {
+    let asked = |more: Value| {
+        let mut one = json!({ "id": "a", "question": "What?", "isSecret": false,
+            "options": [{ "label": "x" }] });
+        for (key, value) in more.as_object().unwrap() {
+            one[key] = value.clone();
+        }
+        one
+    };
+    for questions in [
+        json!([asked(json!({ "isSecret": true }))]),
+        json!([asked(json!({ "pickAtLeast": 2 }))]),
+        json!([asked(
+            json!({ "options": [{ "label": "x", "grants": "all" }] })
+        )]),
+        // Only one of the answers would reach Codex.
+        json!([asked(json!({})), asked(json!({ "question": "Else?" }))]),
+        json!([asked(json!({ "options": [{ "label": "x".repeat(5000) }] }))]),
+        json!([asked(json!({})), asked(json!({ "id": "b" }))]),
+        json!([]),
+    ] {
+        let updates = working().decode(&asks_to_choose(questions));
+        assert!(sent(&updates)[0]["error"].is_object(), "{updates:?}");
+        assert!(matches!(&updates[1], Update::Notice { .. }));
+    }
+}
+
+#[test]
+fn questions_with_something_unknown_around_them_are_refused() {
+    let known = json!([{ "id": "a", "question": "What?" }]);
+    let mut ask: Value = serde_json::from_str(&asks_to_choose(known)).unwrap();
+    assert!(matches!(
+        working().decode(&ask.to_string())[..],
+        [Update::Question { .. }]
+    ));
+    ask["params"]["grants"] = json!("all");
+    assert!(sent(&working().decode(&ask.to_string()))[0]["error"].is_object());
+}
+
+#[test]
+fn the_switch_for_questions_is_not_warned_about() {
+    let warning = |switches: &str| {
+        let text = format!("Under-development features enabled: {switches}. They are");
+        said("warning", json!({ "message": text }))
+    };
+    let mut codec = working();
+    let ours = "default_mode_request_user_input";
+    assert_eq!(codec.decode(&warning(ours)), []);
+    // The person switched on another one.
+    let two = warning(&format!("another, {ours}"));
+    assert_eq!(codec.decode(&two).len(), 1);
+}
+
 #[test]
 fn a_command_never_looks_as_if_the_sandbox_held() {
     // From the start outside the sandbox, or inside: Codex sends the same.
