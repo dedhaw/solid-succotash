@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use workspace_protocol::agents::{ChatImage, ChatImageRef};
+use workspace_protocol::agents::{ChatImage, ChatImageRef, ChatSettingsPatch};
 
 use super::*;
 
@@ -171,4 +171,79 @@ async fn a_picture_is_removed_with_the_last_chat_that_shows_it() {
     assert!(Path::new(&copy).exists());
     h.agents.chat.remove(&two.id).await.unwrap();
     assert!(!Path::new(&copy).exists());
+}
+
+#[tokio::test]
+async fn a_chat_deleted_for_its_age_takes_only_the_pictures_nobody_else_shows() {
+    let h = Harness::new();
+    let mut chats = Vec::new();
+    let mut copies: Vec<String> = Vec::new();
+    // The second shows the picture of the first again, and one of its own.
+    for own in ["one.png", "two.png"] {
+        let mut asked = named(&h.picture(own));
+        if let Some(copy) = copies.first() {
+            asked.extend(named(copy));
+        }
+        let request = h.first_message(Some("look"), asked);
+        let session = h.agents.chat.start(request).await.unwrap();
+        h.until_status(&session.id, ChatStatus::Done).await;
+        h.agents.chat.stop(&session.id).await.unwrap();
+        let transcript = h.agents.chat.transcript(&session.id).unwrap();
+        copies.push(shown(&transcript)[0][0].path.clone());
+        chats.push(session.id);
+    }
+    let exist = || -> Vec<bool> { copies.iter().map(|copy| Path::new(copy).exists()).collect() };
+    let chat = &h.agents.chat;
+    chat.update_settings(ChatSettingsPatch {
+        delete_unused_days: Some(30),
+        ..ChatSettingsPatch::default()
+    })
+    .unwrap();
+    let day = 24 * 60 * 60 * 1000;
+    let start = crate::agents::now_ms();
+    // Only the second is open in a window.
+    for minute in [0, 10] {
+        chat.chats_open(&chats[1..], start + 31 * day + minute * 60 * 1000);
+    }
+    assert_eq!(chat.delete_unused(start + 31 * day + 10 * 60 * 1000), 1);
+    assert_eq!(exist(), [true, true]);
+    for minute in [0, 10] {
+        chat.chats_open(&[], start + 70 * day + minute * 60 * 1000);
+    }
+    assert_eq!(chat.delete_unused(start + 70 * day + 10 * 60 * 1000), 1);
+    assert_eq!(exist(), [false, false]);
+}
+
+#[tokio::test]
+async fn copies_that_no_chat_shows_go_at_the_next_start() {
+    let h = Harness::new();
+    let request = h.first_message(Some("look"), named(&h.picture("shot.png")));
+    let session = h.agents.chat.start(request).await.unwrap();
+    h.until_status(&session.id, ChatStatus::Done).await;
+    let used = shown(&h.agents.chat.transcript(&session.id).unwrap())[0][0]
+        .path
+        .clone();
+    let folder = h.root().join("data/agents/images");
+    let (left, recent) = (folder.join("left.png"), folder.join("recent.png"));
+    for path in [&left, &recent] {
+        std::fs::write(path, png()).unwrap();
+    }
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60);
+    for path in [Path::new(&used), &left] {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(long_ago).unwrap();
+    }
+    h.agents.chat.shutdown();
+
+    // A chat that cannot be read may show it: nothing goes.
+    let broken = h.root().join("data/agents/chats/broken.json");
+    std::fs::write(&broken, "{").unwrap();
+    drop(h.restarted());
+    assert!(left.exists());
+
+    std::fs::remove_file(broken).unwrap();
+    let _again = h.restarted();
+    assert!(!left.exists());
+    assert!(recent.exists());
+    assert!(Path::new(&used).exists());
 }

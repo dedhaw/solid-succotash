@@ -887,6 +887,14 @@ too, and mounts `useEnvFeed(shown)`.
   workspace does not list a draft's chat. In a workspace of several worktrees
   each row also names the branch its agent works in (`AgentRow.worktree`:
   the branch of its home; null in a workspace of one).
+  Each row has an X (`Close <title>, <harness>`, shown on hover, on focus,
+  on the row of the tab in front, and always on a touch screen):
+  `closeAgent(row)` closes the agent's tabs in the workspace on screen, as
+  the tab's own X does (an idle chat then stops, `features/agents/closed.ts`;
+  a stage left empty gets a fresh agent tab). An agent that no tab shows
+  (its tab was closed while it worked) is stopped instead: a chat with
+  `POST /api/agents/chats/{id}/stop` (it stays in `/resume`), a terminal
+  agent by ending its terminal's process (the terminal stays).
   `trayWorktree(state)` / `useTrayWorktree()`: **the worktree the Files and
   Changes tabs show**, the one the focused tab works in (`tabRoot`) while it
   is one of the selected workspace's, else the workspace's current one.

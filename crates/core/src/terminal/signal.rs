@@ -19,6 +19,20 @@ extern "C" {
     /// `int killpg(pid_t pgrp, int sig)`; `pid_t` is a C `int` on every
     /// platform Rust supports.
     fn killpg(group: c_int, signal: c_int) -> c_int;
+    /// `pid_t setsid(void)`.
+    fn setsid() -> c_int;
+}
+
+/// Makes the calling process the leader of a new session and process group,
+/// with no terminal. For `pre_exec`: between fork and exec only calls like
+/// this one are allowed.
+pub(crate) fn new_session() -> std::io::Result<()> {
+    // SAFETY: `setsid` takes nothing and touches no memory of ours. The
+    // declaration above matches the POSIX prototype.
+    match unsafe { setsid() } {
+        -1 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
 /// Sends `signal` to every process in `group`. A group that no longer exists

@@ -62,6 +62,7 @@ import {
   adoptWorktree,
   answerPermission,
   answerQuestion,
+  type ChatImageRef,
   type ChatMode,
   type ChatSession,
   type ChatTranscript,
@@ -78,12 +79,14 @@ import {
   refreshMcp,
   removeChat,
   renameChat,
+  runShell,
   sendChatMessage,
   setChatEffort,
   setChatMode,
   setChatModel,
   startChat,
   stopChat,
+  stopShell,
   watchChat,
 } from "./chat";
 import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } from "./choices";
@@ -98,7 +101,7 @@ import {
   slashCommands,
   slashQuery,
 } from "./commands";
-import { inputHistory, menuRoom, showsThinking } from "./composer";
+import { asTyped, inputHistory, menuRoom, shellCommand, showsThinking } from "./composer";
 import {
   draftKey,
   draftOf,
@@ -117,7 +120,7 @@ import { effortChoices, effortLevels } from "./effort";
 import { canRewindTo, copyChat, rewindPoints } from "./fork";
 
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
-import { chatAlive, noteTyping } from "./housekeeping";
+import { chatAlive, commandsWarning, noteTyping } from "./housekeeping";
 import { LimitNote } from "./LimitNote";
 import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
@@ -682,7 +685,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const status =
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const ready = worktree !== null && !loading;
-  const canSend = worktree !== null && !busy && (text.trim() !== "" || images.length > 0);
+  /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
+  const shell = chatMode && !editing ? shellCommand(text) : null;
+  const canSend =
+    worktree !== null &&
+    (shell === null ? !busy && (text.trim() !== "" || images.length > 0) : ready && shell !== "");
   /**
    * The chat cannot be trusted with the queue: its agent has gone, or its
    * last turn failed. A queued message is not sent into that by itself.
@@ -883,48 +890,30 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (focused && chatMode) focusInput();
   }, [focused, chatMode, paneId, focusInput]);
 
-  /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
-  const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
-    if (!worktree) return false;
-    // The harness was changed since they were added: it gets their paths.
-    const canSee = takesPictures(provider);
-    const value = canSee ? words : withPaths(words, sentImages);
-    const going = canSee ? sentImages : NO_IMAGES;
-    // The message goes to the agent itself: back to where its answer comes.
-    if (session) closeSubagent(session.id);
-    setError(null);
-    setSent((count) => count + 1);
-    setSentHere((earlier) => [...earlier, value]);
-    const named = going.map(({ path, name }) => ({ path, name }));
-    // A chat whose agent has gone and can be started again takes it too.
-    const to = session && live ? session : null;
-    const mine: Pending = {
-      text: value,
-      images: going,
-      chat: to?.id ?? null,
-      id: null,
-      after: userCount,
-    };
-    setPending(mine);
-    // Its chat is announced before the answer: no other tab takes it meanwhile.
-    const settled = to
-      ? null
-      : beginStart(tab.id, { provider: providerId, worktree }, useAgentData.getState().chats ?? []);
-    try {
-      if (to) {
-        const item = await sendChatMessage(to.id, value, named);
-        const id = typeof item?.id === "string" ? item.id : null;
-        setPending((current) => (current === mine ? { ...mine, id } : current));
-      } else {
-        // The first message starts the chat. So does one after the agent has
-        // gone for good: the chat it leaves stays on screen until the new one is there.
-        // In a workspace with no worktree yet the agent is asked to make one.
+  /** The chat being started from here, until it is there to be sent to. */
+  const starting = useRef<{ scope: string | null; chat: Promise<ChatSession> } | null>(null);
+
+  /**
+   * Starts a chat in this workspace, with its first message if one is given,
+   * and binds the tab to it. In a workspace with no worktree yet the agent is
+   * asked to make one.
+   */
+  const startHere = (
+    first: { prompt: string; images?: ChatImageRef[] } | { title: string },
+  ): Promise<ChatSession> => {
+    const begin = async (at: string): Promise<ChatSession> => {
+      // Its chat is announced before the answer: no other tab takes it meanwhile.
+      const settled = beginStart(
+        tab.id,
+        { provider: providerId, worktree: at },
+        useAgentData.getState().chats ?? [],
+      );
+      try {
         const draft = workspace?.draft ? workspace.id : null;
         let started = await startChat({
           provider: providerId,
-          worktree,
-          prompt: value,
-          ...(named.length > 0 ? { images: named } : {}),
+          worktree: at,
+          ...first,
           ...(hasModes ? { mode } : {}),
           ...(draft ? { make_worktree: true } : {}),
           ...(modelId ? { model: modelId } : {}),
@@ -945,20 +934,108 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           }
         }
         noteChat(started);
+        // The tab has its chat: "new chat" (`/clear`) is over for it here.
+        setFresh(tab.id, at, false);
+        updateTab(tab.id, { ref: started.id });
+        return started;
+      } finally {
+        settled();
+        starting.current = null;
+      }
+    };
+    if (!worktree) return Promise.reject(new Error("Open a repository to start."));
+    const chat = begin(worktree);
+    starting.current = { scope, chat };
+    return chat;
+  };
+
+  /**
+   * The chat that what is typed goes to: the one on screen, or the one this
+   * tab is starting. Null: there is none, or it has ended for good.
+   */
+  const chatHere = async (): Promise<ChatSession | null> => {
+    // A chat whose agent has gone and can be started again takes it too.
+    if (session && live) return session;
+    if (starting.current?.scope !== scope) return null;
+    return starting.current.chat.catch(() => null);
+  };
+
+  /**
+   * Runs a shell command of the person's at once, whatever the agent does. In
+   * an empty tab, or after a chat that has ended for good, it starts a chat
+   * that has said nothing yet. A command that could not run is in the text
+   * bar again.
+   */
+  const runTyped = async (command: string) => {
+    const typed = `!${command}`;
+    if (session) closeSubagent(session.id);
+    setError(null);
+    setSent((count) => count + 1);
+    setSentHere((earlier) => [...earlier, typed]);
+    try {
+      const to = (await chatHere()) ?? (await startHere({ title: typed.slice(0, TITLE_MAX) }));
+      await runShell(to.id, command);
+    } catch (cause) {
+      setError(
+        cause instanceof DaemonError && cause.message === "no such route"
+          ? "This daemon is too old to run shell commands. Update it."
+          : message(cause),
+      );
+      editDraft(key, (draft) => (draft.text === "" ? { ...draft, text: typed } : draft));
+    }
+  };
+
+  const stopCommand = (itemId: string) => {
+    if (!session) return;
+    setError(null);
+    stopShell(session.id, itemId).catch((cause: unknown) => setError(message(cause)));
+    focusInput();
+  };
+
+  /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
+  const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
+    if (!worktree) return false;
+    // The harness was changed since they were added: it gets their paths.
+    const canSee = takesPictures(provider);
+    const value = canSee ? words : withPaths(words, sentImages);
+    const going = canSee ? sentImages : NO_IMAGES;
+    // The message goes to the agent itself: back to where its answer comes.
+    if (session) closeSubagent(session.id);
+    setError(null);
+    setSent((count) => count + 1);
+    setSentHere((earlier) => [...earlier, asTyped(value)]);
+    const named = going.map(({ path, name }) => ({ path, name }));
+    const known = session && live ? session.id : null;
+    const mine: Pending = {
+      text: value,
+      images: going,
+      chat: known,
+      id: null,
+      after: userCount,
+    };
+    setPending(mine);
+    try {
+      const to = known ?? (await chatHere())?.id;
+      if (to) {
+        const item = await sendChatMessage(to, value, named);
+        const id = typeof item?.id === "string" ? item.id : null;
+        setPending((current) => (current === mine ? { ...mine, chat: to, id } : current));
+      } else {
+        // The first message starts the chat. So does one after the agent has
+        // gone for good: the chat it leaves stays on screen until the new one is there.
+        const started = await startHere({
+          prompt: value,
+          ...(named.length > 0 ? { images: named } : {}),
+        });
         setPending((current) =>
           current === mine ? { ...mine, chat: started.id, after: 0 } : current,
         );
-        // The tab has its chat: "new chat" (`/clear`) is over for it here.
-        setFresh(tab.id, worktree, false);
-        updateTab(tab.id, { ref: started.id });
       }
       return true;
     } catch (cause) {
       setPending((current) => (current === mine ? null : current));
       setError(message(cause));
       return false;
-    } finally {
-      settled?.();
     }
   };
 
@@ -971,7 +1048,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (await send(value, typedImages)) return;
     editDraft(key, (draft) =>
       draft.text.trim() === "" && !draft.images?.length
-        ? { ...draft, text: value, images: typedImages }
+        ? { ...draft, text: asTyped(value), images: typedImages }
         : { ...draft, queue: [queuedMessage(value, typedImages), ...draft.queue], held: true },
     );
   };
@@ -1007,6 +1084,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     }
     const withImages = draftOf(key).images ?? NO_IMAGES;
     if (!worktree || (value === "" && withImages.length === 0)) return;
+    // A shell command runs now, also while the agent works: it is never
+    // queued. Pictures in the bar stay there for the next message.
+    const command = shellCommand(typed ?? draftOf(key).text);
+    if (command !== null) {
+      if (command === "" || !ready) return;
+      setText("");
+      await runTyped(command);
+      return;
+    }
     // The app's own commands act on the tab at once and are never sent.
     const own = appCommand(value);
     const ran = own ? runApp(own, parseSlash(value)?.args ?? "") : false;
@@ -1236,15 +1322,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       const { text: typed, images: had = [] } = draftOf(key);
       if (typed.trim() !== "") setSentHere((earlier) => [...earlier, typed]);
       // Words come back with Up, pictures would not: they stay in the bar.
+      const again = asTyped(back.text);
       const pictures = [...(back.images ?? []), ...had].slice(0, MAX_PICTURES);
       editDraft(key, (draft) => ({
         ...draft,
-        text: back.text,
+        text: again,
         images: pictures.length > 0 ? pictures : undefined,
         held: draft.queue.length > 0,
       }));
-      setSlashClosed(back.text);
-      caret.current = back.text.length;
+      setSlashClosed(again);
+      caret.current = again.length;
       focusInput();
     } catch (cause) {
       setError(message(cause));
@@ -1286,11 +1373,17 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    */
   const deleteChat = async (chat: ChatSession) => {
     const name = chat.title.trim() || "this chat";
+    const commands = await commandsWarning([chat.id]);
+    const removed = "The chat and its transcript are removed for good.";
     const sure = await confirm({
       title: `Delete ${chat.title.trim() ? `"${name}"` : name}?`,
-      body: midTurn(chat)
-        ? "Its agent is in the middle of a turn and is stopped. The chat and its transcript are removed for good."
-        : "The chat and its transcript are removed for good.",
+      body: [
+        midTurn(chat) ? "Its agent is in the middle of a turn and is stopped." : "",
+        commands,
+        removed,
+      ]
+        .filter(Boolean)
+        .join(" "),
       confirmLabel: midTurn(chat) ? "Stop and delete" : "Delete",
       danger: true,
     });
@@ -1775,6 +1868,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       caret.current = draftOf(key).text.length;
       return;
     }
+    // Escape makes a shell command a message again, before it stops anything.
+    if (event.key === "Escape" && shell !== null && !menuOpen && !composing) {
+      event.preventDefault();
+      caret.current = Math.max(0, event.currentTarget.selectionStart - 1);
+      setText(text.slice(1));
+      return;
+    }
     // Escape stops the turn. The model menu, when open, takes it for itself.
     if (event.key === "Escape" && turn && !menuOpen && !composing) {
       event.preventDefault();
@@ -1992,6 +2092,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
+            onStopShell={stopCommand}
             onRewind={canRewind ? (id) => void rewindTo(id) : undefined}
             canRewind={(id) => canRewindTo(session, id)}
             after={
@@ -2181,6 +2282,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             ref={bar}
             className="ag-bar"
             data-dropping={dropping || undefined}
+            data-shell={shell !== null || undefined}
             onDragEnter={(event) => hasFiles(event.dataTransfer) && setDropping(true)}
             onDragLeave={(event) => {
               // Leaving for a child of the bar is not leaving the bar.
@@ -2262,6 +2364,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 <span className="ag-slash-what">{hinted.description}</span>
               </div>
             ) : null}
+            {shell !== null ? (
+              <span className="ag-shell-label" role="status">
+                Shell
+              </span>
+            ) : null}
             <Pictures images={images} look="bar" onRemove={removePicture} />
             <textarea
               ref={input}
@@ -2280,9 +2387,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               title={
                 editing
                   ? "Enter saves the change to the queued message. Escape drops it. Up and Down go to the other queued messages."
-                  : turn
-                    ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
-                    : undefined
+                  : shell !== null
+                    ? "Enter runs it in the worktree now, also while the agent works. The agent sees it with your next message. Escape makes it a message again; a message that starts with ! needs a space before it."
+                    : turn
+                      ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
+                      : undefined
               }
               aria-label="Message"
               aria-autocomplete="list"
@@ -2335,7 +2444,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             >
               <Paperclip size={15} aria-hidden="true" />
             </button>
-            {turn ? (
+            {turn && shell === null ? (
               <button
                 type="button"
                 className="ag-send"
@@ -2351,8 +2460,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               <button
                 type="button"
                 className="ag-send"
-                data-working={pendingShown}
-                aria-label="Send"
+                data-working={pendingShown && shell === null}
+                aria-label={shell === null ? "Send" : "Run command"}
                 disabled={!canSend}
                 onClick={() => void submit()}
               >

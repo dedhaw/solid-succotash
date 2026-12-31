@@ -50,6 +50,11 @@ function Window() {
 }
 
 beforeEach(() => {
+  // It tells the daemon which chats are open.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 204 })),
+  );
   // Command and Control are different keys on a Mac, which is where both shortcuts matter.
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });

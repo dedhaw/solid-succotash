@@ -483,10 +483,14 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
+| `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
+| `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/typing` | | Says that a person writes to the chat: its agent is not shut down for being idle now | `204` |
 | `GET /chat-settings` | | How the daemon looks after chats | `ChatSettings` |
 | `PATCH /chat-settings` | any of the fields of `ChatSettings` | Changes only what is given | The `ChatSettings` |
+| `GET /chat-cleanup?days=` | | Which chats could be deleted. Deletes nothing | `{ unused, worktree_gone, running_commands }`, lists of ids. `running_commands`: the chats in which a shell command of the person's runs now |
+| `POST /open-chats` | `{ chats }`, ids | Says which chats the tabs of a window hold | `204` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -514,7 +518,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   `user` item holds the path of the copy, never the picture, so a saved chat
   stays small. A dropped file is removed after a week and a file of the
   worktree changes; the copy stays until the last chat that shows it is
-  deleted. A picture sent again by the path of its copy is not copied again.
+  deleted. A copy that no saved chat shows (its message was dropped from a
+  very long chat, or the daemon crashed) is removed at the next start of the
+  daemon if it is over a day old and every saved chat could be read. A picture sent again by the path of its copy is not copied again.
 - `make_worktree: true` is for a chat started in a workspace that has no
   worktree yet (docs/ui-shell.md, "Workspaces without a worktree"):
   `worktree` is the repository's main worktree, and the agent is asked to
@@ -855,6 +861,80 @@ Checked with Claude Code 2.1.352:
   that needs the terminal UI answers with one line saying so (`/help`:
   "isn't available in this environment").
 
+### Shell commands
+
+`POST /chats/{id}/shell` with `{ "command": "git status" }` runs a command
+the **person** typed (`!git status` in the text bar). It is not a call of the
+agent: the agent does not run it, no permission is asked, and it is no turn.
+It runs at once, also while the agent works, does not hold up messages, and
+wakes nobody: an ended chat that is `resumable` stays ended, one that is
+[asleep](#agents-that-sleep) stays asleep, and an agent may go to sleep while a
+command runs on. The code is
+`crates/core/src/agents/chat/shell.rs`.
+
+- **Where**: in the chat's `home`. In a workspace with no worktree yet that is
+  the repository's main worktree, and the item says so (`main_worktree`).
+  Every command starts there: a `cd` does not last beyond its own.
+- **How**: `$SHELL -l -c <command>`, the shell a terminal of the app starts,
+  as a login shell but not an interactive one: what only `.zshrc` sets
+  (aliases, say) is not there. It has the daemon's environment, with the
+  usual install directories added to `PATH`, and `TERM=dumb`. There is no
+  terminal: standard input is empty and the command is in a session of its
+  own, so a program that wants an answer ends or fails instead of hanging.
+- **What it prints** is on the `shell` item while it runs (an `item` event at
+  most every 250 ms), output and error output in the order they came, cut to
+  about 8 KiB as a tool call's `output` is.
+- **Its end**: a command is over when its output is closed and its shell has
+  ended. So one left in the background (`npm run dev &`) keeps the item
+  `running`, and can be stopped. One that sent its output elsewhere
+  (`nohup x >log 2>&1 &`) is let go, as when a terminal closes. There is no
+  time limit.
+- **One at a time** in a chat: another is `400 invalid` until it is over.
+  `400 invalid` too for an empty command, one over 16 KiB, a folder that is
+  gone, and an ended chat that cannot be continued (nobody could be told).
+- **Stop** hangs up the whole process group and kills what is left of it
+  after 250 ms. It does nothing once the command is over; `404` for an item
+  that is no shell command. Deleting the chat stops its command first, and
+  `Core::shutdown()` kills it. `POST /stop` ends the agent only. A daemon
+  that is itself killed (`kill -9`) cannot do either.
+- **The agent is told** with the next message: every
+  command that has ended since the last one (the latest 10), with its folder,
+  its exit code or that it was stopped, and its output. This is a block of its
+  own before the person's words, which the `user` item holds alone. One that
+  still runs is told with the first message after its end. What is not told
+  yet is saved with the chat. After a restart a command that was running is
+  `stopped`, with what it had printed, and the agent is told so.
+- **In a copy** of the chat (a fork or a rewind) the agent is told again of
+  every command its conversation does not know: those that ended after the
+  last message in the copy. A command that still runs goes on in the source
+  only; the copy has it as `stopped`.
+- **A chat of commands only** has no conversation yet: with the first message
+  after a restart or a stop its agent starts a new one.
+- **Who may**: the route is under `/api` with the daemon's token, exactly as
+  `/api/terminal`, which can run anything too. The relay forwards both and
+  decides nothing by path (it only cannot carry a terminal's WebSocket), so
+  there is nothing it keeps terminals from that this route would open.
+
+Checked with Claude Code 2.1.352, by running it with `stream-json` input:
+
+- It has its own form for this, `<bash-input>`, `<bash-stdout>` and
+  `<bash-stderr>`, and the model knows it: asked who ran such a command it
+  said the user did. The daemon uses these tags under a line that says the
+  same, and breaks up any such tag inside a command or its output.
+- A message that starts with `!` is **not** run by the CLI in this mode: it is
+  text for the model.
+- The block has to come before the person's words. The CLI looks for a slash
+  command in the last block of a message: with the output first,
+  `/context` and a command with arguments ran as usual, with its own
+  arguments only, and the model still knew the output, also in the turn
+  after `/context`. With the output last, the CLI did not take a custom
+  command as one (the model ran it as a skill).
+- Through a daemon: output while it ran, a failing command, one stopped
+  (0.3 s, nothing left of it), then a question about all three answered
+  rightly; output not yet told, and a command cut off, across a restart; an
+  ended chat; a chat of commands only; and an output that gave an order, which
+  the agent did not follow.
+
 ### Agents that sleep
 
 Every live agent is a process of a few hundred megabytes. So the daemon shuts
@@ -903,6 +983,44 @@ an agent with a `sleep 25` in the background, one with a `Monitor` and one
 with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
+
+### Deleting chats
+
+A chat is deleted for good (its file, and its pictures that no other chat
+shows; an agent that is alive is stopped first) in these cases and no other:
+
+1. A person deletes it: `DELETE /chats/{id}`, from the agent tab's history.
+2. A person deletes chats of removed worktrees in Settings, Chats, one or all
+   of them, after a confirmation.
+3. A person removes a worktree in Settings and ticks "Also delete its chats".
+   The box is never ticked beforehand. Removing a worktree in any other way
+   (the sidebar, the command line, an agent) keeps its chats.
+4. A person has set `ChatSettings.delete_unused_days` (Settings, Chats;
+   Never, 30 days, 90 days, 1 year), after being told how many chats that
+   deletes now. It is `0`, never, unless it is set, also when the settings
+   cannot be read.
+
+For 4, a chat goes when it has no process (it ended or is asleep, and no
+[shell command](#shell-commands) of the person's runs in it), is not in a turn, waits for nobody, and was not **used** for that many days: nothing
+happened in it (`updated_at_ms`) and nobody had it open. Someone has it open
+when its transcript is asked for, or when a window lists it in `POST
+/open-chats`, which each window sends at its start, when its tabs change and
+every five minutes. It lists what its tabs hold in every workspace and in
+every repository of that daemon, on screen or not (`openChats.ts`).
+
+The daemon looks once a day, and soon after the setting changed; but only
+while windows report, and only once they have for ten minutes without a gap of
+over twelve. So after a start of the daemon it waits until the windows have
+said what is open, and with no window open it deletes nothing. What it deletes
+is published as `removed`, like any other. A message that arrives first keeps
+the chat; one that arrives after is refused with `404`.
+
+Deleting a chat ends a shell command that runs in it. The app says so when it
+asks (`commandsWarning` in `housekeeping.ts`). An agent that falls asleep does
+not end one.
+
+Claude Code keeps its own record of each conversation in the user's
+`~/.claude`. The daemon never touches that.
 
 ### After a restart
 
@@ -1094,6 +1212,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 | `result` | `ok`, `interrupted`, `error`, `duration_ms`, `cost_usd`?, `output_tokens`?, `num_turns`? | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
 | `notice` | `text`, `level` | Something the harness or one of its hooks says to the person |
+| `shell` | `command`, `cwd`, `main_worktree?`, `status`, `exit_code?`, `output?`, `duration_ms?` | A shell command the person ran, see [Shell commands](#shell-commands) |
 | `question` | `request_id`, `questions`, `answers`, `status` | The agent asks the person to choose |
 
 - `tool` is the provider's own name for the tool (`Bash`, `Edit`,
@@ -1246,6 +1365,13 @@ null, an empty list or false); a daemon from before the field never sends it:
   with code 0 between turns and nobody stopped it. A daemon
   older than this item never sends it; a saved transcript without any reads
   as before.
+- `shell`: a command the person ran, `{ command, cwd, main_worktree?, status,
+  exit_code?, output?, duration_ms? }`. `status` is `running`, `done` (exit
+  code 0), `failed` or `stopped` (by the person, or by the app closing).
+  `exit_code` is absent while it runs and when it was stopped; a command that
+  a signal ended has 128 and the signal's number. `output` has no escape
+  codes, and counts towards the chat's 4 MiB of detail. See
+  [Shell commands](#shell-commands).
 
 ### Events
 
@@ -1295,6 +1421,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
+| `runShell(id, command)`, `stopShell(id, itemId)` | Runs a shell command of the person's in the chat's worktree; ends it |
 | `forkChat(id, beforeItem?)` | `POST /chats/{id}/fork`; answers with the copy's `ChatSession`. A view uses `copyChat` (`fork.ts`), which also puts the copy in the lists |
 | `renameChat(id, title)` | `POST /chats/{id}/title`; answers with the `ChatSession` |
 | `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
@@ -1310,7 +1437,8 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 `housekeeping.ts` beside it has `chatAlive(chat)` (`running` or `asleep`: ask
 this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 `fetchChatSettings()` (null on a daemon that has none) and
-`updateChatSettings(patch)`.
+`updateChatSettings(patch)`, `fetchChatCleanup(days)` and `deleteChats(ids)`
+(for good: ask first).
 
 ### Providers
 
@@ -1906,6 +2034,24 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is typed in the text bar stays. There is no button while a turn runs, on
   an older turn, on a turn the agent began by itself, or in a sub-agent's
   transcript.
+- **Shell commands** (`shellCommand` and `asTyped` in `composer.ts`,
+  `ShellRow.tsx`): text whose very first character is `!` is a command the
+  person runs (`!git status`). The bar says "Shell" and its text is in the
+  code font; Enter, or the send button ("Run command", also in a turn, where
+  it is otherwise Stop), runs it now: it is never queued. `!` alone does
+  nothing. Escape takes the `!` away and leaves the rest as a message, before
+  it stops anything. `/` opens no menu there; `@` still names files. Up brings
+  a command back with its `!`. **A message that starts with `!`** needs a
+  space before it, which is not sent; Up brings such a message back with the
+  space. In an empty tab the command first starts a chat with no prompt,
+  titled after the command, in the tab's mode and model (and with
+  `make_worktree` in a draft); a message sent before that chat is there goes
+  to it too. A command that could not run is in the bar again, with the
+  reason. Its row shows the command after a `!`, with its output open under it
+  (a press shuts it), Copy, "exit code 2", "stopped" or "no output" when that
+  is how it ended, "in the main worktree" when the workspace had none of its
+  own, and Stop while it runs. It never folds with the agent's calls, and
+  Retry stays on the turn that failed before it.
 - **A command's hint**: while the arguments of a listed command are typed
   and there is nothing to choose from, one quiet row in the list's place
   says what it takes (`/compact [instructions]`) and what it does.
@@ -1970,7 +2116,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     come into view (`content-visibility: auto`). What is drawn stays drawn
     until the chat is opened again, so an opened row, a selection and the
     reader's place are never lost to new messages. A request or question that
-    waits for an answer is always in the page, with all that follows it.
+    waits for an answer is always in the page, with all that follows it, and
+    so is a shell command of the person's that runs: its row has the Stop.
     Copying or selecting everything takes what is drawn.
   - **The end of a turn** (`turnSummary`, `usage.ts`): "Done · 1m 12s · 18.4k
     tokens · $0.0025", from the `result` item's `duration_ms`,
@@ -2354,10 +2501,17 @@ Installed, sign-in unknown, Not installed) and offers:
 
 ### Settings: Chats
 
-`ChatsPanel.tsx`, feature id `chats`: after how long an idle agent is shut
-down (10 minutes, 30 minutes, 1 hour, 4 hours, 1 day, or never). The setting
-is the daemon's: every window and device on that daemon shows the same. See
-[Agents that sleep](#agents-that-sleep).
+`ChatsPanel.tsx`, feature id `chats`. The settings are the daemon's: every
+window and device on that daemon shows the same.
+
+- After how long an idle agent is shut down (10 minutes, 30 minutes, 1 hour,
+  4 hours, 1 day, or never). See [Agents that sleep](#agents-that-sleep).
+- After how long an unused chat is deleted (never, 30 days, 90 days, 1 year).
+  Any choice but never says how many chats would go now and asks first. See
+  [Deleting chats](#deleting-chats).
+- The chats whose worktree is gone (`GoneChats.tsx`), with their number, to
+  delete one or all after a confirmation. A worktree on a disk that is not
+  connected looks gone too, which the confirmation says.
 
 ## For tests in other crates
 

@@ -47,13 +47,19 @@ export function startOf(blocks: readonly Block[], from: From | null): number {
   return from.all ? 0 : newest;
 }
 
-/** The index of the first block that waits for an answer; -1 when none does. */
+/**
+ * The index of the first block the person may have to act on: one that waits
+ * for an answer, or a shell command of theirs that runs, which has the Stop
+ * button; -1 when there is none.
+ */
 export function firstWaiting(blocks: readonly Block[]): number {
   return blocks.findIndex(
     (block) =>
       block.type === "item" &&
-      (block.item.type === "permission" || block.item.type === "question") &&
-      block.item.status === "pending",
+      (block.item.type === "shell"
+        ? block.item.status === "running"
+        : (block.item.type === "permission" || block.item.type === "question") &&
+          block.item.status === "pending"),
   );
 }
 
@@ -68,7 +74,8 @@ export interface Earlier {
 
 /**
  * `scroller` is the transcript's scrolling element, `blocks` all there is to
- * draw. A card that waits for an answer is always drawn, however far up.
+ * draw. A card that waits for an answer is always drawn, however far up, and
+ * so is a shell command that runs.
  *
  * To be called before `useTrayExclusion`: the rows are back in their place
  * when that hook looks which of them are level with the tray.

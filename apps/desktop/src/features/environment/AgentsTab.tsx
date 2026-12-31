@@ -9,11 +9,12 @@
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { formatShortcut } from "../../app/commands";
-import { PlusIcon } from "../../app/icons/ws";
+import { PlusIcon, XIcon } from "../../app/icons/ws";
 import { toast } from "../../app/overlays";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
-import { answerPermission, type PermissionDecision } from "../agents/chat";
+import { stopTerminal } from "../agents/api";
+import { answerPermission, type PermissionDecision, stopChat } from "../agents/chat";
 import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
 import { showSubagent, useSubagentView } from "../agents/subagent";
 import { type AgentRow, type AgentStatus, agentRows, busyCount, type SubRow, useEnv } from "./data";
@@ -204,6 +205,38 @@ function NewAgent() {
   );
 }
 
+/**
+ * The row's X. It closes the agent's tabs in the workspace on screen, as
+ * their own X does: closing an agent's last tab stops a chat that is idle
+ * (features/agents/closed.ts), and a stage left empty gets a fresh agent tab.
+ * An agent that no tab shows (one whose tab was closed while it worked) is
+ * stopped instead, so the row has something to do: a chat's agent ends and
+ * the chat stays in /resume; a terminal agent's program ends and its
+ * terminal stays.
+ */
+export function closeAgent(row: Pick<AgentRow, "id" | "kind">): void {
+  const state = useWorkspace.getState();
+  const tabs = state.panes.flatMap((pane) =>
+    pane.tabs
+      .filter((tab) => tab.kind === "agent" && tab.ref === row.id)
+      .map((tab) => ({ pane: pane.id, tab: tab.id })),
+  );
+  if (tabs.length > 0) {
+    for (const { pane, tab } of tabs) state.closeTab(pane, tab);
+    return;
+  }
+  const stopped =
+    row.kind === "chat"
+      ? stopChat(row.id)
+      : (() => {
+          const session = useEnv.getState().sessions.find((each) => each.id === row.id);
+          return session ? stopTerminal(session.terminal_id) : Promise.resolve();
+        })();
+  stopped.catch((failure) =>
+    toast(failure instanceof Error ? failure.message : "Could not stop that agent."),
+  );
+}
+
 export function AgentsTab() {
   return (
     <>
@@ -284,6 +317,15 @@ function AgentList() {
                     <ChevronRight size={12} aria-hidden="true" />
                   </button>
                 ) : null}
+                <button
+                  type="button"
+                  className="env-aclose"
+                  aria-label={`Close ${called}`}
+                  title="Close"
+                  onClick={() => closeAgent(row)}
+                >
+                  <XIcon size={12} />
+                </button>
               </div>
               <Ask row={row} />
               <Subs

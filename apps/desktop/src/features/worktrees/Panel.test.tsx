@@ -404,6 +404,75 @@ describe("Worktrees panel", () => {
     expect(useShell.getState().activeWorktree).toBeNull();
   });
 
+  describe("the chats of a removed worktree", () => {
+    const chat = (id: string, home: string) => ({ id, worktree: "/code/app", home });
+    function withChats(refuse = false) {
+      let worktrees = [MAIN, worktree({ path: "/code/app-clean", branch: "clean" })];
+      return daemon({
+        "GET /api/worktrees": () => ({ body: [repo(worktrees)] }),
+        "GET /api/agents/chats": {
+          body: [
+            chat("a", "/code/app-clean"),
+            chat("b", "/code/app"),
+            chat("c", "/code/app-clean"),
+          ],
+        },
+        "GET /api/agents/chat-cleanup": {
+          body: { unused: [], worktree_gone: [], running_commands: ["b", "c"] },
+        },
+        "DELETE /api/agents/chats/a": { status: 204 },
+        "DELETE /api/agents/chats/c": { status: 204 },
+        "DELETE /api/worktrees": () => {
+          if (refuse) return invalid("the worktree has uncommitted changes");
+          worktrees = [MAIN];
+          return { status: 204 };
+        },
+      });
+    }
+    const deleted = (fake: ReturnType<typeof daemon>) =>
+      fake.calls
+        .filter((call) => call.method === "DELETE" && call.path.startsWith("/api/agents"))
+        .map((call) => call.path);
+    const ask = async () => {
+      render(<WorktreesPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Remove worktree clean" }));
+      return screen.findByRole("checkbox", { name: "Also delete its 2 chats, for good" });
+    };
+
+    it("are kept unless the box is ticked", async () => {
+      const fake = withChats();
+      expect(await ask()).not.toBeChecked();
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "clean" })).toBeNull());
+      expect(deleted(fake)).toEqual([]);
+    });
+
+    it("go with it when the box is ticked, and no others", async () => {
+      const fake = withChats();
+      const box = await ask();
+      expect(screen.queryByText(/shell command/)).toBeNull();
+      await userEvent.click(box);
+      expect(
+        screen.getByText(/A shell command is still running in one of them/),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await waitFor(() =>
+        expect(deleted(fake)).toEqual(["/api/agents/chats/a", "/api/agents/chats/c"]),
+      );
+    });
+
+    it("stay when the worktree could not be removed, and a cancelled choice is forgotten", async () => {
+      const fake = withChats(true);
+      await userEvent.click(await ask());
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await screen.findByRole("alert");
+      expect(deleted(fake)).toEqual([]);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await userEvent.click(screen.getByRole("button", { name: "Remove worktree clean" }));
+      expect(await screen.findByRole("checkbox")).not.toBeChecked();
+    });
+  });
+
   it("removing the worktree on screen shows the workspace used before it, not the welcome screen", async () => {
     const clean = worktree({ path: "/code/app-clean", branch: "clean" });
     let worktrees = [MAIN, FEATURE, clean];

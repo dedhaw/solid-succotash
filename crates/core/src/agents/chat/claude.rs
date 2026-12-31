@@ -1637,6 +1637,16 @@ impl ChatCodec for ClaudeCodec {
         json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
     }
 
+    /// As a block of its own before the message: the CLI looks for a slash
+    /// command in the last block only.
+    fn add_context(&mut self, line: &str, context: &str) -> Option<String> {
+        let mut message: Value = serde_json::from_str(line).ok()?;
+        message["message"]["content"]
+            .as_array_mut()?
+            .insert(0, json!({ "type": "text", "text": context }));
+        Some(message.to_string())
+    }
+
     fn interrupt(&mut self) -> Option<String> {
         self.interrupts += 1;
         Some(

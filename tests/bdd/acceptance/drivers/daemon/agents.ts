@@ -19,6 +19,31 @@ function scriptBody(repo: string): string {
   return [`echo standin agent tidied ${repo}`, "exec sleep 600", ""].join("\n");
 }
 
+/** The file a scenario leaves in the repository to tell its stand-in which branch to open. */
+const CUE = "standin-cue";
+
+/**
+ * A stand-in that creates a worktree when it is told to, the way a coding
+ * agent does in the middle of its work: it prints its line, waits for the
+ * cue file, runs `git worktree add` for the branch named there (inside the
+ * repository, under the branch's own name, like `seed` in
+ * ../web/worktrees-outside.ts), and then waits again. It prints just before
+ * and just after, which is the evidence the daemon needs to say this agent
+ * made the worktree (docs/features/agents.md, "Worktrees an agent creates").
+ */
+function worktreeMakerBody(repo: string): string {
+  return [
+    `echo standin agent tidied ${repo}`,
+    `until [ -s ${CUE} ]; do sleep 0.2; done`,
+    `read -r branch < ${CUE}`,
+    'echo "standin agent opens $branch"',
+    'git worktree add -q -b "$branch" "$branch"',
+    'echo "standin agent opened $branch"',
+    "exec sleep 600",
+    "",
+  ].join("\n");
+}
+
 /**
  * The daemon's data dir. scripts/bdd.sh keeps it beside the fixture
  * repositories (`$WORK/data` and `$WORK/repos`); the run facts name only the
@@ -34,51 +59,119 @@ interface SessionJson {
   status?: string;
 }
 
-export const verbs = {
-  /**
-   * Defines the stand-in provider on the machine and starts one session of it
-   * in a fixture repository's main worktree. Scenarios share the daemon, so
-   * every scenario that uses this writes the same provider file.
-   */
-  async startStandIn(
-    ctx: VerbContext,
-    body: { repo: string },
-  ): Promise<{ running: boolean; status: number }> {
-    const worktree = repoPath(ctx, body.repo);
-    const script = await daemonCall(ctx, "PUT", "/api/fs/file", {
-      body: { root: worktree, path: SCRIPT, content: scriptBody(body.repo) },
-    });
-    if (!script.ok) return { running: false, status: script.status };
+/**
+ * Defines the stand-in provider on the machine and starts one session of it
+ * in a fixture repository's main worktree, running `script`. Scenarios share
+ * the daemon and the provider file, so every scenario writes the same
+ * provider; what differs is the script, which is a file of the repository.
+ */
+async function start(
+  ctx: VerbContext,
+  repo: string,
+  script: string,
+): Promise<{ running: boolean; status: number }> {
+  const worktree = repoPath(ctx, repo);
+  const written = await daemonCall(ctx, "PUT", "/api/fs/file", {
+    body: { root: worktree, path: SCRIPT, content: script },
+  });
+  if (!written.ok) return { running: false, status: written.status };
 
-    // The script is run by the shell, so it needs no execute bit, and the
-    // version check is something every `sh` can answer.
-    const provider = [
-      "[[provider]]",
-      'name = "Stand-in agent"',
-      `id = "${PROVIDER}"`,
-      'program = "/bin/sh"',
-      `args = ["${SCRIPT}"]`,
-      'version_args = ["-c", "echo standin 1"]',
-      "",
-    ].join("\n");
-    // The folder is only there once the daemon has needed it; making it again
-    // is refused, which is fine.
-    await daemonCall(ctx, "POST", "/api/fs/create", {
-      body: { root: dataDir(ctx), path: "agents", kind: "dir" },
-    });
+  // The script is run by the shell, so it needs no execute bit, and the
+  // version check is something every `sh` can answer.
+  const provider = [
+    "[[provider]]",
+    'name = "Stand-in agent"',
+    `id = "${PROVIDER}"`,
+    'program = "/bin/sh"',
+    `args = ["${SCRIPT}"]`,
+    'version_args = ["-c", "echo standin 1"]',
+    "",
+  ].join("\n");
+  // The folder is only there once the daemon has needed it; making it again
+  // is refused, which is fine.
+  await daemonCall(ctx, "POST", "/api/fs/create", {
+    body: { root: dataDir(ctx), path: "agents", kind: "dir" },
+  });
+  // Every scenario defines the same provider in the one file. Writing it
+  // again while another scenario's window asks for the providers can hand that
+  // window a list without the stand-in, so it is written only when it differs.
+  const have = await daemonCall(ctx, "GET", "/api/fs/file", {
+    query: { root: dataDir(ctx), path: "agents/providers.toml" },
+  });
+  if ((have.json as { content?: string } | null)?.content !== provider) {
     const defined = await daemonCall(ctx, "PUT", "/api/fs/file", {
       body: { root: dataDir(ctx), path: "agents/providers.toml", content: provider },
     });
     if (!defined.ok) return { running: false, status: defined.status };
+  }
 
-    const started = await daemonCall(ctx, "POST", "/api/agents/sessions", {
-      body: { provider: PROVIDER, worktree, title: `Tidy ${body.repo}` },
+  const started = await daemonCall(ctx, "POST", "/api/agents/sessions", {
+    body: { provider: PROVIDER, worktree, title: `Tidy ${repo}` },
+  });
+  const session = started.json as SessionJson | null;
+  return { running: started.ok && session?.status === "running", status: started.status };
+}
+
+/** The branches git lists as worktrees of a fixture repository, asked through the daemon. */
+async function branchesOf(ctx: VerbContext, repo: string): Promise<string[]> {
+  const path = repoPath(ctx, repo);
+  const answer = await daemonCall(ctx, "GET", "/api/worktrees");
+  const entries = Array.isArray(answer.json) ? answer.json : [];
+  const entry = entries.find(
+    (candidate) => (candidate as { repo?: { path?: string } })?.repo?.path === path,
+  ) as { worktrees?: { branch: string | null }[] } | undefined;
+  return (entry?.worktrees ?? []).map((worktree) => worktree.branch ?? "");
+}
+
+export const verbs = {
+  /** Starts a stand-in agent that prints a line and then waits. */
+  async startStandIn(
+    ctx: VerbContext,
+    body: { repo: string },
+  ): Promise<{ running: boolean; status: number }> {
+    return start(ctx, body.repo, scriptBody(body.repo));
+  },
+
+  /** Starts a stand-in agent that creates a worktree once `makeWorktree` tells it to. */
+  async startWorktreeMaker(
+    ctx: VerbContext,
+    body: { repo: string },
+  ): Promise<{ running: boolean; status: number }> {
+    return start(ctx, body.repo, worktreeMakerBody(body.repo));
+  },
+
+  /**
+   * Tells the stand-in started by `startWorktreeMaker` to create a worktree
+   * for a new branch, and waits until git lists it. The agent does the work:
+   * this only leaves the branch's name where the agent's script looks for it.
+   * Nothing in the window is touched, so what the window then does is its own
+   * doing.
+   */
+  async makeWorktree(
+    ctx: VerbContext,
+    body: { repo: string; branch: string },
+  ): Promise<{ created: boolean; worktrees: string[] }> {
+    if (!/^[a-z0-9]+$/.test(body.branch)) {
+      throw new Error(`"${body.branch}": use lowercase letters and digits for the branch.`);
+    }
+    const cue = await daemonCall(ctx, "PUT", "/api/fs/file", {
+      body: { root: repoPath(ctx, body.repo), path: CUE, content: `${body.branch}\n` },
     });
-    const session = started.json as SessionJson | null;
-    return { running: started.ok && session?.status === "running", status: started.status };
+    if (!cue.ok) return { created: false, worktrees: [] };
+    // Nothing on screen is asked: the Then steps are about what the window
+    // does by itself. Git is, until the agent's worktree is there.
+    let worktrees: string[] = [];
+    for (let attempt = 0; attempt < 60; attempt++) {
+      worktrees = await branchesOf(ctx, body.repo);
+      if (worktrees.includes(body.branch)) return { created: true, worktrees };
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { created: false, worktrees };
   },
 };
 
 export const verbsMeta = {
   startStandIn: { title: "Start a stand-in agent in a repository" },
+  startWorktreeMaker: { title: "Start a stand-in agent that creates a worktree when told to" },
+  makeWorktree: { title: "Tell the stand-in agent to create a worktree" },
 };

@@ -647,7 +647,7 @@ describe("Agents", () => {
     // The terminal agent is a plain row; the other workspace's chat is not here.
     expect(agents.getByRole("button", { name: "codex, working" })).toBeInTheDocument();
     expect(agents.queryByRole("button", { name: /gemini/ })).toBeNull();
-    expect(agents.getAllByRole("button", { name: /Claude Code/ })).toHaveLength(2);
+    expect(agents.getAllByRole("button", { name: /^(?!Close ).*Claude Code/ })).toHaveLength(2);
     expect(tray().getByRole("tab", { name: "Agents2" })).toBeInTheDocument();
 
     // A sub-agent is a button: it shows the sub-agent in the agent's tab.
@@ -764,7 +764,9 @@ describe("Agents", () => {
     const agentTab = before.panes.flatMap((pane) => pane.tabs).find((tab) => tab.kind === "agent");
     expect(before.panes[0]?.active).not.toBe(agentTab?.id);
 
-    await userEvent.click(await page("agents").findByRole("button", { name: /Claude Code/ }));
+    await userEvent.click(
+      await page("agents").findByRole("button", { name: /^(?!Close ).*Claude Code/ }),
+    );
     const after = useWorkspace.getState();
     expect(after.panes[0]?.active).toBe(agentTab?.id);
     expect(
@@ -785,7 +787,7 @@ describe("Agents", () => {
         .filter((tab) => tab.kind === "agent");
     act(() => useWorkspace.getState().updateTab(agents()[0]?.id ?? "", { ref: "c1" }));
 
-    const rows = await page("agents").findAllByRole("button", { name: /Claude Code/ });
+    const rows = await page("agents").findAllByRole("button", { name: /^(?!Close ).*Claude Code/ });
     await userEvent.click(rows[1] as HTMLElement);
     expect(agents().map((tab) => tab.ref)).toEqual(["c1", "c2"]);
     const state = useWorkspace.getState();
