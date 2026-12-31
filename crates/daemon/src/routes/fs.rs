@@ -6,10 +6,13 @@
 //! - `DELETE /file?root=&path=`: delete a file or folder
 //! - `POST   /create`: new empty file or folder
 //! - `POST   /rename`: rename or move
+//! - `POST   /drop?name=`: keep a dropped or pasted file (raw bytes in the
+//!   body) and answer with its path on this machine
 
 use axum::{
+    body::Bytes,
     extract::{
-        rejection::{JsonRejection, QueryRejection},
+        rejection::{BytesRejection, JsonRejection, QueryRejection},
         DefaultBodyLimit, Query, State,
     },
     http::StatusCode,
@@ -17,12 +20,12 @@ use axum::{
     Json, Router,
 };
 use workspace_core::{
-    fs::{WriteOutcome, MAX_FILE_BYTES},
+    fs::{WriteOutcome, MAX_DROP_BYTES, MAX_FILE_BYTES},
     Error,
 };
 use workspace_protocol::fs::{
-    CreateRequest, Entry, FileContent, FileStat, ListQuery, Listing, PathQuery, RenameRequest,
-    WriteRequest,
+    CreateRequest, Dropped, Entry, FileContent, FileStat, ListQuery, Listing, PathQuery,
+    RenameRequest, WriteRequest,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -38,6 +41,11 @@ pub fn router() -> Router<AppState> {
         .route("/create", post(create))
         .route("/rename", post(rename))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        // After the layer above, so that this route keeps its own limit.
+        .route(
+            "/drop",
+            post(drop_file).layer(DefaultBodyLimit::max(MAX_DROP_BYTES)),
+        )
 }
 
 /// Missing or malformed parameters answer with the same JSON error shape as
@@ -124,4 +132,39 @@ async fn rename(
 ) -> ApiResult<Json<Entry>> {
     let request = body(extracted)?;
     Ok(Json(core.fs.rename(request).await.map_err(fail)?))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DropQuery {
+    /// The file's name where it came from. Only its last component is used.
+    #[serde(default)]
+    name: String,
+}
+
+async fn drop_file(
+    State(core): State<AppState>,
+    extracted: Result<Query<DropQuery>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> ApiResult<Json<Dropped>> {
+    let query = query(extracted)?;
+    let bytes = body.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiFailure::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                format!(
+                    "the file is too large: the limit is {} MB",
+                    MAX_DROP_BYTES / (1024 * 1024)
+                ),
+            )
+        } else {
+            ApiFailure::invalid("the file could not be read")
+        }
+    })?;
+    Ok(Json(
+        core.fs
+            .save_drop(query.name, bytes.to_vec())
+            .await
+            .map_err(fail)?,
+    ))
 }

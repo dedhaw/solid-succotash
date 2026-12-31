@@ -8,7 +8,7 @@ import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData } from "./agentData";
-import type { ChatItem, ChatSession, ChatTranscript } from "./chat";
+import type { ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import tabKind from "./tab";
 import type { Provider, Session } from "./types";
 
@@ -172,6 +172,11 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     if (!transcript) throw new DaemonError(404, "not_found", "no such chat");
     if (!rest) return transcript;
     if (rest === "/messages") return said("u-next", body?.text ?? "");
+    if (rest === "/mode") {
+      const session = { ...transcript.session, mode: body?.mode as ChatMode };
+      daemon.chats.set(id, { ...transcript, session });
+      return session;
+    }
     return undefined;
   }
   throw new Error(`unexpected request: ${method} ${path}`);
@@ -209,6 +214,12 @@ async function show() {
 }
 
 const box = () => screen.getByRole("textbox", { name: "Message" });
+
+vi.mock("../../lib/drops", async (original) => ({
+  ...(await original<typeof import("../../lib/drops")>()),
+  keepFiles: async (files: File[]) =>
+    files.map((file) => ({ path: `/data/drops/1/${file.name}`, name: file.name, size: file.size })),
+}));
 
 beforeEach(() => {
   handlers.clear();
@@ -503,6 +514,67 @@ describe("a running chat", () => {
   });
 });
 
+describe("the mode", () => {
+  const mode = () => screen.getByRole("button", { name: /^Mode: / });
+
+  it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {
+    const user = userEvent.setup();
+    await show();
+
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    // Shift+Tab in the text bar goes on to the next one.
+    await user.type(box(), "{Shift>}{Tab}{/Shift}");
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    expect(box()).toHaveFocus();
+
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { mode: "accept_edits" },
+    });
+  });
+
+  it("starts a chat in auto when nothing was picked", async () => {
+    const user = userEvent.setup();
+    await show();
+
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { mode: "auto" } });
+  });
+
+  it("of a running chat is the daemon's, changes there, and follows what the agent says", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle", mode: "plan" }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: Plan"));
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "auto" },
+    });
+
+    // The agent left the mode by itself.
+    emit("session", chat({ status: "idle", mode: "ask", seq: 2 }));
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+  });
+
+  it("is not offered for a running chat that has none", async () => {
+    hold({ session: chat({ status: "idle" }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+
+    await screen.findByRole("textbox", { name: "Message" });
+    await waitFor(() => expect(calls("GET", "/api/agents/chats/c1")).not.toHaveLength(0));
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: /^Mode: / })).toBeNull();
+  });
+});
+
 describe("the tab's chat", () => {
   it("stays bound to its chat while the daemon cannot list chats yet (restored at launch)", async () => {
     hold({ session: chat({ status: "idle" }), items: [said("u1", "Earlier")] });
@@ -777,5 +849,37 @@ describe("the transcript's scroll", () => {
     height = 1600;
     more(4);
     expect(scroller.scrollTop).toBe(1600);
+  });
+});
+
+describe("files in a message", () => {
+  const transfer = (files: File[], text = "") => ({
+    files,
+    types: files.length ? ["Files"] : ["text/plain"],
+    items: [],
+    getData: () => text,
+  });
+  const shot = new File(["png"], "shot.png", { type: "image/png" });
+
+  it("adds the path of a dropped file where the cursor is, ready to send", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "Look at");
+
+    const bar = box().closest(".ag-bar") as HTMLElement;
+    expect(fireEvent.dragOver(bar, { dataTransfer: transfer([shot]) })).toBe(false);
+    fireEvent.drop(bar, { dataTransfer: transfer([shot]) });
+
+    await waitFor(() => expect(box()).toHaveValue("Look at /data/drops/1/shot.png "));
+  });
+
+  it("adds a pasted picture, quoting a path with a space, and pastes text as text", async () => {
+    await show();
+    expect(fireEvent.paste(box(), { clipboardData: transfer([shot], "text") })).toBe(true);
+    expect(box()).toHaveValue("");
+
+    const spaced = new File(["png"], "Screen Shot.png", { type: "image/png" });
+    expect(fireEvent.paste(box(), { clipboardData: transfer([spaced]) })).toBe(false);
+    await waitFor(() => expect(box()).toHaveValue('"/data/drops/1/Screen Shot.png" '));
   });
 });

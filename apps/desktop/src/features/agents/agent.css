@@ -660,6 +660,12 @@
     border-radius var(--med) var(--ease);
 }
 
+/* Files are being dragged over the bar: dropping them adds their paths. */
+.ag-bar[data-dropping] {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1.5px;
+}
+
 .ag-root[data-solo="true"] .ag-bar {
   border-top-left-radius: 0;
 }
@@ -775,6 +781,47 @@
 
 .ag-root[data-solo="true"] .ag-pills {
   margin: 0 0 6px 18px;
+}
+
+/* The mode switch: a pill at the head of the line, one press per mode. */
+.ag-mode {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 11px 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+  font: 11.5px var(--font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--fast) ease;
+}
+
+.ag-mode:hover,
+.ag-mode:focus-visible {
+  color: var(--text);
+}
+
+.ag-mode-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pop);
+  transition: background-color var(--med) ease;
+}
+
+.ag-mode[data-mode="ask"] .ag-mode-dot {
+  background: var(--warn);
+}
+
+.ag-mode[data-mode="accept_edits"] .ag-mode-dot,
+.ag-mode[data-mode="plan"] .ag-mode-dot {
+  background: var(--dim);
 }
 
 /* ---------- harness menu ---------- */

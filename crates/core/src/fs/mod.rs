@@ -6,7 +6,10 @@
 //! the root: `..`, absolute paths and symlinks that lead out are all refused.
 //! See `paths.rs` for how that is enforced.
 
+mod drops;
 pub(crate) mod paths;
+
+pub use drops::MAX_DROP_BYTES;
 
 #[cfg(test)]
 mod tests;
@@ -18,8 +21,8 @@ use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 use workspace_protocol::fs::{
-    CreateRequest, Entry, EntryKind, FileContent, FileStat, ListQuery, Listing, RenameRequest,
-    WriteRequest,
+    CreateRequest, Dropped, Entry, EntryKind, FileContent, FileStat, ListQuery, Listing,
+    RenameRequest, WriteRequest,
 };
 
 use crate::{Context, Error, Result};
@@ -44,13 +47,19 @@ pub enum WriteOutcome {
 }
 
 pub struct Service {
-    #[allow(dead_code)]
     ctx: Context,
 }
 
 impl Service {
     pub fn new(ctx: Context) -> Self {
         Self { ctx }
+    }
+
+    /// Keeps a file that was dropped or pasted into the app, and returns the
+    /// path it has on this machine. See `drops.rs`.
+    pub async fn save_drop(&self, name: String, bytes: Vec<u8>) -> Result<Dropped> {
+        let data_dir = self.ctx.data_dir.clone();
+        blocking(move || drops::save(&data_dir, &name, &bytes)).await
     }
 
     /// Lists one directory level: directories first, then files, by name.

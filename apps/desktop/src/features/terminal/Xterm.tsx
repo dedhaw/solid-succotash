@@ -16,6 +16,11 @@ export interface XtermHandle {
   reset(): void;
   focus(): void;
   /**
+   * Types text as a paste: the program is told where it starts and ends when
+   * it asked to be, so a path is not run as a command half way through.
+   */
+  paste(text: string): void;
+  /**
    * Size in character cells, or null until the terminal has been laid out in
    * a visible panel. A terminal that was never shown has no size of its own
    * (only xterm's 80 x 24 placeholder), and must not impose one on the process.
@@ -81,6 +86,56 @@ function readTokens(element: Element): { theme: ITheme; fontFamily: string | und
   };
 }
 
+/** Geist Mono 12.5px, as in the mocks. */
+const FONT_SIZE = 12.5;
+
+/**
+ * What Shift+Enter sends: Escape then Return, which is what Alt+Enter sends.
+ * A terminal has no code of its own for Shift+Enter, so a plain Return went
+ * out and a prompt was sent when its writer wanted a new line. Command-line
+ * agents read this pair as "new line"; other terminals send the same.
+ */
+const SHIFT_ENTER = "\x1b\r";
+
+/**
+ * Keys a Mac user expects to move through a line, which xterm sends nothing
+ * useful for. These are what a shell's line editor, and the agents' prompts,
+ * already understand: the same bytes as Ctrl+A, Ctrl+E, Ctrl+U, and Escape
+ * then B, F or Delete for a word.
+ */
+const MAC_LINE_KEYS: Record<string, string> = {
+  "Meta+ArrowLeft": "\x01",
+  "Meta+ArrowRight": "\x05",
+  "Meta+Backspace": "\x15",
+  "Alt+ArrowLeft": "\x1bb",
+  "Alt+ArrowRight": "\x1bf",
+};
+
+function isMac(): boolean {
+  return /Mac|iPhone|iPad/.test(navigator.platform);
+}
+
+/**
+ * What a key press sends in place of xterm's own bytes, or null to leave it
+ * to xterm. "copy" puts the selection on the clipboard.
+ */
+export function keyOverride(
+  event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
+  mac: boolean,
+): string | "copy" | null {
+  const { key, shiftKey, altKey, ctrlKey, metaKey } = event;
+  if (key === "Enter" && shiftKey && !altKey && !ctrlKey && !metaKey) return SHIFT_ENTER;
+  if (mac && !shiftKey && !ctrlKey && metaKey !== altKey) {
+    return MAC_LINE_KEYS[`${metaKey ? "Meta" : "Alt"}+${key}`] ?? null;
+  }
+  // Off the Mac, Ctrl+C belongs to the program (it interrupts), so copying
+  // takes Shift as well, as in other terminals.
+  if (!mac && ctrlKey && shiftKey && !altKey && !metaKey && key.toLowerCase() === "c") {
+    return "copy";
+  }
+  return null;
+}
+
 /** A pane glides to a new size over many frames; the process is told once, when it settles. */
 const REFIT_MS = 80;
 
@@ -100,6 +155,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       write: (data) => terminal.current?.write(data),
       reset: () => terminal.current?.reset(),
       focus: () => terminal.current?.focus(),
+      paste: (text) => terminal.current?.paste(text),
       size: () => {
         const current = terminal.current;
         return current && fitted.current ? { cols: current.cols, rows: current.rows } : null;
@@ -117,15 +173,19 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
     const term = new Terminal({
       theme: tokens.theme,
       fontFamily: tokens.fontFamily,
-      // Geist Mono 12.5px, as in the mocks. Their 1.5 line height is for
-      // plain lines of text; a real terminal also draws boxes, which need
-      // the rows to touch.
-      fontSize: 12.5,
-      lineHeight: 1.35,
+      // xterm multiplies the font's own line height by this, not the font
+      // size. Geist Mono's is already 1.3 times its size, so 1 gives rows as
+      // the font means them, and the boxes a terminal draws touch. Anything
+      // more pulls every row apart.
+      fontSize: FONT_SIZE,
+      lineHeight: 1,
       cursorBlink: true,
       cursorStyle: "block",
       scrollback: 10_000,
       macOptionIsMeta: true,
+      // Links a program marks itself (OSC 8) open like the ones found in its
+      // text. Without this xterm asks in a system dialog, then opens a window.
+      linkHandler: { activate: (_event, url) => callbacks.current.onLink?.(url) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -134,6 +194,22 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
     terminal.current = term;
 
     const encoder = new TextEncoder();
+    const mac = isMac();
+    term.attachCustomKeyEventHandler((event) => {
+      const override = keyOverride(event, mac);
+      if (override === null) return true;
+      // Every event of the press is ours (key down, press and up), or xterm
+      // would still send its own bytes for one of them.
+      event.preventDefault();
+      if (event.type !== "keydown" || event.isComposing) return false;
+      if (override === "copy") {
+        const selection = term.getSelection();
+        if (selection) void navigator.clipboard?.writeText(selection).catch(() => {});
+      } else {
+        callbacks.current.onInput(encoder.encode(override));
+      }
+      return false;
+    });
     const subscriptions = [
       term.onData((text) => callbacks.current.onInput(encoder.encode(text))),
       // Mouse reports and the like: one byte per character, not UTF-8.
@@ -188,12 +264,23 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
     observer?.observe(element);
 
     // Cells are measured when the terminal opens. If the font arrives after
-    // that, measure again: changing the family is what makes xterm do so.
+    // that, measure again: changing the family is what makes xterm do so. A
+    // web font is only fetched once some text uses it, so for the first
+    // terminal nothing may be loading yet: ask for the font by name.
     let disposed = false;
     const fonts = document.fonts;
-    if (fonts && fonts.status !== "loaded" && tokens.fontFamily) {
-      const family = tokens.fontFamily;
-      fonts.ready
+    const family = tokens.fontFamily;
+    const shorthand = `${FONT_SIZE}px ${family}`;
+    let ready = true;
+    try {
+      ready = !fonts || !family || (fonts.status === "loaded" && fonts.check(shorthand));
+    } catch {
+      // A family the browser cannot parse: nothing to wait for.
+    }
+    if (fonts && family && !ready) {
+      fonts
+        .load(shorthand)
+        .then(() => fonts.ready)
         .then(() => {
           if (disposed) return;
           term.options.fontFamily = `${family}, monospace`;

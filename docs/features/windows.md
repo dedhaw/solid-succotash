@@ -183,6 +183,11 @@ inside a drag region still click; Tauri never starts a drag on them. The
 `.single.widget` container keeps the bare attribute on purpose, so clicks
 inside a widget's panel do not drag the window.
 
+Dropping files is the page's business. Tauri's own drop handler is turned off
+for every window and browser tab (`dragDropEnabled: false`,
+`disable_drag_drop_handler()`): left on, it takes each dropped file and the
+page never gets a `drop` event. A new kind of window must turn it off too.
+
 ## Native command
 
 `invoke("windows_cmd", { action, args })` in

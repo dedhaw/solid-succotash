@@ -1,13 +1,15 @@
 /**
  * One agent tab: one chat in one workspace. The transcript, the line of
- * status pills, the text bar and the harness selector; or, for a provider
- * that cannot chat, its terminal.
+ * status pills, the mode switch, the text bar and the harness selector; or,
+ * for a provider that cannot chat, its terminal.
  *
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
 import { ArrowUp, ChevronDown } from "lucide-react";
 import {
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   useCallback,
   useEffect,
@@ -16,22 +18,30 @@ import {
   useRef,
   useState,
 } from "react";
+import { formatShortcut, useCommands } from "../../app/commands";
 import { useUnderTray } from "../../app/shell/useUnderTray";
 import { paneRects, type Tab } from "../../app/workspace/model";
 import { tabWorkspace, useSolo, useWorkspace, worksIn } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { freshKey, harnessFor, providerName, useAgentData, useAgentFeed } from "./agentData";
 import {
   answerPermission,
+  type ChatMode,
   type ChatSession,
   type ChatTranscript,
+  chatModeDoes,
+  chatModeName,
+  DEFAULT_CHAT_MODE,
   interruptChat,
+  nextChatMode,
   type PermissionDecision,
   type PermissionItem,
   providerSupportsChat,
   sendChatMessage,
+  setChatMode,
   startChat,
   watchChat,
 } from "./chat";
@@ -40,6 +50,9 @@ import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { Provider } from "./types";
 import "./agent.css";
+
+/** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
+const MODE_SHORTCUT = "Mod+Shift+M";
 
 /** The text bar grows with its text up to this height, then scrolls. */
 const INPUT_MAX_PX = 160;
@@ -155,6 +168,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(0);
   const [focus, setFocus] = useState(false);
+  /** Files are being dragged over the text bar. */
+  const [dropping, setDropping] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
@@ -180,6 +195,39 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   useEffect(() => {
     if (pending !== null && !pendingShown) setPending(null);
   }, [pending, pendingShown]);
+
+  // The mode switch. A running chat's mode is the daemon's; it is kept here
+  // too, so a press shows at once and the next chat of this tab starts in it.
+  const [mode, setMode] = useState<ChatMode>(DEFAULT_CHAT_MODE);
+  const alive = session?.running === true;
+  const liveMode = alive ? session?.mode : undefined;
+  useEffect(() => {
+    if (liveMode) setMode(liveMode);
+  }, [liveMode]);
+  // A running chat without a mode: its provider has none, or the daemon is older.
+  const hasModes = chatMode && worktree !== null && (alive ? liveMode != null : true);
+  const cycleMode = () => {
+    if (!hasModes) return;
+    const next = nextChatMode(mode);
+    setMode(next);
+    if (!session || !alive) return;
+    setError(null);
+    setChatMode(session.id, next).catch((cause: unknown) => {
+      setMode(session.mode ?? DEFAULT_CHAT_MODE);
+      setError(message(cause));
+    });
+  };
+  useCommands([
+    {
+      id: "agents.cycleMode",
+      title: "Change agent mode",
+      group: "Agents",
+      shortcut: MODE_SHORTCUT,
+      keywords: ["auto", "ask", "plan", "accept edits", "permission", "approve"],
+      enabled: focused && visible && hasModes,
+      run: cycleMode,
+    },
+  ]);
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
@@ -242,7 +290,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         // The first message starts the chat. So does one after the agent has gone.
         clear();
         setPending({ text: value, after: 0 });
-        const started = await startChat({ provider: providerId, worktree, prompt: value });
+        const started = await startChat({
+          provider: providerId,
+          worktree,
+          prompt: value,
+          ...(hasModes ? { mode } : {}),
+        });
         noteChat(started);
         updateTab(tab.id, { ref: started.id });
       }
@@ -259,9 +312,67 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key === "Tab" && event.shiftKey && hasModes) {
+      event.preventDefault();
+      cycleMode();
+      return;
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
+    // The Return that picks a word while typing Japanese or Chinese. Safari
+    // reports it as not composing, with key code 229.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
     void submit();
+  };
+
+  /**
+   * A file dropped or pasted into the message goes in as its path, which is
+   * how the agent is given a file: it reads the path with its own tools. The
+   * daemon keeps the file first, so the path is one the agent can read.
+   */
+  const addFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    const node = input.current;
+    const at = node ? { start: node.selectionStart, end: node.selectionEnd } : null;
+    setError(null);
+    keepFiles(files)
+      .then((kept) => {
+        // In quotes when it has a space, so the agent reads it as one path.
+        const paths = kept
+          .map((file) => (/\s/.test(file.path) ? `"${file.path}"` : file.path))
+          .join(" ");
+        setText((current) => {
+          const start = Math.min(at?.start ?? current.length, current.length);
+          const end = Math.min(at?.end ?? current.length, current.length);
+          const before = current.slice(0, start);
+          const lead = before && !/\s$/.test(before) ? " " : "";
+          return `${before}${lead}${paths} ${current.slice(end)}`;
+        });
+        input.current?.focus({ preventScroll: true });
+      })
+      .catch((cause: unknown) => setError(dropFailure(cause)));
+  };
+
+  const onDragOver = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const onDrop = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    setDropping(false);
+    addFiles(filesOf(event.dataTransfer));
+  };
+
+  // Text pastes as text, also when a file comes with it (a table copied from
+  // a spreadsheet is both its text and a picture of it).
+  const onPaste = (event: ClipboardEvent) => {
+    const files = filesOf(event.clipboardData);
+    if (files.length === 0 || event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    addFiles(files);
   };
 
   const answer = useCallback(
@@ -354,6 +465,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             ) : null}
           </div>
           <div className="ag-pills">
+            {hasModes ? (
+              <button
+                type="button"
+                className="ag-mode"
+                data-mode={mode}
+                aria-label={`Mode: ${chatModeName(mode)}`}
+                title={`${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`}
+                onClick={cycleMode}
+              >
+                <span className="ag-mode-dot" aria-hidden="true" />
+                {chatModeName(mode)}
+              </button>
+            ) : null}
             {worktree && chatMode ? (
               <StatusPills
                 worktree={worktree}
@@ -368,8 +492,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         </div>
         {chatMode ? (
           // A press on the bar's padding goes to its text field.
+          // biome-ignore lint/a11y/noStaticElementInteractions: a drop target around the text field, which is the control
           <div
             className="ag-bar"
+            data-dropping={dropping || undefined}
+            onDragEnter={(event) => hasFiles(event.dataTransfer) && setDropping(true)}
+            onDragLeave={(event) => {
+              // Leaving for a child of the bar is not leaving the bar.
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropping(false);
+              }
+            }}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
             onPointerDown={(event) => {
               if (event.target !== event.currentTarget) return;
               event.preventDefault();
@@ -387,6 +522,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               spellCheck={false}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
               onFocus={() => setFocus(true)}
               onBlur={() => setFocus(false)}
             />

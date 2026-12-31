@@ -29,7 +29,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
-    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatRemoved,
+    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatRemoved,
     ChatSession, ChatStatus, ChatTranscript, PendingPermission, PermissionDecision,
     PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
@@ -87,6 +87,8 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Model(String),
+    /// The mode the agent says it is in now.
+    Mode(ChatMode),
     /// The provider's own id for this conversation: what
     /// [`ChatAdapter::resume_args`] takes to carry it on in a new process.
     ProviderSession(String),
@@ -152,6 +154,14 @@ pub trait ChatAdapter: Send + Sync {
     fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
         None
     }
+    /// The mode a chat starts in. `None`: this provider has no modes.
+    fn default_mode(&self) -> Option<ChatMode> {
+        None
+    }
+    /// Arguments added after [`ChatAdapter::args`] to start in `mode`.
+    fn mode_args(&self, _mode: ChatMode) -> Vec<String> {
+        Vec::new()
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
 }
@@ -165,6 +175,11 @@ pub trait ChatCodec: Send {
     fn user_message(&mut self, text: &str) -> String;
     /// The line that interrupts the current turn, if the provider has one.
     fn interrupt(&mut self) -> Option<String>;
+    /// The line that changes the mode of the running agent, if the provider
+    /// has modes.
+    fn set_mode(&mut self, _mode: ChatMode) -> Option<String> {
+        None
+    }
     /// The line that answers a permission request. `None` if the request is
     /// not known (any more).
     fn answer(
@@ -441,6 +456,10 @@ impl Service {
             )));
         };
         let program = locate_installed(self.launcher.runner.as_ref(), &provider)?;
+        let mode = adapter
+            .default_mode()
+            .map(|default| request.mode.unwrap_or(default));
+        let mode_args = mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default();
         let Agent {
             child,
             stdin,
@@ -449,7 +468,12 @@ impl Service {
         } = self.launcher.spawn(
             &provider.name,
             &program,
-            provider.args.iter().cloned().chain(adapter.args()),
+            provider
+                .args
+                .iter()
+                .cloned()
+                .chain(adapter.args())
+                .chain(mode_args),
             &worktree,
         )?;
 
@@ -473,6 +497,7 @@ impl Service {
                     running: true,
                     model: None,
                     cost_usd: None,
+                    mode,
                     pending: Vec::new(),
                     subagents: Vec::new(),
                     spawned: Vec::new(),
@@ -558,6 +583,29 @@ impl Service {
         state.interrupting = true;
         state.write(line);
         Ok(())
+    }
+
+    /// Changes how much the agent does without asking, from its next action
+    /// on. Allowed in the middle of a turn.
+    pub fn set_mode(&self, id: &str, mode: ChatMode) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let mut state = entry.state.lock().unwrap();
+        if !state.session.running || state.stdin.is_none() {
+            return Err(Error::Invalid(
+                "this chat has ended; start a new one".into(),
+            ));
+        }
+        let Some(line) = state.codec.set_mode(mode) else {
+            return Err(Error::Invalid(format!(
+                "{} has no modes to choose from",
+                state.provider_name
+            )));
+        };
+        state.write(line);
+        // Shown at once; the agent's own word on it follows and wins.
+        state.session.mode = Some(mode);
+        state.publish_session();
+        Ok(state.session.clone())
     }
 
     /// Answers a pending permission request.
@@ -903,6 +951,7 @@ impl State {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
+            Update::Mode(mode) => self.session.mode = Some(mode),
             Update::ProviderSession(id) => {
                 // It ends up on a command line: only what an id looks like.
                 let plain = !id.is_empty()
@@ -1339,12 +1388,13 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         mid_turn,
         asked,
     } = resume;
-    let (provider_id, worktree, provider_session) = {
+    let (provider_id, worktree, provider_session, saved_mode) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
             state.session.worktree.clone(),
             state.provider_session.clone(),
+            state.session.mode,
         )
     };
     {
@@ -1382,19 +1432,34 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
                 ))
             }
         };
+        // The mode it was in; a chat saved before there were modes takes the
+        // usual one.
+        let mode = adapter
+            .default_mode()
+            .map(|default| saved_mode.unwrap_or(default));
         let args = provider
             .args
             .iter()
             .cloned()
             .chain(adapter.args())
-            .chain(resume_args);
+            .chain(resume_args)
+            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default());
         launcher
             .spawn(&provider.name, &program, args, &worktree)
+            .map(|agent| (agent, mode))
             .map_err(|error| reason(&error))
     }
     .await;
     let agent = match started {
-        Ok(agent) => agent,
+        Ok((agent, mode)) => {
+            let mut state = entry.state.lock().unwrap();
+            if state.session.mode != mode {
+                state.session.mode = mode;
+                state.publish_session();
+            }
+            drop(state);
+            agent
+        }
         Err(why) => {
             entry.state.lock().unwrap().could_not_continue(&why);
             let _ = exited.send(true);

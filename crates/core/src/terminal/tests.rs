@@ -427,6 +427,21 @@ async fn sets_term_passes_env_and_starts_in_the_requested_directory() {
 }
 
 #[tokio::test]
+async fn says_which_terminal_it_is_and_has_a_locale() {
+    let mut fx = fixture();
+    let request = fx
+        .sh("printf '%s|%s|%s' \"$TERM_PROGRAM\" \"$COLORTERM\" \"${LC_ALL:-${LC_CTYPE:-$LANG}}\"");
+    let created = fx.service.create(request).unwrap();
+    assert_eq!(fx.exit_code(&created.id).await, Some(0));
+    let attachment = fx.service.attach(&created.id).unwrap();
+    let printed = String::from_utf8_lossy(&attachment.scrollback).into_owned();
+    let fields: Vec<&str> = printed.split('|').collect();
+    assert_eq!(fields[..2], ["Workspace", "truecolor"], "{printed}");
+    // The daemon's own locale if it has one, otherwise a UTF-8 one.
+    assert!(!fields[2].is_empty(), "{printed}");
+}
+
+#[tokio::test]
 async fn starts_at_the_requested_size_and_resizes() {
     let mut fx = fixture();
     let mut request = fx.sh("stty size; read line; stty size");
