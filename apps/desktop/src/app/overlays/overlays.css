@@ -6,6 +6,7 @@
   pointer-events: none;
 }
 
+/* ---------- toasts ---------- */
 .ov-toasts {
   position: absolute;
   left: 0;
@@ -14,11 +15,25 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  pointer-events: none;
 }
 
+/* The row carries the gap (as padding) so that it collapses with the toast. */
 .ov-toast {
-  max-width: 560px;
+  flex: none;
+  max-width: calc(100% - 32px);
+  padding-top: 8px;
+  transition:
+    height var(--med) var(--ease),
+    padding var(--med) var(--ease),
+    opacity var(--fast) ease,
+    transform var(--med) var(--ease);
+  animation: ov-toast-in var(--med) var(--ease);
+}
+
+.ov-toast-in {
+  display: block;
+  max-width: min(560px, 100%);
   padding: 9px 14px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -26,11 +41,20 @@
   background: var(--bg-raised);
   box-shadow: 0 14px 32px rgba(5, 4, 3, 0.55);
   color: var(--text-soft);
-  font-size: 12.5px;
+  font: 400 12.5px var(--font-ui);
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: default;
   pointer-events: auto;
-  animation: ov-toast-in var(--med) var(--ease);
+}
+
+.ov-toast.ov-leaving {
+  /* biome-ignore lint/complexity/noImportantStyles: must beat the inline height the collapse starts from. */
+  height: 0 !important;
+  padding-top: 0;
+  opacity: 0;
+  transform: translateY(10px) scale(0.97);
 }
 
 @keyframes ov-toast-in {
@@ -40,14 +64,26 @@
   }
 }
 
+/* ---------- confirm modal (kept in the DOM, opened with .ov-open) ---------- */
 .ov-scrim {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
   background: rgba(5, 4, 3, 0.62);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--med) var(--ease),
+    visibility 0s linear var(--med);
+}
+
+.ov-scrim.ov-open {
+  opacity: 1;
+  visibility: visible;
   pointer-events: auto;
-  animation: ws-fade var(--med) var(--ease);
+  transition-delay: 0s;
 }
 
 .ov-modal {
@@ -58,14 +94,16 @@
   border-radius: 18px;
   background: var(--bg-raised);
   box-shadow: 0 28px 70px rgba(5, 4, 3, 0.7);
-  animation: ov-modal-in var(--med) var(--ease);
+  transform: translateY(10px) scale(0.96);
+  opacity: 0;
+  transition:
+    transform var(--med) var(--ease),
+    opacity var(--fast) ease;
 }
 
-@keyframes ov-modal-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.96);
-  }
+.ov-scrim.ov-open .ov-modal {
+  transform: none;
+  opacity: 1;
 }
 
 .ov-modal-title {
