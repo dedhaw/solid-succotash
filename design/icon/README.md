@@ -24,10 +24,11 @@ The icon agreed on the design canvas on 31 Dec 2026. Design only: the apps still
 - `icon-dark.svg`, `icon-light.svg`: the icon on a 100 by 100 grid, tile included (corner radius 22.5).
 - `icon-dark-small.svg`, `icon-light-small.svg`: for 32 px and below. The two smallest boxes are joined into one.
 - `IconPair.dc.html`: the artboard as it is on the canvas ("Round 8: the dark and light pair"). It loads a `support.js` that only exists on the canvas; opened directly it still shows the drawing.
+- The favicon is drawn from the small pair and lives in `packages/ui/public`: `favicon.svg` (both drawings in one file, chosen by the colour scheme), `favicon.png` (32 px, dark, for Safari) and `apple-touch-icon.png` (180 px, dark, on a square with no rounded corners). Both apps serve that folder.
 
 ## Not done yet
 
-- The real icon files for the Mac and iPhone apps (`apps/desktop/src-tauri/icons`, `apps/mobile/src-tauri/icons`) and the favicon.
+- The real icon files for the Mac and iPhone apps (`apps/desktop/src-tauri/icons`, `apps/mobile/src-tauri/icons`).
 - A one-colour version for the menu bar.
 - At 16 px the pupil is about one pixel tall, so that size may need its own drawing.
 - The icon has not been checked against existing logos or trademarks.
