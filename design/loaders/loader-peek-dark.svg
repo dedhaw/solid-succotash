@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Loading">
+<style>.ld-box{animation:ld-box 1.6s ease-in-out infinite both}
+.ld-b2{animation-delay:.2s}.ld-b3{animation-delay:.4s}.ld-b4{animation-delay:.6s}
+@keyframes ld-box{0%,60%,100%{opacity:.25}20%,40%{opacity:1}}
+.ld-eye{transform-box:fill-box;transform-origin:center;animation:ld-blink 3.2s ease-in-out infinite}
+@keyframes ld-blink{0%,44%,52%,100%{transform:scaleY(1)}48%{transform:scaleY(.1)}}
+.ld-pupil{animation:ld-look 3.2s ease-in-out infinite}
+@keyframes ld-look{0%,12%,88%,100%{transform:translateX(0)}22%,40%{transform:translateX(-1.800px)}58%,78%{transform:translateX(1.800px)}}
+.ld-rise{animation:ld-rise 2.6s cubic-bezier(.3,0,.2,1) infinite}
+@keyframes ld-rise{0%,8%,92%,100%{transform:translateY(34px)}30%,70%{transform:translateY(0)}}
+.ld-glance{animation:ld-glance 1.8s ease-in-out infinite}
+@keyframes ld-glance{0%,100%{transform:translateX(-2px)}50%{transform:translateX(2px)}}
+@media (prefers-reduced-motion: reduce){.ld-box,.ld-eye,.ld-pupil,.ld-rise,.ld-glance{animation:none}}</style>
+<rect x="12.3" y="31.2" width="27.19" height="27.19" rx="5.44" fill="#ecdcbd"/>
+<rect x="12.3" y="60.99" width="15.81" height="15.81" rx="3.16" fill="#ecdcbd"/>
+<rect x="30.71" y="60.99" width="8.78" height="4.43" rx="1.33" fill="#ecdcbd"/>
+<rect x="30.71" y="68.02" width="8.78" height="8.78" rx="2.11" fill="#ecdcbd"/>
+<clipPath id="ld-clip-a"><rect x="38" y="0" width="56" height="52"/>
+</clipPath><g clip-path="url(#ld-clip-a)"><g class="ld-rise"><path d="M44.37 56.31V27.4a9.44 9.44 0 0 1 18.88 0v2.5a1.64 1.64 0 0 0 3.28 0v-2.5a9.44 9.44 0 0 1 18.88 0V56.31z" fill="#ecdcbd"/>
+<g class=""><ellipse cx="53.81" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
+<rect class="" x="49.45" y="27.47" width="8.73" height="3.94" rx="1.97" fill="#1b1917"/>
+</g><g class=""><ellipse cx="75.98" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
+<rect class="" x="71.61" y="27.47" width="8.73" height="3.94" rx="1.97" fill="#1b1917"/>
+</g></g></g><rect x="42.09" y="49.61" width="45.61" height="27.19" rx="5.44" fill="#ffb3c1" stroke="#1b1917" stroke-width="5.200" paint-order="stroke"/>
+</svg>
