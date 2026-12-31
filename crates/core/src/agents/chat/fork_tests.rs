@@ -768,3 +768,28 @@ fn a_copys_title_is_marked_once_and_fits() {
     assert_eq!(long.chars().count(), 120);
     assert!(long.ends_with("… (copy)"));
 }
+
+#[tokio::test]
+async fn a_copy_knows_where_the_transcripts_of_the_workflows_it_shows_are() {
+    let harness = Harness::new();
+    let id = harness.two_words().await;
+    let (first, second) = (harness.message(&id, "PLUM"), harness.message(&id, "ROCKET"));
+    let dirs = |id: &str| {
+        let entry = harness.agents.chat.entry(id).unwrap();
+        let dirs = entry.state.lock().unwrap().workflow_dirs.clone();
+        dirs.into_keys().collect::<Vec<_>>()
+    };
+    {
+        let entry = harness.agents.chat.entry(&id).unwrap();
+        let mut state = entry.state.lock().unwrap();
+        for item in [&first, &second] {
+            state
+                .workflow_dirs
+                .insert(item.clone(), "/projects/wf".into());
+        }
+    }
+    let whole = harness.fork(&id, None);
+    assert_eq!(dirs(&whole.id), [first.clone(), second.clone()]);
+    let rewound = harness.fork(&id, Some(&second));
+    assert_eq!(dirs(&rewound.id), [first]);
+}

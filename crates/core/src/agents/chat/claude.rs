@@ -364,6 +364,14 @@ pub struct ClaudeCodec {
 }
 
 impl ClaudeCodec {
+    /// Reads the lines of one agent alone: those whose `parent_tool_use_id`
+    /// is `key`, which the caller sees to.
+    pub(super) fn of_agent(worktree: &Path, key: &str) -> Self {
+        let mut codec = Self::new(worktree);
+        codec.subagents.insert(key.to_string());
+        codec
+    }
+
     pub fn new(worktree: &Path) -> Self {
         let mut roots = vec![worktree.to_path_buf()];
         if let Ok(real) = worktree.canonicalize() {
@@ -993,6 +1001,10 @@ impl ClaudeCodec {
             let is_subagent = self.subagents.contains(id);
             if !failed && result["status"] == "async_launched" && self.workflows.contains(id) {
                 // It goes on in the background until its `task_notification`.
+                updates.extend(workflow::folder(result).map(|dir| Update::WorkflowFolder {
+                    key: id.to_string(),
+                    dir,
+                }));
                 continue;
             }
             self.workflows.remove(id);
@@ -1992,7 +2004,7 @@ fn bounded_target(text: &str) -> String {
 }
 
 /// A sub-agent's task or words, cut at [`MAX_SUBAGENT_TEXT_CHARS`].
-fn bounded_text(text: &str) -> String {
+pub(super) fn bounded_text(text: &str) -> String {
     text.chars().take(MAX_SUBAGENT_TEXT_CHARS).collect()
 }
 
