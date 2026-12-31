@@ -431,6 +431,8 @@ Notes for callers:
   Requests that come together share the ones that have not begun, so five
   clients cost little more than one, and `dirty` is never older than the
   request.
+- The `git worktree list` of each repository is shared in the same way, with
+  turns of its own (`worktrees/looks.rs`), also with `?dirty=false`.
 - `POST /` fails with git's explanation when git reports a failure, also
   when git made the worktree first (a `post-checkout` hook that exits
   non-zero, a checkout that ran out of time). The worktree is then there all
