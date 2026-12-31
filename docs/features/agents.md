@@ -1413,7 +1413,11 @@ null, an empty list or false); a daemon from before the field never sends it:
   `cancelled` when the daemon restarts: the agent is told to go on, and asks
   again if it still wants to know.
 - `error` items are written by the daemon: "Claude Code stopped unexpectedly
-  (exit code 3). It said: …" with the end of the CLI's error output.
+  (exit code 3). It said: …" with the end of the CLI's error output. What the
+  CLI was running (a shell command, an MCP server) is ended then: while it
+  works, the daemon looks once a second at what its process has started
+  (`agents/chat/leftovers.rs`, macOS and Linux). A command that started less
+  than a second before the crash can be missed.
 - `notice`: plain text, cut at 2000 characters. `level` is `info` or
   `warning` (something was stopped: a hook blocked the prompt). The daemon
   writes one itself, "Claude Code ended the session.", when the CLI exits

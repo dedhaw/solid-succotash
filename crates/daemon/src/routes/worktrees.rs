@@ -5,6 +5,8 @@
 //! | `GET` | `/repos` | registered repositories |
 //! | `POST` | `/repos` | register one (`AddRepo`) |
 //! | `DELETE` | `/repos/{id}` | forget one; nothing on disk changes |
+//! | `GET` | `/repos/{id}/setup` | what its new worktrees get (`RepoSetup`) |
+//! | `PATCH` | `/repos/{id}/setup` | change that (`ChangeRepoSetup`); answers the `RepoSetup` |
 //! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>`; with `&dirty=false` without looking for uncommitted changes, which is much quicker |
 //! | `POST` | `/` | create a worktree (`CreateWorktree`) |
 //! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
@@ -39,8 +41,8 @@ use axum::{
 use serde::Deserialize;
 use workspace_core::worktrees::Changes;
 use workspace_protocol::worktrees::{
-    AddRepo, CreateWorktree, MoveWorktree, RemoveWorktree, RenameWorkspace, Repo, RepoPulls,
-    RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
+    AddRepo, ChangeRepoSetup, CreateWorktree, MoveWorktree, RemoveWorktree, RenameWorkspace, Repo,
+    RepoPulls, RepoSetup, RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -53,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
         .route("/repos/{id}", delete(remove_repo))
+        .route("/repos/{id}/setup", get(repo_setup).patch(change_setup))
 }
 
 /// Mounted at `/api/workspaces`.
@@ -110,6 +113,23 @@ async fn remove_repo(
 ) -> ApiResult<StatusCode> {
     core.worktrees.remove_repo(&id)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn repo_setup(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<RepoSetup>> {
+    Ok(Json(core.worktrees.repo_setup(&id).await?))
+}
+
+async fn change_setup(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    request: Result<Json<ChangeRepoSetup>, JsonRejection>,
+) -> ApiResult<Json<RepoSetup>> {
+    Ok(Json(
+        core.worktrees.change_setup(&id, body(request)?).await?,
+    ))
 }
 
 async fn list(

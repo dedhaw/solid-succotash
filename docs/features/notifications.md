@@ -25,6 +25,8 @@ that agent's workspace, for what was already waiting when the window opened,
 and when the "agents" setting is off; the "sound" setting applies. Code:
 `apps/desktop/src/features/attention/sync.ts`.
 
+Agents that end because the daemon stops raise nothing: they come back.
+
 What an agent in a terminal says comes from whatever prints there. So it is
 announced only once it has waited for a second, and at most once in 30 seconds
 for each agent; if it waits for something else by then, that is announced when

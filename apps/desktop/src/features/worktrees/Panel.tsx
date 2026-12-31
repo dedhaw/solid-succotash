@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Eye, EyeOff, Plus, RefreshCw, Settings2, Trash2, X } from "lucide-react";
 import {
   type FormEvent,
   type ReactNode,
@@ -49,6 +49,7 @@ import "./worktrees.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { PullBadge } from "./PullBadge";
 import { describePull, openPull, pullLink, refreshPulls, usePull } from "./pulls";
+import { SetupForm } from "./Setup";
 
 /**
  * What a command asks one part of the panel to do, for the state that lives
@@ -555,6 +556,7 @@ function RepoSection({
 }) {
   const { repo, worktrees } = entry;
   const [creating, setCreating] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -604,6 +606,17 @@ function RepoSection({
         <button
           type="button"
           className="icon-button wt-icon"
+          title="New worktree setup"
+          aria-expanded={settingUp}
+          onClick={() => setSettingUp(!settingUp)}
+          disabled={entry.error !== null}
+        >
+          <Settings2 size={13} aria-hidden="true" />
+          <span className="sr-only">New worktree setup for {repo.name}</span>
+        </button>
+        <button
+          type="button"
+          className="icon-button wt-icon"
           onClick={() => setConfirming(true)}
           disabled={confirming}
         >
@@ -625,6 +638,8 @@ function RepoSection({
           busy={busy}
         />
       ) : null}
+
+      {settingUp ? <SetupForm repo={repo} onClose={() => setSettingUp(false)} /> : null}
 
       {creating ? (
         <NewWorktreeForm

@@ -229,6 +229,38 @@ describe("a worktree made or removed outside the app", () => {
   });
 });
 
+describe("ignored files copied into a new worktree", () => {
+  const copied = (overrides: object) =>
+    emit("worktrees", "copied", {
+      repo: "/code/app",
+      repo_id: "r1",
+      path: "/code/app-login",
+      copied: 2,
+      skipped: [],
+      skipped_total: 0,
+      error: null,
+      ...overrides,
+    });
+  const said = () => useOverlays.getState().toasts.map((toast) => toast.text);
+
+  it("says nothing when all were, and what is missing when not", async () => {
+    await openWindow();
+    copied({});
+    expect(said()).toEqual([]);
+    copied({
+      skipped: [{ path: "data", reason: "a link that leaves the repository" }],
+      skipped_total: 3,
+    });
+    expect(said()).toEqual([
+      "Not copied into app-login: data (a link that leaves the repository) and 2 more",
+    ]);
+    copied({ error: "git did not finish in time" });
+    expect(said()).toContain(
+      "Could not copy ignored files into app-login: git did not finish in time",
+    );
+  });
+});
+
 describe("a worktree that is gone", () => {
   it("closed here or removed outside, gives way to the workspace used before it", async () => {
     listed = [app(MAIN, LOGIN, CART)];
