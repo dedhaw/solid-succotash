@@ -33,6 +33,7 @@ export function ConnectForm({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const addressInput = useRef<HTMLInputElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -42,6 +43,11 @@ export function ConnectForm({
       alive.current = false;
     };
   }, [focusOnMount]);
+
+  // On a phone it appears where the keyboard still covers the form.
+  useEffect(() => {
+    if (error) alert.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -103,7 +109,7 @@ export function ConnectForm({
       </p>
 
       {error ? (
-        <p className="connect-error" role="alert">
+        <p ref={alert} className="connect-error" role="alert">
           {error}
         </p>
       ) : null}

@@ -20,6 +20,7 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+mod awake;
 pub mod claude;
 pub mod codex;
 mod commands;
@@ -59,7 +60,7 @@ use super::{
 use crate::{Context, Error, EventBus, Result};
 use commands::CommandLists;
 use fork::{Lineage, Point};
-use housekeeping::{keep_house, Housekeeper};
+use housekeeping::{keep_house, stay_awake, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
 use workflow::WorkflowProgress;
@@ -73,6 +74,12 @@ const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 /// Items kept per session. Older ones are dropped from the daemon's copy.
 const MAX_ITEMS: usize = 5000;
+/// Longest line read from an agent. A real one can be long: it can hold the
+/// pictures or the document a tool returned, tens of megabytes in base64.
+const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// Room kept for the next line after a longer one, and how much is kept of one
+/// that is too long.
+const KEPT_LINE_BYTES: usize = 64 * 1024;
 /// How long a stopped agent gets to leave by itself before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long the daemon waits at its end for the agents to leave: their grace,
@@ -394,6 +401,11 @@ pub trait ChatCodec: Send {
     fn hello(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// What can be told of a line that was too long to be read, from how it
+    /// starts: at least that it ended the turn, or the chat works for ever.
+    fn decode_cut(&mut self, _start: &str) -> Vec<Update> {
+        Vec::new()
+    }
     /// What one line of the agent's output means.
     fn decode(&mut self, line: &str) -> Vec<Update>;
     /// The line that sends a user message. Empty: the agent cannot take it
@@ -541,8 +553,7 @@ impl Launcher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = command
-            .spawn()
+        let mut child = crate::process::spawn(&mut command)
             .map_err(|error| Error::other(format!("could not start {provider_name}: {error}")))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -927,6 +938,7 @@ impl Service {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
+                runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -980,15 +992,35 @@ impl Service {
     /// carried on by the next daemon, and no client takes the end of a turn
     /// for the time to send its next message. No agent is started any more.
     /// Does not wait for the agents: see [`Service::gone`].
+    ///
+    /// A chat whose lock is held (by a start that hangs, say) holds up neither
+    /// the others nor their files, only the end of this.
     pub fn shutdown(&self) {
         self.launcher.closing.store(true, Ordering::Release);
-        save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
-        self.commands.save();
+        self.store.freeze();
+        self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
+        let (mut copies, mut stuck) = (Vec::new(), Vec::new());
         for entry in entries {
-            entry.state.lock().unwrap().quiet = true;
+            let free = entry.state.try_lock().ok();
+            let Some(copy) = free.map(|state| last_copy(state, &self.store)) else {
+                let (store, sessions) = (self.store.clone(), self.sessions.clone());
+                stuck.push(std::thread::spawn(move || {
+                    let copy = last_copy(entry.state.lock().unwrap(), &store);
+                    entry.kill_shell();
+                    entry.ask_to_leave();
+                    write_last(&store, &sessions, copy);
+                }));
+                continue;
+            };
             entry.kill_shell();
             entry.ask_to_leave();
+            copies.extend(copy);
+        }
+        write_last(&self.store, &self.sessions, copies);
+        self.commands.save();
+        for chat in stuck {
+            let _ = chat.join();
         }
     }
 
@@ -2149,6 +2181,32 @@ impl Entry {
         self.ended.send_modify(|count| *count += 1);
     }
 
+    /// The agent printed a line too long to be read, which starts like this.
+    /// What it said is lost, and it may be waiting for an answer to it, so the
+    /// person is told, once for each place in the transcript.
+    fn on_long_line(&self, start: &str) {
+        let mut state = self.state.lock().unwrap();
+        let text = format!(
+            "{} printed a message of more than {} MB, which was skipped. If it does not go on, \
+             interrupt it.",
+            state.provider_name,
+            MAX_LINE_BYTES / 1024 / 1024
+        );
+        // One long answer is several lines in a row: said once.
+        let last = state.items.last().map(|item| &item.body);
+        if !matches!(last, Some(ChatItemBody::Notice { text: said, .. }) if *said == text) {
+            state.apply(Update::Notice {
+                text,
+                level: NoticeLevel::Warning,
+                once: false,
+            });
+        }
+        for update in state.codec.decode_cut(start) {
+            state.apply(update);
+        }
+        state.publish_session();
+    }
+
     fn on_line(&self, line: &str) {
         let mut state = self.state.lock().unwrap();
         for update in state.codec.decode(line) {
@@ -2189,10 +2247,12 @@ impl State {
     /// A chat that has just finished or failed is one nobody has looked at;
     /// one that works, waits or was interrupted is not.
     fn note_unseen(&mut self) {
-        let before = self.published.as_ref().map(|published| published.status);
-        if before != Some(self.session.status) {
-            let over = matches!(self.session.status, ChatStatus::Done | ChatStatus::Failed);
-            self.session.unseen = over && before.is_some();
+        let Some(before) = &self.published else {
+            self.session.unseen = false;
+            return;
+        };
+        if before.status != self.session.status || is_over(before) != is_over(&self.session) {
+            self.session.unseen = is_over(&self.session);
         }
     }
 
@@ -3451,8 +3511,13 @@ fn restore(
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
+    let was_over = is_over(&state.session);
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, Outlives::Nothing);
+    // Its sub-agents went on until then: nobody was told that it is over.
+    if !was_over && is_over(&state.session) {
+        state.session.unseen = true;
+    }
     state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
@@ -3523,6 +3588,16 @@ fn tidy_session(session: &mut ChatSession) {
         );
         session.home = session.worktree.clone();
     }
+}
+
+/// The chat finished or failed, and no sub-agent of it goes on. A command in
+/// the background does not count: a server may be left running for good.
+fn is_over(session: &ChatSession) -> bool {
+    matches!(session.status, ChatStatus::Done | ChatStatus::Failed)
+        && session
+            .subagents
+            .iter()
+            .all(|one| one.status != ToolStatus::Running)
 }
 
 /// Starts the agent of a restored chat again, in the same worktree and on the
@@ -3604,8 +3679,18 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             drop(state);
             agent
         }
-        Err(why) => {
+        Err(why) if launcher.open().is_ok() => {
             entry.could_not_continue(&why);
+            return;
+        }
+        Err(_) => {
+            // Not started because the daemon is going away: the chat is still
+            // cut off, and the next daemon continues it. It is left alone
+            // until it was copied to be saved like that, which is when it is
+            // asked to leave.
+            let asked = entry.state.lock().unwrap().stop.clone();
+            asked.notified().await;
+            entry.finish(Some(0), &launcher);
             return;
         }
     };
@@ -3654,6 +3739,8 @@ fn revive(
     let (agent, mode, prepared) = match started {
         Ok(started) => started,
         Err(why) => {
+            // The daemon began to go away just now.
+            launcher.open()?;
             state.not_resumable();
             return Err(ended_for_good(why));
         }
@@ -3887,32 +3974,33 @@ enum Save {
     /// Those that have waited long enough.
     Due,
     All,
-    /// All, and nothing is written after this any more.
-    Last,
+}
+
+fn listed(sessions: &StdMutex<Vec<Arc<Entry>>>, id: &str) -> Option<Arc<Entry>> {
+    let sessions = sessions.lock().unwrap();
+    sessions.iter().find(|entry| entry.id == id).cloned()
 }
 
 /// Writes every chat marked as changed. One that cannot be written is tried
 /// again later (see [`Store::write_failed`]) and does not hold up the others.
+/// Once the store is frozen it leaves the rest to [`Service::shutdown`].
 fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, now: Instant) {
-    let _writing = store.writing();
-    if store.frozen() {
-        return;
-    }
+    let _saving = store.saving();
     let mut ids = store.take_dirty();
     ids.extend(store.retries((which == Save::Due).then_some(now)));
     for id in ids {
-        let entry = sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned();
+        // Not with the files held: a chat's lock can be held for long.
+        let copy = listed(sessions, &id).map(|entry| entry.state.lock().unwrap().snapshot());
+        let _writing = store.writing();
+        if store.frozen() {
+            return;
+        }
         // Not listed: removed since it was marked.
-        let Some(entry) = entry else {
+        let Some(saved) = copy.filter(|_| listed(sessions, &id).is_some()) else {
             store.forget_failure(&id);
+            store.taken_care_of(&id);
             continue;
         };
-        let saved = entry.state.lock().unwrap().snapshot();
         // Said when it starts to fail and when it is over, not at every try.
         match store.write(&saved) {
             Ok(()) if store.forget_failure(&id) => {
@@ -3924,9 +4012,35 @@ fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, 
             }
             Err(_) => {}
         }
+        store.taken_care_of(&id);
     }
-    if which == Save::Last {
-        store.freeze();
+}
+
+/// The chat as the next daemon is to find it, if that is not on disk yet.
+/// From here on it announces nothing.
+fn last_copy(mut state: std::sync::MutexGuard<'_, State>, store: &Store) -> Option<Saved> {
+    state.quiet = true;
+    store.unsaved(&state.session.id).then(|| state.snapshot())
+}
+
+/// Writes these after the store was frozen, each of them once.
+fn write_last(
+    store: &Store,
+    sessions: &StdMutex<Vec<Arc<Entry>>>,
+    copies: impl IntoIterator<Item = Saved>,
+) {
+    for saved in copies {
+        let id = &saved.session.id;
+        let _writing = store.writing();
+        // Removed meanwhile: it is not to come back.
+        if listed(sessions, id).is_none() {
+            continue;
+        }
+        if let Err(error) = store.write(&saved) {
+            tracing::warn!(%error, chat = %id, "could not save a chat before the end");
+        }
+        store.forget_failure(id);
+        store.taken_care_of(id);
     }
 }
 
@@ -3937,14 +4051,14 @@ async fn save_when_dirty(store: Arc<Store>, sessions: Arc<StdMutex<Vec<Arc<Entry
     loop {
         tokio::select! {
             _ = store.woken() => {
-                if store.closed() {
+                if store.closed() || store.frozen() {
                     return;
                 }
                 store.settle(SAVE_DELAY).await;
             }
             _ = store.retry_due() => {}
         }
-        if store.closed() {
+        if store.closed() || store.frozen() {
             return;
         }
         let (store, sessions) = (store.clone(), sessions.clone());
@@ -4008,14 +4122,73 @@ async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<S
 }
 
 async fn read_lines(stdout: impl AsyncRead + Unpin, entry: Arc<Entry>) {
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
+    let mut lines = Lines::new(stdout, MAX_LINE_BYTES);
+    while let Some(line) = lines.next().await {
+        match line {
             // Bytes that are not UTF-8 become a line that does not parse.
-            Ok(_) => entry.on_line(&String::from_utf8_lossy(&line)),
+            Line::Whole(line) => entry.on_line(&String::from_utf8_lossy(line)),
+            Line::TooLong(start) => entry.on_long_line(&String::from_utf8_lossy(start)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Line<'a> {
+    /// With its end, except for the last one.
+    Whole(&'a [u8]),
+    /// Longer than the limit: how it starts. Said as soon as it is; the rest
+    /// is skipped.
+    TooLong(&'a [u8]),
+}
+
+/// Lines of at most `limit` bytes, in memory for not much more than that,
+/// whatever is printed.
+struct Lines<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+    limit: usize,
+    /// In a line that was too long, whose end has not come yet.
+    skipping: bool,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    fn new(from: R, limit: usize) -> Self {
+        Self {
+            reader: BufReader::new(from),
+            line: Vec::new(),
+            limit,
+            skipping: false,
+        }
+    }
+
+    /// `None` at the end, also at one that comes as an error.
+    async fn next(&mut self) -> Option<Line<'_>> {
+        self.line.clear();
+        // One long line does not take its memory for as long as the agent lives.
+        self.line.shrink_to(KEPT_LINE_BYTES);
+        loop {
+            let read = self.reader.fill_buf().await.unwrap_or_default();
+            if read.is_empty() {
+                let last = !self.line.is_empty();
+                return last.then_some(Line::Whole(&self.line));
+            }
+            let end = read.iter().position(|byte| *byte == b'\n');
+            let part = &read[..end.map_or(read.len(), |at| at + 1)];
+            let used = part.len();
+            let too_long = !self.skipping && self.line.len() + used > self.limit;
+            if !self.skipping && !too_long {
+                self.line.extend_from_slice(part);
+            }
+            self.reader.consume(used);
+            if too_long {
+                self.skipping = end.is_none();
+                self.line.truncate(KEPT_LINE_BYTES);
+                self.line.shrink_to_fit();
+                return Some(Line::TooLong(&self.line));
+            }
+            if end.is_some() && !std::mem::take(&mut self.skipping) {
+                return Some(Line::Whole(&self.line));
+            }
         }
     }
 }
@@ -4063,6 +4236,8 @@ async fn supervise(
                 Ok(status) => status,
                 Err(_) => {
                     killed = true;
+                    #[cfg(unix)]
+                    leftovers.hold_and_look().await;
                     let _ = child.start_kill();
                     child.wait().await
                 }

@@ -154,6 +154,7 @@ import { RewindList } from "./RewindList";
 import { runningModel } from "./runningModel";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { SubHead } from "./SubHead";
+import { SwarmPanel } from "./SwarmPanel";
 import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
 import {
@@ -2222,6 +2223,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
+        {chatMode && session && every ? (
+          <SwarmPanel key={session.id} chatId={session.id} items={every} />
+        ) : null}
         {chatMode && paused ? (
           // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
           <div className="ag-queue-paused" role="group" aria-label="Queue paused">

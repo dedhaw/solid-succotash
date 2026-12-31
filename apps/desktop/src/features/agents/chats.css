@@ -44,6 +44,10 @@
   border-radius: var(--radius-s);
 }
 
+.chats-row input[type="checkbox"] {
+  margin: 0 0 0 auto;
+}
+
 .chats-list {
   max-height: 320px;
   margin: var(--space-2) 0;

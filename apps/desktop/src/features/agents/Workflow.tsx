@@ -3,11 +3,12 @@
  * every phase and agent. The view takes the place of the chat, as a
  * sub-agent's does.
  */
-import { memo, type ReactNode, useState } from "react";
+import { memo, type ReactNode, useRef, useState } from "react";
 import type { WorkflowAgent, WorkflowItem } from "./chat";
 import { Figures, StateWord } from "./SwarmParts";
 import { countsText, type PhaseGroup, phaseGroups, workflowText } from "./swarm";
 import { rowClass } from "./ToolRows";
+import { useTrayExclusion } from "./useTrayExclusion";
 import "./swarm.css";
 
 /** "Workflow tiny-swarm · Read · 1 of 3 finished". A button when it can be shown. */
@@ -64,8 +65,11 @@ const PHASE_WORDS: Record<PhaseGroup["state"], string> = {
 export function WorkflowView({ item, head }: { item: WorkflowItem; head?: ReactNode }) {
   const groups = phaseGroups(item);
   const running = item.status === "running";
+  const scroller = useRef<HTMLDivElement>(null);
+  // As in the chat: the rows level with the Environment tray end to its left.
+  useTrayExclusion(scroller);
   return (
-    <div className="ag-scroll ag-layer-in">
+    <div className="ag-scroll ag-layer-in" ref={scroller}>
       <section className="ag-chat" aria-label={`Workflow ${item.name}`}>
         {head}
         <div className="wf-sum">

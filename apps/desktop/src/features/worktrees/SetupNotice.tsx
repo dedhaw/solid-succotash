@@ -4,7 +4,15 @@
  * repository has one that must be read and approved before it runs. One that
  * went well says nothing. Agents work on underneath.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { type Command, useCommands } from "../../app/commands";
 import { XIcon } from "../../app/icons/ws";
@@ -88,9 +96,15 @@ function Question({ path, setup, name }: { path: string; setup: WorktreeSetup; n
           ? " An agent seems to have made this worktree. That can be wrong, so you are asked each time."
           : null}
       </p>
-      {/* Reachable with the keyboard, since it scrolls. */}
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the focus. */}
-      <pre ref={box} className="su-command" tabIndex={0} onScroll={look}>
+      <pre
+        ref={box}
+        className="su-command"
+        // About as many as it takes when wrapped: a short command needs no high box.
+        style={{ "--lines": Math.max(lines, Math.ceil(command.length / 40)) } as CSSProperties}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the focus.
+        tabIndex={0}
+        onScroll={look}
+      >
         {command}
       </pre>
       <p className="su-hint" id={hintId}>
@@ -132,25 +146,35 @@ function Notice({ path, setup }: { path: string; setup: WorktreeSetup }) {
     <section className="su-notice su-line" aria-label={`Setup of ${name}`} data-state={setup.state}>
       {running ? <LoaderMark /> : null}
       <span className="su-text" role="status">
-        {running ? `Setting up ${name}…` : `Setup failed in ${name}: ${how}`}
+        <span className="su-name" title={name}>
+          {running ? `Setting up ${name}…` : `Setup failed in ${name}:`}
+        </span>
+        {running ? null : (
+          <>
+            {" "}
+            <span className="su-how">{how}</span>
+          </>
+        )}
       </span>
-      {output}
-      {running ? null : (
-        <>
-          <button type="button" className="ws-btn" onClick={() => void startSetup(path)}>
-            Run again
-          </button>
-          <button
-            type="button"
-            className="ws-iconbtn"
-            aria-label="Dismiss"
-            title="Dismiss"
-            onClick={() => void forgetSetup(path)}
-          >
-            <XIcon size={12} />
-          </button>
-        </>
-      )}
+      <div className="su-buttons">
+        {output}
+        {running ? null : (
+          <>
+            <button type="button" className="ws-btn" onClick={() => void startSetup(path)}>
+              Run again
+            </button>
+            <button
+              type="button"
+              className="ws-iconbtn"
+              aria-label="Dismiss"
+              title="Dismiss"
+              onClick={() => void forgetSetup(path)}
+            >
+              <XIcon size={12} />
+            </button>
+          </>
+        )}
+      </div>
     </section>
   );
 }

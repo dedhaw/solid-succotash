@@ -507,7 +507,7 @@
   box-shadow: 0 1px 0 var(--border-strong);
 }
 
-.sb-name:disabled {
+.sb-name[aria-busy="true"] {
   opacity: 0.6;
 }
 

@@ -455,6 +455,130 @@ async fn the_daemon_ends_after_its_agents_have_ended_their_commands() {
     assert_eq!(bench.saved(&id)["session"]["running"], true);
 }
 
+/// Its agent works until it is asked to leave.
+const WORKS: &str = "read -r line; echo Heard; while read -r line; do :; done";
+
+fn continued(transcript: &ChatTranscript) -> usize {
+    let asked = |item: &&ChatItem| matches!(&item.body, ChatItemBody::User { text, .. } if text == CONTINUE_MESSAGE);
+    transcript.items.iter().filter(asked).count()
+}
+
+/// Told to quit just as it carries a chat on: the agent is not started any
+/// more, which is no reason to give the chat up.
+#[tokio::test]
+async fn a_chat_that_was_about_to_be_carried_on_is_carried_on_by_the_next_daemon() {
+    let bench = Bench::new(resuming(WORKS));
+    let id = bench.start(Some("go")).await;
+    bench.until(&id, |it| said(it) == ["Heard"]).await;
+    bench.tell(&id, [Update::ProviderSession("one".into())]);
+    bench.chat.shutdown();
+    bench.chat.gone().await;
+
+    let closing = bench.restarted(Some(resuming(WORKS)));
+    closing.chat.launcher.closing.store(true, Ordering::Release);
+    // It is refused in this time.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    closing.chat.flush();
+    let saved = |bench: &Bench| {
+        let session = &bench.saved(&id)["session"];
+        (session["status"].clone(), session["running"].clone())
+    };
+    let cut_off = ("working".into(), true.into());
+    assert_eq!(saved(&closing), cut_off, "written before the end");
+    closing.chat.shutdown();
+    closing.chat.gone().await;
+    assert_eq!(saved(&closing), cut_off);
+    assert_eq!(continued(&closing.transcript(&id)), 0);
+
+    let next = bench.restarted(Some(resuming(WORKS)));
+    let transcript = next.until(&id, |it| said(it).len() == 2).await;
+    assert_eq!(continued(&transcript), 1);
+    assert!(transcript.session.running);
+}
+
+/// A start that hangs holds its chat's lock for as long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_that_is_stuck_does_not_hold_up_the_end_of_the_others() {
+    let bench = Bench::new(resuming(WORKS));
+    let (stuck, other) = (bench.start(Some("go")).await, bench.start(Some("go")).await);
+    for id in [&stuck, &other] {
+        bench.until(id, |it| said(it) == ["Heard"]).await;
+    }
+    bench.chat.flush();
+    let entry = bench.chat.entry(&stuck).unwrap();
+    let mut held = entry.state.lock().unwrap();
+    held.session.title = "Changed while stuck".into();
+    held.store.mark(&stuck);
+    bench.tell(&other, [Update::ProviderSession("changed".into())]);
+
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| bench.chat.shutdown());
+        let left = Instant::now() + Duration::from_secs(60);
+        while bench.session(&other).running || !bench.saved(&other).to_string().contains("changed")
+        {
+            assert!(Instant::now() < left, "it waited for the stuck one");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!ending.is_finished());
+        // In time after all: its change is not lost either.
+        drop(held);
+    });
+    let saved = &bench.saved(&stuck)["session"];
+    assert_eq!(saved["title"], "Changed while stuck");
+    assert_eq!(saved["status"], "working");
+}
+
+/// A pipe nobody reads is a disk that hangs.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_hangs_does_not_keep_the_agents_from_leaving() {
+    let bench = Bench::new(resuming(WORKS));
+    let ids = [bench.start(Some("go")).await, bench.start(Some("go")).await];
+    for id in &ids {
+        bench.until(id, |it| said(it) == ["Heard"]).await;
+    }
+    bench.chat.flush();
+    let pipe = bench.chats_dir().join(format!("{}.json.tmp", ids[0]));
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .arg(&pipe)
+        .status();
+    assert!(made.unwrap().success());
+    for id in &ids {
+        bench.tell(id, [Update::ProviderSession("changed".into())]);
+    }
+
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| bench.chat.shutdown());
+        let left = Instant::now() + Duration::from_secs(60);
+        while ids.iter().any(|id| bench.session(id).running) {
+            if Instant::now() > left {
+                let _ = std::fs::read(&pipe);
+                panic!("the agents waited for the disk");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!ending.is_finished());
+        // The disk is back in time: every reader lets one write go on.
+        while !ending.is_finished() {
+            if let Ok(meta) = std::fs::symlink_metadata(&pipe) {
+                use std::os::unix::fs::FileTypeExt;
+                if meta.file_type().is_fifo() {
+                    let mut open = std::fs::OpenOptions::new();
+                    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
+                    let _ = open
+                        .read(true)
+                        .open(&pipe)
+                        .map(|mut from| std::io::Read::read_to_end(&mut from, &mut Vec::new()));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let saved = bench.saved(&ids[1]);
+    assert!(saved.to_string().contains("changed"));
+    assert_eq!(saved["session"]["status"], "working");
+}
+
 #[tokio::test]
 async fn the_last_line_counts_even_without_its_line_end() {
     let bench = Bench::new(plain("read -r line; printf 'First\\nLast words'; exit 3"));
@@ -479,6 +603,96 @@ async fn a_message_cut_off_by_a_crash_is_skipped_and_the_crash_reported() {
     assert_eq!(said(&transcript), vec!["Whole"]);
     assert!(last_error(&transcript).contains("exit code 2"));
     assert_eq!(bench.with_state(&id, |state| state.malformed), 2);
+}
+
+/// What [`Lines`] makes of `text` with a limit of 5 bytes, read `step` bytes
+/// at a time.
+async fn split(text: &str, step: usize) -> Vec<String> {
+    let (mut write, read) = tokio::io::duplex(step);
+    let text = text.to_string();
+    tokio::spawn(async move { write.write_all(text.as_bytes()).await });
+    let mut lines = Lines::new(read, 5);
+    let mut found = Vec::new();
+    while let Some(line) = lines.next().await {
+        found.push(match line {
+            Line::Whole(line) => String::from_utf8(line.to_vec()).unwrap(),
+            Line::TooLong(_) => "TOO LONG".into(),
+        });
+        assert!(lines.line.capacity() <= KEPT_LINE_BYTES);
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_is_skipped_and_the_ones_around_it_are_not() {
+    for step in [1, 3, 64] {
+        assert_eq!(split("one\ntwo", step).await, ["one\n", "two"]);
+        assert_eq!(
+            split("1234\n12345\nend\n", step).await,
+            ["1234\n", "TOO LONG", "end\n"]
+        );
+        assert_eq!(
+            split("\n123456789\n\nend", step).await,
+            ["\n", "TOO LONG", "\n", "end"]
+        );
+        // The last one never ends: said once, and nothing is kept of it.
+        assert_eq!(
+            split("one\n123456789123456789", step).await,
+            ["one\n", "TOO LONG"]
+        );
+        assert_eq!(split("", step).await, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn a_chat_goes_on_after_a_line_too_long_to_read_and_says_so() {
+    // More than the limit of 64 MB, three times.
+    let bench = Bench::new(plain(
+        "long() { /usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' x; echo; }; \
+         read -r line; echo Before; long; long; echo After; long; echo End; read -r line",
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until(&id, |it| said(it).len() == 3).await;
+    assert_eq!(said(&transcript), ["Before", "After", "End"]);
+    let notices: Vec<_> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::Notice { text, level } => Some((text.as_str(), *level)),
+            _ => None,
+        })
+        .collect();
+    // Something is missing in two places.
+    let [(text, NoticeLevel::Warning), (_, NoticeLevel::Warning)] = notices[..] else {
+        panic!("{notices:?}");
+    };
+    assert!(
+        text.contains("more than 64 MB, which was skipped"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_line_too_long_to_read_can_still_end_the_turn() {
+    // Its fields in the order of Claude Code 2.1.352, the type after the text.
+    let bench = Bench::new(like_claude(
+        r#"turn() {
+            while IFS= read -r line; do case "$line" in *'"type":"user"'*) break;; esac; done
+            printf '{"duration_api_ms":7,"session_id":"s1","total_cost_usd":0.25,"permission_denials":[],'
+            printf '"is_error":%s,"num_turns":1,"subtype":"success","result":"' "$1"
+            /usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\0' x
+            printf '","type":"result"}\n'
+        }
+        turn false; turn true; read -r line"#,
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_done(&id).await;
+    assert_eq!(transcript.session.cost_usd, Some(0.25));
+    bench.chat.send(&id, "again").await.unwrap();
+    let transcript = bench
+        .until(&id, |it| it.session.status == ChatStatus::Failed)
+        .await;
+    assert!(transcript.session.running, "the agent is there for more");
 }
 
 #[tokio::test]
@@ -525,6 +739,32 @@ async fn an_agent_that_will_not_leave_is_killed_after_its_grace() {
     // Killing it was our doing: not a crash.
     assert_eq!(transcript.session.status, ChatStatus::Idle);
     assert_eq!(transcript.items.len(), 1, "{:#?}", transcript.items);
+}
+
+/// It starts commands until the moment it is killed, each in a group of its
+/// own as the real ones do.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "slow"]
+async fn also_the_newest_commands_of_an_agent_that_has_to_be_killed_are_ended() {
+    let bench = Bench::new(plain(
+        r#"echo Up; while read -r line; do :; done
+        set -m
+        while :; do /bin/sleep 60 >/dev/null 2>&1 & echo $! >> commands; /bin/sleep 0.02; done"#,
+    ));
+    let id = bench.start(None).await;
+    bench.until(&id, |it| said(it) == ["Up"]).await;
+    let stopped = tokio::time::timeout(Duration::from_secs(30), bench.chat.stop(&id)).await;
+    let commands = std::fs::read_to_string(bench.dir("wt").join("commands")).unwrap();
+    // `kill` succeeds for the ones that were still there.
+    let kill = |pid: &&str| {
+        let kill = std::process::Command::new("/bin/kill").arg(pid).output();
+        kill.unwrap().status.success()
+    };
+    let left = commands.lines().filter(kill).count();
+    stopped.expect("stopping never ended").unwrap();
+    assert!(commands.lines().count() > 10, "{commands}");
+    assert_eq!(left, 0, "of {}", commands.lines().count());
 }
 
 #[tokio::test]
@@ -1392,6 +1632,30 @@ fn a_write_that_fails_leaves_the_chat_as_it_was_saved_before() {
 }
 
 #[test]
+fn many_chats_come_back_whole_oldest_first_without_the_one_that_is_damaged() {
+    let (tmp, store, saved) = store();
+    // More than there are threads to read them, written newest first.
+    let expected: Vec<Saved> = (0..40u64)
+        .map(|n| {
+            let mut chat = saved(&format!("chat-{n:02}"));
+            chat.session.started_at_ms = n;
+            chat
+        })
+        .collect();
+    for chat in expected.iter().rev() {
+        store.write(chat).unwrap();
+    }
+    assert_eq!(store.load_all(), (expected.clone(), true));
+
+    std::fs::write(tmp.path().join("chats/chat-17.json"), "{ half a cha").unwrap();
+    let (chats, complete) = store.load_all();
+    assert!(!complete);
+    let mut left = expected;
+    left.remove(17);
+    assert_eq!(chats, left);
+}
+
+#[test]
 fn a_write_cut_short_by_a_crash_is_not_taken_for_a_chat() {
     let (tmp, store, saved) = store();
     store.write(&saved("one")).unwrap();
@@ -1661,10 +1925,16 @@ async fn shutting_down_tries_a_failed_chat_at_once_and_then_no_more() {
         if works {
             s.unblock();
         }
-        s.save(Save::Last, now);
+        s.store.freeze();
+        let last = s
+            .bench
+            .with_state(&s.bad, |state| last_copy(state, &s.store));
+        write_last(&s.store, &s.bench.chat.sessions, last);
         assert_eq!(s.is_saved(&s.bad), works);
-        // A try left over would keep the writing task busy for nothing.
-        assert!(s.store.retries(None).is_empty());
+        assert!(!s.store.unsaved(&s.bad));
+        s.store.mark(&s.good);
+        s.save(Save::All, now);
+        assert!(!s.is_saved(&s.good), "nothing but last copies any more");
     }
 }
 

@@ -45,9 +45,11 @@ jobs:
         run: scripts/run-local-rerun.test.sh
       - name: Check the CI guard
         run: scripts/ci-guard.test.sh
+      - name: Check the guard on starting programs
+        run: scripts/starts-guard.test.sh
       # Here, not in the UI job: this job runs on every change, and the UI job
       # is skipped when a change needs no UI tests (a Makefile edit, say).
-      - name: Every command here has a make target
+      - name: Every command here has a make target, and programs are started one at a time
         run: make ci-guard
       - name: Decide which tests to run
         id: plan

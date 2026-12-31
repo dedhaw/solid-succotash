@@ -74,7 +74,9 @@ describe("pressing a request in the bell's list", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: /approve Bash: npm install/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /needs you: approve Bash: npm install/ }),
+    );
     expect(workspace().workspaceId).toBe("/code/app-login");
     expect(focusedTab(workspace())).toMatchObject({ kind: "agent", ref: "s1" });
   });
