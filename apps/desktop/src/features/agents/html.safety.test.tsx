@@ -159,7 +159,9 @@ describe("an image in the worktree", () => {
     const blob = new Blob(["png"]);
     readImage.mockResolvedValue(blob);
     const { container, unmount } = render(
-      <div>{renderHtml('<img src="./docs/shot.png" alt="The page" width="40">', context, "t")}</div>,
+      <div>
+        {renderHtml('<img src="./docs/shot.png" alt="The page" width="40">', context, "t")}
+      </div>,
     );
     // What it is of, until it is here.
     expect(container.querySelector(".ag-img-alt")).toHaveTextContent("The page");

@@ -37,6 +37,20 @@ describe("links in the agent's text", () => {
     expect(container).toHaveTextContent("[here]");
   });
 
+  it("opens a named link in the browser tab, without leaving the app", () => {
+    draw('Read [the **docs**](https://example.com/docs "Docs")');
+    const link = screen.getByRole("link", { name: "the docs" });
+    expect(opens(() => expect(fireEvent.click(link)).toBe(false))).toEqual([
+      "https://example.com/docs",
+    ]);
+  });
+
+  it("does not take the end of something longer for a file", () => {
+    const container = draw("At user@host:src/app/main.rs and ~/src/app/main.rs");
+    expect(container.querySelector("button")).toBeNull();
+    expect(container).toHaveTextContent("At user@host:src/app/main.rs and ~/src/app/main.rs");
+  });
+
   it("opens an address in angle brackets, whole, without leaving the app", () => {
     draw("See <https://example.com/a.b,c> there");
     const link = screen.getByRole("link", { name: "https://example.com/a.b,c" });

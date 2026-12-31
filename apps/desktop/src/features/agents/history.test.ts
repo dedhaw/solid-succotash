@@ -116,6 +116,11 @@ describe("retryOf", () => {
     expect(retryOf([said("u1", "one"), ends("r", false), said("u2", "two")])).toBeNull();
   });
 
+  it("is nothing when the transcript has no message of the person to send again", () => {
+    expect(retryOf([dies("e")])).toBeNull();
+    expect(retryOf([says("a"), ends("r", false)])).toBeNull();
+  });
+
   it("is nothing for a turn the agent began by itself", () => {
     expect(retryOf([said("u", "go"), ends("r1", true), says("a"), ends("r2", false)])).toBeNull();
   });
