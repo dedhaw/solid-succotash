@@ -1713,7 +1713,9 @@ describe("A workspace that holds several worktrees", () => {
     expect(asked).toEqual({ repo: "r1", branch: "solo-2", workspace: "ws_b" });
     expect(calls).toContain("POST /api/worktrees");
     expect(useShell.getState().activeWorktree).toBe("/code/app-solo-2");
-    expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull(),
+    );
     expect(nested("solo")).toHaveLength(2);
   });
 
