@@ -4,7 +4,7 @@
  * focused editor tab, and notices when a file's worktree or daemon went away.
  */
 import { useEffect } from "react";
-import { type Command, useCommands } from "../../app/commands";
+import { type Command, openPalette, useCommands, usePaletteMode } from "../../app/commands";
 import { useIsFront, useShell } from "../../app/store";
 import { findTab, focusedPane, focusedTab, type Pane, type Tab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
@@ -12,6 +12,7 @@ import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { saveDoc } from "./EditorTab";
 import { openFileAt, parseFileRef } from "./open";
+import { filesMode, lineMode, setFrontFile } from "./quickOpen";
 import { tabId, useEditor } from "./store";
 
 /** Detail of the `workspace:open-file` window event. */
@@ -81,6 +82,15 @@ export function EditorBackground() {
   const file = focused?.kind === "editor" ? parseFileRef(focused.ref) : null;
   const docId = file ? tabId(file.root, file.path) : null;
 
+  // "Go to file" and "Go to line" are modes of the command palette.
+  usePaletteMode(filesMode);
+  usePaletteMode(lineMode);
+  const frontFile = front ? docId : null;
+  useEffect(() => {
+    setFrontFile(frontFile);
+    return () => setFrontFile(null);
+  }, [frontFile]);
+
   const cycle = (delta: -1 | 1) => {
     const index = files.findIndex((entry) => entry.tab.id === focused?.id);
     const next = files[(index + delta + files.length) % files.length];
@@ -130,6 +140,24 @@ export function EditorBackground() {
       keywords: ["tab", "switch"],
       enabled: front && files.length > 1,
       run: () => cycle(-1),
+    },
+    {
+      id: "editor.goToFile",
+      title: "Go to file",
+      group: "Editor",
+      shortcut: "Mod+P",
+      keywords: ["quick open", "find", "search", "open"],
+      enabled: worktree !== null,
+      run: () => openPalette(""),
+    },
+    {
+      id: "editor.goToLine",
+      title: "Go to line",
+      group: "Editor",
+      // VS Code's key on every platform, the Mac included.
+      shortcut: "Ctrl+G",
+      keywords: ["jump", "line number", "column"],
+      run: () => openPalette(":"),
     },
     {
       id: "editor.newFile",

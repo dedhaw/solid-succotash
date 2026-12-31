@@ -533,6 +533,48 @@ describe("EditorBackground", () => {
     act(() => useWorkspace.getState().openTab("term"));
     expect(on("editor.save")).toBe(false);
   });
+
+  it("goes to a file with Mod+P and opens the one chosen", async () => {
+    const daemon = repo({
+      "GET /api/fs/files": () => ({
+        json: { files: ["README.md", "src/lib.rs", "src/main.rs"], truncated: false },
+      }),
+    });
+    render(
+      <>
+        <CommandLayer />
+        <EditorBackground />
+      </>,
+    );
+    expect(command("editor.goToFile")?.shortcut).toBe("Mod+P");
+    expect(command("editor.goToLine")?.shortcut).toBe("Ctrl+G");
+
+    const mac = /Mac/.test(navigator.platform);
+    await userEvent.keyboard(mac ? "{Meta>}p{/Meta}" : "{Control>}p{/Control}");
+    const input = await screen.findByRole("combobox", { name: /Search files by name/ });
+    expect(input).toHaveValue("");
+    expect(await screen.findByRole("option", { name: /lib\.rs/ })).toBeInTheDocument();
+    expect(daemon.sent("GET", "/api/fs/files")[0]?.query).toEqual({ root: "/repo" });
+
+    await userEvent.type(input, "main");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    expect(screen.getByRole("option")).toHaveTextContent("main.rs");
+    expect(screen.getByRole("option")).toHaveTextContent("src");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(editorTabs().map((tab) => tab.ref)).toEqual([MAIN]));
+    // One request for the whole time the palette was open.
+    expect(daemon.sent("GET", "/api/fs/files")).toHaveLength(1);
+
+    // ":" is the go-to-line mode; no editor is mounted here, and it says so.
+    await userEvent.keyboard("{Control>}g{/Control}");
+    expect(await screen.findByRole("combobox", { name: /Go to line/ })).toHaveValue(":");
+    expect(screen.getByText(/No file is in front/)).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+
+    // Without a worktree there are no files to go to.
+    act(() => useShell.setState({ activeWorktree: null }));
+    expect(on("editor.goToFile")).toBe(false);
+  });
 });
 
 describe("drafts", () => {

@@ -50,6 +50,22 @@ pub struct ListQuery {
     pub show_ignored: bool,
 }
 
+/// `GET /api/fs/files` query.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesQuery {
+    pub root: String,
+}
+
+/// `GET /api/fs/files` response: every file under the root that git does not
+/// ignore, for "Go to file". Folders are not listed, and `.git` never is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileList {
+    /// Relative to the root, `/`-separated, in path order.
+    pub files: Vec<String>,
+    /// True when the root holds more files than the daemon returns.
+    pub truncated: bool,
+}
+
 /// `GET /api/fs/file` and `DELETE /api/fs/file` query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathQuery {

@@ -59,6 +59,14 @@ and a remote one.
 - An editor tab with no file (the new-tab menu's "Editor", or the **New file**
   command) shows a path field: it creates the file (and any missing folders)
   in the selected worktree, or opens it if it is already there.
+- **Go to file** (Mod+P): the command palette lists the files of the selected
+  worktree; type part of a name or path and press Enter to open the file. See
+  "Go to file and go to line" below.
+- **Go to line** (Control+G on every platform): `:42`, or `:42:7` for line
+  and column, moves the cursor of the editor tab in front.
+- **Find in the file** (Mod+F with the editor focused) is CodeMirror's own
+  find bar, with replace, Enter / Shift+Enter for the next and previous match
+  and Escape to close.
 - Commands, against the focused editor tab: Save file (Mod+S), Close file
   (Mod+W), Next / Previous open file (Mod+Shift+] / [), New file, and "Open
   file: <path>" for every open one.
@@ -94,6 +102,37 @@ relative to its own folder. Requests without an absolute string `path` are
 ignored. (Following it with `useShell.getState().setActiveMain("editor")`, as
 older callers do, is harmless.)
 
+## Go to file and go to line
+
+Both are modes of the command palette (`quickOpen.ts`, registered by
+`Background.tsx`; the palette's side is in docs/features/commands.md).
+
+- **`files`** is the mode for text with no prefix. `editor.goToFile` (Mod+P)
+  opens the palette in it; it is on while a worktree is selected. The list
+  comes from `GET /api/fs/files`, once per opening of the palette, and every
+  keystroke is matched in memory.
+  - Matching is the palette's own (`score`): the letters of the query in
+    order anywhere in the path. A match in the file name counts twice as
+    much as one in the whole path, so `store` finds `store.ts` before a file
+    in a folder named `store`. A query with a `/` in it is matched on the
+    path only. Ties go to the shorter path.
+  - A row shows the file name and, quieter, its folder. At most 50 rows.
+  - With nothing typed, the files open in editor tabs come first (the one in
+    front on top), then the worktree's files in path order.
+  - `name:42` or `name:42:7` opens the file and goes to that line (and
+    column). Typing `>` first switches to commands, `:` to go to line.
+- **`line`** has the prefix `:`. `editor.goToLine` (Control+G) opens the
+  palette in it. The one row says where Enter will go; a line past the end
+  goes to the last line. With no editor tab in front it says so and offers
+  nothing.
+
+`reveal.ts` is how the cursor is moved from outside: a `CodeEditor` given a
+`docId` (the store's `tabId(root, path)`) attaches its view there, and
+`revealLine(docId, { line, column? })` puts the cursor on that line, scrolled
+to the middle. Asked for a file whose editor is not mounted yet (it was just
+opened and is loading), it waits for it. Any feature may call it after
+`openFile`.
+
 ## API
 
 Every request names a `root` (absolute path of a worktree, or any folder) and
@@ -103,6 +142,7 @@ a `path` relative to it, `/`-separated. Errors are the usual
 | Route | Request | Response |
 |---|---|---|
 | `GET /api/fs/tree` | query `root`, `path` (default: the root), `show_ignored` (default false) | `{ path, entries: [{ name, path, kind: "file"\|"dir", size, symlink }], truncated }` |
+| `GET /api/fs/files` | query `root` | `{ files: ["src/main.rs", …], truncated }`: every file under the root |
 | `GET /api/fs/file` | query `root`, `path` | `{ path, content, size, modified_ms }` |
 | `PUT /api/fs/file` | body `{ root, path, content, expected_modified_ms? }` | `{ path, size, modified_ms }` |
 | `DELETE /api/fs/file` | query `root`, `path` | `204` |
@@ -128,6 +168,11 @@ Details worth knowing:
   there were more). Ignore rules come from `.gitignore` and
   `.git/info/exclude` inside the repository, as git applies them; the user's
   global gitignore is not consulted. Dotfiles are shown.
+- **Files** (`/files`) walks the whole root and returns files only, as paths
+  relative to it in path order, with the same ignore rules as the listing
+  with ignored files hidden (`.git` is never included). At most 50,000 paths
+  are returned; `truncated` says if there were more. Links are not followed:
+  a link to a file is listed, a link to a folder is not walked.
 - **Read** returns the whole file or refuses; it never returns part of a file,
   because saving a truncated file would destroy the rest.
 - **Write** creates the file if it is missing (its folder must exist), writes
@@ -189,7 +234,8 @@ save that fails that way has the same effect. A change of daemon URL
   what other features import.
 - `CodeEditor.tsx` is the only file that touches CodeMirror. It takes
   `path`, `initialValue` and `onChange`, plus optionally `value` + `revision`
-  (replace the text in place), `marks`, `visible` and `takeFocus`, and is
+  (replace the text in place), `marks`, `visible`, `takeFocus` and `docId`
+  (so `reveal.ts` can move its cursor), and is
   replaced by a textarea in the view tests. Tab views stay mounted and are
   hidden with `visibility`, so the editor keeps its size; it measures again
   when its tab is shown and whenever its box changes (a `ResizeObserver`: a
@@ -215,5 +261,9 @@ save that fails that way has the same effect. A change of daemon URL
 - Rename and delete have API routes but no buttons.
 - Change bars do not cover edits that are not saved yet.
 - No search across files, no side-by-side diff for conflicts.
+- Go to file lists only the selected worktree, shows no recently opened
+  files, and does not say when the list was cut at 50,000 paths.
+- Go to line does not reach the older panel of an editor window of its own
+  (`?view=editor`).
 - Closing a file with unsaved changes offers Discard or Cancel, not "Save and
   close" (the shared confirm dialog has two answers).

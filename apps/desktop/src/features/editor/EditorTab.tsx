@@ -417,6 +417,7 @@ function FileView({
           </div>
         ) : (
           <CodeEditor
+            docId={id}
             path={path}
             initialValue={doc.content}
             revision={doc.revision}

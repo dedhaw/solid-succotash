@@ -21,7 +21,7 @@ use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 use workspace_protocol::fs::{
-    CreateRequest, Dropped, Entry, EntryKind, FileContent, FileStat, ListQuery, Listing,
+    CreateRequest, Dropped, Entry, EntryKind, FileContent, FileList, FileStat, ListQuery, Listing,
     RenameRequest, WriteRequest,
 };
 
@@ -31,6 +31,8 @@ use crate::{Context, Error, Result};
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// Most entries returned for one directory.
 pub const MAX_ENTRIES: usize = 5000;
+/// Most paths returned by the whole-worktree file list.
+pub const MAX_FILES: usize = 50_000;
 /// How much of a file is inspected to decide whether it is binary.
 const BINARY_SNIFF_BYTES: usize = 8192;
 
@@ -65,6 +67,11 @@ impl Service {
     /// Lists one directory level: directories first, then files, by name.
     pub async fn list(&self, query: ListQuery) -> Result<Listing> {
         blocking(move || list(&query)).await
+    }
+
+    /// Lists every file under the root that git does not ignore.
+    pub async fn files(&self, root: String) -> Result<FileList> {
+        blocking(move || files(&root, MAX_FILES)).await
     }
 
     /// Reads a UTF-8 text file. Binary and oversized files are refused.
@@ -170,6 +177,56 @@ fn list(query: &ListQuery) -> Result<Listing> {
         entries,
         truncated,
     })
+}
+
+/// Every file under the root, as relative paths in path order. It applies the
+/// same rules as `list` with ignored files hidden: `.gitignore` and
+/// `.git/info/exclude` count, the user's global gitignore does not, dotfiles
+/// are kept and `.git` is skipped. Links are not followed, so a link to a
+/// folder is not walked (it could lead out of the root, or in a circle); a
+/// link to a file is listed.
+fn files(root: &str, limit: usize) -> Result<FileList> {
+    let root = paths::canonical_root(root)?;
+
+    let mut walk = WalkBuilder::new(&root);
+    walk.follow_links(false)
+        .hidden(false)
+        .ignore(false)
+        .git_global(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .parents(true)
+        // A stable order, so that a truncated list is the same one each time.
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(|entry| entry.file_name() != ".git");
+
+    let mut files = Vec::new();
+    let mut truncated = false;
+    for item in walk.build() {
+        // An unreadable folder should not hide the rest of the worktree.
+        let Ok(item) = item else { continue };
+        let Some(kind) = item.file_type() else {
+            continue;
+        };
+        let is_file = if kind.is_symlink() {
+            fs::metadata(item.path()).is_ok_and(|meta| meta.is_file())
+        } else {
+            kind.is_file()
+        };
+        if !is_file {
+            continue;
+        }
+        let Ok(rel) = item.path().strip_prefix(&root) else {
+            continue;
+        };
+        if files.len() == limit {
+            truncated = true;
+            break;
+        }
+        files.push(paths::to_slash(rel));
+    }
+
+    Ok(FileList { files, truncated })
 }
 
 fn read(root: &str, path: &str) -> Result<FileContent> {

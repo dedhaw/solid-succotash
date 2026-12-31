@@ -1,6 +1,7 @@
 //! `/api/fs`: the editor's file access. Documented in `docs/features/editor.md`.
 //!
 //! - `GET    /tree?root=&path=&show_ignored=`: one directory level
+//! - `GET    /files?root=`: every file under the root that git does not ignore
 //! - `GET    /file?root=&path=`: read a text file
 //! - `PUT    /file`: write a file (`409 conflict` if it changed on disk)
 //! - `DELETE /file?root=&path=`: delete a file or folder
@@ -24,8 +25,8 @@ use workspace_core::{
     Error,
 };
 use workspace_protocol::fs::{
-    CreateRequest, Dropped, Entry, FileContent, FileStat, ListQuery, Listing, PathQuery,
-    RenameRequest, WriteRequest,
+    CreateRequest, Dropped, Entry, FileContent, FileList, FileStat, FilesQuery, ListQuery, Listing,
+    PathQuery, RenameRequest, WriteRequest,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -37,6 +38,7 @@ const MAX_BODY_BYTES: usize = MAX_FILE_BYTES as usize * 6 + 64 * 1024;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/tree", get(tree))
+        .route("/files", get(files))
         .route("/file", get(read).put(write).delete(delete))
         .route("/create", post(create))
         .route("/rename", post(rename))
@@ -78,6 +80,14 @@ async fn tree(
 ) -> ApiResult<Json<Listing>> {
     let query = query(extracted)?;
     Ok(Json(core.fs.list(query).await.map_err(fail)?))
+}
+
+async fn files(
+    State(core): State<AppState>,
+    extracted: Result<Query<FilesQuery>, QueryRejection>,
+) -> ApiResult<Json<FileList>> {
+    let query = query(extracted)?;
+    Ok(Json(core.fs.files(query.root).await.map_err(fail)?))
 }
 
 async fn read(
