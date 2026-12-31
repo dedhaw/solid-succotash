@@ -35,6 +35,25 @@ export interface Worktree {
    * choose to show. Missing on an older daemon: shown.
    */
   shown?: boolean;
+  /**
+   * Id of the workspace (`WorkspaceGroup`) that holds this worktree. Absent
+   * when it is not shown, and on an older daemon (each worktree its own).
+   */
+  workspace?: string;
+}
+
+/**
+ * A workspace: a named unit of work that holds one or more worktrees, kept by
+ * the daemon. Mirrors `WorkspaceGroup` in `crates/protocol/src/worktrees.rs`.
+ */
+export interface WorkspaceGroup {
+  /** `"main:<repo id>"` for the main worktree's, else `"ws_<ulid>"`. */
+  id: string;
+  /** Null: clients show the first worktree's branch. */
+  name: string | null;
+  /** Paths, in the order they joined: `[0]` is the one it was made with. */
+  worktrees: string[];
+  created_ms: number;
 }
 
 /** The worktree is kept out of the workspaces: made outside the app and not chosen. */
@@ -47,6 +66,11 @@ export interface RepoWorktrees {
   worktrees: Worktree[];
   /** Why the worktrees could not be listed; `worktrees` is empty then. */
   error: string | null;
+  /**
+   * The repository's workspaces, main first, then by `created_ms`. Absent on
+   * an older daemon: each shown worktree is then a workspace of its own.
+   */
+  workspaces?: WorkspaceGroup[];
 }
 
 export interface CreateWorktree {
@@ -61,6 +85,8 @@ export interface CreateWorktree {
   base?: string;
   /** Absolute or `~/…` path. Defaults to `<repo parent>/<repo name>-<branch>`. */
   path?: string;
+  /** Id of the workspace the new worktree joins. Omitted: a new workspace of its own. */
+  workspace?: string;
 }
 
 /** A pull request on GitHub, as far as a worktree's badge needs it. */
@@ -164,6 +190,27 @@ export function createWorktree(request: CreateWorktree): Promise<Worktree> {
 
 export function removeWorktree(repo: string, path: string, force = false): Promise<void> {
   return api<void>("/api/worktrees", { method: "DELETE", query: { repo, path, force } });
+}
+
+/**
+ * Moves a shown linked worktree into a workspace, or with `workspace: null`
+ * into a new workspace of its own. The main worktree cannot move, and nothing
+ * can move into main's workspace. A workspace left empty is deleted.
+ */
+export function moveWorktree(request: {
+  repo: string;
+  path: string;
+  workspace: string | null;
+}): Promise<void> {
+  return api<void>("/api/workspaces/move", { method: "POST", body: request });
+}
+
+/** Names a workspace; null goes back to showing its first worktree's branch. */
+export function renameWorkspace(id: string, name: string | null): Promise<void> {
+  return api<void>(`/api/workspaces/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: { name },
+  });
 }
 
 /** Lists a worktree made outside the app as a workspace from now on. */

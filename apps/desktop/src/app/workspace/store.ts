@@ -1,12 +1,13 @@
 /**
- * The workspace window's state: the open repository, its workspaces (one per
- * git worktree), the split layout, panes and tabs, and the two trays.
- * The contract for feature code is docs/ui-shell.md.
+ * The workspace window's state: the open repository, its workspaces (each a
+ * group of one or more git worktrees, kept by the daemon), the split layout,
+ * panes and tabs, and the two trays. The contract for feature code is
+ * docs/ui-shell.md.
  *
  * `useShell` (app/store.ts) stays the home of what pop-out windows and the
  * existing feature panels read. This store keeps three of its fields in step:
  *
- * - `activeWorktree` is the selected workspace's path (both directions);
+ * - `activeWorktree` is the selected workspace's current worktree (both directions);
  * - `activeMain` is the feature of the focused tab (both directions), so
  *   `useIsFront` and a feature's own `setActiveMain("terminal")` keep working;
  * - `sidebarHidden` mirrors `sidebarOpen` (both directions).
@@ -14,7 +15,7 @@
 import { create } from "zustand";
 import type { ChatSession } from "../../features/agents/chat";
 import type { Session, SpawnedWorktree } from "../../features/agents/types";
-import type { RepoWorktrees } from "../../features/worktrees/api";
+import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { daemonKey, useShell, windowRole } from "../store";
 import {
@@ -41,6 +42,7 @@ import {
   type Pane,
   type PaneState,
   patchTab,
+  pinWorktree,
   reopenTab,
   type SplitSide,
   sanitizePanes,
@@ -56,17 +58,50 @@ import {
 
 export type WorkspaceStatus = "idle" | "working" | "needs" | "done";
 
-/** One git worktree of the open repository. */
-export interface Workspace {
+/** One worktree of a workspace, with what its own agents are doing. */
+export interface WorkspaceWorktree {
   /** The worktree's absolute path on the daemon's machine. */
-  id: string;
+  path: string;
   /** Branch name; a short commit id when detached. */
   branch: string;
-  path: string;
+  /** The repository's main worktree. */
+  main: boolean;
+  status: WorkspaceStatus;
   /** Provider id of the newest agent session here, or null when there is none. */
   harness: string | null;
+  /** When the agent here began the work it is on, while it works or waits; otherwise null. */
+  since: number | null;
+  /** Provider id of the agent that created this worktree, if one did. */
+  opener: string | null;
+}
+
+/**
+ * A workspace of the open repository: a named group of one or more of its
+ * git worktrees (`RepoWorktrees.workspaces`), with one stage. On an older
+ * daemon each shown worktree is a workspace of its own, its id its path.
+ */
+export interface Workspace {
+  /**
+   * The daemon's id of the group (`main:<repo id>`, `ws_…`). On an older
+   * daemon, and for a worktree not in any group, the worktree's path.
+   */
+  id: string;
+  /** What the workspace is called: the name it was given, else its first worktree's branch. */
+  name: string;
+  /** Branch of the current worktree (`path`); a short commit id when detached. */
+  branch: string;
+  /**
+   * The current worktree: the one of `worktrees` that new tabs open in, and
+   * `useShell().activeWorktree` while the workspace is selected.
+   */
+  path: string;
+  /** Its worktrees, in the order they joined it: the first is the one it was made with. A draft has none. */
+  worktrees: WorkspaceWorktree[];
+  /** Provider id of the newest agent session in it, or null when there is none. */
+  harness: string | null;
+  /** The most pressing of its worktrees' statuses: needs, then working, then done, then idle. */
   status: WorkspaceStatus;
-  /** The repository's main worktree: always listed, cannot be closed. */
+  /** Holds the repository's main worktree: always listed, cannot be closed. */
   main: boolean;
   /**
    * When the agent here began the work it is on (ms since the epoch), while it
@@ -74,15 +109,16 @@ export interface Workspace {
    */
   since?: number | null;
   /**
-   * Provider id of the agent that created this worktree, if one did. Still
-   * known after that agent's session is gone.
+   * Provider id of the agent that created its first worktree, if one did.
+   * Still known after that agent's session is gone.
    */
   opener?: string | null;
   /**
    * Set on a workspace that has no worktree yet (a draft, the sidebar's "+").
    * Its `id` starts with `DRAFT_PREFIX`, its `path` is the repository's main
    * worktree (where an agent asked here starts, until it has made the
-   * worktree) and its `branch` is `DRAFT_LABEL`. `chats`: ids of the chats
+   * worktree), its `name` and `branch` are `DRAFT_LABEL` and it has no
+   * `worktrees`. `chats`: ids of the chats
    * started in it, oldest first.
    */
   draft?: { chats: string[] };
@@ -162,6 +198,12 @@ export interface WorkspaceState extends PaneState {
    */
   closeRepo: () => void;
   selectWorkspace: (workspaceId: string) => void;
+  /**
+   * Makes one of a workspace's worktrees its current one: where its new tabs
+   * open, and the active worktree while it is selected. Tabs already open
+   * stay in their own worktree. Selects nothing.
+   */
+  setCurrentWorktree: (workspaceId: string, path: string) => void;
   /**
    * Adds a workspace with no name and no worktree to the open repository,
    * selects it and shows an agent tab. Nothing is created on disk. Returns
@@ -302,7 +344,10 @@ const STORAGE_KEY = "workspace.layout";
  * repository is first shown in.
  */
 interface SavedRepo extends Partial<PaneState> {
+  /** By workspace id; before workspaces held several worktrees, by worktree path. */
   stages?: Record<string, PaneState>;
+  /** The current worktree of each workspace that holds more than one, by workspace id. */
+  current?: Record<string, string>;
   trayTab?: TrayTab;
 }
 
@@ -310,7 +355,7 @@ interface SavedRepo extends Partial<PaneState> {
 interface OpenRepo {
   /** Path of its main worktree: what names a repository across launches. */
   path: string;
-  /** Paths of its workspaces, the last selected first. */
+  /** Paths of the worktrees last current in its selected workspace, the last first. */
   recent: string[];
 }
 
@@ -380,6 +425,8 @@ function repoKey(repo: RepoRef): string {
 interface Restored {
   /** The stage of the workspace being shown, when one was remembered. */
   stage: PaneState | null;
+  /** The workspaces' current worktrees as they were left, by workspace id. */
+  current: Record<string, string>;
   /** The remembered stages of the repository's other workspaces. */
   parked: Record<string, PaneState>;
   trayTab: TrayTab;
@@ -388,6 +435,9 @@ interface Restored {
 /**
  * What was open the last time this repository was: the stage of each of its
  * workspaces, `workspaceId` being the one about to be shown. Null: nothing.
+ * A stage saved under a worktree's path (before workspaces held several
+ * worktrees) is the stage of the workspace that holds that worktree now, and
+ * its tabs stay in that worktree; two such stages of one workspace become one.
  */
 function restore(repo: RepoRef, workspaceId: string, entry?: RepoWorktrees): Restored | null {
   if (windowRole() !== "main") return null;
@@ -400,12 +450,15 @@ function restore(repo: RepoRef, workspaceId: string, entry?: RepoWorktrees): Res
   const listed = entry ?? entries.find((candidate) => candidate.repo.id === repo.id);
   const stages: Record<string, PaneState> = {};
   const seen = new Set<string>();
-  for (const [id, value] of raw) {
+  for (const [key, value] of raw) {
     // A draft does not outlive the window, and neither does what was open in it.
-    if (isDraftId(id)) continue;
+    if (isDraftId(key)) continue;
+    const id = entry && entry.error === null ? ownerOf(entry, key) : key;
     // Nor is a worktree that was removed meanwhile somewhere to keep tabs for.
     // (Not judged while the repository cannot be read; the next save forgets it.)
-    if (entry && entry.error === null && id !== workspaceId && !holdsPath(entry, id)) continue;
+    if (entry && entry.error === null && id !== workspaceId && !holdsWorkspace(entry, id)) {
+      continue;
+    }
     const clean = sanitizePanes(value);
     if (!clean) continue;
     // One tab, one view: an id two stages claim is the first one's.
@@ -415,12 +468,23 @@ function restore(repo: RepoRef, workspaceId: string, entry?: RepoWorktrees): Res
     // A tab that was pinned to a draft goes where the draft went (a draft does
     // not outlive the window: after a reload it follows the selection); one
     // pinned to a worktree that is no longer listed follows the selection too.
-    stages[id] = { ...clean, panes: repin(clean.panes, listed) };
+    let stage: PaneState = { ...clean, panes: repin(clean.panes, listed) };
+    // Saved under a worktree's path: its tabs stay in that worktree.
+    if (id !== key) stage = pinWorktree(stage, key);
+    const other = stages[id];
+    stages[id] = other ? adoptTabs(other, tabsOf(stage)) : stage;
+  }
+  const current: Record<string, string> = {};
+  if (saved.current && typeof saved.current === "object") {
+    for (const [id, path] of Object.entries(saved.current)) {
+      if (typeof path === "string" && path) current[id] = path;
+    }
   }
   if (Object.keys(stages).length === 0) return null;
   const { [workspaceId]: stage, ...parked } = stages;
   return {
     stage: stage ?? null,
+    current,
     parked,
     trayTab: typeof saved.trayTab === "string" ? saved.trayTab : "files",
   };
@@ -441,7 +505,8 @@ function wsNow(ws: string, entry: RepoWorktrees | undefined): string | null {
     return next === undefined ? null : wsNow(next, entry);
   }
   if (!entry || entry.error !== null) return ws;
-  return listedIn(entry, ws) ? ws : null;
+  // A pin saved under a worktree's path is the workspace's that holds it now.
+  return shownIdOf(entry, ws);
 }
 
 /**
@@ -508,6 +573,125 @@ function holdsPath(entry: RepoWorktrees, path: string): boolean {
   return entry.worktrees.some(
     (worktree) => worktree.shown !== false && samePath(worktree.path, path),
   );
+}
+
+/** A workspace as the daemon groups it: its id and name, and its shown worktrees in order. */
+interface Group {
+  id: string;
+  name: string | null;
+  worktrees: Worktree[];
+}
+
+/**
+ * The repository's workspaces with the worktrees each shows, main's first as
+ * the daemon lists them. A shown worktree no group holds is a workspace of
+ * its own, its id its path: every worktree on an older daemon, which sends
+ * no groups. A group with no shown worktree is not one.
+ */
+function groupsOf(entry: RepoWorktrees): Group[] {
+  const shown = entry.worktrees.filter(isShown);
+  if (!Array.isArray(entry.workspaces)) {
+    return shown.map((worktree) => ({ id: worktree.path, name: null, worktrees: [worktree] }));
+  }
+  const taken = new Set<Worktree>();
+  const groups: Group[] = entry.workspaces.map((group) => {
+    const worktrees: Worktree[] = [];
+    for (const path of Array.isArray(group.worktrees) ? group.worktrees : []) {
+      const worktree = shown.find((other) => !taken.has(other) && samePath(other.path, path));
+      if (!worktree) continue;
+      taken.add(worktree);
+      worktrees.push(worktree);
+    }
+    const name = typeof group.name === "string" && group.name.trim() ? group.name.trim() : null;
+    return { id: group.id, name, worktrees };
+  });
+  for (const worktree of shown) {
+    if (taken.has(worktree)) continue;
+    const named = groups.find((group) => group.id === worktree.workspace);
+    if (named) named.worktrees.push(worktree);
+    else groups.push({ id: worktree.path, name: null, worktrees: [worktree] });
+  }
+  return groups.filter((group) => group.worktrees.length > 0);
+}
+
+/**
+ * Id of the workspace of the repository that is `key` (an id) or holds the
+ * shown worktree at `key` (a path). Null: no workspace shown here is or has it.
+ */
+function shownIdOf(entry: RepoWorktrees, key: string): string | null {
+  const groups = groupsOf(entry);
+  const hit =
+    groups.find((group) => group.id === key) ??
+    groups.find((group) => group.worktrees.some((worktree) => samePath(worktree.path, key)));
+  return hit?.id ?? null;
+}
+
+/**
+ * The id that what was kept under `key` goes by now: the workspace whose id
+ * it is, else the workspace the daemon put the worktree at `key` in (shown
+ * or not), else `key` itself. On an older daemon always `key`.
+ */
+function ownerOf(entry: RepoWorktrees, key: string): string {
+  const groups = entry.workspaces;
+  if (!Array.isArray(groups) || groups.some((group) => group.id === key)) return key;
+  const holder = groups.find(
+    (group) =>
+      Array.isArray(group.worktrees) && group.worktrees.some((path) => samePath(path, key)),
+  );
+  if (holder) return holder.id;
+  const worktree = entry.worktrees.find((other) => samePath(other.path, key));
+  return typeof worktree?.workspace === "string" ? worktree.workspace : key;
+}
+
+/** Somewhere a stage can wait: a workspace the daemon lists, or a worktree it holds (`holdsPath`). */
+function holdsWorkspace(entry: RepoWorktrees, id: string): boolean {
+  return (entry.workspaces?.some((group) => group.id === id) ?? false) || holdsPath(entry, id);
+}
+
+/**
+ * The current worktree of each workspace, by id, as last chosen. A workspace
+ * not in here, or whose choice is no longer one of its worktrees, has its
+ * first worktree current.
+ */
+const currents = new Map<string, string>();
+
+function currentIn(group: Group): string | undefined {
+  const wanted = currents.get(group.id);
+  const chosen =
+    wanted === undefined
+      ? undefined
+      : group.worktrees.find((worktree) => samePath(worktree.path, wanted));
+  return (chosen ?? group.worktrees[0])?.path;
+}
+
+/** The current worktree of a workspace of any listed repository. */
+function currentOf(workspaceId: string): string | undefined {
+  for (const entry of entries) {
+    const group = groupsOf(entry).find((candidate) => candidate.id === workspaceId);
+    if (group) return currentIn(group);
+  }
+  return undefined;
+}
+
+/**
+ * Makes `path` the current worktree of a workspace. The tabs that had no
+ * worktree of their own were in the one current until now, and stay there.
+ */
+function makeCurrent(workspaceId: string, path: string): void {
+  const before = currentOf(workspaceId);
+  currents.set(workspaceId, path);
+  if (before === undefined || samePath(before, path)) return;
+  const state = useWorkspace.getState();
+  if (state.workspaceId === workspaceId) {
+    const pinned = pinWorktree(paneStateOf(state), before);
+    if (pinned.panes !== state.panes) useWorkspace.setState({ panes: pinned.panes });
+    return;
+  }
+  const stage = state.parked[workspaceId];
+  if (!stage) return;
+  const pinned = pinWorktree(stage, before);
+  if (pinned !== stage)
+    useWorkspace.setState({ parked: { ...state.parked, [workspaceId]: pinned } });
 }
 
 /** A path without its trailing slashes (the root keeps its own). */
@@ -660,28 +844,45 @@ export function worksIn(agent: AgentPlace, path: string): boolean {
  * worktree's path until the draft has its own).
  */
 export function chatsOf<C extends AgentPlace & { id: string }>(
-  workspace: Pick<Workspace, "path" | "draft">,
+  workspace: WorkspacePlace,
   list: readonly C[],
 ): C[] {
   const own = workspace.draft?.chats;
   if (own) return list.filter((chat) => own.includes(chat.id));
-  return list.filter((chat) => worksIn(chat, workspace.path) && draftOfChat(chat.id) === undefined);
+  const paths = placePaths(workspace);
+  return list.filter(
+    (chat) => paths.some((path) => worksIn(chat, path)) && draftOfChat(chat.id) === undefined,
+  );
+}
+
+/**
+ * What `chatsOf` and `agentsOf` need of a workspace: its worktrees, else
+ * (a bare `{ path }`) the one worktree at `path`; and whether it is a draft.
+ */
+export type WorkspacePlace = Pick<Workspace, "path" | "draft"> & {
+  worktrees?: readonly { path: string }[];
+};
+
+function placePaths(workspace: WorkspacePlace): string[] {
+  const own = workspace.worktrees;
+  return own && own.length > 0 ? own.map((worktree) => worktree.path) : [workspace.path];
 }
 
 /**
  * The agents of a workspace: its chats (`chatsOf`) and the terminal agent
- * sessions whose home it is. A draft has no terminal sessions: what runs in a
- * terminal on the main worktree is the main workspace's.
+ * sessions whose home is one of its worktrees. A draft has no terminal
+ * sessions: what runs in a terminal on the main worktree is the main workspace's.
  */
 export function agentsOf<C extends AgentPlace & { id: string }, S extends AgentPlace>(
-  workspace: Pick<Workspace, "path" | "draft">,
+  workspace: WorkspacePlace,
   agents: { chats: readonly C[]; sessions: readonly S[] },
 ): { chats: C[]; sessions: S[] } {
+  const paths = placePaths(workspace);
   return {
     chats: chatsOf(workspace, agents.chats),
     sessions: workspace.draft
       ? []
-      : agents.sessions.filter((session) => worksIn(session, workspace.path)),
+      : agents.sessions.filter((session) => paths.some((path) => worksIn(session, path))),
   };
 }
 
@@ -720,7 +921,7 @@ function openerOf(path: string): string | null {
 }
 
 /** Every agent the daemon reported in a workspace, newest first. */
-function runsOf(workspace: Pick<Workspace, "path" | "draft">): Run[] {
+function runsOf(workspace: WorkspacePlace): Run[] {
   const here = agentsOf(workspace, { chats, sessions });
   const terminal = here.sessions.map(
     (session): Run => ({
@@ -763,21 +964,48 @@ function branchOf(worktree: RepoWorktrees["worktrees"][number]): string {
   return worktree.branch ?? (worktree.head ? worktree.head.slice(0, 7) : "detached");
 }
 
+/** How pressing a status is, for a workspace's dot: the most pressing of its worktrees' wins. */
+const STATUS_RANK: Record<WorkspaceStatus, number> = { idle: 0, done: 1, working: 2, needs: 3 };
+
+function worktreeOf(worktree: Worktree): WorkspaceWorktree {
+  const shown = summary(runsOf({ path: worktree.path }));
+  return {
+    path: worktree.path,
+    branch: branchOf(worktree),
+    main: worktree.main,
+    status: statusOverrides[worktree.path] ?? shown.status,
+    harness: shown.harness,
+    since: shown.since ?? null,
+    opener: openerOf(worktree.path),
+  };
+}
+
 function workspacesOf(entry: RepoWorktrees): Workspace[] {
-  return entry.worktrees
-    .filter(isShown)
-    .map((worktree): Workspace => {
-      const shown = summary(runsOf({ path: worktree.path }));
-      return {
-        id: worktree.path,
-        branch: branchOf(worktree),
-        path: worktree.path,
-        harness: shown.harness,
-        status: statusOverrides[worktree.path] ?? shown.status,
-        main: worktree.main,
-        since: shown.since,
-        opener: openerOf(worktree.path),
-      };
+  return groupsOf(entry)
+    .flatMap((group): Workspace[] => {
+      const worktrees = group.worktrees.map(worktreeOf);
+      const first = worktrees[0];
+      if (!first) return [];
+      const path = currentIn(group);
+      const current = worktrees.find((worktree) => worktree.path === path) ?? first;
+      // The first of the most pressing: the workspace's dot, harness and "working 2m".
+      const lead = worktrees.reduce((best, worktree) =>
+        STATUS_RANK[worktree.status] > STATUS_RANK[best.status] ? worktree : best,
+      );
+      return [
+        {
+          id: group.id,
+          name: group.name ?? first.branch,
+          branch: current.branch,
+          path: current.path,
+          worktrees,
+          harness: lead.harness,
+          status: statusOverrides[group.id] ?? lead.status,
+          main: worktrees.some((worktree) => worktree.main),
+          since: lead.since,
+          opener: first.opener,
+        },
+      ];
     })
     .sort((a, b) => Number(b.main) - Number(a.main));
 }
@@ -790,8 +1018,10 @@ function draftsOf(repoId: string): Workspace[] {
       const runs = runsOf({ path: draft.base, draft: { chats: draft.chats } });
       return {
         id: draft.id,
+        name: DRAFT_LABEL,
         branch: DRAFT_LABEL,
         path: draft.base,
+        worktrees: [],
         ...summary(runs),
         main: false,
         opener: null,
@@ -825,13 +1055,35 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
       return (
         other !== undefined &&
         workspace.id === other.id &&
+        workspace.name === other.name &&
         workspace.branch === other.branch &&
+        workspace.path === other.path &&
+        sameWorktrees(workspace.worktrees, other.worktrees) &&
         workspace.harness === other.harness &&
         workspace.status === other.status &&
         (workspace.since ?? null) === (other.since ?? null) &&
         (workspace.opener ?? null) === (other.opener ?? null) &&
         (workspace.draft?.chats.join("\n") ?? null) === (other.draft?.chats.join("\n") ?? null) &&
         workspace.main === other.main
+      );
+    })
+  );
+}
+
+function sameWorktrees(a: WorkspaceWorktree[], b: WorkspaceWorktree[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((worktree, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        worktree.path === other.path &&
+        worktree.branch === other.branch &&
+        worktree.main === other.main &&
+        worktree.status === other.status &&
+        worktree.harness === other.harness &&
+        worktree.since === other.since &&
+        worktree.opener === other.opener
       );
     })
   );
@@ -956,8 +1208,23 @@ function remembered(path: string, except: RepoRef): boolean {
 /** A worktree selected under the open repository before the daemon listed it. */
 let phantom: string | null = null;
 
+/** A workspace of just the worktree at `path`, which the daemon has not listed (yet). */
+function loneWorkspace(path: string, main: boolean): Workspace {
+  const branch = baseName(path);
+  return {
+    id: path,
+    name: branch,
+    branch,
+    path,
+    worktrees: [{ path, branch, main, status: "idle", harness: null, since: null, opener: null }],
+    harness: null,
+    status: "idle",
+    main,
+  };
+}
+
 function phantomWorkspace(path: string): Workspace {
-  return { id: path, branch: baseName(path), path, harness: null, status: "idle", main: false };
+  return loneWorkspace(path, false);
 }
 
 /** Every stage of the open repository: the shown one first, then the parked ones. */
@@ -1101,15 +1368,32 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const next = here.find((tab) => !tab.ws) ?? here[0];
       if (next) get().activateTab(pane.id, next.id);
     },
+    setCurrentWorktree: (workspaceId, path) => {
+      const workspace = get().workspaces.find((candidate) => candidate.id === workspaceId);
+      const worktree = workspace?.draft
+        ? undefined
+        : workspace?.worktrees.find((candidate) => samePath(candidate.path, path));
+      if (!worktree) return;
+      makeCurrent(workspaceId, worktree.path);
+      refreshWorkspaces();
+      const active = useShell.getState().activeWorktree;
+      if (
+        get().workspaceId === workspaceId &&
+        (active === null || !samePath(active, worktree.path))
+      ) {
+        useShell.getState().setActiveWorktree(worktree.path);
+      }
+    },
     newDraft: () => {
       const { repo } = get();
       if (!repo || repo.provisional) return null;
       const entry = entries.find((candidate) => candidate.repo.id === repo.id);
-      const base = entry ? workspacesOf(entry).find((workspace) => workspace.main) : undefined;
-      if (!entry || !base) return null;
+      const main = entry ? workspacesOf(entry).find((workspace) => workspace.main) : undefined;
+      const base = main?.worktrees.find((worktree) => worktree.main)?.path ?? main?.path;
+      if (!entry || base === undefined) return null;
       draftCount += 1;
       const id = `${DRAFT_PREFIX}${draftCount}`;
-      drafts = [...drafts, { id, repo: repo.id, base: base.path, chats: [] }];
+      drafts = [...drafts, { id, repo: repo.id, base, chats: [] }];
       set({ workspaces: shownWorkspaces(entry) });
       get().selectWorkspace(id);
       // The agent tab its stage starts with follows the selection: in a draft it is an empty chat.
@@ -1151,7 +1435,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           samePath(candidate.path, get().repo?.path ?? ""),
         );
         landing = (known ? landingOf(known, null) : null) ?? draft.base;
-        next = { ...base, ...swapStage(base, landing, false) };
+        const entry = entries.find((candidate) => candidate.repo.id === draft.repo);
+        const landingId = (entry ? shownIdOf(entry, landing) : null) ?? landing;
+        next = { ...base, ...swapStage(base, landingId, false) };
       } else {
         next = { ...base, parked: withoutStage(base.parked, draftId) };
       }
@@ -1177,7 +1463,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       });
     },
 
-    openTab: (kind, options) => change((state) => openTab(state, kind, options)),
+    openTab: (kind, options) =>
+      change((state) => openTab(state, kind, options, newTabRoot(options?.ws ?? null))),
     closeTab: (paneId, tabId, force = false) => {
       // The tab may be in a parked stage: another workspace's row or command closed it.
       const holds = (stage: PaneState) =>
@@ -1273,6 +1560,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // What the daemon no longer lists is not open, nor a workspace to go back to.
         pruneOpen();
         if (fresh) forgetGone();
+        // Stages kept under a worktree's path go to the workspace that holds it now.
+        rekeyStages();
         const { repo, workspaceId } = get();
         const active = useShell.getState().activeWorktree;
         if (windowRole() === "pop-out") {
@@ -1304,6 +1593,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               useShell
                 .getState()
                 .setActiveWorktree((known ? landingOf(known, null) : null) ?? main.path);
+            } else if (fresh && active !== null && !isWorkspace(active) && !selectedDraft()) {
+              // The selected workspace is still there, without the worktree that was
+              // current in it: another of its worktrees is.
+              const selected = listed.find((workspace) => workspace.id === workspaceId);
+              if (selected && !samePath(selected.path, active)) {
+                useShell.getState().setActiveWorktree(selected.path);
+              }
             }
           }
         } else if (
@@ -1353,7 +1649,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const state = get();
       const hit = findTabAnywhere(state, (tab) => tab.id === tabId);
       if (!hit || hit.ws === null || hit.ws === workspaceId) return false;
-      const tab: Tab = typeof hit.tab.ws === "string" ? { ...hit.tab, ws: workspaceId } : hit.tab;
+      // In the other workspace it works in that one's current worktree.
+      const { wt: _wt, ...rest } = hit.tab;
+      const root = newTabRoot(workspaceId);
+      const kept: Tab = root === undefined ? rest : { ...rest, wt: root };
+      const tab: Tab = typeof kept.ws === "string" ? { ...kept, ws: workspaceId } : kept;
       const shown = hit.ws === state.workspaceId;
       const source = shown ? paneStateOf(state) : state.parked[hit.ws];
       if (!source) return false;
@@ -1493,12 +1793,17 @@ function landingOf(candidate: OpenRepo, except: string | null): string | null {
     // Not listed yet (or unreadable): as remembered, to be confirmed by the list.
     return [...candidate.recent, candidate.path].find((path) => !gone(path)) ?? null;
   }
-  const listed = workspacesOf(entry).filter((workspace) => !gone(workspace.path));
+  const listed = workspacesOf(entry).flatMap((workspace) =>
+    // The current worktree first: where the workspace is shown without a choice.
+    [workspace.path, ...workspace.worktrees.map((worktree) => worktree.path)].filter(
+      (path) => !gone(path),
+    ),
+  );
   for (const path of candidate.recent) {
-    const workspace = listed.find((other) => samePath(other.path, path));
-    if (workspace) return workspace.path;
+    const worktree = listed.find((other) => samePath(other, path));
+    if (worktree !== undefined) return worktree;
   }
-  return listed[0]?.path ?? null;
+  return listed[0] ?? null;
 }
 
 /**
@@ -1537,14 +1842,29 @@ export function leaveWorktree(path: string): void {
       : candidate,
   );
   if (next.some((candidate, index) => candidate !== set[index])) setOpen(next);
+  const selected = selectWorkspace(useWorkspace.getState());
   forgetWorktree(path);
   const active = useShell.getState().activeWorktree;
-  if (active !== null && samePath(active, path)) showNextOpen(path);
+  if (active === null || !samePath(active, path)) return;
+  // Another worktree of the same workspace takes its place, else the workspace used before.
+  const other = selected?.draft
+    ? undefined
+    : selected?.worktrees.find((worktree) => !samePath(worktree.path, path));
+  if (other) useShell.getState().setActiveWorktree(other.path);
+  else showNextOpen(path);
 }
 
 /** Nothing of the window goes on pointing at a worktree that is gone. */
 function forgetWorktree(path: string): void {
-  const gone = (other: string) => samePath(other, path);
+  // A workspace that has nothing but this worktree goes with it.
+  const lonely = new Set<string>();
+  for (const entry of entries) {
+    for (const group of groupsOf(entry)) {
+      if (group.worktrees.every((worktree) => samePath(worktree.path, path))) lonely.add(group.id);
+    }
+  }
+  const gone = (other: string) => samePath(other, path) || lonely.has(other);
+  for (const [id, current] of currents) if (samePath(current, path)) currents.delete(id);
   if (Object.keys(statusOverrides).some(gone)) {
     statusOverrides = Object.fromEntries(
       Object.entries(statusOverrides).filter(([key]) => !gone(key)),
@@ -1585,9 +1905,13 @@ function forgetWorktree(path: string): void {
 function forgetGone(): void {
   if (entries.some((entry) => entry.error !== null)) return;
   const listed = (path: string) => entries.some((entry) => listedIn(entry, path));
-  if (Object.keys(statusOverrides).some((path) => !isDraftId(path) && !listed(path))) {
+  const kept = (key: string) =>
+    isDraftId(key) ||
+    listed(key) ||
+    entries.some((entry) => groupsOf(entry).some((group) => group.id === key));
+  if (Object.keys(statusOverrides).some((key) => !kept(key))) {
     statusOverrides = Object.fromEntries(
-      Object.entries(statusOverrides).filter(([path]) => isDraftId(path) || listed(path)),
+      Object.entries(statusOverrides).filter(([key]) => kept(key)),
     );
   }
   for (const [chat, home] of born) if (!listed(home)) born.delete(chat);
@@ -1621,16 +1945,20 @@ function settleDraft(draft: Draft, path: string): boolean {
   const { getState: get, setState: set } = useWorkspace;
   const entry = entryOf(path);
   if (!entry || entry.repo.id !== draft.repo) return false;
-  const id = workspacesOf(entry).find((workspace) => samePath(workspace.id, path))?.id;
-  if (id === undefined) return false;
+  // The worktree as listed, and the workspace that holds it: the one the draft becomes.
+  const worktree = entry.worktrees.find((other) => isShown(other) && samePath(other.path, path));
+  const id = worktree ? shownIdOf(entry, worktree.path) : null;
+  if (!worktree || id === null) return false;
   const selected = get().workspaceId === draft.id;
   drafts = drafts.filter((candidate) => candidate !== draft);
   became.set(draft.id, id);
   for (const chat of draft.chats) {
-    born.set(chat, id);
+    born.set(chat, worktree.path);
     bornBase.set(chat, draft.base);
     announced.delete(chat);
   }
+  // The draft's work is in that worktree: it is the workspace's current one.
+  makeCurrent(id, worktree.path);
   const draftId = draft.id;
   const moved = retargetStages(get(), (ws) => ws === draftId, id);
   const base: Stages = { ...stagesPart(get()), ...moved };
@@ -1686,8 +2014,8 @@ function settleDraft(draft: Draft, path: string): boolean {
     ...(selected ? { workspaceId: id } : {}),
   });
   if (selected) {
-    useShell.getState().setActiveWorktree(id);
-    followWorktree(id);
+    useShell.getState().setActiveWorktree(worktree.path);
+    followWorktree(worktree.path);
   }
   return true;
 }
@@ -1752,12 +2080,86 @@ function pruneParked(): void {
   if (phantom !== null) phantom = null;
   const kept = Object.fromEntries(
     Object.entries(parked).filter(([id]) =>
-      isDraftId(id) ? drafts.some((draft) => draft.id === id) : holdsPath(entry, id),
+      isDraftId(id) ? drafts.some((draft) => draft.id === id) : holdsWorkspace(entry, id),
     ),
   );
   if (Object.keys(kept).length !== Object.keys(parked).length) {
     useWorkspace.setState({ parked: kept });
   }
+}
+
+/**
+ * The worktree a tab opened now works in: the current worktree of the
+ * workspace it is pinned to (`ws`), else of the selected one. None in a
+ * draft, which has no worktree: its tabs get the one it becomes.
+ */
+function newTabRoot(ws: string | null): string | undefined {
+  const state = useWorkspace.getState();
+  const id = ws ?? state.workspaceId;
+  const workspace = state.workspaces.find((candidate) => candidate.id === id);
+  return workspace && !workspace.draft ? workspace.path : undefined;
+}
+
+/**
+ * The open repository's stages that are kept under a worktree's path (shown
+ * before the daemon grouped its worktrees, or before it said where a new one
+ * went) go to the workspace that holds that worktree now; their tabs stay in
+ * it. Two stages of one workspace become one, as when a draft resolves.
+ */
+function rekeyStages(): void {
+  const { getState: get, setState: set } = useWorkspace;
+  const { repo } = get();
+  if (!repo || repo.provisional) return;
+  const entry = entries.find((candidate) => candidate.repo.id === repo.id);
+  if (!entry || entry.error !== null || !Array.isArray(entry.workspaces)) return;
+  const nowOf = (key: string) => (isDraftId(key) || key === phantom ? key : ownerOf(entry, key));
+  let next: Stages = stagesPart(get());
+  const moves = new Map<string, string>();
+  const selected = next.workspaceId;
+  if (selected !== null && nowOf(selected) !== selected) {
+    const id = nowOf(selected);
+    moves.set(selected, id);
+    const other = next.parked[id];
+    next = {
+      ...next,
+      ...pinWorktree(paneStateOf(next), selected),
+      workspaceId: id,
+      parked: withoutStage(next.parked, id),
+    };
+    if (other)
+      next = putTabs(
+        next,
+        id,
+        tabsOf(other).filter((tab) => !emptyAgent(tab)),
+      );
+    carryKey(selected, id);
+  }
+  for (const [key, stage] of Object.entries(next.parked)) {
+    const id = nowOf(key);
+    if (id === key) continue;
+    moves.set(key, id);
+    const own = pinWorktree(stage, key);
+    const parked = withoutStage(next.parked, key);
+    if (id === next.workspaceId || id in parked) {
+      next = putTabs({ ...next, parked }, id, tabsOf(own));
+    } else {
+      next = { ...next, parked: { ...parked, [id]: own } };
+      carryKey(key, id);
+    }
+  }
+  if (moves.size === 0) return;
+  const closedTabs = get().closedTabs;
+  set({
+    ...next,
+    ...(closedTabs.some((closed) => closed.ws !== null && moves.has(closed.ws))
+      ? {
+          closedTabs: closedTabs.map((closed) => {
+            const to = closed.ws === null ? undefined : moves.get(closed.ws);
+            return to === undefined ? closed : { ...closed, ws: to };
+          }),
+        }
+      : {}),
+  });
 }
 
 /** Recomputes the open repository's workspaces from what the daemon last said. */
@@ -1798,12 +2200,18 @@ function followWorktree(path: string | null): void {
   if (draft && samePath(draft.base, path)) return;
   const entry = entryOf(path);
   if (entry) {
-    const workspaces = shownWorkspaces(entry);
-    const workspaceId = workspaces.find((workspace) => samePath(workspace.id, path))?.id ?? path;
-    touch(entry.repo, workspaceId);
+    // The worktree as listed, and the workspace that holds it, which it becomes current in.
+    const listed = entry.worktrees.find((worktree) => samePath(worktree.path, path))?.path ?? path;
+    const held = shownIdOf(entry, listed);
+    if (held !== null) makeCurrent(held, listed);
+    const workspaceId = held ?? path;
+    touch(entry.repo, held === null ? path : listed);
     if (state.repo?.id === entry.repo.id && !state.repo.provisional) {
       // Another workspace of the repository on screen: its own stage shows.
-      if (state.workspaceId !== workspaceId) useWorkspace.setState(swapStage(state, workspaceId));
+      const now = useWorkspace.getState();
+      if (now.workspaceId !== workspaceId) useWorkspace.setState(swapStage(now, workspaceId));
+      // Its current worktree may be another one now.
+      refreshWorkspaces();
       return;
     }
     const repo: RepoRef = { ...entry.repo };
@@ -1815,7 +2223,13 @@ function followWorktree(path: string | null): void {
     if (keeps && same && phantom !== null && samePath(phantom, workspaceId)) phantom = null;
     stashDrafts(state);
     const saved = restore(repo, workspaceId, entry);
+    for (const [id, current] of Object.entries(saved?.current ?? {})) {
+      if (!currents.has(id)) currents.set(id, current);
+    }
     let stage = saved?.stage ?? null;
+    // Its tabs with no worktree of their own were in the one current when it was left.
+    const left = saved?.current[workspaceId];
+    if (stage && left !== undefined && !samePath(left, listed)) stage = pinWorktree(stage, left);
     let parked = saved?.parked ?? {};
     // Its drafts' stages waited while another repository was on screen.
     for (const [id, item] of stashed) {
@@ -1831,7 +2245,7 @@ function followWorktree(path: string | null): void {
     if (!stage && keeps) carryKey(state.workspaceId, workspaceId);
     useWorkspace.setState({
       repo,
-      workspaces,
+      workspaces: shownWorkspaces(entry),
       workspaceId,
       parked,
       ...(saved ? { trayTab: saved.trayTab } : {}),
@@ -1840,7 +2254,9 @@ function followWorktree(path: string | null): void {
     });
     return;
   }
-  const known = state.workspaces.find((workspace) => samePath(workspace.id, path));
+  const known =
+    state.workspaces.find((workspace) => samePath(workspace.id, path)) ??
+    workspaceOfPath(path, state.workspaces);
   if (known) {
     if (state.workspaceId !== known.id) useWorkspace.setState(swapStage(state, known.id));
     return;
@@ -1861,7 +2277,7 @@ function followWorktree(path: string | null): void {
   if (state.repo === null) carryKey(null, path);
   useWorkspace.setState({
     repo: { id: `path:${path}`, name, path, provisional: true },
-    workspaces: [{ id: path, branch: name, path, harness: null, status: "idle", main: true }],
+    workspaces: [loneWorkspace(path, true)],
     workspaceId: path,
     parked: {},
     ...(state.repo === null ? {} : initialPanes()),
@@ -1968,18 +2384,35 @@ export function tabHome(state: Stages, tabId: string): string | null {
 }
 
 /**
- * Selects the workspace of the open repository that stands on a worktree
- * path. Unlike `useShell().setActiveWorktree(path)` it also leaves a selected
- * draft for the main worktree, whose path the draft shares. A path that is no
- * workspace here goes through `setActiveWorktree`, as before.
+ * The workspace of the open repository that holds the worktree at `path`
+ * (never a draft, which holds none). `workspaces` defaults to the store's.
+ */
+export function workspaceOfPath(
+  path: string,
+  workspaces: readonly Workspace[] = useWorkspace.getState().workspaces,
+): Workspace | undefined {
+  return workspaces.find(
+    (workspace) =>
+      !workspace.draft && workspace.worktrees.some((worktree) => samePath(worktree.path, path)),
+  );
+}
+
+/**
+ * Selects the workspace of the open repository that holds a worktree, and
+ * makes that worktree its current one. Unlike
+ * `useShell().setActiveWorktree(path)` it also leaves a selected draft for
+ * the main worktree, whose path the draft shares. A path that is no
+ * workspace's here goes through `setActiveWorktree`, as before.
  */
 export function selectWorktree(path: string): void {
   const state = useWorkspace.getState();
-  const workspace = state.workspaces.find(
-    (candidate) => !candidate.draft && samePath(candidate.path, path),
-  );
-  if (workspace && state.repo) state.selectWorkspace(workspace.id);
-  else useShell.getState().setActiveWorktree(path);
+  const workspace = workspaceOfPath(path, state.workspaces);
+  if (!workspace || !state.repo) {
+    useShell.getState().setActiveWorktree(path);
+    return;
+  }
+  state.setCurrentWorktree(workspace.id, path);
+  useWorkspace.getState().selectWorkspace(workspace.id);
 }
 
 /** Shows a tab wherever it is: selects the workspace it lives in if another one is, then the tab. */
@@ -2013,7 +2446,12 @@ export function tabWorkspace(
     );
   }
   const id = tab.ws ?? home ?? state.workspaceId;
-  const own = state.workspaces.find((workspace) => workspace.id === id);
+  const own =
+    state.workspaces.find((workspace) => workspace.id === id) ??
+    // Pinned by a worktree's path (saved before workspaces held several): the one holding it.
+    (typeof tab.ws === "string" && !isDraftId(tab.ws)
+      ? workspaceOfPath(tab.ws, state.workspaces)
+      : undefined);
   if (own || !isDraftId(tab.ws)) return own;
   // Pinned to a draft that is gone: the worktree it became, else the selected workspace.
   const next = draftBecame(tab.ws) ?? state.workspaceId;
@@ -2021,16 +2459,29 @@ export function tabWorkspace(
 }
 
 /**
- * The folder a tab stands in: its workspace's worktree. Where that cannot be
- * told, the active worktree, but only for a tab on screen (or with no
- * repository open): a tab of a parked stage whose workspace is no longer
- * listed has no folder (null), and must not take the selected workspace's.
+ * The folder a tab stands in: its own worktree (`wt`), else its workspace's
+ * current one. A `wt` the daemon no longer lists is not a folder to stand in:
+ * the workspace's current worktree is. Where the workspace cannot be told,
+ * the active worktree, but only for a tab on screen (or with no repository
+ * open): a tab of a parked stage whose workspace is no longer listed has no
+ * folder (null), and must not take the selected workspace's.
  */
 export function tabRoot(
   state: Pick<WorkspaceState, "workspaces" | "workspaceId" | "parked" | "panes" | "repo">,
-  tab: { id?: string; ws?: string | null },
+  tab: { id?: string; ws?: string | null; wt?: string },
 ): string | null {
-  const home = tabWorkspace(state, tab)?.path;
+  const workspace = tabWorkspace(state, tab);
+  const wt = tab.wt;
+  if (workspace && wt !== undefined && !workspace.draft) {
+    const stands =
+      workspace.worktrees.some((worktree) => samePath(worktree.path, wt)) ||
+      // Not judged before the daemon has confirmed the repository.
+      state.repo === null ||
+      state.repo.provisional === true ||
+      isWorkspace(wt);
+    if (stands) return wt;
+  }
+  const home = workspace?.path;
   if (home) return home;
   const id = tab.id;
   const parked =
@@ -2042,6 +2493,18 @@ export function tabRoot(
 }
 
 // ---------- keeping `useShell` in step ----------
+
+/** The current worktree of each workspace that has a choice of more than one. */
+function currentsOf(workspaces: Workspace[]): Record<string, string> {
+  const current: Record<string, string> = {};
+  for (const workspace of workspaces) {
+    if (!workspace.draft && workspace.worktrees.length > 1) current[workspace.id] = workspace.path;
+  }
+  return current;
+}
+
+/** What was saved of the current worktrees last, to save again only when it changes. */
+let savedCurrents = "{}";
 
 function focusedFeature(state: PaneState): string | undefined {
   const tab = focusedTab(state);
@@ -2068,7 +2531,10 @@ useWorkspace.subscribe((state, previous) => {
     state.parked !== previous.parked ||
     state.workspaceId !== previous.workspaceId ||
     state.trayTab !== previous.trayTab;
-  if (!changed && repo === previous.repo) return;
+  const current = currentsOf(state.workspaces);
+  const currentKey = JSON.stringify(current);
+  if (!changed && repo === previous.repo && currentKey === savedCurrents) return;
+  savedCurrents = currentKey;
   save((saved) => {
     // A stage per workspace. A draft's is this window's only.
     const stages: Record<string, PaneState> = {};
@@ -2076,7 +2542,11 @@ useWorkspace.subscribe((state, previous) => {
     for (const { ws, stage } of stagesOf(state)) {
       if (ws !== null && !isDraftId(ws) && ws !== phantom) stages[ws] = stage;
     }
-    saved.repos[repoKey(repo)] = { stages, trayTab: state.trayTab };
+    saved.repos[repoKey(repo)] = {
+      stages,
+      ...(Object.keys(current).length > 0 ? { current } : {}),
+      trayTab: state.trayTab,
+    };
   });
 });
 
@@ -2129,6 +2599,7 @@ export function forgetDaemon(): void {
   born.clear();
   bornBase.clear();
   announced.clear();
+  currents.clear();
   listKnown = false;
   openSet();
   const { repo } = useWorkspace.getState();
@@ -2155,6 +2626,8 @@ export function resetWorkspace(): void {
   born.clear();
   bornBase.clear();
   announced.clear();
+  currents.clear();
+  savedCurrents = "{}";
   listKnown = false;
   openList = [];
   openKey = daemonKey(getDaemon());

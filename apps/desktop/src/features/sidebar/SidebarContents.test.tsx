@@ -120,6 +120,8 @@ describe("subtitle", () => {
   const workspace = (over: Partial<Workspace>): Workspace => ({
     id: "/w",
     branch: "feat/x",
+    name: "feat/x",
+    worktrees: [],
     path: "/w",
     harness: "claude",
     status: "idle",
@@ -846,6 +848,8 @@ describe("A workspace with no worktree yet", () => {
     const draft: Workspace = {
       id: "draft:1",
       branch: "New workspace",
+      name: "New workspace",
+      worktrees: [],
       path: "/code/app",
       harness: null,
       status: "idle",

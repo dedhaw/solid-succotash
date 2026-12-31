@@ -21,6 +21,7 @@ import {
   type PaneState,
   paneRects,
   patchTab,
+  pinWorktree,
   reopenTab,
   sanitizePanes,
   setLayout,
@@ -668,5 +669,44 @@ describe("a stage whose ids do not agree", () => {
     expect(focusedTab(stale)?.kind).toBe("agent");
     expect(focusedTab(cycleTab(stale, 1))?.kind).toBe("term");
     expect(kinds(openTab(stale, "draw"))).toEqual([["agent", "term", "draw"]]);
+  });
+});
+
+describe("the worktree a tab works in", () => {
+  it("is the one asked for, else the stage's root, and nothing without either", () => {
+    let state = openTab(initialPanes(), "term", { fresh: true });
+    expect(focusedTab(state)?.wt).toBeUndefined();
+    state = openTab(state, "term", { fresh: true }, "/w/a");
+    expect(focusedTab(state)?.wt).toBe("/w/a");
+    state = openTab(state, "term", { fresh: true, wt: "/w/b" }, "/w/a");
+    expect(focusedTab(state)?.wt).toBe("/w/b");
+  });
+
+  it("narrows what an open tab may be reused for to that worktree, a tab with none being in the root", () => {
+    let state = openTab(initialPanes(), "browser", { ref: "http://x" });
+    const first = focusedTab(state)?.id;
+    // No worktree asked for: the open page is the one.
+    state = openTab(state, "browser", { ref: "http://x" }, "/w/b");
+    expect(focusedTab(state)?.id).toBe(first);
+    // The tab with no worktree is in the root, "/w/a": not the one for "/w/b".
+    state = openTab(state, "browser", { ref: "http://x", wt: "/w/b" }, "/w/a");
+    expect(focusedTab(state)?.id).not.toBe(first);
+    state = openTab(state, "browser", { ref: "http://x", wt: "/w/a" }, "/w/a");
+    expect(focusedTab(state)?.id).toBe(first);
+  });
+
+  it("is kept when a tab is stored, closed and brought back", () => {
+    const state = openTab(initialPanes(), "term", { fresh: true, wt: "/w/a" });
+    const tab = focusedTab(state);
+    expect(sanitizePanes(JSON.parse(JSON.stringify(state)))?.panes[0]?.tabs[1]?.wt).toBe("/w/a");
+    const closed = closedTabOf(state, state.focusedPane, tab?.id ?? "");
+    expect(closed?.tab.wt).toBe("/w/a");
+  });
+
+  it("pinWorktree gives every tab without one this one, and leaves the rest", () => {
+    const state = openTab(initialPanes(), "term", { fresh: true, wt: "/w/b" });
+    const pinned = pinWorktree(state, "/w/a");
+    expect(pinned.panes[0]?.tabs.map((tab) => tab.wt)).toEqual(["/w/a", "/w/b"]);
+    expect(pinWorktree(pinned, "/w/c")).toBe(pinned);
   });
 });

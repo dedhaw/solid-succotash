@@ -133,7 +133,7 @@ export function ShellCommands() {
     ...workspaces.map(
       (workspace, index): Command => ({
         id: `workspace.select.${index + 1}`,
-        title: `Go to workspace: ${workspace.branch}`,
+        title: `Go to workspace: ${workspace.name}`,
         group: "Workspace",
         shortcut: index < 9 ? `Mod+${index + 1}` : undefined,
         keywords: ["switch", "worktree", "branch", workspace.path],

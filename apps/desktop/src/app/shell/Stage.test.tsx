@@ -487,6 +487,8 @@ describe("the new-tab menu", () => {
     const workspace = (id: string, main: boolean) => ({
       id,
       branch: id,
+      name: id,
+      worktrees: [],
       path: id,
       harness: null,
       status: "idle" as const,

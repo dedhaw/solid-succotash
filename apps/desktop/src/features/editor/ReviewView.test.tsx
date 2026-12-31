@@ -170,11 +170,22 @@ beforeEach(() => {
   useWorkspace.setState({
     repo: { id: "r1", name: "app", path: WT },
     workspaces: [
-      { id: WT, path: WT, branch: "main", harness: null, status: "idle", main: true },
+      {
+        id: WT,
+        path: WT,
+        name: "main",
+        branch: "main",
+        worktrees: [],
+        harness: null,
+        status: "idle",
+        main: true,
+      },
       {
         id: "/code/app-feature",
         path: "/code/app-feature",
         branch: "feat/login",
+        name: "feat/login",
+        worktrees: [],
         harness: null,
         status: "idle",
         main: false,

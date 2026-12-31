@@ -24,8 +24,10 @@ import {
   isWorkspace,
   samePath,
   selectWorkspace,
+  selectWorktree,
   trimSlash,
   useWorkspace,
+  workspaceOfPath,
 } from "./store";
 
 let latestWorktrees = 0;
@@ -185,13 +187,12 @@ function livesThere(made: WorktreeSpawned): boolean {
 async function showWorktree(made: WorktreeSpawned): Promise<boolean> {
   const { path, agent } = made;
   await refreshWorktrees();
-  const store = useWorkspace.getState();
-  const here = store.workspaces.find((workspace) => samePath(workspace.id, path));
-  if (here) store.selectWorkspace(here.id);
+  // The workspace that holds it, with it current there.
+  if (workspaceOfPath(path)) selectWorktree(path);
   else if (isWorkspace(path)) useShell.getState().setActiveWorktree(path);
   else return false;
-  const shown = useWorkspace.getState().workspaceId;
-  if (shown !== null && samePath(shown, path) && livesThere(made)) showAgentTab(shown, agent);
+  const shown = selectWorkspace(useWorkspace.getState());
+  if (shown && workspaceOfPath(path, [shown]) && livesThere(made)) showAgentTab(shown.id, agent);
   return true;
 }
 
@@ -201,7 +202,7 @@ async function showWorktree(made: WorktreeSpawned): Promise<boolean> {
  */
 function watching(made: WorktreeSpawned): boolean {
   const selected = selectWorkspace(useWorkspace.getState());
-  return selected !== undefined && !selected.draft && samePath(selected.path, made.from);
+  return selected !== undefined && workspaceOfPath(made.from, [selected]) !== undefined;
 }
 
 /**
@@ -275,11 +276,9 @@ function sayOpened(made: WorktreeSpawned, show: boolean): void {
   else void nameOf(made.agent.provider).then(say);
 }
 
-/** The workspace (not a draft) that stands on a worktree, in the open repository. */
+/** The workspace (not a draft) that holds a worktree, in the open repository. */
 function workspaceAt(path: string): string | undefined {
-  return useWorkspace
-    .getState()
-    .workspaces.find((workspace) => !workspace.draft && samePath(workspace.path, path))?.id;
+  return workspaceOfPath(path)?.id;
 }
 
 /** Worktrees an agent just moved into, by agent id, until the window decides. */
@@ -348,9 +347,9 @@ async function draftSpawned(draftId: string, made: WorktreeSpawned): Promise<voi
     mine &&
     (draftWorktreeAnnounced(made.agent.id, made.path) ||
       ((await worktreeListed(made.path)) && draftWorktreeAnnounced(made.agent.id, made.path)));
-  const shown = useWorkspace.getState().workspaceId;
-  const here = resolved && selected && shown !== null && samePath(shown, made.path);
-  if (here) showAgentTab(shown, made.agent);
+  const shown = selectWorkspace(useWorkspace.getState());
+  const here = resolved && selected && shown !== undefined && !!workspaceOfPath(made.path, [shown]);
+  if (here) showAgentTab(shown.id, made.agent);
   sayOpened(made, !here);
   letGo(made);
 }
