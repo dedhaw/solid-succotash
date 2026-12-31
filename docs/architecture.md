@@ -64,6 +64,7 @@ unchanged.
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
 | `worktrees` | `changed` | `{ repo }` |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
+| `notify` | `history` | `{ unread }` (marked read, cleared, or recorded without announcing) |
 
 A feature that adds an event adds a row here.
 

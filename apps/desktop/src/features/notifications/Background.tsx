@@ -65,7 +65,9 @@ function Toast({
 
 /**
  * Listens for `notify` events for the life of the main window and announces
- * each one as a system notification and a toast.
+ * each `notification` as a system notification and a toast. What the daemon
+ * records quietly (an agent the user stopped) arrives as `history` instead
+ * and is deliberately not announced here.
  */
 export function Background() {
   const [toasts, setToasts] = useState<NotificationEvent[]>([]);
@@ -107,11 +109,17 @@ export function Background() {
       setToasts((current) => [...current, notification].slice(-MAX_TOASTS));
       void showNative(notification, sound.current);
     }, "notify");
+    // A `settings` event may have been missed while the stream was down.
+    // Reloading announces nothing: only live `notification` events do.
+    const unlisten = subscribe((event: DaemonEvent) => {
+      if (event.kind === "open") load();
+    }, "connection");
 
     return () => {
       cancelled = true;
       unwatch();
       unsubscribe();
+      unlisten();
     };
   }, []);
 

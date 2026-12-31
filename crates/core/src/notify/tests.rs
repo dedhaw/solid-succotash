@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::broadcast::Receiver;
 use workspace_protocol::notify::{
-    Level, NewNotification, NotificationEvent, Settings, SettingsPatch, TerminalRule,
+    HistoryEvent, Level, NewNotification, NotificationEvent, Settings, SettingsPatch, TerminalRule,
 };
 use workspace_protocol::Event;
 
@@ -47,6 +47,24 @@ impl Fixture {
         })
         .await
         .expect("a notification within 5s")
+    }
+
+    /// The `notify` events published so far, as `(kind, payload)`.
+    fn drain(&mut self) -> Vec<(String, Value)> {
+        let mut seen = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            if event.topic == "notify" {
+                seen.push((event.kind, event.payload));
+            }
+        }
+        seen
+    }
+
+    /// Asserts that exactly one `notify` event was published since the last
+    /// look, a `history` one reporting `unread`.
+    fn expect_history_event(&mut self, unread: usize) {
+        let expected = serde_json::to_value(HistoryEvent { unread }).unwrap();
+        assert_eq!(self.drain(), [("history".to_string(), expected)]);
     }
 
     /// Lets held-back terminal exits be decided.
@@ -105,27 +123,58 @@ async fn an_agent_that_fails_notifies_as_an_error_with_the_exit_code() {
 }
 
 #[tokio::test]
-async fn an_agent_that_was_stopped_notifies_as_info() {
+async fn an_agent_the_user_stopped_is_listed_but_not_announced() {
     let mut f = fixture();
     f.ctx.events.publish(
         "agents",
         "finished",
         json!({ "id": "a1", "provider": "gemini", "worktree": "/w/x", "exit_code": null }),
     );
-    let event = f.next().await;
-    assert_eq!(event.title, "gemini stopped in x");
-    assert_eq!(event.level, Level::Info);
+    // The marker is the first thing announced: the stop was not.
+    f.next_is_marker().await;
+
+    let history = f.service.history();
+    assert_eq!(history.notifications.len(), 2);
+    assert_eq!(history.unread, 2);
+    let stopped = &history.notifications[1];
+    assert_eq!(stopped.title, "gemini stopped in x");
+    assert_eq!(stopped.level, Level::Info);
+    assert_eq!(stopped.source, "agents");
 }
 
 #[tokio::test]
-async fn a_malformed_agent_event_still_notifies_without_panicking() {
+async fn a_stopped_agent_tells_clients_the_history_changed() {
+    let mut f = fixture();
+    f.ctx.events.publish(
+        "agents",
+        "finished",
+        json!({ "id": "a1", "provider": "gemini", "worktree": "/w/x", "exit_code": null }),
+    );
+    let event = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = f.events.recv().await.unwrap();
+            if event.topic == "notify" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("a notify event within 5s");
+    assert_eq!(event.kind, "history");
+    assert_eq!(event.payload, json!({ "unread": 1 }));
+}
+
+#[tokio::test]
+async fn a_malformed_agent_event_is_recorded_without_panicking() {
     let mut f = fixture();
     f.ctx
         .events
         .publish("agents", "finished", json!("nonsense"));
-    let event = f.next().await;
-    assert_eq!(event.title, "Agent stopped");
-    assert_eq!(event.body, "");
+    f.next_is_marker().await;
+    let history = f.service.history();
+    let stored = &history.notifications[1];
+    assert_eq!(stored.title, "Agent stopped");
+    assert_eq!(stored.body, "");
 }
 
 #[tokio::test]
@@ -382,6 +431,63 @@ async fn marking_read_and_clearing() {
 
     f.service.clear();
     assert!(f.service.history().notifications.is_empty());
+}
+
+#[tokio::test]
+async fn marking_one_read_publishes_a_history_event_only_when_it_changes() {
+    let mut f = fixture();
+    let first = f.service.send_test();
+    f.service.send_test();
+    f.drain();
+
+    f.service.mark_read(&first.id).unwrap();
+    f.expect_history_event(1);
+
+    // Already read, and an unknown id: nothing changed, nothing is said.
+    f.service.mark_read(&first.id).unwrap();
+    assert!(f.service.mark_read("no-such-id").is_err());
+    assert_eq!(f.drain(), []);
+}
+
+#[tokio::test]
+async fn marking_all_read_publishes_a_history_event_only_when_it_changes() {
+    let mut f = fixture();
+    f.service.mark_all_read();
+    assert_eq!(f.drain(), []);
+
+    f.service.send_test();
+    f.service.send_test();
+    f.drain();
+
+    assert_eq!(f.service.mark_all_read(), 2);
+    f.expect_history_event(0);
+
+    assert_eq!(f.service.mark_all_read(), 0);
+    assert_eq!(f.drain(), []);
+}
+
+#[tokio::test]
+async fn clearing_publishes_a_history_event_only_when_it_changes() {
+    let mut f = fixture();
+    f.service.clear();
+    assert_eq!(f.drain(), []);
+
+    f.service.send_test();
+    f.drain();
+
+    f.service.clear();
+    f.expect_history_event(0);
+
+    f.service.clear();
+    assert_eq!(f.drain(), []);
+}
+
+#[tokio::test]
+async fn an_announced_notification_does_not_also_publish_a_history_event() {
+    let mut f = fixture();
+    f.service.send_test();
+    let kinds: Vec<String> = f.drain().into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, ["notification"]);
 }
 
 #[tokio::test]
