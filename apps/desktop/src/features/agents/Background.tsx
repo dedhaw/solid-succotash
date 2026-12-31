@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useCommands } from "../../app/commands";
 import { useWorkspace } from "../../app/workspace/store";
 import { watchClosedAgentTabs } from "./closed";
+import { watchOpenChats } from "./openChats";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "./show";
 
 /**
@@ -11,6 +12,7 @@ import { NEW_AGENT_SHORTCUT, newAgentTab } from "./show";
 export function Background() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
   useEffect(() => watchClosedAgentTabs(), []);
+  useEffect(() => watchOpenChats(), []);
   useCommands([
     {
       id: "agents.newTab",

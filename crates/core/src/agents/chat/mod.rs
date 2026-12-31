@@ -29,7 +29,7 @@ mod mcp;
 mod shell;
 mod store;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -40,8 +40,8 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatImageRef,
-    ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession,
-    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
+    ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatSession, ChatStatus,
+    ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
     PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
     QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
@@ -803,6 +803,8 @@ struct State {
     used: bool,
     /// The chat was removed: nothing starts its agent any more.
     removed: bool,
+    /// When a person last had it open, as it was last written down.
+    opened_ms: u64,
 }
 
 impl Service {
@@ -827,7 +829,16 @@ impl Service {
         ));
         let mut entries = Vec::new();
         let mut resumes = Vec::new();
-        for saved in store.load_all() {
+        let (saved_chats, complete) = store.load_all();
+        let pictures = images::Folder::new(&ctx.data_dir);
+        if complete {
+            // Before any message can bring a new one.
+            let shown = saved_chats
+                .iter()
+                .flat_map(|chat| images::paths(&chat.items));
+            pictures.sweep(shown, std::time::SystemTime::now());
+        }
+        for saved in saved_chats {
             let (entry, resume) = restore(saved, &ctx.events, &store, &commands, &launcher);
             entries.push(entry);
             resumes.extend(resume);
@@ -836,6 +847,9 @@ impl Service {
         let keeper = Arc::new(Housekeeper::new(
             sessions.clone(),
             launcher.clone(),
+            store.clone(),
+            ctx.events.clone(),
+            pictures.clone(),
             launcher.agents_dir.join("chat-settings.json"),
         ));
         match tokio::runtime::Handle::try_current() {
@@ -856,7 +870,7 @@ impl Service {
             }
         }
         Self {
-            images: images::Folder::new(&ctx.data_dir),
+            images: pictures,
             ctx,
             launcher,
             sessions,
@@ -936,6 +950,7 @@ impl Service {
     pub fn transcript(&self, id: &str) -> Result<ChatTranscript> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
+        state.opened(now_ms());
         if !state.session.running {
             // The worktree or the CLI can have gone, or come back, since.
             let was = (state.session.resumable, state.session.asleep);
@@ -1088,6 +1103,7 @@ impl Service {
                 falling_asleep: false,
                 used: false,
                 removed: false,
+                opened_ms: now,
             }),
         });
 
@@ -1587,42 +1603,8 @@ impl Service {
         entry.state.lock().unwrap().removed = true;
         entry.close_shell().await;
         entry.stop().await;
-        let removed = {
-            let mut sessions = self.sessions.lock().unwrap();
-            let before = sessions.len();
-            sessions.retain(|other| other.id != id);
-            sessions.len() != before
-        };
-        {
-            // After any write of it that was under way.
-            let _writing = self.store.writing();
-            self.store.delete(id);
-        }
-        if removed {
-            self.ctx
-                .events
-                .publish(TOPIC, "removed", ChatRemoved { id: id.to_string() });
-            self.forget_images(&entry);
-        }
+        self.keeper.forget(&entry);
         Ok(())
-    }
-}
-
-impl Service {
-    /// Removes the pictures of a chat that is not listed any more, less
-    /// those another chat shows too.
-    fn forget_images(&self, gone: &Entry) {
-        let of = |entry: &Entry| -> HashSet<String> {
-            let state = entry.state.lock().unwrap();
-            images::paths(&state.items).map(str::to_string).collect()
-        };
-        let gone = of(gone);
-        if gone.is_empty() {
-            return;
-        }
-        let left = self.sessions.lock().unwrap().clone();
-        let shown = left.iter().flat_map(|entry| of(entry)).collect();
-        self.images.forget(&gone, &shown);
     }
 }
 
@@ -2131,6 +2113,7 @@ impl State {
         saved.note = self.note.clone();
         saved.untold = self.shell.untold.clone();
         saved.lineage = self.lineage.clone();
+        saved.opened_at_ms = self.opened_ms;
         saved
     }
 
@@ -3170,6 +3153,7 @@ fn restore(
         falling_asleep: false,
         used,
         removed: false,
+        opened_ms: saved.opened_at_ms,
     };
     state.shell.untold = saved.untold;
     state.note_rewindable();

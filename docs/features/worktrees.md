@@ -28,6 +28,8 @@ its worktrees underneath.
   says so if agents or terminals are still running in it. If git refuses
   (uncommitted changes, or the worktree is locked), its reason is shown and the
   button becomes **Force remove**. The main worktree cannot be removed.
+  If the worktree has agent chats, a box (never ticked beforehand) offers to
+  delete them too, for good; otherwise they stay, under Settings, Chats.
 - The sidebar does the everyday part without opening Settings: a workspace
   row's **Close** removes its worktree (confirm first, which says so if agents
   or terminals are still running in it; a second confirm before forcing when

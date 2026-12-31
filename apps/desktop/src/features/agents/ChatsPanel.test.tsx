@@ -22,15 +22,31 @@ vi.mock("../../lib/daemon", async (original) => ({
   api,
 }));
 
+import { settleConfirm, useOverlays } from "../../app/overlays";
 import { ChatsPanel } from "./ChatsPanel";
 
 let settings: ChatSettings;
+let cleanup: { unused: string[]; worktree_gone: string[]; running_commands?: string[] };
+let chats: { id: string; title: string; worktree: string; updated_at_ms: number }[];
+const calls = () => api.mock.calls.map(([path, options]) => `${options?.method ?? "GET"} ${path}`);
 
 beforeEach(() => {
   handlers.clear();
-  settings = { sleep_after_secs: 1800 };
+  settings = { sleep_after_secs: 1800, delete_unused_days: 0 };
+  cleanup = { unused: [], worktree_gone: [] };
+  chats = [];
+  useOverlays.setState({ confirm: null, toasts: [] });
   api.mockReset();
   api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
+    if (path.startsWith("/api/agents/chat-cleanup")) return cleanup;
+    if (path === "/api/agents/open-chats") return undefined;
+    if (path === "/api/agents/chats") return chats;
+    if (path.startsWith("/api/agents/chats/") && options?.method === "DELETE") {
+      const id = path.split("/").at(-1);
+      chats = chats.filter((chat) => chat.id !== id);
+      cleanup = { ...cleanup, worktree_gone: cleanup.worktree_gone.filter((one) => one !== id) };
+      return undefined;
+    }
     if (path !== "/api/agents/chat-settings") throw new Error(`unexpected ${path}`);
     if (options?.method === "PATCH") settings = { ...settings, ...options.body };
     return settings;
@@ -85,5 +101,113 @@ describe("the Chats settings", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("offline");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await shown()).toBe("30 minutes");
+  });
+});
+
+const deleting = () => screen.findByRole("combobox", { name: /not used for/ });
+const question = async () => {
+  await vi.waitFor(() => expect(useOverlays.getState().confirm).not.toBeNull());
+  return useOverlays.getState().confirm;
+};
+
+describe("deleting old chats", () => {
+  it("is never, until a person agreed to what would go", async () => {
+    cleanup.unused = ["a", "b", "c"];
+    render(<ChatsPanel />);
+    expect((await deleting()) as HTMLSelectElement).toHaveValue("0");
+    expect(screen.getByText("No chat is ever deleted by itself.")).toBeInTheDocument();
+
+    await userEvent.selectOptions(await deleting(), "30 days");
+    expect(await question()).toMatchObject({
+      title: "Delete chats not used for 30 days?",
+      body: expect.stringContaining("3 chats would be deleted now"),
+      danger: true,
+    });
+    // What is open was told first, so that it is not counted.
+    const asked = calls();
+    expect(asked.indexOf("POST /api/agents/open-chats")).toBeGreaterThan(-1);
+    expect(asked.indexOf("POST /api/agents/open-chats")).toBeLessThan(
+      asked.indexOf("GET /api/agents/chat-cleanup?days=30"),
+    );
+    act(() => settleConfirm(false));
+    await act(async () => {});
+    expect(calls()).not.toContain("PATCH /api/agents/chat-settings");
+    expect(await deleting()).toHaveValue("0");
+
+    await userEvent.selectOptions(await deleting(), "90 days");
+    await question();
+    act(() => settleConfirm(true));
+    await vi.waitFor(() => expect(settings.delete_unused_days).toBe(90));
+    expect(await deleting()).toHaveValue("90");
+
+    // Off again: nothing to ask.
+    await userEvent.selectOptions(await deleting(), "Never");
+    await vi.waitFor(() => expect(settings.delete_unused_days).toBe(0));
+    expect(useOverlays.getState().confirm).toBeNull();
+  });
+
+  it("does not turn it on when the daemon cannot say what would go", async () => {
+    render(<ChatsPanel />);
+    await deleting();
+    api.mockRejectedValueOnce(new Error("offline"));
+    await userEvent.selectOptions(await deleting(), "30 days");
+    expect((await screen.findByRole("alert")).textContent).toBe("offline");
+    expect(settings.delete_unused_days).toBe(0);
+  });
+
+  it("is not offered by a daemon that cannot", async () => {
+    settings = { sleep_after_secs: 1800 };
+    render(<ChatsPanel />);
+    await sleep();
+    expect(screen.queryByRole("combobox", { name: /not used for/ })).toBeNull();
+    expect(screen.queryByText(/Chats of removed worktrees/)).toBeNull();
+  });
+});
+
+describe("chats of removed worktrees", () => {
+  beforeEach(() => {
+    chats = [
+      { id: "old", title: "Old one", worktree: "/gone/a", updated_at_ms: 1 },
+      { id: "here", title: "Still here", worktree: "/here", updated_at_ms: 2 },
+      { id: "new", title: "Newer one", worktree: "/gone/b", updated_at_ms: 3 },
+    ];
+    cleanup.worktree_gone = ["old", "new"];
+  });
+  const deleted = () => calls().filter((call) => call.startsWith("DELETE"));
+
+  it("are counted and listed, and go only when that is confirmed", async () => {
+    render(<ChatsPanel />);
+    expect(
+      await screen.findByRole("heading", { name: "Chats of removed worktrees (2)" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Still here")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Delete all 2" }));
+    expect(await question()).toMatchObject({ title: "Delete 2 chats?", danger: true });
+    act(() => settleConfirm(false));
+    await act(async () => {});
+    expect(deleted()).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete all 2" }));
+    await question();
+    act(() => settleConfirm(true));
+    expect(await screen.findByText("There are none.")).toBeInTheDocument();
+    expect(deleted()).toEqual(["DELETE /api/agents/chats/new", "DELETE /api/agents/chats/old"]);
+  });
+
+  it("can go one by one", async () => {
+    render(<ChatsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete chat Old one" }));
+    expect((await question())?.body).not.toContain("shell command");
+    act(() => settleConfirm(false));
+    cleanup.running_commands = ["old"];
+    await userEvent.click(screen.getByRole("button", { name: "Delete chat Old one" }));
+    expect(await question()).toMatchObject({
+      title: 'Delete "Old one"?',
+      body: expect.stringContaining("A shell command is still running in it and is stopped."),
+    });
+    act(() => settleConfirm(true));
+    await vi.waitFor(() => expect(screen.queryByText("Old one")).toBeNull());
+    expect(deleted()).toEqual(["DELETE /api/agents/chats/old"]);
+    expect(screen.getByText("Newer one")).toBeInTheDocument();
   });
 });

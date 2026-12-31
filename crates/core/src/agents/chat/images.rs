@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use workspace_protocol::agents::{ChatImage, ChatImageRef, ChatItem, ChatItemBody};
@@ -33,6 +34,8 @@ pub const MAX_IMAGE_SIDE: u32 = 8000;
 /// Most bytes of pictures in one message, so that the request they are part
 /// of, and what the agent keeps of it, stays well inside the API's limit.
 pub const MAX_MESSAGE_IMAGE_BYTES: usize = 24_000_000;
+/// How old a copy that no chat shows is before it is removed.
+const SWEEP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// Longest name kept with a picture.
 const MAX_NAME_CHARS: usize = 120;
 
@@ -212,6 +215,31 @@ impl Folder {
             // Only ever a file of our own, whatever a saved chat says.
             if path.canonicalize().is_ok_and(|file| self.is_copy(&file)) {
                 let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Removes the copies that no chat shows (`shown`: the pictures of every
+    /// saved chat): what a crash left, or a message that a long chat no
+    /// longer keeps. One made in the day before `now` stays: a daemon that is
+    /// just going away may still be saving its chat. They are told apart by
+    /// name, so a data folder that was moved loses nothing.
+    pub fn sweep<'a>(&self, shown: impl Iterator<Item = &'a str>, now: SystemTime) {
+        let Ok(copies) = fs::read_dir(&self.images) else {
+            return;
+        };
+        let shown: HashSet<_> = shown
+            .filter_map(|path| Path::new(path).file_name())
+            .collect();
+        for copy in copies.flatten() {
+            let old = copy.metadata().is_ok_and(|about| {
+                about.is_file()
+                    && about.modified().is_ok_and(|made| {
+                        now.duration_since(made).is_ok_and(|age| age >= SWEEP_AFTER)
+                    })
+            });
+            if old && !shown.contains(copy.file_name().as_os_str()) {
+                let _ = fs::remove_file(copy.path());
             }
         }
     }

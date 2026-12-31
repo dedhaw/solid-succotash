@@ -185,7 +185,7 @@ impl Service {
             // Nobody could ever be told what it printed.
             self.ended_but_resumable(&mut state)?;
         }
-        if state.shell.closed {
+        if state.shell.closed || state.removed {
             return Err(Error::NotFound(format!("chat session \"{id}\"")));
         }
         if state.shell.running.is_some() {
@@ -207,6 +207,7 @@ impl Service {
             self.launcher.runner.env(),
         )?;
         state.active_ms = now_ms();
+        state.opened(now_ms());
         let main_worktree = state.session.awaiting_worktree;
         let number = state.push(ChatItemBody::Shell {
             command,
@@ -302,6 +303,12 @@ impl State {
             .any(|item| matches!(item.body, ChatItemBody::Shell { .. }))
     }
 
+    /// True while a command of the person's runs. It does not need the agent:
+    /// it goes on while that sleeps or after it has ended.
+    pub(super) fn command_runs(&self) -> bool {
+        self.shell.running.is_some()
+    }
+
     /// Closes a command the last daemon was running when it went. What it
     /// had printed by then is told like that of any other.
     pub(super) fn settle_shell(&mut self) {
@@ -380,6 +387,8 @@ impl State {
         self.detail_bytes = self.detail_bytes.saturating_sub(had);
         self.detail_added(index);
         self.publish_item(index);
+        // However long it ran: the chat was in use until now.
+        self.opened(now_ms());
         // What the agent has yet to be told is on disk with it.
         self.store.mark_now(&self.session.id);
     }
