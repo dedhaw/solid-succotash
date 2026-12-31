@@ -336,4 +336,66 @@ mod tests {
         assert!(!scan.status.installed && !scan.status.running);
         assert!(scan.peers.is_empty());
     }
+
+    #[tokio::test]
+    async fn a_timeout_is_reported_as_the_reason() {
+        let runner = FakeRunner::new().outcome(
+            "zerotier-cli -j info",
+            CommandOutcome::Failed("did not answer in time".into()),
+        );
+        let scan = ZeroTier.scan(&runner).await;
+        assert!(scan.status.installed && !scan.status.running);
+        assert_eq!(
+            scan.status.detail.as_deref(),
+            Some("did not answer in time")
+        );
+    }
+
+    #[test]
+    fn info_that_is_not_json_is_shown_as_the_reason() {
+        let scan = parse("\nconnection refused\n", NETWORKS, PEERS);
+        assert!(scan.status.installed && !scan.status.running);
+        assert_eq!(scan.status.detail.as_deref(), Some("connection refused"));
+        assert!(scan.peers.is_empty());
+
+        let silent = parse("", NETWORKS, PEERS);
+        assert_eq!(
+            silent.status.detail.as_deref(),
+            Some("The ZeroTier service is not running.")
+        );
+    }
+
+    #[test]
+    fn a_network_that_has_not_let_this_machine_in_is_not_running() {
+        let networks = r#"[{"nwid":"8056c2e21c000001","status":"ACCESS_DENIED",
+            "assignedAddresses":["10.147.20.5/24"]}]"#;
+        let scan = parse(INFO, networks, PEERS);
+        assert!(scan.status.installed && !scan.status.running);
+        assert_eq!(
+            scan.status.detail.as_deref(),
+            Some("ZeroTier is waiting for access to its network.")
+        );
+        assert_eq!(scan.status.self_name.as_deref(), Some("1122334455"));
+        assert!(scan.status.self_addresses.is_empty() && scan.peers.is_empty());
+    }
+
+    #[test]
+    fn a_network_may_be_named_by_id_and_a_malformed_one_derives_nothing() {
+        let network = |id: &str| {
+            format!(
+                r#"[{{"id":"{id}","status":"OK",
+                    "assignedAddresses":["fd80:56c2:e21c:0:199:9311:2233:4455/88"]}}]"#
+            )
+        };
+        let scan = parse(INFO, &network("8056c2e21c000001"), PEERS);
+        assert_eq!(
+            scan.peers[0].addresses,
+            ["fd80:56c2:e21c:0:199:93aa:bbcc:ddee"]
+        );
+
+        let scan = parse(INFO, &network("not-a-network-id"), PEERS);
+        assert!(scan.status.running);
+        assert_eq!(scan.peers.len(), 2);
+        assert!(scan.peers.iter().all(|peer| peer.addresses.is_empty()));
+    }
 }
