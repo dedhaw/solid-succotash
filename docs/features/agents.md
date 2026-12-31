@@ -232,12 +232,13 @@ saved as failed and not started again.
 | topic | kind | payload |
 |---|---|---|
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
-| `agents` | `finished` | `{ id, provider, provider_name, worktree, exit_code }` |
+| `agents` | `finished` | `{ id, provider, provider_name, worktree, exit_code, crashed? }` |
 | `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from, workspace }` |
 | `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
-success, null means killed). `started` always comes before `finished`.
+success, null means it was killed: stopped in the app, or, with `crashed:
+true`, by something else). `started` always comes before `finished`.
 
 The service consumes `terminal`/`exited` (`{ id, exit_code }`): that is the
 only way it learns that an agent ended. It also consumes `worktrees`/`created`
