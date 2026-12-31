@@ -7,6 +7,7 @@ import type {
   WebPressAction,
   WebWaitForAction,
 } from "@sageox/attest";
+import { knowMachine } from "../daemon/api.js";
 
 /**
  * Small wrappers over the built-in `web` executor's deterministic actions.
@@ -29,6 +30,7 @@ export function q(value: string): string {
 function baseUrl(ctx: VerbContext): string {
   const base = ctx.session.baseUrl;
   if (!base) throw new Error("session.baseUrl is not set; run the suite with `make bdd`.");
+  knowMachine();
   return base;
 }
 

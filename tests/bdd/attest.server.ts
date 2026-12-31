@@ -17,8 +17,8 @@ import { shuruProvider } from "@sageox/attest/backends/shuru";
 // travels into a session.
 //
 // Why a LAN address: each scenario runs in its own microVM, where `localhost`
-// is the VM itself. A plain IPv4 literal (not an sslip.io name) keeps the run
-// off public DNS and inside Vite's host check.
+// is the VM itself. The sessions know it by a made-up name, so that a published
+// run does not show it: `knowMachine` in acceptance/drivers/daemon/api.ts.
 // ---------------------------------------------------------------------------
 function lanAddress(): string {
   for (const nets of Object.values(networkInterfaces())) {
