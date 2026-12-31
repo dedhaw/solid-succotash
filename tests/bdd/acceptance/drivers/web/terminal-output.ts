@@ -1,7 +1,6 @@
 import type { VerbContext } from "@sageox/attest";
 import { click, open, press, read, see, typeKeys } from "./page.js";
 import { showMainTab } from "./shell.js";
-import { verbs as terminal } from "./terminal.js";
 
 // More of the Terminal tab (apps/desktop/src/features/terminal): what a burst
 // of output leaves in the scrollback, how a tab says its process ended, and
@@ -235,8 +234,18 @@ export const verbs = {
     body: { command: string },
   ): Promise<{ ready: boolean }> {
     await runInNewTerminal(ctx, body.command);
-    const first = await terminal.shows(ctx, { text: "started" });
-    if (!first.shown) return { ready: false };
+    // The terminal just opened is the one in front. Read it here: the shared
+    // `shows` verb only knows terminals opened by the shared `run` verb.
+    const first = await read<{ text: string }>(
+      ctx,
+      SCREEN,
+      SCREEN_TEXT,
+      "Wait for the command to start",
+      {
+        done: '(value) => value.text.includes("started")',
+      },
+    );
+    if (!first?.text.includes("started")) return { ready: false };
     await openNewTerminal(ctx, "Open a second terminal");
     const second = await read<{ text: string }>(
       ctx,
