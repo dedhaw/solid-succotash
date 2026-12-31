@@ -216,8 +216,15 @@ pub struct SessionStarted {
 pub struct SessionFinished {
     pub id: String,
     pub provider: String,
+    /// What people call the provider ("Codex" for `codex`).
+    #[serde(default)]
+    pub provider_name: String,
     pub worktree: String,
     pub exit_code: Option<i32>,
+    /// It crashed, or was killed from outside the app: nobody stopped it
+    /// here. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
 }
 
 /// Which kind of session an agent is.

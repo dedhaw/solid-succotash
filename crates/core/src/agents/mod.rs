@@ -752,6 +752,14 @@ impl Shared {
         }
     }
 
+    /// A provider's name, or its id when it is not defined any more.
+    fn provider_name(&self, id: &str) -> String {
+        let agents_dir = self.sessions_file.parent();
+        agents_dir
+            .and_then(|dir| find_definition(dir, id).ok())
+            .map_or_else(|| id.to_string(), |provider| provider.name)
+    }
+
     async fn on_terminal_exited(&self, event: &Event) {
         let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
             return;
@@ -761,6 +769,7 @@ impl Shared {
             .get("exit_code")
             .and_then(|code| code.as_i64())
             .and_then(|code| i32::try_from(code).ok());
+        let crashed = event.payload.get("crashed").and_then(|it| it.as_bool());
 
         let finished = {
             let mut sessions = self.sessions.lock().await;
@@ -778,8 +787,10 @@ impl Shared {
             let finished = SessionFinished {
                 id: session.id.clone(),
                 provider: session.provider.clone(),
+                provider_name: self.provider_name(&session.provider),
                 worktree: session.worktree.clone(),
                 exit_code,
+                crashed: crashed.unwrap_or(false),
             };
             self.save(&sessions);
             finished

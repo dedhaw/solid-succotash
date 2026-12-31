@@ -256,3 +256,41 @@ async fn bad_requests_are_invalid_json_errors() {
         assert_eq!(error.code, "invalid", "{uri}");
     }
 }
+
+#[tokio::test]
+async fn a_whole_branch_is_listed_with_its_base_and_diffed_against_it() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo("shop", true).await;
+    git(&dir, &["checkout", "--quiet", "-b", "feature"]);
+    std::fs::write(dir.join("package.json"), "{ }\n").unwrap();
+    git(&dir, &["commit", "--quiet", "-am", "work"]);
+    let worktree = dir.to_str().unwrap();
+
+    let head: Value = fixture
+        .ok(&format!("/api/changes?worktree={worktree}"))
+        .await;
+    assert_eq!(head["files"], json!([]));
+    assert!(head.get("base").is_none(), "{head}");
+
+    let branch: Changes = fixture
+        .ok(&format!("/api/changes?worktree={worktree}&against=branch"))
+        .await;
+    assert_eq!(branch.files.len(), 1);
+    let base = branch.base.unwrap();
+    assert_eq!(base.name, "main");
+    let diff: FileDiff = fixture
+        .ok(&format!(
+            "/api/changes/diff?worktree={worktree}&path=package.json&base={}",
+            base.commit
+        ))
+        .await;
+    assert!(diff.diff.contains("-{}\n+{ }\n"), "{}", diff.diff);
+
+    let error = fixture
+        .fails(
+            &format!("/api/changes/diff?worktree={worktree}&path=package.json&base=main"),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+}
