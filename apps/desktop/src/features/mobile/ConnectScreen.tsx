@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useCover } from "../../app/covers";
 import { useShell } from "../../app/store";
+import { TryNow } from "../../app/TryNow";
 import { isTauri } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
@@ -122,6 +123,11 @@ function WhichMachine() {
             daemon is only reachable through it.
           </p>
         )}
+        {!refused && (chosen || local) ? (
+          <div className="connect-actions connect-try">
+            <TryNow />
+          </div>
+        ) : null}
         <ConnectForm
           // Start again from what is saved whenever the target changes.
           key={`${target.url} ${refused}`}

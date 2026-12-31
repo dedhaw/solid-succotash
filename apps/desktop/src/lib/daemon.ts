@@ -180,6 +180,11 @@ function queryString(query: ApiOptions["query"]): string {
  * `DaemonError` for an answer that is not 2xx, a `TypeError` for no answer.
  */
 export async function api<T = unknown>(path: string, options: ApiOptions = {}): Promise<T> {
+  if ((options.method ?? "GET") !== "GET") return send(path, options);
+  return read(options.signal, (signal) => send(path, { ...options, signal }));
+}
+
+async function send<T>(path: string, options: ApiOptions): Promise<T> {
   if (!resolved) await daemonReady();
   const headers: Record<string, string> = {};
   if (target.token) headers.Authorization = `Bearer ${target.token}`;
@@ -211,6 +216,48 @@ export async function api<T = unknown>(path: string, options: ApiOptions = {}): 
     );
   }
   return data as T;
+}
+
+/** The reads that wait for an answer, and since when. */
+const reads = new Map<AbortController, number>();
+
+/**
+ * Gives up on reads that got no answer in the time a health check may take.
+ * For a daemon that does not answer that check either: a browser keeps six
+ * connections to one address at most, and requests that hang (they have no
+ * limit of their own) would hold them all, long after the daemon is back. Only
+ * reads: what a hung change did is not known. Returns whether there were any.
+ */
+export function dropReads(): boolean {
+  let any = false;
+  for (const [read, since] of reads) {
+    if (Date.now() - since < PING_TIMEOUT_MS) continue;
+    any = true;
+    read.abort();
+  }
+  return any;
+}
+
+/** Runs a GET so that `dropReads` can end it, with an error like any lost connection's. */
+async function read<T>(
+  signal: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const mine = new AbortController();
+  const abort = () => mine.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort);
+  reads.set(mine, Date.now());
+  try {
+    return await run(mine.signal);
+  } catch (error) {
+    throw mine.signal.aborted && !signal?.aborted
+      ? new TypeError("Can't reach the daemon", { cause: error })
+      : error;
+  } finally {
+    reads.delete(mine);
+    signal?.removeEventListener("abort", abort);
+  }
 }
 
 /** WebSocket URL for a daemon path, with the token as a query parameter. */

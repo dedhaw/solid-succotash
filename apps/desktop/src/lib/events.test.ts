@@ -259,4 +259,57 @@ describe("event stream", () => {
       expect(lost).not.toHaveBeenCalled();
     });
   });
+
+  it("dials again when a dial is never answered", async () => {
+    const { subscribe } = await load();
+    subscribe(vi.fn());
+    await settle();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(FakeSocket.opened).toHaveLength(2);
+  });
+
+  it("waits for a word that the daemon answers, when somebody finds that out", async () => {
+    const { subscribe, dialAgain, isStreamDown, onConnectionBack, onStreamClosed } = await load();
+    const back = vi.fn();
+    const closed = vi.fn();
+    onConnectionBack(back);
+    onStreamClosed(closed);
+    subscribe(vi.fn());
+    await settle();
+    expect(isStreamDown()).toBe(true);
+    FakeSocket.last.accept();
+    expect(isStreamDown()).toBe(false);
+
+    FakeSocket.last.close();
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(isStreamDown()).toBe(true);
+    subscribe(vi.fn());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(FakeSocket.opened).toHaveLength(1);
+
+    dialAgain();
+    expect(FakeSocket.opened).toHaveLength(2);
+    expect(back).toHaveBeenCalledTimes(1);
+    // A dial under way, or an open stream, is left alone.
+    dialAgain();
+    FakeSocket.last.accept();
+    dialAgain();
+    expect(FakeSocket.opened).toHaveLength(2);
+    // Unless reads were missed.
+    dialAgain(true);
+    expect(FakeSocket.opened).toHaveLength(3);
+  });
+
+  it("asks for that word too when the stream went silent", async () => {
+    const { subscribe, onStreamClosed } = await load();
+    const closed = vi.fn();
+    onStreamClosed(closed);
+    subscribe(vi.fn());
+    await settle();
+    FakeSocket.last.accept();
+    FakeSocket.last.receive({ topic: "heartbeat", kind: "beat", payload: {}, ts_ms: 1 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(FakeSocket.opened).toHaveLength(1);
+  });
 });
