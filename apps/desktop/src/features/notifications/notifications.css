@@ -6,13 +6,19 @@
   z-index: 50;
   display: flex;
   flex-direction: column;
+  /* In a short window the stack stays on screen: the newest, at the bottom,
+     is kept and the oldest is cut off at the top. */
+  justify-content: flex-end;
   gap: var(--space-2);
   width: min(340px, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100vh - 2 * var(--space-4));
+  overflow: hidden;
   pointer-events: none;
 }
 
 .notify-toast {
   display: flex;
+  flex: none;
   align-items: flex-start;
   gap: var(--space-2);
   padding: var(--space-3);

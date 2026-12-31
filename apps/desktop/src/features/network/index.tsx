@@ -311,15 +311,16 @@ function ThisMachine({ info, embedded }: { info: SelfInfo | null; embedded: bool
   }
   if (first) {
     // The built-in daemon uses a random port, so do not suggest it.
-    const port = embedded ? "" : ` --port ${info.port}`;
+    const port = embedded ? null : `--port ${info.port}`;
     return (
       <p className="net-note">
         <strong>{info.hostname}</strong> is on a mesh network, but{" "}
         {embedded ? "the daemon built into this app" : "this daemon"} only answers on the machine
         itself. To reach it from another device, run this there and keep it running:{" "}
-        <code>
-          workspaced --host {first.address}
-          {port} --token &lt;a-long-secret&gt;
+        <code className="net-command">
+          workspaced <span>--host {first.address}</span> {port ? <span>{port}</span> : null}
+          {port ? " " : null}
+          <span>--token &lt;a-long-secret&gt;</span>
         </code>
       </p>
     );

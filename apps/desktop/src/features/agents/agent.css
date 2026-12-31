@@ -74,7 +74,10 @@
 .ag-chat {
   display: flex;
   flex-direction: column;
-  max-width: 620px;
+  /* A readable measure (760px of text), in the middle of the room the stage
+     has left: on a wide window it is not a narrow strip against the left edge. */
+  max-width: 808px;
+  margin: 0 auto;
   padding: 22px 24px 20px;
 }
 
@@ -292,14 +295,17 @@
 
 .ag-approval-card {
   display: flex;
+  /* In a narrow pane the buttons go under the text instead of squeezing it. */
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px 14px;
   padding: 12px 14px;
 }
 
 .ag-approval-text {
   display: flex;
+  flex: 1 1 200px;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -319,8 +325,11 @@
 
 .ag-approval-btns {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
+  margin-left: auto;
 }
 
 .ag-btn {
@@ -487,6 +496,7 @@
 
 /* The Environment tray has grown down onto the text bar: end to its left
    (the tray is 248px wide and sits 16px from the window's right edge). */
+.ag-foot[data-under-tray],
 .ag-root[data-solo="true"] .ag-foot[data-under-tray] {
   padding-right: 264px;
 }
@@ -502,7 +512,10 @@
 
 .ag-row {
   display: flex;
-  align-items: flex-end;
+  /* No room for the pills beside the selector: they take the line above it
+     (the selector stays on the text bar it is joined to). */
+  flex-wrap: wrap-reverse;
+  align-items: flex-start;
   min-width: 0;
 }
 
@@ -654,14 +667,19 @@
   resize: none;
   overflow-y: hidden;
   scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 .ag-input:focus-visible {
   outline: none;
 }
 
+/* One line however narrow the bar is: a wrapped placeholder is cut in half. */
 .ag-input::placeholder {
+  overflow: hidden;
   color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 1;
 }
 
@@ -734,7 +752,7 @@
 /* ---------- the line of status pills (features/statusline draws them) ---------- */
 .ag-pills {
   display: flex;
-  flex: 1;
+  flex: 1 1 120px;
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
@@ -763,6 +781,9 @@
 .ag-menu-down {
   left: 8px;
   top: 8px;
+  /* It stays inside a pane narrower than itself, which would cut it off. */
+  min-width: min(220px, calc(100% - 16px));
+  max-width: calc(100% - 16px);
   transform-origin: top left;
 }
 
@@ -851,8 +872,25 @@
 
 /* Narrow screens: the sidebar is a drawer, so there is no pill to clear. */
 @media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
-  .ag-root[data-solo="true"] .ag-foot {
+  .ag-root[data-solo="true"] .ag-foot,
+  .ag-root[data-solo="true"] .ag-foot[data-under-tray] {
     padding: 0 16px 16px;
+  }
+
+  /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
+  .shell[data-tray="shown"] .ag-scroll {
+    padding-right: 0;
+  }
+
+  .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
+    right: 12px;
+  }
+
+  /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */
+  .ag-send {
+    width: 36px;
+    height: 36px;
+    min-height: 0;
   }
 
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot,

@@ -376,6 +376,15 @@
   padding-right: 264px;
 }
 
+/* On a narrow screen there is no tray (app/mobile.css hides it, on the same
+   condition), yet `data-tray` still says "shown": without this the file was
+   left a strip 100px wide on a phone. */
+@media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  .shell[data-tray="shown"] .ed-root {
+    padding-right: 0;
+  }
+}
+
 /* With the sidebar closed, the last lines must clear the Account / Settings
    pill in the stage's bottom-left corner. */
 .shell[data-sidebar="pill"] .st-pane[data-edge-left][data-edge-bottom] .ed-root {
@@ -597,6 +606,12 @@
   position: absolute;
   inset: 0;
   height: auto;
+}
+
+/* Where scrollbars take up room, thin dim ones, as in the sidebar. */
+.ed-body .cm-scroller {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
 }
 
 /* A line an agent just wrote: an accent wash that fades. */

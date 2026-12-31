@@ -136,6 +136,9 @@
   padding-right: 256px;
 }
 
+/* More tabs than fit: the row scrolls sideways (no scrollbar; TabStrip keeps
+   the active tab in view) instead of running out under the strip's edge or
+   the Environment tray. */
 .st-tabs {
   position: relative;
   display: flex;
@@ -143,6 +146,9 @@
   flex: none;
   min-width: 0;
   height: 40px;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
 
 /* The sliding highlight that joins the active tab to the body, with its two
@@ -192,7 +198,8 @@
   display: flex;
   align-items: center;
   flex: 0 1 auto;
-  min-width: 44px;
+  /* Its icon and the start of its title: any narrower and the title is a sliver. */
+  min-width: 64px;
   height: 24px;
   margin: 0 0 4px 6px;
   padding: 0 10px;
@@ -216,6 +223,10 @@
 
 .st-tab.st-active {
   gap: 8px;
+  /* The tab in use keeps its whole label while the others give way, up to
+     a long file name's worth and never wider than the row less the "+". */
+  flex-shrink: 0;
+  max-width: min(240px, calc(100% - 32px));
   height: 30px;
   margin: 0 0 0 8px;
   padding: 0 10px 0 14px;
@@ -359,7 +370,11 @@
   transition: opacity var(--fast) ease;
 }
 
+/* Stays at the row's right end while the tabs scroll under it. */
 .st-add {
+  position: sticky;
+  right: 0;
+  z-index: 1;
   display: grid;
   place-items: center;
   flex: none;
@@ -369,7 +384,7 @@
   padding: 0;
   border: 0;
   border-radius: 8px;
-  background: none;
+  background: var(--bg);
   color: var(--text-faint);
   transition:
     background-color var(--fast) ease,

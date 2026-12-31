@@ -97,9 +97,15 @@
 }
 
 .palette-where {
-  flex: none;
+  /* Shortens before it takes the row from the title. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
   color: var(--text-faint);
   font-size: var(--text-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .palette-empty {
@@ -110,13 +116,20 @@
 
 .command-failure {
   position: fixed;
-  left: 50%;
+  /* Centred with auto margins, not left: 50%, which leaves the message only
+     half the window to be as wide as it needs. */
+  right: 0;
   bottom: var(--space-5);
+  left: 0;
   z-index: 31;
+  width: fit-content;
   max-width: min(90vw, 480px);
+  margin-inline: auto;
   padding: var(--space-2) var(--space-4);
-  translate: -50% 0;
-  border-radius: var(--radius-pill);
+  /* Still a pill for one line; a message that wraps keeps its text inside
+     the corners. */
+  border-radius: var(--radius-l);
+  overflow-wrap: anywhere;
   background: var(--bg-active);
   color: var(--danger);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--bg-sunken) 70%, transparent);

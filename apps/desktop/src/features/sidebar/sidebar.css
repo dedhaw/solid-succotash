@@ -14,9 +14,11 @@
 .shell[data-drawer] .sb-item {
   opacity: 1;
   transform: none;
+  /* The stagger stops at the twelfth item: with dozens of workspaces the
+     headings below them would otherwise show up a second late. */
   transition:
-    opacity var(--med) var(--ease) calc(240ms + var(--i, 0) * 26ms),
-    transform var(--med) var(--ease) calc(240ms + var(--i, 0) * 26ms);
+    opacity var(--med) var(--ease) calc(240ms + min(var(--i, 0), 12) * 26ms),
+    transform var(--med) var(--ease) calc(240ms + min(var(--i, 0), 12) * 26ms);
 }
 
 /* The lists are mounted as a repository opens, in the same frame the box
@@ -373,4 +375,11 @@
   color: var(--danger);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+/* The workspace list clips what is outside it: a focus ring there is drawn
+   inside its row or button. */
+.sb-ws-list .sb-row:focus-visible,
+.sb-ws-list .sb-act:focus-visible {
+  outline-offset: -2px;
 }

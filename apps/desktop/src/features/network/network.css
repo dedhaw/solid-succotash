@@ -44,6 +44,12 @@
   overflow-wrap: anywhere;
 }
 
+/* A command wraps between its options, never inside one: a line may break
+   after a hyphen, which left "-" and "-token" on two lines. */
+.net-command span {
+  white-space: nowrap;
+}
+
 .net-section,
 .net-group {
   display: flex;
@@ -88,7 +94,9 @@
 }
 
 .net-row-main {
-  flex: 1;
+  /* Wide enough to read a host name: on a narrow screen the badge and buttons
+     wrap under it (.net-row wraps) rather than squeezing it to a few letters. */
+  flex: 1 1 200px;
   min-width: 0;
   display: flex;
   flex-direction: column;

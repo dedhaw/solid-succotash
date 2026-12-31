@@ -97,6 +97,9 @@
   align-items: center;
   gap: 7px;
   height: 26px;
+  /* From the switcher's right edge to the status dot and the bell: half the
+     window, less half the switcher, less the bar's right end. */
+  max-width: calc(50vw - 50% - 76px);
   padding-left: 1px;
   font-size: 12px;
   white-space: nowrap;
@@ -122,7 +125,10 @@
 }
 
 .tb-branch-name {
+  min-width: 0;
+  overflow: hidden;
   color: var(--accent);
+  text-overflow: ellipsis;
   transition:
     opacity 150ms ease,
     transform 150ms ease;
