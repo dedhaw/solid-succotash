@@ -3,11 +3,14 @@
  * the user types; it knows nothing about the daemon. Tests mock this module,
  * because jsdom cannot lay out or draw a terminal.
  */
+
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
+import { isComposing } from "../../app/commands";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { useOptionKey } from "./optionKey";
 
 export interface XtermHandle {
   /** Writes output from the process to the screen. */
@@ -185,7 +188,8 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       cursorBlink: true,
       cursorStyle: "block",
       scrollback: 10_000,
-      macOptionIsMeta: true,
+      // Off, Option types what the layout has there: on many, # @ [ ] { } | ~.
+      macOptionIsMeta: useOptionKey.getState().meta,
       // Links a program marks itself (OSC 8) open like the ones found in its
       // text. Without this xterm asks in a system dialog, then opens a window.
       linkHandler: { activate: (_event, url) => callbacks.current.onLink?.(url) },
@@ -204,7 +208,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       // Every event of the press is ours (key down, press and up), or xterm
       // would still send its own bytes for one of them.
       event.preventDefault();
-      if (event.type !== "keydown" || event.isComposing) return false;
+      if (event.type !== "keydown" || isComposing(event)) return false;
       if (override === "copy") {
         const selection = term.getSelection();
         if (selection) void navigator.clipboard?.writeText(selection).catch(() => {});
@@ -212,6 +216,9 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
         callbacks.current.onInput(encoder.encode(override));
       }
       return false;
+    });
+    const unwatchOption = useOptionKey.subscribe(({ meta }) => {
+      term.options.macOptionIsMeta = meta;
     });
     const subscriptions = [
       term.onData((text) => callbacks.current.onInput(encoder.encode(text))),
@@ -304,6 +311,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       fitNow.current = () => {};
       scheme?.removeEventListener("change", retheme);
       observer?.disconnect();
+      unwatchOption();
       for (const subscription of subscriptions) subscription.dispose();
       terminal.current = null;
       fitted.current = false;

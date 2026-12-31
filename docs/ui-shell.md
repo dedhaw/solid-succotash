@@ -897,8 +897,20 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is
@@ -949,7 +961,8 @@ too, and mounts `useEnvFeed(shown)`.
   `openTab("editor", { ref: path, wt: worktree })` with the worktree-relative path, and the
   `workspace:open-file` event with the absolute path for the editor panel
   that still keeps its own open files (docs/features/editor.md). The row of
-  the file the editor in front shows (`tab.ref`) is marked.
+  the file the editor in front shows (`tab.ref`) is marked. Files dropped on
+  it are added to the worktree (docs/features/editor.md, "Adding files").
 - `AgentsTab.tsx`: the selected workspace's current chats (alive or asleep, working or waiting, or shown in an open agent tab: an ended chat is history and is in the agent tab's resume list; provider name, status dot,
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
@@ -1070,7 +1083,60 @@ One confirm at a time; Escape, Cancel, a press on the scrim or a second
 `confirm()` resolve the first as `false`. The dialog stays in the DOM (`inert`
 and `aria-hidden` while closed, `.ov-open` while open) so it animates both
 ways. Focus starts on the confirm button, or on Cancel when `danger`; Tab
-stays inside; focus returns to where it was on close.
+stays inside; focus returns to where it was on close (`useCover`, below).
+
+### Covers: `app/covers.ts` (shared)
+
+Whatever covers a view must take the keyboard from it: what was typed over a
+terminal ran in it. A new dialog, menu or full-window screen calls one hook:
+
+```tsx
+useCover("dialog", open, element);
+```
+
+| Kind | Used by | What it makes `inert` |
+|---|---|---|
+| `dialog` | `confirm()`, New workspace, a picture shown large, the connect screen | all of `.shell-behind`: the top bar, stage, sidebar, tray and Settings |
+| `palette` | the command palette | the same; keys that change what it lists still work |
+| `settings` | Settings | the stage, the welcome screen, the sidebar, the tray |
+| `drawer` | the phone's sidebar | the stage and the welcome screen |
+| `opening` | the loader while a repository opens | the stage and the welcome screen |
+| `menu` | the bell's list, the repository menu, the Environment dropped down | nothing: a press outside closes it |
+
+- When it opens, the focus moves to the element, unless a field inside took it.
+- What is behind stays mounted and goes on updating: a terminal's output and
+  an agent's answer arrive as before. Nothing is unmounted or paused.
+- When it closes, the focus goes back to what had it. If that is gone, or
+  nothing had it, it goes to the terminal, text bar or editor in front (not on
+  a touch screen, where that would bring the keyboard up). Something that took
+  the focus as the cover closed keeps it.
+- Covers stack. Escape is for the one on top (`topCover()`); one that closes
+  under another leaves the way back to the view. `opening` is always at the
+  bottom, as it is drawn: a repository that opens behind Settings takes nothing
+  from it.
+- App shortcuts that act on what is hidden do nothing: see "Shortcuts" in
+  docs/features/commands.md.
+- Text that loses the focus loses the selection too: WebKit types into the
+  selected text of an editor even while a button has the focus.
+
+A small menu that opens at its own button and moves the focus in and out itself
+(a tab's **+**, the model menu, a row's "Move to…") needs none of this.
+
+### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
+
+A view with a large library in it (the terminal, the diagram editor) is fetched
+when it is first shown. That request can fail, and an error in React's root
+takes the whole window away. So never use `React.lazy` directly:
+
+```tsx
+const clock = lazySource<ClockProps>("The clock", () => import("./Clock").then((m) => m.Clock));
+<Lazy source={clock} props={{ zone }} fallback={<Loader label="Loading…" fill />} />
+```
+
+In place of a view that did not load, or stopped with an error, it says so and
+offers "Try again". If that does not help the button becomes "Reload window":
+WebKit remembers for as long as the page lives that a file failed, when it was
+one the view's code imports, and no request for it is made again.
 
 ### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
 
@@ -1198,7 +1264,8 @@ docs/features/commands.md.
   "Daemon offline".
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
-  menu is open over it.
+  menu is open over it. While it is open it has the keyboard, whatever is
+  behind it (see "Covers").
 - While Settings is open the top bar is its own (`.tb-in-settings`): the
   centre says "Settings" in place of the repository switcher, and there is no
   sidebar toggle, drawer button or Environment button. Their commands and keys
@@ -1218,7 +1285,9 @@ docs/features/commands.md.
   a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
-  is open; Escape, a press outside it, or the button closes it. It starts
+  is open; Escape, a press outside it, or the button closes it, and so does
+  opening something from it (a file, the review, an agent), which it would
+  cover (`app/shell/leaveTrayMenu.ts`). It starts
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Between the two the tray flies (`app/shell/trayFlight.ts`, run by
   `EnvTray`): an open tray shrinks up into the Environment button, which

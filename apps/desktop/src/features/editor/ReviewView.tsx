@@ -1,20 +1,46 @@
 /**
- * The review tab: every uncommitted change of one worktree on one scrolling
- * page, like the "Files changed" page of a pull request. A list of the files
- * to jump from, then a section per file with its diff. It is an editor tab
+ * The review tab: every uncommitted change of one worktree, or everything its
+ * branch changed, on one scrolling page, like the "Files changed" page of a
+ * pull request. A list of the files to jump from, then a section per file with
+ * its diff, whose lines can be commented on (`notes.ts`). It is an editor tab
  * whose `ref` is `review:<worktree>` (`open.ts`); the Environment tray's
  * "Review changes" opens it. See docs/features/changes.md.
  */
-import { ChevronRight, WrapText } from "lucide-react";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  List,
+  RefreshCw,
+  WrapText,
+} from "lucide-react";
+import {
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useShallow } from "zustand/react/shallow";
 import { CodeIcon } from "../../app/icons/ws";
 import { Loader } from "../../app/ui/Loader";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
-import { type ChangeStatus, type FileChange, splitPath } from "../environment/changes";
+import {
+  type Against,
+  type ChangeStatus,
+  type FileChange,
+  splitPath,
+} from "../environment/changes";
 import type { TabViewProps } from "../tabs";
 import { DiffTable } from "./DiffTable";
-import { openFile } from "./open";
+import { NoteBox, NotesBar } from "./NoteBox";
+import { type Note, placeOf, useNotes } from "./notes";
+import { openFile, setReviewAgainst, useReviewAgainst } from "./open";
 import { type DiffEntry, useDiffs, useReviewFeed } from "./reviewData";
+import { useCurrentFile } from "./reviewNav";
 import { rootName, sameRoot } from "./store";
 import "./editor.css";
 import "./review.css";
@@ -35,7 +61,17 @@ const STATUS: Record<ChangeStatus, { word: string; letter: string }> = {
   conflicted: { word: "Conflict", letter: "!" },
 };
 
+const AGAINST: { value: Against; label: string; title: string }[] = [
+  { value: "head", label: "Uncommitted", title: "What is not committed yet" },
+  {
+    value: "branch",
+    label: "Branch",
+    title: "Everything since this branch left the default one, committed or not",
+  },
+];
+
 const NONE: FileChange[] = [];
+const NO_NOTES: Note[] = [];
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
 
 /** An untracked folder that is a repository of its own: git lists it, not its files. */
@@ -93,6 +129,7 @@ interface Actions {
 }
 
 interface SectionProps {
+  worktree: string;
   file: FileChange;
   entry: DiffEntry | undefined;
   collapsed: boolean;
@@ -106,6 +143,7 @@ interface SectionProps {
 }
 
 const Section = memo(function Section({
+  worktree,
   file,
   entry,
   collapsed,
@@ -125,6 +163,14 @@ const Section = memo(function Section({
 
   const all = entry?.state === "ready" ? entry.rows : null;
   const rows = useMemo(() => (all && !whole ? all.slice(0, ROW_LIMIT) : all), [all, whole]);
+
+  const notes = useNotes(
+    useShallow((all) => (all[worktree] ?? NO_NOTES).filter((note) => note.path === path)),
+  );
+  // Comments whose lines are not drawn: changed since, or in a diff that is not shown.
+  const adrift = notes.filter((note) => !rows || placeOf(note, rows) < 0);
+  /** The diff is on its way, and may have their lines. */
+  const waiting = !entry && !hasNoDiff(file) && !(isDeferred(file) && !forced);
 
   let body = null;
   if (collapsed) {
@@ -197,7 +243,7 @@ const Section = memo(function Section({
       <>
         {entry.mode ? <p className="rv-note rv-mode">{entry.mode}</p> : null}
         <div className="rv-lines">
-          <DiffTable path={path} rows={rows} wrap={wrap} />
+          <DiffTable worktree={worktree} path={path} rows={rows} wrap={wrap} notes={notes} />
         </div>
         {more > 0 ? (
           <p className="rv-note">
@@ -269,11 +315,26 @@ const Section = memo(function Section({
         ) : null}
       </div>
       <div className="rv-file-body" id={bodyId} hidden={collapsed}>
+        {collapsed || waiting || adrift.length === 0 ? null : (
+          <Adrift worktree={worktree} notes={adrift} />
+        )}
         {body}
       </div>
     </section>
   );
 });
+
+/** Comments with no line to be under, so that none is out of sight. */
+function Adrift({ worktree, notes }: { worktree: string; notes: Note[] }) {
+  return (
+    <div className="rv-adrift">
+      <p>These comments are on lines that are not in the diff shown now.</p>
+      {notes.map((note) => (
+        <NoteBox key={note.id} worktree={worktree} note={note} />
+      ))}
+    </div>
+  );
+}
 
 type Flags = Record<string, true>;
 const NO_FLAGS: Flags = {};
@@ -298,7 +359,9 @@ function branchOfRoot(workspaces: readonly Workspace[], root: string): string | 
 }
 
 export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree: string }) {
-  const { changes, error, asking, ask } = useReviewFeed(worktree, visible);
+  const against = useReviewAgainst((state) => state[worktree]) ?? "head";
+  const { changes, error, asking, ask } = useReviewFeed(worktree, visible, against);
+  const base = changes?.base;
   const files = changes?.files ?? NONE;
   const branch = useWorkspace((state) => branchOfRoot(state.workspaces, worktree));
   const where = branch ?? rootName(worktree);
@@ -333,7 +396,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     }
     return paths;
   }, [files, collapsed, forced, near, lazy]);
-  const { diffs, retry } = useDiffs(worktree, files, wanted, round, visible);
+  const { diffs, retry } = useDiffs(worktree, files, wanted, round, visible, against, base?.commit);
 
   // The strip and the close button name the tab by its title (docs/ui-shell.md).
   useEffect(() => {
@@ -375,8 +438,16 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
 
   const actions = useMemo<Actions>(
     () => ({
-      toggle: (path) =>
-        setCollapsed((flags) => (flags[path] ? withoutFlag(flags, path) : withFlag(flags, path))),
+      toggle: (path) => {
+        // Folded from its stuck header, a file stays under the pointer.
+        const section = sections.current.get(path);
+        const page = scroller.current;
+        if (section && page) {
+          const above = section.getBoundingClientRect().top - page.getBoundingClientRect().top;
+          if (above < 0) page.scrollTop += above;
+        }
+        setCollapsed((flags) => (flags[path] ? withoutFlag(flags, path) : withFlag(flags, path)));
+      },
       load: (path) => setForced((flags) => withFlag(flags, path)),
       showAll: (path) => setWhole((flags) => withFlag(flags, path)),
       retry,
@@ -386,9 +457,35 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     [retry, register, worktree],
   );
 
+  const { current, hold } = useCurrentFile(scroller, sections, files);
+  const list = useRef<HTMLElement>(null);
+  // The list keeps the current file's row in view. (`scrollIntoView` could move the page too.)
+  useEffect(() => {
+    const nav = list.current;
+    const row = current === null ? null : nav?.querySelector('[aria-current="true"]');
+    if (!nav || !row) return;
+    const box = nav.getBoundingClientRect();
+    const at = row.getBoundingClientRect();
+    if (at.top < box.top) nav.scrollTop -= box.top - at.top + 8;
+    else if (at.bottom > box.bottom) nav.scrollTop += at.bottom - box.bottom + 8;
+  }, [current]);
+
+  /** In a narrow tab the list is a menu, opened from the header. */
+  const [listOpen, setListOpen] = useState(false);
+  const listButton = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const closeOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !listOpen) return;
+    event.stopPropagation();
+    setListOpen(false);
+    listButton.current?.focus();
+  };
+
   const jump = (path: string) => {
     const section = sections.current.get(path);
     if (!section) return;
+    setListOpen(false);
+    hold(path);
     setNear((flags) => withFlag(flags, path));
     section.scrollIntoView?.({ block: "start" });
     section.querySelector<HTMLElement>(".rv-toggle")?.focus({ preventScroll: true });
@@ -398,6 +495,17 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     setRound((before) => before + 1);
     void ask();
   };
+
+  // On files that are no longer in the list.
+  const lost = useNotes(
+    useShallow((all) =>
+      changes
+        ? (all[worktree] ?? NO_NOTES).filter(
+            (note) => !files.some((file) => file.path === note.path),
+          )
+        : NO_NOTES,
+    ),
+  );
 
   const count = files.length;
   const added = changes?.totals?.added ?? files.reduce((sum, file) => sum + file.added, 0);
@@ -422,11 +530,28 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
       <Loader label="Loading changes…" fill />
     );
   } else if (count === 0) {
-    page = <p className="rv-note rv-alone">{`No uncommitted changes in ${where}.`}</p>;
+    page =
+      against === "head" ? (
+        <p className="rv-note rv-alone">
+          <span>{`No uncommitted changes in ${where}.`}</span>
+          <button
+            type="button"
+            className="ed-btn ed-quiet"
+            onClick={() => setReviewAgainst(worktree, "branch")}
+          >
+            Show the whole branch
+          </button>
+        </p>
+      ) : (
+        <p className="rv-note rv-alone">
+          {base ? `${where} has no changes since ${base.name}.` : `No changes in ${where}.`}
+        </p>
+      );
   } else {
     page = files.map((file) => (
       <Section
         key={file.path}
+        worktree={worktree}
         file={file}
         entry={diffs[file.path]}
         collapsed={collapsed[file.path] === true}
@@ -441,6 +566,19 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
   return (
     <div className="ed-root rv-root">
       <div className="ed-head rv-head">
+        <button
+          ref={listButton}
+          type="button"
+          className="ws-iconbtn rv-list-btn"
+          aria-label="Show changed files"
+          aria-expanded={listOpen}
+          aria-controls={listId}
+          disabled={count === 0}
+          onClick={() => setListOpen(!listOpen)}
+          onKeyDown={closeOnEscape}
+        >
+          <List size={15} aria-hidden="true" />
+        </button>
         <h2 className="rv-title">
           {changes
             ? `${count}${changes.truncated ? "+" : ""} ${plural(count, "file changed", "files changed")}`
@@ -448,13 +586,27 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
         </h2>
         {changes ? <Counts added={added} removed={removed} /> : null}
         <span className="rv-where" title={worktree}>
-          {where}
+          {base ? `${where} since ${base.name}` : where}
         </span>
         {changes && error ? (
           <span className="rv-warn" role="status" title={error}>
             Could not refresh
           </span>
         ) : null}
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls */}
+        <div className="rv-against" role="group" aria-label="Compare with">
+          {AGAINST.map((each) => (
+            <button
+              key={each.value}
+              type="button"
+              aria-pressed={against === each.value}
+              title={each.title}
+              onClick={() => setReviewAgainst(worktree, each.value)}
+            >
+              {each.label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           className="ws-iconbtn rv-wrap"
@@ -465,19 +617,49 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
         >
           <WrapText size={15} aria-hidden="true" />
         </button>
-        <button type="button" className="ed-btn" disabled={count === 0} onClick={toggleAll}>
-          {allCollapsed ? "Expand all" : "Collapse all"}
+        <button
+          type="button"
+          className="ws-iconbtn"
+          aria-label={allCollapsed ? "Expand all" : "Collapse all"}
+          title={allCollapsed ? "Expand all" : "Collapse all"}
+          disabled={count === 0}
+          onClick={toggleAll}
+        >
+          {allCollapsed ? (
+            <ChevronsUpDown size={15} aria-hidden="true" />
+          ) : (
+            <ChevronsDownUp size={15} aria-hidden="true" />
+          )}
         </button>
-        <button type="button" className="ed-btn ed-quiet" aria-busy={asking} onClick={refresh}>
-          Refresh
+        <button
+          type="button"
+          className="ws-iconbtn"
+          aria-label="Refresh"
+          title="Refresh"
+          aria-busy={asking}
+          onClick={refresh}
+        >
+          <RefreshCw size={14} aria-hidden="true" />
         </button>
       </div>
       {changes?.truncated ? (
         <p className="rv-cut">{`Truncated: more files changed than can be listed. These are the first ${count}.`}</p>
       ) : null}
+      {against === "branch" && changes && !base ? (
+        <p className="rv-cut">
+          There is no other branch to compare this one with: only uncommitted changes are shown.
+        </p>
+      ) : null}
       <div className="rv-main">
         {count > 0 ? (
-          <nav className="rv-nav" aria-label="Changed files">
+          <nav
+            ref={list}
+            id={listId}
+            className="rv-nav"
+            data-open={listOpen || undefined}
+            aria-label="Changed files"
+            onKeyDown={closeOnEscape}
+          >
             <ul>
               {files.map((file) => {
                 const { name, dir } = splitPath(file.path);
@@ -487,6 +669,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
                     <button
                       type="button"
                       className="rv-nav-row"
+                      aria-current={file.path === current || undefined}
                       title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
                       onClick={() => jump(file.path)}
                     >
@@ -510,10 +693,12 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
             </ul>
           </nav>
         ) : null}
-        <div className="rv-scroll" ref={scroller}>
+        <div className="rv-scroll" ref={scroller} onPointerDown={() => setListOpen(false)}>
+          {lost.length > 0 ? <Adrift worktree={worktree} notes={lost} /> : null}
           {page}
         </div>
       </div>
+      <NotesBar worktree={worktree} />
     </div>
   );
 }

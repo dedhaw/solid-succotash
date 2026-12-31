@@ -329,6 +329,12 @@
   background: var(--dim);
 }
 
+/* Finished, and nobody has looked at it yet. */
+.st-dot[data-unseen] {
+  background: var(--ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 30%, transparent);
+}
+
 .st-dot[data-status="needs"] {
   background: var(--warn);
 }

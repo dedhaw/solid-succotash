@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Loader } from "../../app/ui/Loader";
 import { type Entry, listDir } from "./api";
+import { parentOf, useFileDrop } from "./fileDrop";
 
 interface DirState {
   status: "loading" | "ready" | "error";
@@ -90,6 +91,15 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
     setExpanded(next);
   };
 
+  // Shows what was added: its folder is opened, or listed again.
+  const drop = useFileDrop(root, (dir) => {
+    if (dir && !expandedNow.current.has(dir)) {
+      expandedNow.current = new Set(expandedNow.current).add(dir);
+      setExpanded(expandedNow.current);
+    }
+    void load(dir);
+  });
+
   const level = (path: string, depth: number): ReactNode => {
     const dir = dirs[path];
     const indent = { paddingLeft: 8 + depth * 14 };
@@ -126,6 +136,8 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
                   className="tree-row"
                   style={indent}
                   aria-expanded={open}
+                  data-dir={entry.path}
+                  data-dropping={drop.over === entry.path || undefined}
                   title={entry.path}
                   onClick={() => toggle(entry.path)}
                 >
@@ -141,6 +153,7 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
                   type="button"
                   className="tree-row tree-file"
                   style={indent}
+                  data-dir={parentOf(entry.path)}
                   aria-current={entry.path === activePath ? "true" : undefined}
                   title={entry.path}
                   onClick={() => onOpen(entry.path)}
@@ -162,7 +175,12 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
   };
 
   return (
-    <nav className="tree" aria-label="Files">
+    <nav
+      className="tree"
+      aria-label="Files"
+      data-dropping={drop.over === "" || undefined}
+      {...drop.handlers}
+    >
       <ul>{level("", 0)}</ul>
     </nav>
   );

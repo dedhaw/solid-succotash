@@ -17,7 +17,9 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
 - **Clients** (`apps/desktop`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
   (`subscribe()`). A client behaves the same whether the daemon is embedded or
-  on another machine, which is what makes mobile and remote work.
+  on another machine, which is what makes mobile and remote work. A request
+  that gets no answer fails with "Can't reach the daemon" (`unanswered`), not
+  with the browser's own words.
 
 The daemon listens on loopback by default and refuses any other address
 without a token. On loopback, a daemon started without one makes a token, keeps
