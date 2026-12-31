@@ -1,6 +1,7 @@
 /**
  * The list behind the bell: one row per request waiting for a person, with
- * Allow and Deny. A row whose request was answered (here or anywhere else)
+ * Allow and Deny. Where the row cannot show all that is asked it leads to the
+ * chat instead of Allow. A row whose request was answered (here or anywhere else)
  * collapses away.
  */
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
@@ -17,6 +18,7 @@ import {
   workspaceOfPath,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { reveal } from "../../lib/unseen";
 import { AgentLogo } from "../agents/AgentLogo";
 import { answerPermission, markChatSeen, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
@@ -175,7 +177,9 @@ function Row({
             {item.target ? (
               <>
                 {" "}
-                <span className="at-target ws-mono">{item.target}</span>
+                <span className="at-target ws-mono" data-partial={item.partial}>
+                  {reveal(item.target)}
+                </span>
               </>
             ) : null}
           </span>
@@ -186,14 +190,23 @@ function Row({
       </button>
       {item.requestId !== null ? (
         <div className="at-actions">
-          <button
-            type="button"
-            className="ws-btn ws-btn-primary"
-            disabled={busy}
-            onClick={() => void answer("allow")}
-          >
-            Allow
-          </button>
+          {item.partial ? (
+            <>
+              <span className="at-more">There is more to it. Read it all before you allow it.</span>
+              <button type="button" className="ws-btn ws-btn-primary" onClick={onGo}>
+                Go to workspace
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="ws-btn ws-btn-primary"
+              disabled={busy}
+              onClick={() => void answer("allow")}
+            >
+              Allow
+            </button>
+          )}
           <button
             type="button"
             className="ws-btn"
