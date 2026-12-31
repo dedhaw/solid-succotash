@@ -468,6 +468,7 @@ fn spawn(
     let could_not = |error: std::io::Error| {
         Error::other(format!("could not start {}: {error}", shell.display()))
     };
+    let one_at_a_time = crate::process::one_at_a_time();
     let (reader, writer) = std::io::pipe().map_err(could_not)?;
     let mut process = tokio::process::Command::new(shell);
     // These two take `-l` only on its own.
@@ -492,6 +493,7 @@ fn spawn(
         process.pre_exec(crate::terminal::signal::new_session);
     }
     let child = process.spawn().map_err(could_not)?;
+    drop(one_at_a_time);
     // Our copies of the writing end go with it, or the output never ends.
     drop(process);
     let group = child.id().and_then(|id| i32::try_from(id).ok());

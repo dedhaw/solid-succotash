@@ -157,7 +157,8 @@ So that a tab can name itself after what it is doing, each terminal says:
   shell waiting at its prompt, or the command a terminal was started for (its
   `title` already names that). It is also left out once the process has ended
   and when the daemon cannot read the process (another user's, as under
-  `sudo`). A pipeline is named after its first program and keeps that name
+  `sudo`), or while the job is still a copy of the shell that has not become
+  its program. A pipeline is named after its first program and keeps that name
   while the rest of it runs, even after the first program has ended.
 - `live_cwd`: the folder the foreground process is in now. It follows `cd`,
   unlike `cwd`, which stays where the terminal started. After the process has

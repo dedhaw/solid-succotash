@@ -1351,6 +1351,7 @@ async fn a_repository_removed_while_gh_runs_leaves_nothing_kept() {
         assert_eq!(fx.service.pulls.kept(), 0);
         gh.unset("gate");
     });
+    assert_eq!(found.unavailable, None);
     assert_eq!(found.pulls.len(), 1, "the call under way is still answered");
     assert_eq!(
         fx.service.pulls.kept(),

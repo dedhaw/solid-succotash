@@ -1278,6 +1278,29 @@ async fn a_terminal_says_what_runs_in_its_foreground_and_stops_saying_it_after()
     fx.exit_code(&created.id).await;
 }
 
+/// Between a shell making a copy of itself and the copy becoming the program,
+/// the job looks like a second shell. On a busy machine that can last.
+#[tokio::test]
+async fn a_job_that_has_not_become_its_program_yet_has_no_name() {
+    if !can_tell() {
+        return;
+    }
+    let mut fx = sampled();
+    let created = fx.service.create(fx.plain_shell()).unwrap();
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("ready> ")).await;
+
+    // A copy that waits for a line before it goes on.
+    let job = b"(echo wait''ing; read line; exec sleep 30)\n";
+    fx.service.write(&created.id, job).unwrap();
+    output_until(&mut attachment, |text| text.contains("waiting")).await;
+    // Several samples.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    fx.service.write(&created.id, b"go\n").unwrap();
+    let event = fx.event("activity", &created.id).await;
+    assert_eq!(event.payload["command"], "sleep 30", "{event:?}");
+}
+
 #[tokio::test]
 async fn a_terminal_follows_its_shell_into_another_folder() {
     if !can_tell() {

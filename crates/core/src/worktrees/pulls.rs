@@ -606,7 +606,7 @@ async fn run(
     fields: &str,
 ) -> std::result::Result<String, String> {
     let mut command = command(options, dir, state, fields);
-    let child = command.spawn().map_err(|error| {
+    let child = crate::process::spawn(&mut command).map_err(|error| {
         if error.kind() != std::io::ErrorKind::NotFound {
             format!("could not run gh: {error}")
         } else if dir.is_dir() {
