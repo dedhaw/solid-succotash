@@ -1,0 +1,83 @@
+/* Code editor view (module: editor, prefix ed-). The pane body behind it is drawn by the stage in var(--surf). */
+.ed-root {
+  --ed-bg: var(--surf); --ed-gutter: 46px;
+  position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+  transition: padding-right var(--med) var(--ease);
+}
+.ed-root[data-digits="3"] { --ed-gutter: 52px; }
+.ed-root[data-digits="4"] { --ed-gutter: 60px; }
+/* the Environment tray floats over the stage's right side: keep clear of it */
+#app[data-tray="shown"] .ed-root { padding-right: 264px; }
+
+/* ---------- header ---------- */
+.ed-head { display: flex; align-items: center; gap: 14px; flex: none; height: 36px; padding: 0 14px 0 16px; }
+.ed-crumbs { display: flex; align-items: baseline; flex: 1; min-width: 0; font-size: 12.5px; white-space: nowrap; }
+.ed-dirs { display: flex; flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--dim); -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent); }
+.ed-dir { flex: none; }
+.ed-sep { flex: none; padding: 0 6px; color: var(--border-strong); }
+.ed-file { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 500; }
+.ed-status { flex: none; color: var(--faint); font-size: 11.5px; white-space: nowrap; transition: opacity 120ms ease, color var(--fast) ease; }
+.ed-status[data-state="edited"], .ed-status[data-state="saving"] { color: var(--muted); }
+.ed-status[data-state="conflict"] { color: var(--warn); }
+.ed-status[data-state="updated"] { color: var(--accent); }
+.ed-lang { flex: none; color: var(--dim); font-size: 11px; white-space: nowrap; }
+.ed-root[data-narrow="true"] .ed-lang { display: none; }
+.ed-root[data-narrow="true"] .ed-head { gap: 10px; padding: 0 10px 0 12px; }
+
+/* ---------- changed on disk (same look as the diagrams view) ---------- */
+.ed-banner-wrap { display: grid; grid-template-rows: 0fr; flex: none; opacity: 0; transition: grid-template-rows var(--med) var(--ease), opacity var(--med) ease; }
+.ed-banner-wrap[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+.ed-banner-clip { min-height: 0; overflow: hidden; }
+.ed-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin: 0 12px 8px; padding: 10px 12px 10px 14px; border: 1px solid rgba(208, 168, 104, 0.35); border-radius: 12px; background: rgba(208, 168, 104, 0.06); transform: translateY(-8px); transition: transform var(--med) var(--ease); }
+.ed-banner-wrap[data-open="true"] .ed-banner { transform: none; }
+.ed-banner > span { flex: 1 1 180px; min-width: 0; }
+.ed-banner-btns { display: flex; gap: 6px; flex: none; margin-left: auto; }
+.ed-btn { height: 28px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) ease; }
+.ed-btn:hover { background: var(--hover); color: var(--text); }
+.ed-btn:active { transform: scale(0.96); }
+.ed-btn.ed-primary { padding: 0 14px; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.ed-btn.ed-primary:hover { background: #f4e8cf; color: var(--accent-ink); }
+
+/* ---------- the editor: one scroller holding the line numbers and the code ---------- */
+.ed-scroll { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; cursor: text; }
+.ed-inner { display: flex; align-items: stretch; width: max-content; min-width: 100%; min-height: 100%; padding: 6px 0 28px; transition: padding-bottom var(--med) var(--ease); }
+/* with the sidebar closed, the last lines must clear the Account / Settings pill in the stage's bottom-left corner */
+#app[data-sidebar="closed"] .st-pane[data-edge-left][data-edge-bottom] .ed-inner { padding-bottom: 76px; }
+
+.ed-gutter, .ed-hl, .ed-ta, .ed-probe {
+  font: 400 12.5px/20px var(--mono); letter-spacing: 0; font-kerning: none; font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0;
+  tab-size: 2; -moz-tab-size: 2;
+}
+.ed-gutter { position: sticky; left: 0; z-index: 2; flex: none; width: var(--ed-gutter); background: var(--ed-bg); color: var(--dim); text-align: right; user-select: none; cursor: default; transition: width var(--fast) ease; }
+.ed-gl { position: relative; height: 20px; padding-right: 14px; font-size: 11.5px; font-variant-numeric: tabular-nums; transition: color var(--fast) ease; }
+.ed-gl.ed-on { color: var(--text-soft); background: rgba(241, 236, 227, 0.045); }
+/* uncommitted changes: a thin bar between the number and the code */
+.ed-gl::after { content: ''; position: absolute; top: 0; bottom: 0; right: 4px; width: 2px; border-radius: 1px; background: transparent; transition: background-color var(--med) ease; }
+.ed-gl[data-mark="a"]::after { background: var(--ok); opacity: 0.8; }
+.ed-gl[data-mark="m"]::after { background: var(--warn); opacity: 0.85; }
+
+.ed-code { position: relative; flex: 1 0 auto; min-width: 0; }
+.ed-cur { position: absolute; left: 0; right: 0; top: 0; height: 20px; background: rgba(241, 236, 227, 0.045); pointer-events: none; transition: opacity var(--fast) ease; }
+.ed-hl { position: relative; margin: 0; color: var(--text-soft); white-space: pre; pointer-events: none; }
+.ed-l { height: 20px; padding: 0 48px 0 12px; }
+.ed-ta {
+  position: absolute; inset: 0; z-index: 1; display: block; width: 100%; height: 100%; margin: 0; padding: 0 48px 0 12px; border: 0; border-radius: 0; outline: 0;
+  background: transparent; color: transparent; caret-color: var(--accent); resize: none; overflow: hidden; white-space: pre; overflow-wrap: normal; word-break: normal;
+  -webkit-text-fill-color: transparent; appearance: none; scrollbar-width: none;
+}
+.ed-ta::selection { background: rgba(236, 220, 189, 0.2); color: transparent; }
+.ed-root[data-focus="false"] .ed-ta::selection { background: rgba(236, 220, 189, 0.1); }
+.ed-probe { position: absolute; left: 0; top: 0; visibility: hidden; white-space: pre; pointer-events: none; }
+
+/* a line an agent just wrote: an accent wash that fades */
+.ed-flash { animation: ed-flash 1800ms ease-out both; }
+@keyframes ed-flash { 0%, 25% { background-color: rgba(236, 220, 189, 0.16); } 100% { background-color: rgba(236, 220, 189, 0); } }
+
+/* ---------- syntax colours ---------- */
+.ed-k { color: #ffb3c1; }
+.ed-s { color: #a9c08f; }
+.ed-n, .ed-a { color: #d0a868; }
+.ed-c { color: #6f685c; font-style: normal; }
+.ed-t, .ed-p { color: #7fb7c9; }
+.ed-f { color: #ecdcbd; }
+.ed-pu { color: #918979; }

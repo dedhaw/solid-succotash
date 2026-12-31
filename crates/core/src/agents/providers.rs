@@ -2,7 +2,7 @@
 //!
 //! A provider is described by data, not code: which binary to run, which
 //! arguments start an interactive session, how an initial prompt is passed,
-//! and which arguments start sign-in or report sign-in status. Built-in
+//! and which arguments start sign-in or sign-out or report sign-in status. Built-in
 //! providers are listed here; users add their own in
 //! `data_dir/agents/providers.toml`.
 
@@ -39,6 +39,9 @@ pub struct ProviderDef {
     pub prompt: PromptStyle,
     /// Arguments that start the tool's own sign-in flow. `None`: no sign-in.
     pub login_args: Option<Vec<String>>,
+    /// Arguments that start the tool's own sign-out command. `None`: no
+    /// sign-out.
+    pub logout_args: Option<Vec<String>>,
     /// Arguments of a command that exits 0 when signed in and non-zero when
     /// not. `None`: sign-in status is reported as unknown.
     pub status_args: Option<Vec<String>>,
@@ -69,9 +72,9 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 /// The providers the app ships with.
 ///
-/// Checked against `--help` of Claude Code 2.1, Codex CLI 0.179 and opencode
-/// 2.5. Gemini CLI was not installed when this was written, so its entry
-/// follows its documentation and is unconfirmed.
+/// Checked against `--help` of Claude Code 2.1, Codex CLI 0.179, opencode 2.5
+/// and Antigravity CLI 1.6. Gemini CLI was not installed when this was
+/// written, so its entry follows its documentation and is unconfirmed.
 pub fn builtin() -> Vec<ProviderDef> {
     vec![
         ProviderDef {
@@ -81,6 +84,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             args: vec![],
             prompt: PromptStyle::PositionalAfterSeparator,
             login_args: Some(strings(&["auth", "login"])),
+            logout_args: Some(strings(&["auth", "logout"])),
             status_args: Some(strings(&["auth", "status"])),
             version_args: strings(&["--version"]),
             builtin: true,
@@ -92,6 +96,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             args: vec![],
             prompt: PromptStyle::PositionalAfterSeparator,
             login_args: Some(strings(&["login"])),
+            logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "status"])),
             version_args: strings(&["--version"]),
             builtin: true,
@@ -105,6 +110,8 @@ pub fn builtin() -> Vec<ProviderDef> {
             // Gemini CLI has no login subcommand: it asks the user to sign in
             // when it starts, so "sign in" just starts it.
             login_args: Some(vec![]),
+            // No sign-out command is known for it either.
+            logout_args: None,
             status_args: None,
             version_args: strings(&["--version"]),
             builtin: true,
@@ -116,9 +123,24 @@ pub fn builtin() -> Vec<ProviderDef> {
             args: vec![],
             prompt: PromptStyle::Flag("--prompt".into()),
             login_args: Some(strings(&["auth", "login"])),
+            // Asks which stored integration to remove.
+            logout_args: Some(strings(&["auth", "logout"])),
             // `opencode auth list` prints stored integrations rather than
             // answering yes or no, so it is not used.
             status_args: None,
+            version_args: strings(&["--version"]),
+            builtin: true,
+        },
+        ProviderDef {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            program: "agy".into(),
+            args: vec![],
+            // Not `--prompt`: that one prints an answer and exits.
+            prompt: PromptStyle::Flag("--prompt-interactive".into()),
+            login_args: Some(strings(&["login"])),
+            logout_args: Some(strings(&["logout"])),
+            status_args: Some(strings(&["login", "--status"])),
             version_args: strings(&["--version"]),
             builtin: true,
         },
@@ -141,6 +163,7 @@ struct UserProvider {
     #[serde(default)]
     args: Vec<String>,
     login_args: Option<Vec<String>>,
+    logout_args: Option<Vec<String>>,
     status_args: Option<Vec<String>>,
     prompt_flag: Option<String>,
     version_args: Option<Vec<String>>,
@@ -193,6 +216,7 @@ fn no_nul(what: &str, name: &str, values: &[String]) -> Result<()> {
 /// args = ["--no-auto-commits"]
 /// prompt_flag = "--message" # optional; default: prompt is the last argument
 /// login_args = ["--login"]  # optional; enables "Sign in"
+/// logout_args = ["--logout"] # optional; enables "Sign out"
 /// status_args = ["whoami"]  # optional; must exit 0 only when signed in
 /// version_args = ["-V"]     # optional; default ["--version"]
 /// ```
@@ -227,9 +251,14 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
         }
         no_nul("program", &name, std::slice::from_ref(&program))?;
         no_nul("args", &name, &entry.args)?;
-        for list in [&entry.login_args, &entry.status_args, &entry.version_args]
-            .into_iter()
-            .flatten()
+        for list in [
+            &entry.login_args,
+            &entry.logout_args,
+            &entry.status_args,
+            &entry.version_args,
+        ]
+        .into_iter()
+        .flatten()
         {
             no_nul("arguments", &name, list)?;
         }
@@ -249,6 +278,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             args: entry.args,
             prompt,
             login_args: entry.login_args,
+            logout_args: entry.logout_args,
             status_args: entry.status_args,
             version_args: entry
                 .version_args
@@ -304,9 +334,9 @@ mod tests {
     }
 
     #[test]
-    fn builtins_are_the_four_known_agents() {
+    fn builtins_are_the_five_known_agents() {
         let ids: Vec<String> = builtin().into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["claude", "codex", "gemini", "opencode"]);
+        assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "agy"]);
     }
 
     #[test]
@@ -333,6 +363,33 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_takes_its_prompt_interactively_and_has_a_status_check() {
+        let agy = def("agy");
+        assert_eq!(agy.name, "Antigravity");
+        assert_eq!(agy.program, "agy");
+        assert!(agy.session_args(None).is_empty());
+        // `--prompt` would answer once and exit instead of starting a session.
+        assert_eq!(
+            agy.session_args(Some("--fix the build")),
+            ["--prompt-interactive", "--fix the build"]
+        );
+        assert_eq!(agy.login_args, Some(strings(&["login"])));
+        assert_eq!(agy.logout_args, Some(strings(&["logout"])));
+        assert_eq!(agy.status_args, Some(strings(&["login", "--status"])));
+        assert_eq!(agy.version_args, ["--version"]);
+    }
+
+    #[test]
+    fn builtins_sign_out_with_their_own_command_where_there_is_one() {
+        let logout = |id: &str| def(id).logout_args;
+        assert_eq!(logout("claude"), Some(strings(&["auth", "logout"])));
+        assert_eq!(logout("codex"), Some(strings(&["logout"])));
+        assert_eq!(logout("opencode"), Some(strings(&["auth", "logout"])));
+        assert_eq!(logout("agy"), Some(strings(&["logout"])));
+        assert_eq!(logout("gemini"), None);
+    }
+
+    #[test]
     fn parses_a_full_user_provider() {
         let providers = parse_user_providers(
             r#"
@@ -342,6 +399,7 @@ mod tests {
             args = ["--no-auto-commits"]
             prompt_flag = "--message"
             login_args = ["--login"]
+            logout_args = ["--logout", "--all"]
             status_args = ["whoami"]
             version_args = ["-V"]
             "#,
@@ -353,6 +411,7 @@ mod tests {
         assert_eq!(aider.name, "Aider");
         assert!(!aider.builtin);
         assert_eq!(aider.login_args, Some(vec!["--login".to_string()]));
+        assert_eq!(aider.logout_args, Some(strings(&["--logout", "--all"])));
         assert_eq!(aider.status_args, Some(vec!["whoami".to_string()]));
         assert_eq!(aider.version_args, ["-V"]);
         assert_eq!(
@@ -374,6 +433,7 @@ mod tests {
         let agent = &providers[0];
         assert_eq!(agent.id, "my-agent-2");
         assert_eq!(agent.login_args, None);
+        assert_eq!(agent.logout_args, None);
         assert_eq!(agent.status_args, None);
         assert_eq!(agent.version_args, ["--version"]);
         assert_eq!(agent.session_args(Some("go")), ["go"]);
@@ -407,6 +467,14 @@ mod tests {
                 "[[provider]]\nname = \"A\"\nprogram = \"a\"\nprompt_flag = \"\"",
                 "prompt_flag",
             ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nlogout_args = [\"a\\u0000b\"]",
+                "NUL",
+            ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nlogout_args = \"logout\"",
+                "providers.toml",
+            ),
         ];
         for (text, expected) in cases {
             let error = parse_user_providers(text).unwrap_err().to_string();
@@ -436,15 +504,18 @@ mod tests {
         .unwrap();
         let providers = load(tmp.path());
         let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "aider"]);
+        assert_eq!(
+            ids,
+            ["claude", "codex", "gemini", "opencode", "agy", "aider"]
+        );
         assert_eq!(providers[0].program, "claude");
     }
 
     #[test]
     fn load_falls_back_to_builtins_when_the_file_is_missing_or_broken() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(load(tmp.path()).len(), 4);
+        assert_eq!(load(tmp.path()).len(), 5);
         std::fs::write(tmp.path().join(USER_PROVIDERS_FILE), "nope = [").unwrap();
-        assert_eq!(load(tmp.path()).len(), 4);
+        assert_eq!(load(tmp.path()).len(), 5);
     }
 }

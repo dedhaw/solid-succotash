@@ -29,7 +29,7 @@ design/wireframes/generate.py if you want the exact numbers for a piece.
 - Finish by reporting: what you built, any contract gaps, anything you could not verify.
 
 ## #app data attributes (set by main.js; use them in CSS)
-data-repo="none|open", data-sidebar="pill|open|closed" (pill = no repo), data-tray="shown|hidden", data-solo="true|false", data-layout="<layout name>", data-menu="<open menu id or empty>".
+data-repo="none|open", data-sidebar="pill|open|closed" (pill = no repo), data-tray="shown|hidden", data-solo="true|false", data-layout="<preset name or custom>", data-menu="<open menu id or empty>".
 
 ## Regions and owners
 | Region | Module | Registers | Files |
@@ -40,6 +40,7 @@ data-repo="none|open", data-sidebar="pill|open|closed" (pill = no repo), data-tr
 | agent view | agent (prefix ag-) | WS.views.agent | js/agent.js, css/agent.css |
 | #tray | env (prefix env-) | WS.modules.tray | js/env.js, css/env.css |
 | terminal + browser views | tools (prefix tl-) | WS.views.term, WS.views.browser | js/tools.js, css/tools.css |
+| editor view | editor (prefix ed-) | WS.views.editor | js/editor.js, css/editor.css |
 | diagrams view | diagrams (prefix dg-) | WS.views.draw | js/diagrams.js, css/diagrams.css |
 
 A module is `WS.modules.name = { mount(el) {} }`, called once with its region element.
@@ -59,24 +60,28 @@ ctx = { el, pane, tab, solo, focused, active }
 - The stage calls mount once per tab and keeps the element alive until the tab closes (then destroy). It calls update(ctx) whenever state changes.
 - The view's element is a flex column filling the pane body: `display:flex; flex-direction:column; min-width:0; min-height:0; flex:1`.
 - Each pane element has class st-pane and data-pane-id, plus the data-edge-* attributes.
+- Tabs can be dragged: reorder in a strip, drop on another pane's strip or body to move, drop near a pane's edge to split it. A tab keeps its mounted view element (ctx.el) through every move; ctx.pane changes. While a tab is dragged the stage has class st-dnd and views get no pointer events.
+- Tab icons: agent = status dot, term, globe, shapes, code (editor). A dirty editor tab shows a dot in place of its close x.
 
 ## State (WS.store.get())
 repo (null = welcome), repos[{name,path}], sidebarOpen, workspaces[{id,branch,path,harness,status:'idle|working|needs|done',sub,subagents:[{id,name,status:'working|done'}]}], workspaceId,
-chats{wsId:[msg]}, changes{wsId:[{path,add,del}]}, layout, panes[{id,tabs:[{id,kind:'agent|term|browser|draw',ws?,ref?}],active}], focusedPane,
+chats{wsId:[msg]}, changes{wsId:[{path,add,del}]}, layout (preset name last applied by setLayout, 'single' whenever one pane is left, 'custom' once a drag changed the tree), tree, panes[{id,tabs:[{id,kind:'agent|term|browser|draw|editor',ws?,ref?,dirty?}],active}], focusedPane,
 terminals[{id,title,sub}], browsers[{id,title,sub}], trayTab:'files|agents|changes', menu, confirm{title,body,confirmLabel,onConfirm}|null, toasts[{id,text}], pills[ids], pillsShown.
 msg: {id,type:'user',text} | {id,type:'say',text} | {id,type:'tool',verb,what,add?,del?,live?} | {id,type:'approval',title,cmd,state:'pending|allowed|denied'}
 
+tree is how the panes tile the stage: `{type:'pane', id}` or `{id, type:'split', dir:'row'|'col', ratio, a, b}` (row = a left of b, col = a above b; ratio is a's share, clamped 0.2..0.8). panes[] holds the pane records (tabs, active); every pane id appears exactly once in the tree. There is no layout menu: panes are split by dragging tabs (the stage does this). Editor tabs: ref is a repo-relative file path, dirty is true while there are unsaved changes.
+
 ## Selectors (WS.sel)
-ws(s, wsId?), pane(s, id), activeTab(pane), tabWs(s, tab) (the workspace an agent tab shows: tab.ws or the selected one), tabTitle(s, tab), solo(s), trayVisible(s), attention(s) -> [{wsId,branch,harness,title,detail}], statusColor(status).
+ws(s, wsId?), pane(s, id), activeTab(pane), tabWs(s, tab) (the workspace an agent tab shows: tab.ws or the selected one), tabTitle(s, tab), solo(s), trayVisible(s) (one pane whose active tab is an agent or an editor), paneRects(s) -> { paneId: [x,y,w,h] } fractions of the stage, splits(s) -> [{ id, dir, ratio, rect:[x,y,w,h] }] (rect = the area that split divides), attention(s) -> [{wsId,branch,harness,title,detail}], statusColor(status).
 
 ## Actions (WS.actions)
 openRepo(name?), closeRepo(), toggleSidebar(), selectWorkspace(id), revealWorkspace(id) (toast: opened in Finder), requestCloseWorkspace(id) (confirm modal; confirming deletes the worktree folder), dismissConfirm(), toast(text),
-setLayout(name), focusPane(id), activateTab(paneId, tabId), openTab(kind, {ref, ws, paneId}), closeTab(paneId, tabId), addTerminal(), addBrowser(), setBrowserTitle(ref, title, sub),
+setLayout(name) (builds the tree for one of the seven presets; used by Cmd+\ and the ?do= hook only), moveTab(tabId, toPaneId, index?) (move or reorder; index counts the target's tabs without the moved tab, omitted = append; a source pane left empty is removed and its sibling takes its space), splitPane(targetPaneId, side:'left'|'right'|'top'|'bottom', tabId) (the tab opens in a new pane on that side of the target; a pane's only tab splitting its own pane is a no-op), setSplitRatio(splitId, ratio), openFile(path) (= openTab('editor', {ref: path}): jumps to the editor tab already showing that file, else opens one), setTabDirty(tabId, dirty), focusPane(id), activateTab(paneId, tabId), openTab(kind, {ref, ws, paneId}), closeTab(paneId, tabId), addTerminal(), addBrowser(), setBrowserTitle(ref, title, sub),
 setTrayTab(tab), toggleMenu(id), closeMenu(), setHarness(wsId, name), send(wsId, text), answerApproval(wsId, allow), movePill(from, to), setPillsShown(n).
 Events: WS.on('file:written', ({wsId, path}) => ...) fires when a simulated agent writes a file; WS.on('resize', ...).
 
 ## Data (WS.data)
-HARNESSES, LAYOUTS (name -> [[x,y,w,h] fractions per pane]), LAYOUT_LABELS, FILES (tree), PILLS (id -> segments).
+HARNESSES, LAYOUTS (preset name -> [[x,y,w,h] fractions per pane]; reference only, the stage positions panes from sel.paneRects), LAYOUT_LABELS, FILES (tree), PILLS (id -> segments).
 
 ## Product rules the user set (do not break these)
 - Dark only. Flat buttons (no skeuomorphic/glossy buttons). Few words: no helper paragraphs, no empty-state essays.

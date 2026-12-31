@@ -121,6 +121,7 @@
       function selectFile(path) {
         if (selectedFile && fileRows[selectedFile]) fileRows[selectedFile].row.classList.remove('is-sel');
         selectedFile = path;
+        if (actions.openFile && !/\.excalidraw$/.test(path)) actions.openFile(path); else if (/\.excalidraw$/.test(path)) actions.openTab('draw');
         fileRows[path].row.classList.add('is-sel');
       }
       function markChanged(list) {
