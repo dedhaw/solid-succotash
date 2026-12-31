@@ -157,6 +157,8 @@ let daemon: {
   /** Changing a chat's model fails with this. */
   modelError?: string;
   commands: ChatCommand[];
+  /** The files of every worktree, as `GET /api/fs/files` lists them. */
+  files: string[];
 };
 
 const calls = (method: string, path: string) =>
@@ -174,6 +176,7 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     return daemon.models;
   }
   if (path.startsWith("/api/agents/commands?")) return daemon.commands;
+  if (path === "/api/fs/files") return { files: daemon.files, truncated: false };
   if (path === "/api/agents/sessions" && method === "GET") return daemon.sessions;
   if (path === "/api/agents/sessions" && method === "POST") {
     const started: Session = {
@@ -292,6 +295,7 @@ beforeEach(() => {
     sessions: [],
     chats: new Map(),
     commands: [],
+    files: [],
   };
   api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
     route(path, options),
@@ -720,18 +724,21 @@ describe("slash commands", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
 
     await user.type(box(), "/");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(5));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(8));
     const [path] =
       api.mock.calls.find(([called]) => called.startsWith("/api/agents/commands")) ?? [];
     expect(new URLSearchParams(String(path).split("?")[1]).get("worktree")).toBe(WT);
     expect(new URLSearchParams(String(path).split("?")[1]).get("provider")).toBe("claude");
-    // The app's `/clear` stands in for the agent's.
+    // The app's `/clear` and `/model` stand in for the agent's.
     expect(options()).toEqual([
       "/clearStart a new chat in this tab",
+      "/model <model>Change the model",
+      "/mode <auto|ask|accept-edits|plan>Change how much the agent does without asking",
+      "/planPlan mode: the agent reads and plans, and changes nothing",
+      "/stopStop the agent's turn",
       "/compact [instructions]Does compact",
       "/usageDoes usage",
       "/contextDoes context",
-      "/model <model>Does model",
     ]);
     expect(box()).toHaveAttribute("aria-activedescendant", selected().id);
 
@@ -791,7 +798,7 @@ describe("slash commands", () => {
     expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
 
     await user.clear(box());
-    await user.type(box(), "/mo");
+    await user.type(box(), "/model");
     await screen.findByRole("option");
     await user.keyboard("{Enter}");
     expect(box()).toHaveValue("/model ");
@@ -938,7 +945,15 @@ describe("slash commands", () => {
 
     await user.type(box(), "/");
     // The app's own are there all the same.
-    await waitFor(() => expect(options()).toEqual(["/clearStart a new chat in this tab"]));
+    await waitFor(() =>
+      expect(options().map((option) => option?.split(/[ A-Z]/)[0])).toEqual([
+        "/clear",
+        "/model",
+        "/mode",
+        "/plan",
+        "/stop",
+      ]),
+    );
     await user.type(box(), "my-skill now{Enter}");
 
     await waitFor(() => expect(onlyTab().ref).toBe("new1"));
@@ -2046,6 +2061,235 @@ describe("the text bar and its queue", () => {
     await screen.findByText("Another one");
     // A new transcript, not the old one's scroll position with other content.
     expect(screen.getByRole("log")).not.toBe(log);
+  });
+});
+
+describe("what the text bar adds for the keyboard", () => {
+  const first = said("i1", "Fix the redirect.");
+  const idle = (more: Partial<ChatSession> = {}) => chat({ status: "idle", seq: 5, ...more });
+  const messages = () => calls("POST", "/api/agents/chats/c1/messages");
+  const queued = () =>
+    [...document.querySelectorAll(".ag-queued-text")].map((row) => row.textContent);
+  const options = () => screen.getAllByRole("option").map((option) => option.textContent);
+  const bind = (session: ChatSession, items: ChatItem[] = [first]) => {
+    hold({ session, items });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  };
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+
+  it("sends to a chat whose agent has gone when the daemon can start it again", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "done", running: false, resumable: true, mode: "ask" }));
+    await ready();
+
+    await user.type(box(), "And the tests{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests" } });
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+    expect(onlyTab().ref).toBe("c1");
+
+    // Its mode and its model are changed in place too, for when it starts again.
+    await user.click(screen.getByRole("button", { name: /^Mode: / }));
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "accept_edits" },
+    });
+  });
+
+  it("starts a new chat from one that has ended on a daemon that cannot start it again", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "done", running: false }));
+    await ready();
+
+    await user.type(box(), "And the tests{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(messages()).toHaveLength(0);
+  });
+
+  it("goes back through earlier messages with Up, and forward to what was being typed with Down", async () => {
+    const user = userEvent.setup();
+    bind(idle(), [first, said("i2", "Now the tests.")]);
+    await ready();
+    await user.type(box(), "/plan{Enter}");
+    await user.type(box(), "half");
+    const field = box() as HTMLTextAreaElement;
+
+    // Not from the middle of the text: there Up is the caret's.
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("half");
+
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    // What was sent from here counts too, and its menu stays shut.
+    expect(field).toHaveValue("/plan");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("Now the tests.");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(field).toHaveValue("Fix the redirect.");
+
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Now the tests.");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(field).toHaveValue("half");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("half");
+
+    // A message brought back and changed is the one being written.
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}{ArrowUp}!");
+    expect(field).toHaveValue("Now the tests.!");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Now the tests.!");
+  });
+
+  it("puts a queued message back in the text bar on a press, and what was typed first in the queue", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await user.type(box(), "half a thought");
+
+    await user.click(screen.getByRole("button", { name: "Edit queued message: Two" }));
+    expect(box()).toHaveValue("Two");
+    expect(box()).toHaveFocus();
+    expect(queued()).toEqual(["half a thought", "One"]);
+  });
+
+  it("sends a queued message now from its row: first in the queue, and the turn is stopped", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "Send queued message now: Two" }));
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(queued()).toEqual(["Two", "One"]);
+    expect(messages()).toHaveLength(0);
+
+    emit("session", idle({ seq: 6 }));
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Two" } });
+    expect(queued()).toEqual(["One"]);
+  });
+
+  it("lists the worktree's files for a word that starts with @, and writes the one picked", async () => {
+    const user = userEvent.setup();
+    daemon.files = ["README.md", "src/main.ts", "src/app/main menu.tsx", "docs/plan.md"];
+    bind(idle());
+    await ready();
+
+    await user.type(box(), "Look at @ma");
+    await waitFor(() => expect(screen.getByRole("listbox", { name: "Files" })).toBeInTheDocument());
+    expect(options()).toEqual(["main.tssrc", "main menu.tsxsrc/app"]);
+    expect(box()).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { selected: true }).id,
+    );
+    const asked = api.mock.calls.filter(([path]) => path === "/api/fs/files");
+    expect(asked[0]?.[1]).toMatchObject({ query: { root: WT } });
+
+    // More letters narrow the same list: it is asked for once for each opening.
+    await user.type(box(), "in");
+    expect(api.mock.calls.filter(([path]) => path === "/api/fs/files")).toHaveLength(1);
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" ');
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(messages()).toHaveLength(0);
+
+    // Tab picks too; Escape closes the list and leaves the text.
+    await user.type(box(), "and @read");
+    await screen.findByRole("option", { name: "README.md" });
+    await user.keyboard("{Tab}");
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" and README.md ');
+    await user.type(box(), "@pl");
+    await screen.findByRole("option", { name: "docs/plan.md" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" and README.md @pl');
+    // An address is not a file.
+    await user.clear(box());
+    await user.type(box(), "mail me@ma");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("runs the app's own commands: /mode, /plan, /stop and /model", async () => {
+    const user = userEvent.setup();
+    bind(idle({ mode: "auto" }));
+    await ready();
+    const mode = () => screen.getByRole("button", { name: /^Mode: / });
+
+    await user.type(box(), "/plan{Enter}");
+    expect(mode()).toHaveAccessibleName("Mode: Plan");
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "plan" },
+    });
+    expect(box()).toHaveValue("");
+
+    // Its choices are the modes, starting on the one in use.
+    await user.type(box(), "/mode ");
+    expect(options()).toEqual(["auto", "ask", "accept-edits", "plan"]);
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("plan");
+    await user.type(box(), "acc{Enter}");
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    await user.type(box(), "/mode sideways{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent('"sideways" is not a mode');
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+
+    // A model by its name; one the list does not have is the agent's to take.
+    await user.type(box(), "/model fable 5.2{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: FABLE.id },
+    });
+    expect(messages()).toHaveLength(0);
+
+    // /stop is Stop.
+    emit("session", idle({ status: "working", mode: "accept_edits", seq: 6 }));
+    await user.type(box(), "/stop{Enter}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(messages()).toHaveLength(0);
+    expect(queued()).toEqual([]);
+  });
+
+  it("opens the model menu for /model with nothing named", async () => {
+    const user = userEvent.setup();
+    daemon.models = [listed(claude, [], null)];
+    await show();
+    await user.type(box(), "/model");
+    await screen.findByRole("option");
+    // Nothing to choose from in place: Enter completes it, Enter again runs it.
+    await user.keyboard("{Enter}{Enter}");
+    expect(await screen.findByRole("menu", { name: "Agent model" })).toBeInTheDocument();
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+
+  it("says what a command takes while its arguments are typed", async () => {
+    const user = userEvent.setup();
+    daemon.commands = [
+      {
+        name: "compact",
+        description: "Does compact",
+        argument_hint: "[instructions]",
+        aliases: [],
+      },
+    ];
+    await show();
+    await user.type(box(), "/comp");
+    await screen.findByRole("option");
+    await user.keyboard("{Tab}");
+    expect(screen.getByRole("note")).toHaveTextContent("/compact [instructions]Does compact");
+    await user.type(box(), "keep the plan");
+    expect(screen.getByRole("note")).toHaveTextContent("/compact [instructions]");
+    // The room above the bar caps the list's height.
+    const bar = box().closest(".ag-bar") as HTMLElement;
+    expect(bar.style.getPropertyValue("--ag-menu-room")).toMatch(/^\d+px$/);
   });
 });
 

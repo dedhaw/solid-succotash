@@ -960,7 +960,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   so is Escape in the text bar and the command `agents.stop` ("Stop agent");
   Enter queues the message for when the turn ends (see "Chat sessions").
   Enter while the chat's transcript still loads queues the message too. A
-  message sent after the agent's process has gone (`running: false`) starts
+  message sent after the agent's process has gone (`running: false`) goes to
+  the same chat when the daemon says it can start the agent again
+  (`resumable: true`; the mode switch and the model menu then change that
+  chat too). Otherwise, and on a daemon without `resumable`, it starts
   a new chat with the same provider; the chat that ended stays on screen
   until the new one has started, and stays if it cannot start. After Stop,
   the mode switch, a queued row's button and Allow or Deny, the focus is
@@ -988,7 +991,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the first row): one letter of its name must be typed first. A provider's command is
   sent as the message `/name arguments` like any other (first message, later
   message, or queued while the agent works), so a command the list does not
-  have still runs when typed in full. The app's own are never sent:
+  have still runs when typed in full. The app's own (`APP_COMMANDS`; each
+  has a `run` id the view switches on) are never sent: `/model` with no name
+  opens the model menu, and with one picks the listed model whose id or name
+  it is (or has in it), `default` being the harness's own; a name the list
+  does not have is sent to the agent as it stands, for its CLI to take.
+  `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
+  mode switch does, and `/stop` (also `/interrupt`) is Stop. They stand in
+  for a provider's command of the same name.
   `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
   harness and stops the agent of the chat it leaves (`POST /stop`), unless
   that agent is in the middle of a turn, which it finishes; the chat itself
@@ -998,6 +1008,31 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
+- **A command's hint**: while the arguments of a listed command are typed
+  and there is nothing to choose from, one quiet row in the list's place
+  says what it takes (`/compact [instructions]`) and what it does.
+- **Lists in a short pane**: a list over the text bar is never taller than
+  the room between the bar and the top of the pane (`--ag-menu-room`, set by
+  the view); it scrolls instead of being cut off.
+- **Files by name** (`mentionQuery` in `commands.ts`, `MentionMenu.tsx`):
+  a word that starts with `@` at the caret (at the start of the text or
+  after white space) opens a list of the files of the chat's worktree
+  (`GET /api/fs/files`, asked once for each opening; ranked as "Go to file"
+  ranks them, 20 rows). Up and Down move, Enter or Tab writes the path,
+  relative to the worktree and followed by a space, in the word's place (in
+  quotes when it has a space), and Escape closes the list. The `@` is not
+  kept: a file is given to the agent as its path.
+- **Earlier messages**: Up with the caret at the very start of the text bar
+  (and no list open) brings back the message before, newest first: the
+  transcript's `user` messages, then what was sent from this view. Once
+  there, Up and Down move through them; Down past the newest gives back what
+  was being typed. Any other key, or a press in the text, makes the message
+  on show the one being written.
+- **Queued rows**: a press on a row's text puts that message back in the
+  text bar to be changed (what was typed there goes first in the queue). Its
+  "send now" button does what Control+Enter does: the message is first, the
+  turn is interrupted, and it goes when the agent lets go; with the agent
+  idle it goes at once.
 - **A command's choices** (`choices.ts`, `ChoiceMenu` in `SlashMenu.tsx`):
   once a listed command's name is typed in full and a space follows
   (`/effort `, which is also what Enter on a command that needs an argument
