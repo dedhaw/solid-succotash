@@ -49,6 +49,10 @@ pub struct Provider {
     /// than this field, where every chat has one.
     #[serde(default)]
     pub modes: bool,
+    /// The person's own settings for the CLI have it act without asking, also
+    /// in a chat. For a chat that has not begun: a `ChatSession` says it too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub never_asks: bool,
 }
 
 /// One model a provider's CLI offers.
@@ -1144,6 +1148,11 @@ pub struct ChatSession {
     /// show this instead. Absent while the agent is in a mode the app knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_mode: Option<String>,
+    /// The person's own settings for the provider have the agent run commands
+    /// and change files without asking, and the chat cannot change that. Say
+    /// so for as long as the chat is shown.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub never_asks: bool,
     /// The effort level that was asked for, at start or with
     /// `POST /api/agents/chats/{id}/effort`. Absent: the CLI's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1535,6 +1544,7 @@ mod tests {
         assert_eq!(chat.requested_model, None);
         assert_eq!((chat.home.as_str(), chat.awaiting_worktree), ("", false));
         assert!(chat.questions.is_empty() && chat.limits.is_empty());
+        assert!(!chat.never_asks);
         assert_eq!(
             (chat.activity, chat.context, chat.other_mode),
             (None, None, None)

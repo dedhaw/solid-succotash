@@ -2774,6 +2774,13 @@ label.ag-choice:hover {
   white-space: nowrap;
 }
 
+.ag-never-asks {
+  flex: none;
+  color: var(--warn);
+  font: 11.5px var(--font-mono);
+  white-space: nowrap;
+}
+
 .ag-limit[data-reached] {
   color: var(--warn);
 }

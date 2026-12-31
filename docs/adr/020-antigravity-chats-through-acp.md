@@ -46,6 +46,10 @@ What agy does differently, and the owner accepted:
   message answers it.
 - The turn, and so "working", goes on while a command runs in the background.
 - No usage limits of the account were seen.
+- With `toolPermission` at `always-proceed` in the person's own agy settings,
+  agy asks in no mode. The owner decided on 2026-12-31 that a chat then runs
+  without asking, as the person set it, with a note that is always visible. The
+  other choice was to send nothing until the setting is changed.
 
 ## Consequences
 
@@ -56,7 +60,7 @@ What agy does differently, and the owner accepted:
   less.
 
 ### Negative
-- A person who has agy never ask gets no chat until they change that.
+- A person who has agy never ask is not asked in a chat either.
 - An agy release can break the chat. A person then has the terminal.
 - What a call is given has agy's own field names. A field that is not known is
   shown as raw text until the codec learns it.
@@ -64,9 +68,8 @@ What agy does differently, and the owner accepted:
 ### Rules
 - The conversation MUST be in the mode that asks (`default`) before a message
   is sent. If agy refuses that, nothing is sent.
-- With `toolPermission` at `always-proceed` in the person's own agy settings,
-  agy asks in no mode, and `agy acp` has no switch against it. A chat then
-  MUST NOT send a message. It says what to change, or to use a terminal. Rules
+- A chat that runs without asking MUST say so for as long as it is shown, also
+  while it is still empty. `agy acp` has no switch against that setting. Settings that cannot be read count as that. Rules
   there that allow a single command hold, as Codex's do.
 - A request MUST be shown with all that its call is given. What the codec does
   not know, or where agy says two different things, is shown as it came. What
@@ -82,7 +85,7 @@ What agy does differently, and the owner accepted:
 - `crates/core/src/agents/chat/acp/tests.rs`:
   `a_message_waits_until_the_conversation_asks_first`,
   `nothing_is_sent_if_it_cannot_be_made_to_ask`,
-  `nothing_is_sent_if_the_persons_settings_have_it_never_ask`,
+  `it_says_whether_the_persons_settings_have_it_never_ask`,
   `it_is_made_to_ask_again_when_that_has_changed`,
   `what_is_not_known_is_shown_as_it_came`, `what_agy_says_twice_has_to_agree`,
   `what_cannot_be_read_is_refused`, `after_an_interrupt_nothing_is_asked` and
