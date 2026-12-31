@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useCover } from "../../app/covers";
 import { LoaderMark } from "../../app/ui/Loader";
 import { getDaemon, isTauri, setDaemon } from "../../lib/daemon";
 import { type PairTarget, readPairLink } from "../network/pairLink";
@@ -62,14 +63,14 @@ export function PairPrompt({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
-  const card = useRef<HTMLDivElement>(null);
+  const screen = useRef<HTMLDivElement>(null);
+  useCover("dialog", true, screen);
   const alive = useRef(true);
   /** The code works once: a second try goes on with what it gave. */
   const token = useRef<string | null>(null);
 
   useEffect(() => {
     alive.current = true;
-    card.current?.focus();
     return () => {
       alive.current = false;
     };
@@ -102,8 +103,14 @@ export function PairPrompt({
 
   const now = hasChosenDaemon() ? getDaemon().url : null;
   return (
-    <div className="connect-screen" role="dialog" aria-modal="true" aria-labelledby="pair-title">
-      <div className="connect-card" ref={card} tabIndex={-1}>
+    <div
+      className="connect-screen"
+      ref={screen}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pair-title"
+    >
+      <div className="connect-card">
         <h1 id="pair-title">
           {target ? "Connect to this machine?" : "This pairing link does not work"}
         </h1>
