@@ -341,6 +341,10 @@ impl ChatAdapter for ScriptedClaude {
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         ClaudeAdapter.codec(worktree)
     }
+
+    fn resumes_anywhere(&self) -> bool {
+        ClaudeAdapter.resumes_anywhere()
+    }
 }
 
 /// Chat adapters with [`ScriptedClaude`] as provider `claude`.
@@ -385,6 +389,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
+/// | `whereami` | answers "in <name>": the last part of the directory it was started in |
+/// | (the note that the work goes on in another worktree, "Keep working there") | answers "Told it works in <name>", <name> as for `whereami`, whatever else the message says |
 ///
 /// After `background`, the next line it reads ends the sub-agent, which wakes
 /// the agent: a turn nobody asked for, as the CLI prints it (`init`,
@@ -478,6 +484,10 @@ while IFS= read -r line; do
   esac
   init
   case "$line" in
+    *'Keep working there'*)
+      text_start; text_end "Told it works in ${PWD##*/}"; ok ;;
+    *whereami*)
+      text_start; text_end "in ${PWD##*/}"; ok ;;
     *'has no worktree yet'*)
       text_start; text_end 'Asked to make a worktree'; ok ;;
     *'now has its own worktree'*)

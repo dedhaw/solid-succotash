@@ -768,6 +768,15 @@ async fn an_agent_in_a_terminal_moves_to_the_worktree_it_makes() {
     assert_eq!(saved[0]["home"], fx.worktree("wt-new").as_str());
     let fx = fx.restart(all_installed());
     assert_eq!(fx.homes().await, [fx.worktree("wt-new")]);
+    // Started again where it began: `--continue` finds the conversation in
+    // that directory only. It stays listed in its home.
+    let respawns = fx.spawner.respawns();
+    assert_eq!(respawns.len(), 1);
+    assert_eq!(respawns[0].1.cwd, PathBuf::from(fx.worktree("wt-a")));
+    assert_eq!(respawns[0].1.args, ["--continue"]);
+    let now = &fx.service.sessions().await[0];
+    assert_eq!(now.status, SessionStatus::Running);
+    assert_eq!(now.worktree, fx.worktree("wt-a"));
 }
 
 /// Each later worktree it makes to work in moves it again, and `from` says

@@ -282,6 +282,13 @@ pub trait ChatAdapter: Send + Sync {
     }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
+    /// [`ChatAdapter::resume_args`] find the conversation by its id from any
+    /// worktree of the repository, not only from the directory it was
+    /// started in. Then a chat whose home is another worktree is carried on
+    /// there. False: always where it was started.
+    fn resumes_anywhere(&self) -> bool {
+        false
+    }
 }
 
 /// Translates between one running agent's lines and ours. Must not panic on
@@ -451,18 +458,26 @@ struct Prepared {
     adapter: Arc<dyn ChatAdapter>,
     program: String,
     resume_args: Vec<String>,
+    /// Where the agent is started: the chat's home when the provider finds
+    /// the conversation from there and the home is a directory, else the
+    /// worktree the chat was started in.
+    place: String,
 }
 
 impl Launcher {
-    /// Checks that a chat's agent can be started again in `worktree` on the
-    /// conversation the provider calls `provider_session`, and gathers what
-    /// that takes. The error is the reason, as the end of a sentence.
-    /// `asked`: something was said in the chat, so there is a conversation
-    /// to pick up.
+    /// Checks that a chat's agent can be started again on the conversation
+    /// the provider calls `provider_session`, and gathers what that takes. It
+    /// is started in `home` (the chat's home, when another worktree than
+    /// `worktree`) if the provider finds the conversation from there
+    /// ([`ChatAdapter::resumes_anywhere`]) and `home` is a directory, else in
+    /// `worktree`, where it was started. The error is the reason, as the end
+    /// of a sentence. `asked`: something was said in the chat, so there is a
+    /// conversation to pick up.
     fn prepare(
         &self,
         provider_id: &str,
         worktree: &str,
+        home: &str,
         provider_session: Option<&str>,
         asked: bool,
     ) -> std::result::Result<Prepared, String> {
@@ -473,11 +488,14 @@ impl Launcher {
             .ok_or_else(|| format!("{} cannot run as a chat any more", provider.name))?;
         let program =
             locate_installed(self.runner.as_ref(), &provider).map_err(|error| reason(&error))?;
-        let is_directory = Path::new(worktree).is_absolute()
-            && std::fs::metadata(worktree).is_ok_and(|metadata| metadata.is_dir());
-        if !is_directory {
+        let is_directory = |path: &str| {
+            Path::new(path).is_absolute()
+                && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        };
+        let place = resume_place(adapter.as_ref(), worktree, home, provider_session);
+        if !is_directory(place) {
             return Err(format!(
-                "worktree \"{worktree}\" is not a directory on this machine"
+                "worktree \"{place}\" is not a directory on this machine"
             ));
         }
         let resume_args = match provider_session {
@@ -499,6 +517,7 @@ impl Launcher {
             adapter,
             program,
             resume_args,
+            place: place.to_string(),
         })
     }
 
@@ -508,7 +527,6 @@ impl Launcher {
     fn launch(
         &self,
         prepared: &Prepared,
-        worktree: &str,
         saved_mode: Option<ChatMode>,
         saved_model: Option<&str>,
     ) -> std::result::Result<(Agent, Option<ChatMode>), String> {
@@ -517,6 +535,7 @@ impl Launcher {
             adapter,
             program,
             resume_args,
+            place,
         } = prepared;
         let mode = adapter
             .default_mode()
@@ -530,7 +549,7 @@ impl Launcher {
             .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
             // The model that was asked for, as when it was first started.
             .chain(provider.model_args(saved_model));
-        self.spawn(&provider.name, program, args, worktree)
+        self.spawn(&provider.name, program, args, place)
             .map(|agent| (agent, mode))
             .map_err(|error| reason(&error))
     }
@@ -545,6 +564,7 @@ impl Launcher {
         self.prepare(
             &state.session.provider,
             &state.session.worktree,
+            &state.session.home,
             session,
             true,
         )
@@ -565,6 +585,9 @@ struct Resume {
     mid_turn: bool,
     /// Something had been said in it before the daemon stopped.
     asked: bool,
+    /// The note `restore` left to tell the agent it works in its home, if it
+    /// did: taken back if it is started elsewhere after all.
+    told: Option<String>,
 }
 
 /// The chat sessions, as the agents service sees them when it works out which
@@ -1473,6 +1496,37 @@ fn adopted_note(path: &str, from: &str) -> String {
     )
 }
 
+/// Where a chat's agent is started again on its conversation: its `home`,
+/// when that is another worktree than `worktree` (where the conversation
+/// began), still a directory, and the provider finds the conversation by its
+/// id from there ([`ChatAdapter::resumes_anywhere`]); else `worktree`.
+fn resume_place<'a>(
+    adapter: &dyn ChatAdapter,
+    worktree: &'a str,
+    home: &'a str,
+    provider_session: Option<&str>,
+) -> &'a str {
+    let moved = !home.is_empty() && !same_place(home, Path::new(worktree));
+    let there = Path::new(home).is_absolute()
+        && std::fs::metadata(home).is_ok_and(|metadata| metadata.is_dir());
+    if moved && there && provider_session.is_some() && adapter.resumes_anywhere() {
+        home
+    } else {
+        worktree
+    }
+}
+
+/// Told to the agent with its next message when it was started again in
+/// `home`, the worktree its work moved into, not in `from`, where the
+/// conversation began: it does not wander back.
+fn resumed_in_home_note(home: &str, from: &str) -> String {
+    format!(
+        "{NOTE_PREFIX} This conversation goes on in {home}: the worktree this work moved into, \
+         where you now run. Keep working there, not in {from}, and do not create another \
+         worktree for it."
+    )
+}
+
 /// How long after it ended a call that creates worktrees still counts as
 /// what created a new worktree it names.
 const SPAWN_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -1603,6 +1657,23 @@ impl Entry {
 }
 
 impl State {
+    /// The agent was started again by `prepared`: in its home, when that is
+    /// another worktree than the one it began in, and then it is told so with
+    /// the next thing said to it (a note it already has to tell says the
+    /// same: it stays), and its lines are read as from there.
+    fn started_in(&mut self, prepared: &Prepared) {
+        if same_place(&prepared.place, Path::new(&self.session.worktree)) {
+            return;
+        }
+        self.codec = prepared.adapter.codec(Path::new(&prepared.place));
+        if self.note.is_none() {
+            self.note = Some(resumed_in_home_note(
+                &prepared.place,
+                &self.session.worktree,
+            ));
+        }
+    }
+
     fn status(&self) -> ChatStatus {
         if !self.session.pending.is_empty() || !self.session.questions.is_empty() {
             ChatStatus::Needs
@@ -2545,10 +2616,29 @@ fn restore(
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
     let was = (saved.session.status, saved.session.resumable);
     // User-defined providers cannot chat, so a saved chat's is built in.
-    let codec = match launcher.adapter(&saved.session.provider, true) {
-        Some(adapter) => adapter.codec(Path::new(&saved.session.worktree)),
+    let adapter = launcher.adapter(&saved.session.provider, true);
+    // Where its agent is started again, if it is: its home, if the work moved
+    // there and the provider can pick the conversation up from there.
+    let place = match &adapter {
+        Some(adapter) if alive => resume_place(
+            adapter.as_ref(),
+            &saved.session.worktree,
+            &saved.session.home,
+            saved.provider_session.as_deref(),
+        )
+        .to_string(),
+        _ => saved.session.worktree.clone(),
+    };
+    let codec = match &adapter {
+        Some(adapter) => adapter.codec(Path::new(&place)),
         None => Box::new(NoCodec),
     };
+    // Told with the first thing said to it, which may be sent before it is up.
+    let told = (saved.note.is_none() && !same_place(&place, Path::new(&saved.session.worktree)))
+        .then(|| resumed_in_home_note(&place, &saved.session.worktree));
+    if told.is_some() {
+        saved.note = told.clone();
+    }
     // Whatever the file says, numbers go on after the items that are there.
     let first_item = saved.first_item.max(1);
     let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
@@ -2629,6 +2719,7 @@ fn restore(
         pending_lines,
         mid_turn,
         asked,
+        told,
     });
     (entry, resume)
 }
@@ -2659,12 +2750,14 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         pending_lines,
         mid_turn,
         asked,
+        told,
     } = resume;
-    let (provider_id, worktree, provider_session, saved_mode, saved_model) = {
+    let (provider_id, worktree, home, provider_session, saved_mode, saved_model) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
             state.session.worktree.clone(),
+            state.session.home.clone(),
             state.provider_session.clone(),
             state.session.mode,
             state.session.requested_model.clone(),
@@ -2676,14 +2769,30 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         return;
     }
     let started = launcher
-        .prepare(&provider_id, &worktree, provider_session.as_deref(), asked)
+        .prepare(
+            &provider_id,
+            &worktree,
+            &home,
+            provider_session.as_deref(),
+            asked,
+        )
         .and_then(|prepared| {
-            launcher.launch(&prepared, &worktree, saved_mode, saved_model.as_deref())
+            launcher
+                .launch(&prepared, saved_mode, saved_model.as_deref())
+                .map(|(agent, mode)| (agent, mode, prepared))
         });
     let agent = match started {
-        Ok((agent, mode)) => {
+        Ok((agent, mode, prepared)) => {
             let mut state = entry.state.lock().unwrap();
             state.unproven = provider_session.is_some();
+            // `restore` told it where it works, and reads its lines as from
+            // there. Its home went meanwhile: it is where it began after all.
+            if told.is_some() && same_place(&prepared.place, Path::new(&worktree)) {
+                if state.note == told {
+                    state.note = None;
+                }
+                state.codec = prepared.adapter.codec(Path::new(&prepared.place));
+            }
             if state.session.mode != mode {
                 state.session.mode = mode;
                 state.publish_session();
@@ -2720,16 +2829,11 @@ fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Re
     let started = launcher.revivable(state).and_then(|prepared| {
         let model = state.session.requested_model.clone();
         launcher
-            .launch(
-                &prepared,
-                &state.session.worktree,
-                state.session.mode,
-                model.as_deref(),
-            )
-            .map(|(agent, mode)| (agent, mode, prepared.adapter))
+            .launch(&prepared, state.session.mode, model.as_deref())
+            .map(|(agent, mode)| (agent, mode, prepared))
             .map_err(Some)
     });
-    let (agent, mode, adapter) = match started {
+    let (agent, mode, prepared) = match started {
         Ok(started) => started,
         Err(why) => {
             state.not_resumable();
@@ -2739,8 +2843,9 @@ fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Re
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
     state.stdin = Some(lines);
     // The new process knows nothing of the old one's keys and requests.
-    state.codec = adapter.codec(Path::new(&state.session.worktree));
+    state.codec = prepared.adapter.codec(Path::new(&prepared.place));
     state.keys.clear();
+    state.started_in(&prepared);
     state.stop = Arc::new(Notify::new());
     state.stopping = false;
     state.interrupting = false;

@@ -196,6 +196,12 @@ which is what each CLI offers without knowing its own conversation id. Two
 sessions of the same provider in the same worktree therefore both continue the
 same, most recent conversation after a restart.
 
+For the same reason **a session that moved is started again in its
+`worktree`, not in its `home`**: in its home the CLI would not find the
+conversation. This is a known limit. It keeps its `home`, so it is still
+listed in that workspace and its tab is still there; only the agent's own
+directory is where it began, until it moves again by itself.
+
 `agents::Service::shutdown()` (called through `Core::shutdown()`) stops saving.
 The daemon going away kills the agents' terminals; without this they would be
 saved as failed and not started again.
@@ -355,9 +361,19 @@ the agent is listed.
   restart. A session or chat saved before there was one is at home in its
   `worktree`. At the start of the daemon an agent whose home is no longer a
   directory goes back to its `worktree` if that is one; where neither is, it
-  stays as it is (the repository is not known then). An agent is started
-  again in its `worktree`, wherever its home is: the CLIs find a conversation
-  by the directory it was started in.
+  stays as it is (the repository is not known then).
+- **Where an agent is started again.** A chat whose provider picks a
+  conversation up by its id from any worktree of the repository (Claude
+  Code's `--resume <id>`: `resumes_anywhere` on its adapter) is started again
+  in its `home`, after a restart and when an ended chat is continued with a
+  message, if its home is another worktree than `worktree` and still a
+  directory; else in its `worktree`. Started in its home, it is told so with
+  the next thing said to it (the app's note, as when a chat is handed a
+  worktree): its work goes on there, not in `worktree`, and it is not to make
+  another worktree for it. A terminal session is always started again in its
+  `worktree`: the resume arguments of the CLIs (`--continue`, `resume
+  --last`) find a conversation by the directory it was started in (see
+  "After a restart" under terminal sessions).
 
 An agent whose home is not in a repository's `worktrees`/`listed` (or in the
 list asked for after falling behind the bus) moves the same way: to its
@@ -462,7 +478,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   (`running: false` and `resumable: false`; the message starts with "this
   chat has ended", and gives the reason when there is one to give).
 - **A message to an ended chat that is `resumable` continues it.** The CLI is
-  started again in the same worktree on the same conversation, in the
+  started again on the same conversation (in its `home` if its work moved
+  there and the provider can, else in its `worktree`: see "Where an agent
+  belongs"), in the
   session's `mode` and with its `requested_model` (Claude Code: `--resume
   <its session id>`, as after a restart), and the message is its next turn.
   The chat keeps its id, title, transcript, cost and `started_at_ms`. The
@@ -647,8 +665,8 @@ chat was last saved:
 
 | Last saved as | After the restart |
 |---|---|
-| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
-| Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item, and the chat is `working` again |
+| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again on the same conversation, in its `home` if its work moved into another worktree that is still there (Claude Code; the agent is told so with the next thing said to it), else in its `worktree`, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
+| Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item (with the note that it works in its home, if it was started there), and the chat is `working` again |
 | Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started by the restart; `resumable` is worked out anew, and the next message starts it again if it is true (see [Routes](#routes)) |
 | Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
 

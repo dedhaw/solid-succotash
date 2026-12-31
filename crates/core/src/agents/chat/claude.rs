@@ -202,6 +202,13 @@ impl ChatAdapter for ClaudeAdapter {
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         Box::new(ClaudeCodec::new(worktree))
     }
+
+    /// `--resume <id>` finds the conversation from any worktree of the
+    /// repository (Claude Code 2.1.352, tried by hand), unlike `--continue`,
+    /// which looks in the directory it is started in only.
+    fn resumes_anywhere(&self) -> bool {
+        true
+    }
 }
 
 /// The arguments that start the CLI as a chat. `questions`: the agent may ask

@@ -3250,6 +3250,128 @@ async fn a_chat_moves_to_the_worktree_it_makes() {
     assert_eq!(again.session_of(&chat.id).home, h.dir("a"));
 }
 
+impl Harness {
+    /// A chat started in `a` that made `wt-new` for itself and moved there.
+    async fn moved_chat(&mut self) -> ChatSession {
+        let chat = self.start_in("a", Some("add a worktree")).await;
+        self.until_status(&chat.id, ChatStatus::Done).await;
+        std::fs::create_dir_all(self.new_worktree()).unwrap();
+        self.worktree_created();
+        self.settle().await;
+        assert_eq!(self.session_of(&chat.id).home, self.new_worktree());
+        self.drain();
+        chat
+    }
+
+    /// The last thing the agent answered, once the turn is over.
+    async fn answer_to(&self, id: &str, text: &str) -> String {
+        let before = self.agents.chat.transcript(id).unwrap().items.len();
+        self.agents.chat.send(id, text).await.unwrap();
+        let transcript = self
+            .until(id, |transcript| {
+                transcript.items.len() > before + 1 && transcript.session.status == ChatStatus::Done
+            })
+            .await;
+        texts(&transcript).last().unwrap().to_string()
+    }
+}
+
+/// A chat whose work moved into another worktree is carried on there after a
+/// restart: the provider finds the conversation by its id from there. The
+/// agent is told so once, with the next message.
+#[tokio::test]
+async fn a_moved_chat_is_resumed_in_its_home_after_a_restart_and_told_so() {
+    let mut h = Harness::new();
+    let chat = h.moved_chat().await;
+    h.agents.chat.shutdown();
+
+    let again = h.restarted();
+    let session = again.session_of(&chat.id);
+    assert_eq!(session.home, h.new_worktree());
+    assert_eq!(session.worktree, h.dir("a"));
+    assert_eq!(
+        again.answer_to(&chat.id, "whereami").await,
+        "Told it works in wt-new"
+    );
+    // The note is said once; the agent runs in its home.
+    assert_eq!(again.answer_to(&chat.id, "whereami").await, "in wt-new");
+    let transcript = again.agents.chat.transcript(&chat.id).unwrap();
+    // The transcript keeps the person's words only.
+    assert!(transcript.items.iter().all(|item| !matches!(
+        &item.body,
+        ChatItemBody::User { text } if text.contains("Keep working there")
+    )));
+}
+
+/// One that was in the middle of a turn picks it up in its home.
+#[tokio::test]
+async fn a_moved_chat_cut_short_is_continued_in_its_home_after_a_restart() {
+    let mut h = Harness::new();
+    let chat = h.moved_chat().await;
+    h.agents.chat.send(&chat.id, "hang on").await.unwrap();
+    h.until(&chat.id, |transcript| {
+        texts(transcript).last() == Some(&"Thinking")
+    })
+    .await;
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    let transcript = again.until_status(&chat.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript).last(), Some(&"Told it works in wt-new"));
+    assert!(transcript.items.iter().any(|item| item.body
+        == ChatItemBody::User {
+            text: CONTINUE_MESSAGE.into()
+        }));
+    assert_eq!(transcript.session.home, h.new_worktree());
+}
+
+/// If its home is gone by the time the agent is started again, it starts
+/// where it began, with nothing to be told.
+#[tokio::test]
+async fn a_moved_chat_whose_home_is_gone_is_resumed_where_it_began() {
+    let mut h = Harness::new();
+    let chat = h.moved_chat().await;
+    // Ended, then its home goes without a word to the daemon: continued where it began.
+    h.agents.chat.stop(&chat.id).await.unwrap();
+    h.until(&chat.id, |transcript| !transcript.session.running)
+        .await;
+    std::fs::remove_dir_all(h.new_worktree()).unwrap();
+    assert_eq!(h.answer_to(&chat.id, "whereami").await, "in a");
+
+    // The same after a restart, its agent alive.
+    h.agents.chat.shutdown();
+    let again = h.restarted();
+    assert_eq!(again.answer_to(&chat.id, "whereami").await, "in a");
+}
+
+/// An ended chat whose work moved is continued in its home by its next
+/// message (the agent tab's /resume, then a message).
+#[tokio::test]
+async fn an_ended_moved_chat_is_continued_in_its_home() {
+    let mut h = Harness::new();
+    let chat = h.moved_chat().await;
+    h.agents.chat.stop(&chat.id).await.unwrap();
+    h.until(&chat.id, |transcript| !transcript.session.running)
+        .await;
+    assert!(h.session_of(&chat.id).resumable);
+
+    assert_eq!(
+        h.answer_to(&chat.id, "whereami").await,
+        "Told it works in wt-new"
+    );
+    // After a restart too, ended again first.
+    h.agents.chat.stop(&chat.id).await.unwrap();
+    h.until(&chat.id, |transcript| !transcript.session.running)
+        .await;
+    h.agents.chat.shutdown();
+    let again = h.restarted();
+    assert!(!again.session_of(&chat.id).running);
+    assert_eq!(
+        again.answer_to(&chat.id, "whereami").await,
+        "Told it works in wt-new"
+    );
+}
+
 /// The same when it uses the harness's own worktree tool.
 #[tokio::test]
 async fn a_chat_moves_to_the_worktree_it_enters() {

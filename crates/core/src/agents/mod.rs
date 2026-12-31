@@ -1421,6 +1421,9 @@ fn resume_session(
 ) -> Result<()> {
     let provider = find_definition(agents_dir, &session.provider)?;
     let program = locate_installed(runner, &provider)?;
+    // Where it began, also when its home is another worktree now: a
+    // provider's resume arguments (`--continue`, `resume --last`) find the
+    // conversation from that directory only. It stays listed in its home.
     let worktree = PathBuf::from(&session.worktree);
     if !worktree.is_absolute() || !worktree.is_dir() {
         return Err(Error::Invalid(format!(
