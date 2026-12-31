@@ -1955,16 +1955,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
-  /** Dictated words go in where the caret is. They are not sent. */
+  /**
+   * Dictated words go in where the caret is. They are not sent. They come a
+   * while after the talking: who types somewhere else by then keeps the keyboard.
+   */
   const onSpoken = (spoken: string) => {
     const current = draftOf(key).text;
     const { selectionStart, selectionEnd } = input.current ?? {};
     const start = selectionStart ?? current.length;
     const next = withSpoken(current, start, selectionEnd ?? start, spoken);
-    caret.current = next.caret;
+    const at = document.activeElement;
+    const here = !at || at === document.body || input.current?.closest(".ag-bar")?.contains(at);
+    // WebKit can move the focus with the caret, so away from here neither is touched.
+    if (here) caret.current = next.caret;
     setText(next.text);
     setRecall(null);
-    focusInput();
+    if (here) focusInput();
   };
 
   const removePicture = (index: number) => {
