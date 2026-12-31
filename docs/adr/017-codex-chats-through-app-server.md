@@ -52,7 +52,7 @@ and the terminal does not depend on it.
 | `.../requestApproval` | `Permission` |
 | `turn/interrupt`, then `thread/backgroundTerminals/clean` | interrupt |
 
-Three things Codex does that the codec works around, each seen in a recording:
+Five things Codex does that the codec works around, each seen in a recording:
 
 1. **Opening a conversation with a sandbox that can write saves
    `trust_level = "trusted"` for the folder in `~/.codex/config.toml`.** So it
@@ -64,6 +64,20 @@ Three things Codex does that the codec works around, each seen in a recording:
 3. **"Always allow" for a command is an "execpolicy amendment".** It is
    offered beside plain allow and stands for a rule
    about similar commands. Where Codex keeps the rule was not tried.
+4. **A request to run a command does not say whether it would run inside the
+   sandbox.** The model can ask for its first try to be outside
+   (`sandbox_permissions: "require_escalated"`), and Codex's request then
+   looks like any other; at most it has a reason, in the model's words. The
+   raw model output (`experimentalRawEvents`, "for internal use only") does
+   not settle it: `gpt-5.6-luna` sends commands inside a script, under an id
+   that is not the request's, and a resumed conversation has no raw output at
+   all. To refuse where it is missing would refuse every command. So every
+   request for a command says, in the app's own words, that it may run
+   outside the sandbox, and has a `detail`, which keeps lists from offering
+   Allow.
+5. **Input for a command that already runs in the sandbox is not asked
+   about.** Codex tells it afterwards (`terminalInteraction`), and the chat
+   shows it. To allow `bash` or `python3` is to allow what is typed into it.
 
 ## Consequences
 
@@ -83,7 +97,12 @@ Three things Codex does that the codec works around, each seen in a recording:
   Nothing MUST be written to the person's Codex settings: no writable sandbox
   in `thread/start` or `thread/resume`, no execpolicy amendment.
 - The default MUST be to ask: `untrusted`, answered by the person. In the
-  recordings that asked even before `cat`.
+  recordings that asked before every command it started, even `cat`, and
+  every change to a file. Input for a running command is the exception above.
+- A request for a command MUST NOT look as if the sandbox held, unless Codex
+  says so itself one day.
+- What a sub-agent runs MUST be shown, asked about and ended like what the
+  chat's own turn runs.
 - A request the codec cannot show in full MUST be refused, not shown in part.
 - Codex MUST NOT be registered in `builtin_adapters` before approvals work
   (ADR-004).
@@ -96,7 +115,9 @@ Three things Codex does that the codec works around, each seen in a recording:
   `what_goes_beyond_the_command_is_shown_too`,
   `a_change_is_shown_with_every_file_it_touches`,
   `an_interrupted_turn_takes_its_commands_along`,
-  `an_interrupted_turn_takes_its_sub_agents_along`.
+  `an_interrupted_turn_takes_its_sub_agents_along`,
+  `what_a_sub_agent_does_is_shown_as_its_own`,
+  `input_for_a_running_command_is_shown`.
 - Review only for registering the adapter.
 
 ## Alternatives considered
