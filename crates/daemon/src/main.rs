@@ -8,7 +8,7 @@ use anyhow::{bail, Context as _};
 use clap::Parser;
 use tokio::net::TcpListener;
 use workspace_core::Core;
-use workspace_daemon::token_file;
+use workspace_daemon::{data_lock, token_file};
 
 /// The Workspace daemon: owns worktrees, agents and terminals on this machine.
 #[derive(Parser)]
@@ -65,7 +65,14 @@ async fn run(args: Args) -> anyhow::Result<()> {
             .context("no platform data directory; pass --data-dir")?
             .join("workspace"),
     };
+    data_lock::own(&data_dir)?;
     workspace_daemon::logging::open_file(&data_dir);
+    let addr = SocketAddr::new(args.host, args.port);
+    // Before `Core::new`, which carries on what was running: that is not to
+    // start for a daemon that ends right here.
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("could not listen on {addr}"))?;
     let core = Arc::new(Core::new(&data_dir)?);
     let (token, made) = match token {
         Some(token) => (token, false),
@@ -78,10 +85,6 @@ async fn run(args: Args) -> anyhow::Result<()> {
         }
     };
 
-    let addr = SocketAddr::new(args.host, args.port);
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("could not listen on {addr}"))?;
     tracing::info!(%addr, data_dir = %data_dir.display(), "workspaced listening");
     if made {
         let path = token_file::path(&data_dir);

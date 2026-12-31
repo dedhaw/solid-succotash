@@ -147,7 +147,10 @@ describe("before the daemon target is known", () => {
   async function loadInsideTauri() {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     vi.doMock("@tauri-apps/api/core", () => ({
-      invoke: () => new Promise((resolve) => (answer = resolve)),
+      invoke: (command: string) =>
+        command === "secrets_cmd"
+          ? Promise.resolve(null)
+          : new Promise((resolve) => (answer = resolve)),
     }));
     vi.resetModules();
     return import("./daemon");

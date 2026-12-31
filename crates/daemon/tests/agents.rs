@@ -597,6 +597,29 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
 }
 
 #[tokio::test]
+async fn going_on_after_a_limit_is_switched_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = json!({ "provider": "claude", "worktree": h.worktree() });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    // Off, and then not mentioned.
+    assert_eq!(session.get("continue_at_reset"), None);
+    let id = session["id"].as_str().unwrap();
+    let path = format!("/api/agents/chats/{id}/continue-at-reset");
+    let (status, session) = h.send("POST", &path, Some(json!({ "on": true }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session["continue_at_reset"], true);
+    let (_, session) = h.send("POST", &path, Some(json!({ "on": false }))).await;
+    assert_eq!(session.get("continue_at_reset"), None);
+
+    let (status, error) = h.send("POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    let nobody = "/api/agents/chats/nope/continue-at-reset";
+    let (status, _) = h.send("POST", nobody, Some(json!({ "on": true }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn all_of_a_long_command_can_be_had_while_it_waits_for_an_answer() {
     let h = Harness::with_scripted_chat();
     let (_, session) = h

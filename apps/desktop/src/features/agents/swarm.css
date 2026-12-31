@@ -244,6 +244,30 @@
   overflow-wrap: anywhere;
 }
 
+/* Under an agent's transcript: the reader comes back to the same place. */
+.ag-scroll[data-covered] {
+  visibility: hidden;
+}
+
+.wf-open {
+  margin: 0 0 12px 20px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: none;
+  color: var(--text-soft);
+  font: 11.5px / 18px var(--font-ui);
+  cursor: pointer;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.wf-open:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 .wf-none {
   margin: 14px 0 0;
   color: var(--text-faint);

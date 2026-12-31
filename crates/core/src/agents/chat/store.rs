@@ -12,7 +12,7 @@
 //! happens to the chat after a restart. A chat that could not be written is
 //! tried again, after longer and longer waits, until it is.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -68,10 +68,17 @@ pub(super) struct Saved {
     /// What it takes to copy the chat, and to be a copy.
     #[serde(default)]
     pub lineage: Lineage,
+    /// See `State::workflow_dirs`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflow_dirs: BTreeMap<String, String>,
     /// When a person last had the chat open, in milliseconds since the Unix
     /// epoch. Kept to the hour.
     #[serde(default)]
     pub opened_at_ms: u64,
+    /// How often the chat has gone on by itself after a usage limit since a
+    /// person last wrote.
+    #[serde(default)]
+    pub limit_tries: u32,
 }
 
 impl Saved {
@@ -97,7 +104,9 @@ impl Saved {
             note: None,
             untold: super::shell::Untold::default(),
             lineage: Lineage::default(),
+            workflow_dirs: BTreeMap::new(),
             opened_at_ms: 0,
+            limit_tries: 0,
         }
     }
 }
