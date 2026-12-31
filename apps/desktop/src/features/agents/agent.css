@@ -1121,6 +1121,22 @@
   white-space: nowrap;
 }
 
+/* A choice with a name of its own (a model): words, not something to type. */
+.ag-slash-label {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-slash-check {
+  flex: none;
+  align-self: center;
+  color: var(--text-muted);
+}
+
 .ag-slash-hint {
   color: var(--text-faint);
 }
