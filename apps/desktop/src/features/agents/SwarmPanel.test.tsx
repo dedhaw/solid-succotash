@@ -91,7 +91,7 @@ describe("SwarmPanel", () => {
     rerender(panel([agent("a", { status: "done" }), agent("b", { status: "stopped" })]));
     expect(dot()).toHaveAttribute("data-state", "stopped");
     // Its script broke, though none of its agents failed.
-    const agents = [{ index: 1, status: "done" as const }];
+    const agents = [{ index: 1, label: "one", status: "done" as const }];
     rerender(panel([flow({ status: "failed", agents })]));
     expect(dot()).toHaveAttribute("data-state", "failed");
     rerender(panel([flow({ status: "failed", agents: [] })]));
