@@ -81,13 +81,6 @@ and no VPN reminder, since a VPN has no part in reaching loopback. In the
 phone app the unchosen default is only a placeholder, so first run there
 still asks for a machine and the VPN.
 
-**Pairing link** (`PairScreen`). A `workspace://pair` link, from the QR code on
-the computer ([Pair a phone](network.md#pair-a-phone)), opens the app and asks
-"Connect to this machine?" with the address. Nothing is sent before the answer.
-The link reaches the page through `links_cmd`
-(`src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
-once. The scheme is registered in `Info.ios.plist`.
-
 **Checks before saving** (`checkDaemon`). Nothing is stored and the current
 connection is not touched until all pass:
 
@@ -104,6 +97,13 @@ connection is not touched until all pass:
    403. `/health` needs no token, so this is the step that catches a wrong
    one. Any other status counts as accepted: the daemon requires the token for
    every path under `/api`, including ones that do not exist.
+
+**Pairing link** (`PairScreen`). A `workspace://pair` link, from the QR code on
+the computer ([Pair a phone](network.md#pair-a-phone)), opens the app and asks
+"Connect to this machine?" with the address. Nothing is sent before the answer.
+The link reaches the page through `links_cmd`
+(`src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
+once. The scheme is registered in `Info.ios.plist`.
 
 **Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
 the status, and whether a token is set (never the token itself). The kind
