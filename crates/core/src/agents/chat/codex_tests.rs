@@ -857,6 +857,11 @@ fn a_question_that_cannot_be_kept_or_shown_is_refused() {
     for questions in [
         json!([asked(json!({ "isSecret": true }))]),
         json!([asked(json!({ "pickAtLeast": 2 }))]),
+        json!([asked(
+            json!({ "options": [{ "label": "x", "grants": "all" }] })
+        )]),
+        // Only one of the answers would reach Codex.
+        json!([asked(json!({})), asked(json!({ "question": "Else?" }))]),
         json!([asked(json!({ "options": [{ "label": "x".repeat(5000) }] }))]),
         json!([asked(json!({})), asked(json!({ "id": "b" }))]),
         json!([]),
@@ -865,6 +870,18 @@ fn a_question_that_cannot_be_kept_or_shown_is_refused() {
         assert!(sent(&updates)[0]["error"].is_object(), "{updates:?}");
         assert!(matches!(&updates[1], Update::Notice { .. }));
     }
+}
+
+#[test]
+fn questions_with_something_unknown_around_them_are_refused() {
+    let known = json!([{ "id": "a", "question": "What?" }]);
+    let mut ask: Value = serde_json::from_str(&asks_to_choose(known)).unwrap();
+    assert!(matches!(
+        working().decode(&ask.to_string())[..],
+        [Update::Question { .. }]
+    ));
+    ask["params"]["grants"] = json!("all");
+    assert!(sent(&working().decode(&ask.to_string()))[0]["error"].is_object());
 }
 
 #[test]
