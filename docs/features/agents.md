@@ -621,8 +621,9 @@ that made it) and its cost starts at nothing.
 - **Files are not touched.** The worktree stays as it is, also what the agent
   did to it after the message gone back to.
 - **While a turn runs** (also one that waits for an answer) a fork has what
-  came before that turn, and a `notice` item that says so; the source goes on. In a chat's first turn
-  there is nothing to copy: `400 invalid`. A rewind works at any time.
+  came before that turn, and a `notice` item that says so; the source goes
+  on. In a chat's first turn there is nothing to copy: `400 invalid`. A
+  rewind works at any time.
 - **Sub-agents and background commands** that still run belong to the
   source. In the copy they are `stopped`, and its agent is told with the
   first message not to wait for them.
@@ -1167,6 +1168,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `runShell(id, command)`, `stopShell(id, itemId)` | Runs a shell command of the person's in the chat's worktree; ends it |
+| `forkChat(id, beforeItem?)` | `POST /chats/{id}/fork`; answers with the copy's `ChatSession`. A view uses `copyChat` (`fork.ts`), which also puts the copy in the lists |
 | `renameChat(id, title)` | `POST /chats/{id}/title`; answers with the `ChatSession` |
 | `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
 | `answerQuestion(id, requestId, answers)` | Answers a question: `answers` is `{ [question text]: label \| label[] }`, one entry for every question |
@@ -1679,7 +1681,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`
-  renames the tab's chat (both below). They stand in
+  renames the tab's chat (both below). `/fork` (also `/branch`) and
+  `/rewind` (also `/checkpoint`) copy the chat, below; the list has them only
+  for a chat that can be copied (`can_fork`). They stand in
   for a provider's command of the same name.
   `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
   harness and stops the agent of the chat it leaves (`POST /stop`), unless
@@ -1691,6 +1695,25 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
+- **Fork and rewind** (`fork.ts`, `RewindList.tsx`): both go on in a copy
+  ([Forking and rewinding](#forking-and-rewinding)), and the chat itself
+  stays in the history as it was. `/fork` and the command `agents.fork`
+  ("Fork chat") open the copy in a new agent tab beside this one, also while
+  the agent works (the copy then ends before the turn that runs).
+  `/rewind` and `agents.rewind` ("Rewind chat") open a list over the text
+  bar with the messages the person sent, from the whole transcript and the
+  newest first, with the keys of the chat history below: typing filters, Up
+  and Down move, Enter chooses, Escape or a press elsewhere closes. "Rewind
+  to here", an icon beside Copy on a message, does the same for that
+  message. This tab then shows a copy that ends before the message, and the
+  message's text and pictures are in the text bar to be changed; nothing is
+  sent. Text that was in the bar comes back with Up, pictures that were in
+  it stay, and queued messages are held. The chat the tab leaves has its
+  agent stopped, as with `/clear`. Both places say that files in the
+  worktree stay as they are now. Rewinding is not offered while the agent
+  works (`/rewind` says to stop it first), and neither is offered in a
+  sub-agent's view, for a provider that cannot copy a conversation, or, for
+  a rewind, on messages from before `rewindable_from`.
 - **Chat history** (`ChatHistory.tsx`, `history.ts`): `/resume` (also
   `/history`, `/chats`) and the command `agents.history` ("Show chat
   history") open a list over the text bar with every chat of the tab's
@@ -1700,8 +1723,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   tab" on the chat the tab shows or "In another tab" on one another agent
   tab shows, what the chat is doing (`chatMark`: "Working", "Needs you" for
   a request nobody answered, "Ended" once its agent has gone; nothing for a
-  chat that waits for a message), its harness and when it last changed
-  ("3m ago"). The list has a filter field, which has the keyboard: typing
+  chat that waits for a message, or for a copy nobody has written in yet),
+  "Copy" or "Rewound" on a copy of another chat (its tooltip names that
+  one), its harness and when it last changed ("3m ago"). The list has a filter field, which has the keyboard: typing
   keeps the chats with that in their title (`/resume login` opens the list
   with `login` typed), Up and Down move the highlight, Enter opens the
   highlighted chat, and Escape or a press anywhere else closes the list;

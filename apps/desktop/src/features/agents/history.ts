@@ -21,10 +21,15 @@ export type ChatMark = "working" | "needs" | "ended";
  * (it may still be continued, see `ChatSession.resumable`).
  */
 export function chatMark(
-  chat: Pick<ChatSession, "status" | "running" | "pending">,
+  chat: Pick<
+    ChatSession,
+    "status" | "running" | "pending" | "resumable" | "forked_from" | "cost_usd"
+  >,
 ): ChatMark | null {
   if (chat.status === "needs" || chat.pending.length > 0) return "needs";
   if (chat.status === "working") return "working";
+  // A copy nobody has spoken to yet: its agent has not gone, it was never there.
+  if (chat.forked_from && chat.resumable && chat.cost_usd === null) return null;
   return chat.running ? null : "ended";
 }
 

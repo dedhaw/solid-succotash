@@ -33,6 +33,14 @@ export function newAgentTab(paneId?: string): void {
   });
 }
 
+/**
+ * Opens a chat of a workspace in a new tab beside the one that asks: in
+ * `paneId`, always another tab, bound to the chat from the start.
+ */
+export function showChatBeside(workspaceId: string, chatId: string, paneId: string): void {
+  useWorkspace.getState().openTab("agent", { ws: workspaceId, fresh: true, ref: chatId, paneId });
+}
+
 export interface ShownAgent {
   /** The chat's or the agent session's id. */
   id: string;

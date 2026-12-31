@@ -99,6 +99,7 @@ beforeEach(() => {
       const [, id = "", rest] = /^\/api\/agents\/chats\/([^/]+)(\/.*)?$/.exec(path) ?? [];
       if (rest === "/shell" && refusal) throw refusal;
       if (rest === "/messages") return said("i20", "sent");
+      if (rest === "/fork") return chats.get("c2")?.session;
       if (id && !rest) return chats.get(id);
       if (path === "/api/fs/files") return { files: ["src/main.ts"], truncated: false };
       return path.startsWith("/api/agents/chats/") ? undefined : [];
@@ -203,6 +204,16 @@ describe("a shell command in the text bar", () => {
     expect(box()).toHaveValue(" !really");
     await user.keyboard("{ArrowUp}");
     expect(box()).toHaveValue(" !important");
+  });
+
+  it("stays a message when the chat is rewound to one that starts with a !", async () => {
+    const user = userEvent.setup();
+    chats.set("c2", { session: chat({ id: "c2", running: false, resumable: true }), items: [] });
+    await show({ can_fork: true, rewindable_from: "i1", updated_at_ms: 9 }, [said("i1", "!wow")]);
+    await user.click(await screen.findByRole("button", { name: /rewind/i }));
+    await waitFor(() => expect(tab()?.ref).toBe("c2"));
+    expect(box()).toHaveValue(" !wow");
+    expect(screen.queryByText("Shell")).toBeNull();
   });
 
   it("starts a chat that has said nothing in an empty tab", async () => {

@@ -19,7 +19,8 @@
 import { CHAT_MODES, type ChatCommand, type ChatMode } from "./chat";
 
 /** What a command of the app does. The view switches on it. */
-export type AppRun = "clear" | "model" | "effort" | "mode" | "plan" | "rename" | "resume" | "stop";
+export type AppRun =
+  "clear" | "model" | "effort" | "mode" | "plan" | "rename" | "resume" | "stop" | "fork" | "rewind";
 
 export interface SlashCommand extends ChatCommand {
   /** The app runs it; it is not sent to the agent. */
@@ -100,12 +101,29 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     app: true,
     run: "stop",
   },
+  {
+    name: "fork",
+    description: "Copy this chat into a new tab, to go on from here two ways",
+    argument_hint: null,
+    aliases: ["branch"],
+    app: true,
+    run: "fork",
+  },
+  {
+    name: "rewind",
+    description: "Go back to an earlier message and say something else",
+    argument_hint: null,
+    aliases: ["checkpoint"],
+    app: true,
+    run: "rewind",
+  },
 ];
 
 /**
  * The app's commands, then the provider's that the app does not have.
  * `without`: commands of the app that have nothing to act on in this chat
- * (`effort` for a model without levels); the provider's own is listed then.
+ * (`effort` for a model without levels, `fork` for a chat that cannot be
+ * copied); the provider's own is listed then.
  */
 export function slashCommands(
   listed: readonly ChatCommand[],

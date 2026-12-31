@@ -3,6 +3,8 @@
  * approval card (`Approval`) and question card (`Question`), and the ends of turns. It keeps the end in view while the
  * agent writes, unless the reader has scrolled up.
  */
+
+import { Undo2 } from "lucide-react";
 import {
   memo,
   type ReactNode,
@@ -18,6 +20,7 @@ import { type Answer, ApprovalRow } from "./Approval";
 import { CopyButton } from "./Copy";
 import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
 import { lastOfAgent } from "./composer";
+import { FILES_STAY } from "./fork";
 import { Markdown } from "./Markdown";
 import type { MessageImage } from "./messageImages";
 import { reducedMotion } from "./motion";
@@ -54,12 +57,15 @@ const UserBubble = memo(function UserBubble({
   images,
   fresh,
   at = 0,
+  onRewind,
 }: {
   text: string;
   images?: readonly MessageImage[] | undefined;
   fresh: boolean;
   /** When it was sent. 0: it is on its way. */
   at?: number;
+  /** Goes back to before this message. */
+  onRewind?: (() => void) | undefined;
 }) {
   const long = useMemo(() => isLong(text), [text]);
   const [open, setOpen] = useState(false);
@@ -79,7 +85,20 @@ const UserBubble = memo(function UserBubble({
           {open ? "Show less" : "Show more"}
         </button>
       ) : null}
-      {text === "" ? null : <CopyButton text={text} what="message" className="ag-user-copy" />}
+      <div className="ag-user-acts">
+        {onRewind ? (
+          <button
+            type="button"
+            className="ag-rewind"
+            aria-label="Rewind to here"
+            title={`Rewind to here: go on in a new chat from before this message. ${FILES_STAY}`}
+            onClick={onRewind}
+          >
+            <Undo2 size={13} aria-hidden="true" />
+          </button>
+        ) : null}
+        {text === "" ? null : <CopyButton text={text} what="message" />}
+      </div>
     </div>
   );
 });
@@ -127,6 +146,8 @@ interface RowProps {
   onRetry?: () => void;
   /** Ends a shell command of the person's. */
   onStopShell?: ((id: string) => void) | undefined;
+  /** On a message the chat can be rewound to: goes back to before it. */
+  onRewind?: (id: string) => void;
 }
 
 /** "Retry" on the row that says the last turn failed or was stopped. */
@@ -158,10 +179,19 @@ const Row = memo(function Row({
   root,
   onRetry,
   onStopShell,
+  onRewind,
 }: RowProps): ReactNode {
   switch (item.type) {
     case "user":
-      return <UserBubble text={item.text} images={item.images} fresh={fresh} at={item.at_ms} />;
+      return (
+        <UserBubble
+          text={item.text}
+          images={item.images}
+          fresh={fresh}
+          at={item.at_ms}
+          onRewind={onRewind && (() => onRewind(item.id))}
+        />
+      );
     case "assistant":
       // Nothing to show until the first words arrive: the thinking dots cover that.
       if (item.text === "") return null;
@@ -270,6 +300,10 @@ export interface TranscriptProps {
   onRetry?: (() => void) | undefined;
   /** Ends a shell command the person ran, by its item's id. */
   onStopShell?: ((id: string) => void) | undefined;
+  /** Goes back to before a message: the messages `canRewind` names have a button that calls this. */
+  onRewind?: ((id: string) => void) | undefined;
+  /** Whether the chat can be rewound to the message with this id. */
+  canRewind?: (id: string) => boolean;
   /** What the log is called, when it is not the chat itself. */
   label?: string;
   /** Stays at the top of the transcript while it scrolls. */
@@ -300,6 +334,8 @@ export function Transcript({
   onAgent,
   onRetry,
   onStopShell,
+  onRewind,
+  canRewind,
   label = "Chat",
   head = null,
   after = null,
@@ -364,6 +400,13 @@ export function Transcript({
   const stopNow = useRef(onStopShell);
   stopNow.current = onStopShell;
   const stopShell = useCallback((id: string) => stopNow.current?.(id), []);
+  const rewindNow = useRef(onRewind);
+  rewindNow.current = onRewind;
+  const hasRewind = onRewind !== undefined;
+  const rewind = useMemo(
+    () => (hasRewind ? (id: string) => rewindNow.current?.(id) : undefined),
+    [hasRewind],
+  );
   const permission = useCallback(
     (item: PermissionItem, isNew: boolean) => (
       <Row
@@ -505,6 +548,9 @@ export function Transcript({
                   root={root}
                   onStopShell={stopShell}
                   {...(retry && block.item.id === lastOfTurn?.id ? { onRetry: retry } : {})}
+                  {...(rewind && block.item.type === "user" && canRewind?.(block.item.id)
+                    ? { onRewind: rewind }
+                    : {})}
                 />,
               ]
             : // Tool activity: calls that are over fold into one quiet row.
