@@ -468,34 +468,36 @@ fn spawn(
     let could_not = |error: std::io::Error| {
         Error::other(format!("could not start {}: {error}", shell.display()))
     };
-    let one_at_a_time = crate::process::one_at_a_time();
-    let (reader, writer) = std::io::pipe().map_err(could_not)?;
-    let mut process = tokio::process::Command::new(shell);
-    // These two take `-l` only on its own.
-    let named = |name: &str| shell.file_name().is_some_and(|file| file == name);
-    if !named("csh") && !named("tcsh") {
-        process.arg("-l");
-    }
-    process
-        .arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(writer.try_clone().map_err(could_not)?)
-        .stderr(writer)
-        .kill_on_drop(true);
-    crate::terminal::describe_no_terminal(process.as_std_mut());
-    process.envs(env);
-    // A session of its own: a group to signal, and no terminal to ask on
-    // even when the daemon was started from one.
-    // SAFETY: `new_session` makes one system call and touches no memory.
-    unsafe {
-        process.pre_exec(crate::terminal::signal::new_session);
-    }
-    let child = process.spawn().map_err(could_not)?;
-    drop(one_at_a_time);
-    // Our copies of the writing end go with it, or the output never ends.
-    drop(process);
+    let started = crate::process::start("run a command", || {
+        let (reader, writer) = std::io::pipe()?; // inside process::start
+        let mut process = tokio::process::Command::new(shell);
+        // These two take `-l` only on its own.
+        let named = |name: &str| shell.file_name().is_some_and(|file| file == name);
+        if !named("csh") && !named("tcsh") {
+            process.arg("-l");
+        }
+        process
+            .arg("-c")
+            .arg(command)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone()?)
+            .stderr(writer)
+            .kill_on_drop(true);
+        crate::terminal::describe_no_terminal(process.as_std_mut());
+        process.envs(env);
+        // A session of its own: a group to signal, and no terminal to ask on
+        // even when the daemon was started from one.
+        // SAFETY: `new_session` makes one system call and touches no memory.
+        unsafe {
+            process.pre_exec(crate::terminal::signal::new_session);
+        }
+        // Our copies of the writing end go with `process`, or the output never
+        // ends.
+        let child = process.spawn()?; // inside process::start
+        Ok((child, reader))
+    });
+    let (child, reader) = started.map_err(could_not)?;
     let group = child.id().and_then(|id| i32::try_from(id).ok());
     let group = group.ok_or_else(|| Error::other("the command has no process id"))?;
     match tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into()) {

@@ -92,6 +92,18 @@ unchanged.
   `DELETE /api/terminal/{id}` also removes the terminal.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
+- **Waiting for the system**: never on one of the async runtime's threads. The
+  thread that waits for the network runs the task it woke for, and while that
+  task blocks no request may be answered, not even `/health`. Files go through
+  `tokio::fs` or `spawn_blocking`. What can wait for the kernel or another
+  process for long (a pty, a file watch) goes through `blocking()`
+  (`crates/core/src/blocking.rs`), and never with a lock held that requests
+  take. As a net under this, `serve()` wakes the runtime every second, so one
+  stuck call costs its own request and at most a second for the others.
+- **Starting a program**: with `process::spawn` or `process::start`
+  (`crates/core/src/process.rs`), one at a time, or a pipe can leak into
+  another program and stay open (macOS). `make ci-guard` fails otherwise. A
+  start that hangs loses its turn after a second.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
   `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
   in `src/app/workspace/store.ts` (open repository, workspaces, split layout,
