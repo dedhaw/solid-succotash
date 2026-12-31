@@ -27,12 +27,14 @@ use serde_json::{json, Map, Value};
 
 use super::claude::{
     adds_worktree, bounded_hunks, bounded_output, bounded_target, head, MAX_COMMAND_BYTES,
-    MAX_JSON_BYTES, MAX_PERMISSION_DESCRIPTION_CHARS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES,
-    MAX_WRITE_BYTES,
+    MAX_JSON_BYTES, MAX_OPTION_DESCRIPTION_CHARS, MAX_OPTION_LABEL_CHARS,
+    MAX_PERMISSION_DESCRIPTION_CHARS, MAX_QUESTIONS, MAX_QUESTION_CHARS, MAX_QUESTION_HEADER_CHARS,
+    MAX_QUESTION_OPTIONS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
 };
 use super::{Beginning, ChatAdapter, ChatCodec, NoticeLevel, SubagentProgress, ToolCall, Update};
 use workspace_protocol::agents::{
-    DiffHunk, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
+    ChatQuestion, DiffHunk, PermissionDecision, PermissionDetail, QuestionOption, ToolKind,
+    ToolStatus,
 };
 
 const MAX_ERROR_CHARS: usize = 2000;
@@ -161,6 +163,12 @@ enum Ask {
     Files { item: String, changes: Vec<Value> },
     /// A tool of an MCP server, and what it is given.
     Tool { name: String, input: Value },
+    /// Not a permission: Codex has the person choose. With Codex's id for
+    /// each question.
+    Question {
+        ids: Vec<String>,
+        questions: Vec<ChatQuestion>,
+    },
 }
 
 /// An item that has started and not ended.
@@ -293,6 +301,8 @@ impl CodexCodec {
             // person's settings that it trusts the folder, for good. So the
             // sandbox that can write comes with each turn instead.
             "sandbox": "read-only",
+            // Without it Codex asks the person nothing outside its plan mode.
+            "config": { "features": { QUESTIONS: true } },
         });
         let method = match &self.beginning.session {
             Some(session) => {
@@ -735,6 +745,8 @@ impl CodexCodec {
             "item/completed" => self.item_ended(&params["item"]),
             "warning" => params["message"]
                 .as_str()
+                // Only about what is switched on here: not the person's doing.
+                .filter(|text| !text.starts_with(&format!("{UNFINISHED}{QUESTIONS}.")))
                 .map(|text| Update::Notice {
                     text: text.chars().take(MAX_ERROR_CHARS).collect(),
                     level: NoticeLevel::Warning,
@@ -1027,6 +1039,7 @@ impl CodexCodec {
             "item/commandExecution/requestApproval" => command_asked(params, &self.roots),
             "item/fileChange/requestApproval" => self.change_asked(params),
             "mcpServer/elicitation/request" => tool_asked(params),
+            "item/tool/requestUserInput" => questions_asked(params),
             _ => None,
         };
         let Some(ask) = ask else {
@@ -1094,7 +1107,7 @@ impl CodexCodec {
                     }
                 }
             }
-            Ask::Tool { .. } => {}
+            Ask::Tool { .. } | Ask::Question { .. } => {}
         }
         if let Some(reason) = reason {
             let mut words: String = reason
@@ -1112,6 +1125,14 @@ impl CodexCodec {
 
     fn put_to_person(&mut self, waiting: Waiting) -> Update {
         let request_id = uuid::Uuid::new_v4().to_string();
+        if let Ask::Question { questions, .. } = &waiting.ask {
+            let update = Update::Question {
+                request_id: request_id.clone(),
+                questions: questions.clone(),
+            };
+            self.requests.insert(request_id, waiting);
+            return update;
+        }
         let update = Update::Permission {
             request_id: request_id.clone(),
             call: self.asked_call(&waiting.ask),
@@ -1183,6 +1204,7 @@ impl CodexCodec {
                 }
             },
             Ask::Tool { name, .. } => call(name, ToolKind::Other, None),
+            Ask::Question { .. } => call("Question", ToolKind::Other, None),
         }
     }
 
@@ -1232,6 +1254,7 @@ impl CodexCodec {
             Ask::Tool { input, .. } => {
                 json(&serde_json::to_string_pretty(input).unwrap_or_default())
             }
+            Ask::Question { .. } => None,
         }
     }
 
@@ -1329,6 +1352,10 @@ impl ChatCodec for CodexCodec {
         message: Option<&str>,
         _suggestion: Option<&str>,
     ) -> Option<String> {
+        // A question has no yes or no.
+        if let Ask::Question { .. } = self.requests.get(request_id)?.ask {
+            return None;
+        }
         let Waiting { id, ask, from, .. } = self.requests.remove(request_id)?;
         let allow = decision == PermissionDecision::Allow;
         let result = match (ask, allow) {
@@ -1346,6 +1373,24 @@ impl ChatCodec for CodexCodec {
                 .insert(id.to_string(), (from, message.to_string()));
         }
         Some(json!({ "id": id, "result": result }).to_string())
+    }
+
+    /// Dismissed: Codex reads that nothing was answered, and goes on.
+    fn answer_question(
+        &mut self,
+        request_id: &str,
+        answers: Option<&[Vec<String>]>,
+    ) -> Option<String> {
+        let Ask::Question { ids, .. } = &self.requests.get(request_id)?.ask else {
+            return None;
+        };
+        let given: Map<String, Value> = ids
+            .iter()
+            .zip(answers.unwrap_or_default())
+            .map(|(id, said)| (id.clone(), json!({ "answers": said })))
+            .collect();
+        let id = self.requests.remove(request_id)?.id;
+        Some(json!({ "id": id, "result": { "answers": given } }).to_string())
     }
 
     fn whole_request(&self, request_id: &str, _tool: &str) -> Option<PermissionDetail> {
@@ -1469,6 +1514,11 @@ fn output(item: &Value) -> Option<String> {
 /// The first characters of a line in a unified diff, and of a hunk's header.
 const SIGNS: [char; 5] = [' ', '+', '-', '@', '\\'];
 
+/// The switch for questions to the person, which Codex 0.179.0 calls "under
+/// development", and how it warns of such a switch.
+const QUESTIONS: &str = "default_mode_request_user_input";
+const UNFINISHED: &str = "Under-development features enabled: ";
+
 /// How many requests can wait for the person at once.
 const MAX_REQUESTS: usize = 50;
 
@@ -1590,6 +1640,44 @@ fn tool_asked(params: &Value) -> Option<Ask> {
         }
     };
     Some(Ask::Tool { name, input })
+}
+
+/// `None` when an answer is secret, since the chat keeps what is answered,
+/// and when there is too much to show. Nothing is cut: a label goes back to
+/// Codex as the answer.
+fn questions_asked(params: &Value) -> Option<Ask> {
+    // Not there is fine for some, too long never is.
+    let text = |of: &Value, key: &str, limit: usize| {
+        let text = of[key].as_str().unwrap_or_default().trim().to_string();
+        let fits = text.chars().count() <= limit;
+        fits.then(|| (!text.is_empty()).then_some(text))
+    };
+    let mut ids = Vec::new();
+    let mut questions: Vec<ChatQuestion> = Vec::new();
+    for asked in params["questions"].as_array()? {
+        let mut options = Vec::new();
+        for option in asked["options"].as_array().into_iter().flatten() {
+            options.push(QuestionOption {
+                label: text(option, "label", MAX_OPTION_LABEL_CHARS)??,
+                description: text(option, "description", MAX_OPTION_DESCRIPTION_CHARS)?,
+            });
+        }
+        let question = text(asked, "question", MAX_QUESTION_CHARS)??;
+        // The chat tells questions apart by their words.
+        let twice = questions.iter().any(|known| known.question == question);
+        if asked["isSecret"] == true || twice || options.len() > MAX_QUESTION_OPTIONS {
+            return None;
+        }
+        ids.push(asked["id"].as_str()?.to_string());
+        questions.push(ChatQuestion {
+            question,
+            header: text(asked, "header", MAX_QUESTION_HEADER_CHARS)?,
+            options,
+            multi_select: false,
+        });
+    }
+    let some = !questions.is_empty() && questions.len() <= MAX_QUESTIONS;
+    some.then_some(Ask::Question { ids, questions })
 }
 
 fn item_of(thread: &Value, item: &Value) -> Option<(String, String)> {
