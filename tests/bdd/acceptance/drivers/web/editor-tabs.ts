@@ -1,7 +1,7 @@
 import type { VerbContext } from "@sageox/attest";
 import { click, q, read, see, textContaining } from "./page.js";
 import { typeIntoFile } from "./editor.js";
-import { openFileFromTree, selectWorktree, tabView } from "./shell.js";
+import { openFileFromTree, SHELL, selectWorktree, tabView } from "./shell.js";
 
 // Several files open in the editor (apps/desktop/src/features/editor): how
 // tabs are named when files come from several worktrees of the repository,
@@ -27,9 +27,10 @@ export const verbs = {
 
   /**
    * Opens a file of one worktree of a repository in an editor tab of its own:
-   * "New editor tab" in the sidebar has the selected worktree's files beside
-   * it. (The Environment tray does not do: it shows the files of the worktree
-   * the tab in front works in, which may be another one of the workspace.)
+   * "New editor tab" in the sidebar works in the selected worktree, so the
+   * Environment tray beside it turns to that worktree's files. (Without the
+   * new tab it shows the files of the worktree the tab in front works in,
+   * which may be another one of the workspace.)
    */
   async openFromWorktree(
     ctx: VerbContext,
@@ -37,8 +38,8 @@ export const verbs = {
   ): Promise<{ opened: boolean }> {
     const root = await selectWorktree(ctx, body.repo, body.branch);
     await click(ctx, NEW_EDITOR_TAB, "Open a new editor tab");
-    const entry = `${FRONT} nav[aria-label="Files"] button[title=${q(body.file)}]`;
-    await see(ctx, entry, `The new tab lists ${body.file} of ${body.branch}`);
+    const entry = `${SHELL} aside[aria-label="Environment"] nav[aria-label="Files"] button[title=${q(body.file)}]`;
+    await see(ctx, entry, `The tray lists ${body.file} of ${body.branch}`);
     await click(ctx, entry, `Open ${body.file}`);
     await see(
       ctx,

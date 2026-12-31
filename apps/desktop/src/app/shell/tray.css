@@ -44,11 +44,14 @@
   transition-delay: 0s;
 }
 
-/* No full agent view: the tray is the menu of the top bar's Environment button. It
+/* Not beside an agent or a file: the tray is the menu of the top bar's Environment button. It
    drops down from under the bar, over the panes, instead of sliding in from
-   the window's edge. Going from one to the other it flies: trayFlight.ts. */
+   the window's edge. Going from one to the other it flies: trayFlight.ts.
+   With its border, its row of tabs is level with the panes' tab strips and its
+   right edge with theirs. */
 .shell[data-tray-place="menu"] .env-region {
-  top: 42px;
+  top: 47px;
+  right: 20px;
 }
 
 .shell[data-tray-place="menu"] .env-tray {

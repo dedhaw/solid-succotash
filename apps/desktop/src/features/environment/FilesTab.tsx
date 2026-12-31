@@ -18,11 +18,12 @@ import {
 import { leaveTrayMenu } from "../../app/shell/leaveTrayMenu";
 import { Loader } from "../../app/ui/Loader";
 import { activeTab } from "../../app/workspace/model";
-import { useWorkspace } from "../../app/workspace/store";
+import { samePath, useWorkspace } from "../../app/workspace/store";
 import { DIAGRAMS_DIR, isDiagramFile } from "../diagrams/names";
 import { openDiagram } from "../diagrams/ref";
 import { type Entry, listDir } from "../editor/api";
 import { parentOf, useFileDrop } from "../editor/fileDrop";
+import { openFile as openInEditor, parseFileRef } from "../editor/open";
 import { type ChangeStatus, changeMarks, type FileChange } from "./changes";
 import { useEnv, useTrayWorktree } from "./data";
 import { Fold } from "./motion";
@@ -80,27 +81,19 @@ export function FileIcon({ path }: { path: string }) {
 }
 
 /**
- * Opens a file of a workspace in an editor tab, or jumps to the tab already
- * showing it. `path` is relative to the worktree: the tab's `ref`
- * (docs/ui-shell.md). The `workspace:open-file` event is for the editor panel
- * that still keeps its own open files (docs/features/editor.md). A diagram
- * (`diagrams/<name>.excalidraw`) opens as a drawing in the Diagrams tab, not
- * as its JSON.
+ * Opens a file of a workspace in an editor tab working in that worktree, or
+ * jumps to the tab already showing it. An empty editor tab is used up. A
+ * diagram (`diagrams/<name>.excalidraw`) opens as a drawing in the Diagrams
+ * tab, not as its JSON.
  */
 export function openFile(worktree: string, path: string): void {
-  const state = useWorkspace.getState();
   const [folder, file, ...deeper] = path.split("/");
   if (folder === DIAGRAMS_DIR && file && deeper.length === 0 && isDiagramFile(file)) {
     openDiagram(path);
     return;
   }
   // In that worktree: a workspace of several opens it there, not in its current one.
-  state.openTab("editor", { ref: path, wt: worktree });
-  const absolute = `${worktree.replace(/\/+$/, "")}/${path}`;
-  // After the tab's view has mounted and is listening.
-  setTimeout(() => {
-    window.dispatchEvent(new CustomEvent("workspace:open-file", { detail: { path: absolute } }));
-  }, 0);
+  openInEditor(worktree, path, undefined, worktree);
 }
 
 /** New files are green, every other change amber. */
@@ -126,7 +119,8 @@ export function FilesTab({ active }: { active: boolean }) {
   const shownFile = useWorkspace((state) => {
     const pane = state.panes.find((candidate) => candidate.id === state.focusedPane);
     const tab = pane ? activeTab(pane) : undefined;
-    return tab?.kind === "editor" ? (tab.ref ?? null) : null;
+    const file = tab?.kind === "editor" ? parseFileRef(tab.ref) : null;
+    return file && root && samePath(file.root, root) ? file.path : null;
   });
   const [picked, setPicked] = useState<string | null>(null);
   const selected = shownFile ?? picked;

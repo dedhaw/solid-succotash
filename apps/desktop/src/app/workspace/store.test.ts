@@ -443,7 +443,7 @@ describe("workspaces", () => {
 describe("panes, tabs and trays", () => {
   beforeEach(() => workspace().openRepo("r1"));
 
-  it("puts the Environment tray over a full agent view and in a menu for anything else", () => {
+  it("puts the Environment tray beside an agent or a file and in a menu for anything else", () => {
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().openTab("term");
     expect(selectSolo(workspace())).toBe(false);
@@ -507,11 +507,18 @@ describe("panes, tabs and trays", () => {
     expect(JSON.parse(localStorage.getItem("workspace.layout") ?? "{}").trayOpen).toBeUndefined();
   });
 
-  it("has the Environment menu whatever takes the main screen from the agent", () => {
-    for (const kind of ["term", "browser", "editor", "draw"] as const) {
+  it("has the Environment menu whatever else takes the main screen", () => {
+    for (const kind of ["term", "browser", "draw"] as const) {
       workspace().openTab(kind);
       expect(selectTrayPlace(workspace())).toBe("menu");
     }
+    // Untitled, then a file: the tray is their file list. A review has its own.
+    workspace().openTab("editor");
+    expect(selectTrayPlace(workspace())).toBe("over");
+    workspace().openTab("editor", { ref: "/code/app\nREADME.md" });
+    expect(selectTrayPlace(workspace())).toBe("over");
+    workspace().openTab("editor", { ref: "review:/code/app" });
+    expect(selectTrayPlace(workspace())).toBe("menu");
     workspace().closeRepo();
     expect(selectTrayPlace(workspace())).toBeNull();
   });

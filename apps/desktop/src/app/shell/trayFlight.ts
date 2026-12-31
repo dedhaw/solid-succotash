@@ -2,7 +2,7 @@
  * The Environment tray going up into the top bar's Environment button, and
  * coming back out of it.
  *
- * Over a full agent view the tray is simply there. When something else takes
+ * Over an agent or a file the tray is simply there. When something else takes
  * the stage, or part of it, the tray becomes that button's menu: so that it
  * is seen where it went, the card shrinks into the button. Back on the full
  * agent view it grows out of the button into its place. EnvTray.tsx runs it.

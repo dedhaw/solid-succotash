@@ -153,6 +153,6 @@ describe("the Files and Changes tabs", () => {
     const tab = store()
       .panes.flatMap((pane) => pane.tabs)
       .find((each) => each.kind === "editor");
-    expect(tab).toMatchObject({ ref: "README.md", wt: SWARM_PATH });
+    expect(tab).toMatchObject({ ref: `${SWARM_PATH}\nREADME.md`, wt: SWARM_PATH });
   });
 });
