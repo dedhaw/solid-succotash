@@ -342,19 +342,81 @@ async fn a_route_the_table_misses_rejects_a_missing_or_wrong_token() {
     }
 }
 
-/// Only `/health` is outside `/api`, where the token is checked.
+/// Only `/health` is outside `/api`, where the token is checked, and nothing is
+/// added to `/api` after the check, which covers only what was there before it.
 #[test]
 fn no_route_is_declared_beside_the_token_check() {
-    let app = source("lib.rs");
-    assert_eq!(strings_after(&app, ".route("), ["/health"]);
-    assert_eq!(strings_after(&app, ".nest("), ["/api"]);
-    assert!(!app.contains("_service("), "a service in lib.rs");
-    // What is merged in there says by its name that it needs no token.
-    let beside = app.split_once("    Router::new()\n").unwrap().1;
-    for merged in beside.split(".merge(").skip(1) {
-        let router = merged.split_once('(').unwrap().0;
-        assert!(router.ends_with("::public"), "{router} has no token check");
+    let App {
+        after,
+        outer,
+        elsewhere,
+        ..
+    } = app_source();
+    assert_eq!(strings_after(&outer, ".route("), ["/health"]);
+    assert_eq!(strings_after(&outer, ".nest("), ["/api"]);
+    for call in ["_service(", "fallback("] {
+        assert!(!outer.contains(call), "{call} beside the token check");
     }
+    // What is merged in there says by its name that it needs no token.
+    for (module, function) in merged(&outer) {
+        assert_eq!(function, "public", "routes::{module} has no token check");
+    }
+    for call in [".route(", ".nest(", ".merge(", "_service(", "fallback("] {
+        assert!(!after.contains(call), "{call} after the token check");
+        assert!(!elsewhere.contains(call), "{call} in lib.rs outside `app`");
+    }
+}
+
+/// `app` in lib.rs, in parts. Without comments.
+struct App {
+    /// `/api` up to the layer that checks the token.
+    before: String,
+    /// What is done to it from that layer on.
+    after: String,
+    /// The router around it.
+    outer: String,
+    /// The rest of the file.
+    elsewhere: String,
+}
+
+fn app_source() -> App {
+    let code = source("lib.rs");
+    let lines = code.lines().filter(|it| !it.trim_start().starts_with("//"));
+    let code = lines.collect::<Vec<_>>().join("\n");
+    let app = body_of(&code, "app");
+    let (api, outer) = app.split_once("\n    Router::new()").unwrap();
+    let api = api.split_once("let api = routes::router()").unwrap().1;
+    let check = api.find("auth::require_token").unwrap();
+    let check = api[..check].rfind(".layer(").unwrap();
+    App {
+        before: api[..check].into(),
+        after: api[check..].into(),
+        outer: outer.into(),
+        elsewhere: code.replace(app, ""),
+    }
+}
+
+/// The body of `pub fn name`, whatever it takes and returns.
+fn body_of<'a>(code: &'a str, name: &str) -> &'a str {
+    let starts = [format!("pub fn {name}("), format!("pub fn {name}<")];
+    let start = starts.iter().find_map(|start| code.find(start));
+    let start = start.unwrap_or_else(|| panic!("no `pub fn {name}`"));
+    let body = code[start..].split_once(" {\n").unwrap().1;
+    body.split_once("\n}").unwrap().0
+}
+
+/// The routers merged in `code`, as `routes::<module>::<function>(...)`.
+fn merged(code: &str) -> Vec<(String, String)> {
+    let calls = code.split(".merge(").skip(1);
+    calls
+        .map(|call| {
+            let path = call.split_once('(').unwrap().0.trim();
+            let router = path.strip_prefix("routes::");
+            let router = router.and_then(|it| it.split_once("::"));
+            let (module, function) = router.unwrap_or_else(|| panic!("a router merged as {path}"));
+            (module.into(), function.into())
+        })
+        .collect()
 }
 
 fn source(file: &str) -> String {
@@ -379,21 +441,24 @@ fn declared_routes() -> Vec<String> {
     let table = source("routes/mod.rs");
     // Each router that is mounted: where, in which file, and its code.
     let mut routers = vec![(String::new(), "mod".to_string(), table.clone())];
+    let mut mount = |prefix: &str, module: &str, function: &str| {
+        let code = source(&format!("routes/{module}.rs"));
+        let body = body_of(&code, function);
+        assert!(
+            !body.contains(".nest("),
+            "{module}: this test looks one level deep"
+        );
+        routers.push((prefix.into(), module.into(), body.into()));
+    };
+    for (module, function) in merged(&app_source().before) {
+        mount("", &module, &function);
+    }
     for nest in table.split(".nest(").skip(1) {
         // "/agents", agents::router())
         let (prefix, rest) = nest.split_once(',').unwrap();
         let (module, rest) = rest.trim().split_once("::").unwrap();
         let function = rest.split_once('(').unwrap().0;
-        let code = source(&format!("routes/{module}.rs"));
-        let start = format!("pub fn {function}() -> Router<AppState> {{");
-        let body = code.split_once(&start).expect(&start).1;
-        let body = body.split_once("\n}").unwrap().0;
-        assert!(
-            !body.contains(".nest("),
-            "{module}: this test looks one level deep"
-        );
-        let prefix = prefix.trim().trim_matches('"');
-        routers.push((prefix.into(), module.into(), body.into()));
+        mount(prefix.trim().trim_matches('"'), module, function);
     }
 
     let mut found = Vec::new();
@@ -412,9 +477,13 @@ fn declared_routes() -> Vec<String> {
         // A route in the same file that this did not see would go unchecked.
         let all = source(&format!("routes/{module}.rs"));
         let of_module = routers.iter().filter(|(_, of, _)| of == module);
-        let seen: usize = of_module
+        let mut seen: usize = of_module
             .map(|(.., it)| it.matches(".route(").count())
             .sum();
+        // Those that need no token, and say so by that name.
+        if all.contains("pub fn public(") {
+            seen += body_of(&all, "public").matches(".route(").count();
+        }
         assert_eq!(
             all.matches(".route(").count(),
             seen,
