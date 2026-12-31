@@ -50,7 +50,7 @@ pre{overflow:auto;padding:14px;border-radius:10px;background:#090b09;border:1px 
 <div class="eyebrow">Workspace desktop app · design of record · 30 Dec 2026</div>
 <h1>Workspace UI: screens, rules and behaviour</h1>
 <p>Every screen of the Workspace window as agreed with Dev, the rules behind them, and how the pieces move. Build the app's UI from this page: the 28 mocks below are the real markup at 1280×800, not pictures.</p>
-<span class="cta off">Clickable prototype: being built</span><a class="cta ghost" href="https://claude.ai/artifact/H6JRy2uQ9oSW8tcFDgoUgj">Open the design canvas</a>
+<a class="cta" href="https://claude.ai/artifact/SsqNN3xzR8ndq6PEhs3uM5">Open the clickable prototype</a><a class="cta ghost" href="https://claude.ai/artifact/H6JRy2uQ9oSW8tcFDgoUgj">Open the design canvas</a>
 </header>
 <nav><div role="tablist">
 <button role="tab" aria-selected="true" data-tab="decisions">Decisions</button><button role="tab" aria-selected="false" data-tab="screens">Screens</button><button role="tab" aria-selected="false" data-tab="layout">Layout and colour</button><button role="tab" aria-selected="false" data-tab="behaviour">Behaviour and motion</button><button role="tab" aria-selected="false" data-tab="build">Build notes</button>
@@ -1076,7 +1076,7 @@ derived         solo = one pane with one tab (no tab strip)
 <h2>Build notes</h2>
 <ul>
 <li><strong>Design canvas:</strong> <a href="https://claude.ai/artifact/H6JRy2uQ9oSW8tcFDgoUgj">Workspace welcome screen</a> holds the 28 artboards. It is private to Dev unless shared.</li>
-<li><strong>Clickable prototype:</strong> being built. Plain HTML, CSS and classic scripts: one core file for state and actions, one script and stylesheet per region (sidebar, top bar, stage, agent, environment, terminal and browser, diagrams). Its single-file copy is saved in the ledger as the mockup <code>workspace-clickable-prototype</code>.</li>
+<li><strong>Clickable prototype:</strong> <a href="https://claude.ai/artifact/SsqNN3xzR8ndq6PEhs3uM5">Workspace prototype</a>. Plain HTML, CSS and classic scripts: one core file for state and actions, one script and stylesheet per region (sidebar, top bar, stage, agent, environment, terminal and browser, diagrams). Its single-file copy is saved in the ledger as the mockup <code>workspace-clickable-prototype</code>.</li>
 <li><strong>App code:</strong> <code>apps/desktop/src/app/</code> (shell, tokens) and <code>apps/desktop/src/features/*</code> (agents, terminal, browser, diagrams, worktrees). Feature docs: <code>docs/features/</code>. None of it was changed by this design work.</li>
 <li><strong>Other work in flight:</strong> branch <code>feat/welcome-ui</code> (worktree <code>.claude/worktrees/welcome-ui</code>) owns the live welcome screen and its animations.</li>
 </ul>

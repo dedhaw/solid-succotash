@@ -1,0 +1,85 @@
+/* Sidebar (one element that morphs between pill and tray) and the welcome prompt. Prefix: sb- */
+
+/* ---------- welcome ---------- */
+#welcome { display: grid; place-items: center; transition: opacity var(--med) var(--ease), transform var(--med) var(--ease), visibility 0s linear 0s; }
+#app[data-repo="open"] #welcome { opacity: 0; transform: scale(0.94); visibility: hidden; pointer-events: none; transition: opacity var(--med) var(--ease), transform var(--med) var(--ease), visibility 0s linear var(--med); }
+.sb-open { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: 15px; transition: color var(--fast) ease, transform var(--fast) ease; }
+.sb-open:hover { color: var(--text); }
+.sb-open:active { transform: translateY(1px); }
+.sb-keys { display: flex; gap: 3px; }
+.sb-key { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 5px; background: var(--hover); color: var(--text-soft); font: 11px var(--sans); transition: background-color var(--fast) ease; }
+.sb-open:hover .sb-key { background: var(--active); }
+
+/* ---------- the box: pill <-> tray ---------- */
+/* Pill: 7 + 36 + 24 + 36 + 7 wide, 7 + 36 + 7 tall. Tray: 264 wide, from 48px below the window top to 16px above its bottom. */
+#sidebar { width: 110px; height: 50px; border-radius: 25px; background: var(--tray); box-shadow: var(--tray-shadow); overflow: hidden;
+  transition: width var(--slow) var(--ease) 60ms, height var(--slow) var(--ease) 60ms; }
+#app[data-sidebar="open"] #sidebar { width: var(--side-w); height: calc(100% - 64px); transition-delay: 0ms; }
+
+/* footer buttons live at the box's bottom-left corner and travel with transforms */
+.sb-foot { position: absolute; left: 7px; bottom: 7px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--hover); color: var(--muted);
+  transition: transform var(--slow) var(--ease) 60ms, background-color var(--fast) ease, color var(--fast) ease; }
+.sb-foot:hover { background: var(--active); color: var(--text); }
+.sb-foot > svg { transition: transform var(--fast) ease; }
+.sb-foot:active > svg { transform: scale(0.88); }
+.sb-account { color: var(--accent); }
+.sb-settings { transform: translateX(60px); }
+#app[data-sidebar="open"] .sb-foot { transition-delay: 0ms, 0ms, 0ms; }
+#app[data-sidebar="open"] .sb-account { transform: translate(7px, -7px); }
+#app[data-sidebar="open"] .sb-settings { transform: translate(207px, -7px); }
+
+/* ---------- tray content ---------- */
+/* Laid out at the tray's full width all the time so nothing reflows while the box grows. */
+.sb-content { position: absolute; left: 0; top: 0; bottom: 64px; width: var(--side-w); padding: 14px 10px 0; visibility: hidden; transition: visibility 0s linear var(--fast); }
+#app[data-sidebar="open"] .sb-content { visibility: visible; transition-delay: 0s; }
+
+.sb-item { margin-bottom: 3px; opacity: 0; transform: translateY(8px); transition: opacity var(--fast) ease, transform var(--fast) ease; }
+#app[data-sidebar="open"] .sb-item { opacity: 1; transform: none;
+  transition: opacity var(--med) var(--ease) calc(240ms + var(--i, 0) * 26ms), transform var(--med) var(--ease) calc(240ms + var(--i, 0) * 26ms); }
+/* a row being removed collapses and fades; a row just added grows from nothing */
+#sidebar .sb-item.sb-leaving { height: 0 !important; margin-bottom: 0; opacity: 0; overflow: hidden; pointer-events: none; transition: height var(--med) var(--ease), margin-bottom var(--med) var(--ease), opacity var(--fast) ease; }
+#sidebar .sb-item.sb-entering { overflow: hidden; transition: height var(--med) var(--ease); animation: ws-rise var(--med) var(--ease); }
+
+.sb-list { position: relative; }
+.sb-label { color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; }
+.sb-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 10px 5px; }
+.sb-head-add { padding: 13px 2px 1px 10px; }
+
+/* sliding highlight behind the selected workspace */
+.sb-hl { position: absolute; left: 0; right: 0; top: 0; height: 0; border-radius: 10px; background: var(--hover); opacity: 0; pointer-events: none;
+  transition: transform var(--med) var(--ease), height var(--med) var(--ease), opacity var(--fast) ease; }
+#app[data-sidebar="open"] .sb-hl.sb-on { opacity: 1; transition: transform var(--med) var(--ease), height var(--med) var(--ease), opacity var(--med) ease 240ms; }
+.sb-hl.sb-snap { transition: none !important; }
+
+/* workspace row: a wide button plus hover actions laid over its right edge */
+.sb-ws { position: relative; border-radius: 10px; }
+.sb-row { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: 10px; background: none; color: var(--muted); text-align: left;
+  transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) ease; }
+.sb-row:hover { background: var(--raised); color: var(--text-soft); }
+.sb-row:active { transform: scale(0.985); }
+.sb-row.sb-sel { color: var(--text); }
+.sb-row.sb-sel:hover { background: none; color: var(--text); }
+.sb-row.sb-active, .sb-row.sb-active:hover { background: var(--hover); color: var(--text); }
+.sb-row-ws { align-items: flex-start; height: auto; padding: 8px 10px; }
+.sb-ico { display: flex; color: var(--faint); }
+.sb-row-ws .sb-ico { padding-top: 2px; }
+.sb-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.sb-branch { font-family: var(--mono); font-size: 12.5px; }
+.sb-sub { color: var(--faint); font-size: 11.5px; }
+.sb-title { flex: 1; min-width: 0; }
+.sb-branch, .sb-sub, .sb-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-row > .sb-sub { flex: none; max-width: 110px; }
+.sb-meta { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 2px; transition: opacity var(--fast) ease; }
+.sb-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: transparent; transition: background-color var(--med) ease, transform var(--med) var(--ease); }
+.sb-dot.sb-none { transform: scale(0); }
+.sb-dot.sb-working { animation: ws-pulse 1.6s ease-in-out infinite; }
+.sb-hint { color: var(--faint); font-size: 11px; }
+
+.sb-acts { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; opacity: 0; transform: translateX(4px); pointer-events: none; transition: opacity var(--fast) ease, transform var(--fast) ease; }
+.sb-ws:hover .sb-acts, .sb-ws:focus-within .sb-acts { opacity: 1; transform: none; pointer-events: auto; }
+.sb-ws:hover .sb-meta, .sb-ws:focus-within .sb-meta { opacity: 0; }
+/* the actions are a little wider than the dot and hint they replace: fade the end of long names under them */
+.sb-ws:hover .sb-text, .sb-ws:focus-within .sb-text { -webkit-mask-image: linear-gradient(to left, transparent 10px, #000 30px); mask-image: linear-gradient(to left, transparent 10px, #000 30px); }
+.sb-act { width: 24px; height: 24px; border-radius: 7px; }
+.sb-act:hover { background: var(--active); }
+.sb-act-close:hover { color: var(--danger); }
