@@ -16,7 +16,7 @@ import { newAgentTab } from "../../features/agents/show";
 import { tabKind, tabKinds } from "../../features/tabKinds";
 import { PlusIcon, XIcon } from "../icons/ws";
 import { type Pane, type Tab, type TabKind, tabTitle } from "../workspace/model";
-import { useWorkspace } from "../workspace/store";
+import { samePath, tabRoot, tabWorkspace, useWorkspace } from "../workspace/store";
 import { RenameField, startRename, useIsRenaming } from "./rename";
 import { type Kept, keepLeaving, menuPlace } from "./stageGeometry";
 import { armTabDrag, growTab, motionOk, registerStrip, startTrack } from "./tabDrag";
@@ -52,6 +52,25 @@ function titleOf(tab: Tab, label: string): string {
   return label;
 }
 
+/**
+ * The branch of the worktree a tab works in (`tabRoot`), while its workspace
+ * holds more than one: what the tab's worktree chip says. Null otherwise.
+ */
+export function useTabWorktree(tab: Tab): string | null {
+  return useWorkspace((state) => {
+    const workspace = tabWorkspace(state, tab);
+    if (!workspace || workspace.draft || workspace.worktrees.length < 2) return null;
+    const root = tabRoot(state, tab);
+    if (root === null) return null;
+    return workspace.worktrees.find((each) => samePath(each.path, root))?.branch ?? null;
+  });
+}
+
+/** The chip's short form of a branch: its last part ("feat/login" → "login"). */
+export function shortBranch(branch: string): string {
+  return branch.split("/").filter(Boolean).pop() ?? branch;
+}
+
 interface TabButtonProps {
   pane: Pane;
   tab: Tab;
@@ -72,6 +91,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
   const active = !leaving && pane.active === tab.id;
   const { Icon, Label, label } = tabKind(tab.kind);
   const title = titleOf(tab, label);
+  const worktree = useTabWorktree(tab);
   const classes = ["st-tab"];
   if (active) classes.push("st-active");
   if (first) classes.push("st-first");
@@ -135,6 +155,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
         tabIndex={0}
         aria-selected={active}
         className="st-tab-main"
+        title={worktree !== null ? `${title} · ${worktree}` : undefined}
         ref={main}
         onClick={() => activateTab(pane.id, tab.id)}
         onDoubleClick={(event) => {
@@ -169,6 +190,11 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
             <span className="st-tab-title">{title}</span>
           </>
         )}
+        {worktree !== null && !renaming ? (
+          <span className="st-tab-wt">
+            {shortBranch(worktree)}
+          </span>
+        ) : null}
       </div>
       <button
         type="button"
