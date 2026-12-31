@@ -296,6 +296,68 @@ pub struct WorktreesListed {
     pub worktrees: Vec<String>,
 }
 
+/// How a repository's new worktrees are made ready to work in. Answer of
+/// `GET` and `PATCH /api/worktrees/repos/{id}/setup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSetup {
+    /// Patterns kept by the daemon, in gitignore syntax: which ignored files
+    /// are copied from the main worktree, besides those `include` names.
+    pub copy: String,
+    /// The text of `.worktreeinclude` in the main worktree, if there is one.
+    pub include: Option<String>,
+    /// What a new worktree would get now, relative to the main worktree. At
+    /// most 50; `matches_total` counts them all.
+    pub matches: Vec<CopyMatch>,
+    pub matches_total: usize,
+    /// What is wrong with the patterns or the file, in words for the user.
+    pub problems: Vec<String>,
+}
+
+/// An ignored file or folder that is copied into new worktrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyMatch {
+    pub path: String,
+    /// A folder, copied with everything in it.
+    pub dir: bool,
+}
+
+/// Body of `PATCH /api/worktrees/repos/{id}/setup`. What is left out stays
+/// as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRepoSetup {
+    #[serde(default)]
+    pub copy: Option<String>,
+}
+
+/// Something that was to be copied into a new worktree and was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopySkipped {
+    /// Relative to the worktree.
+    pub path: String,
+    pub reason: String,
+}
+
+/// Payload of the `worktrees` / `copied` event: ignored files were copied
+/// into a new worktree, or could not be. Not published when there was
+/// nothing to copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeCopied {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Absolute path of the new worktree.
+    pub path: String,
+    /// How many of the files and folders asked for were copied. One that was
+    /// already there is neither copied nor skipped.
+    pub copied: usize,
+    /// The first of what was left out, and why.
+    pub skipped: Vec<CopySkipped>,
+    pub skipped_total: usize,
+    /// Why nothing could be copied at all.
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
