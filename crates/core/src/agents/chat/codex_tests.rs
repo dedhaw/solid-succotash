@@ -217,12 +217,33 @@ fn an_interrupt_before_the_turn_has_an_id_is_not_lost() {
     let mut codec = opened();
     codec.user_message("go");
     assert_eq!(codec.interrupt().unwrap(), "");
+    // The answer to `turn/start` names the turn, but Codex refuses to
+    // interrupt it before it has said that it started.
+    let answer = r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#;
+    assert_eq!(codec.decode(answer), []);
+    assert_eq!(codec.interrupt().unwrap(), "");
     let started = said("turn/started", json!({ "turn": { "id": "turn-1" } }));
     let lines = sent(&codec.decode(&started));
     assert_eq!(lines[0]["method"], "turn/interrupt");
-    // The answer to `turn/start` names the turn too: once is enough.
-    let answer = r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#;
-    assert_eq!(codec.decode(answer), []);
+    assert_eq!(lines[0]["params"]["turnId"], "turn-1");
+
+    // Refused all the same, and the turn goes on: not kept from the person.
+    let refused = json!({ "id": lines[0]["id"], "error": { "code": -32600,
+        "message": "no active turn to interrupt" } });
+    assert!(matches!(
+        &codec.decode(&refused.to_string())[..],
+        [Update::Notice { text, .. }] if text.contains("no active turn")
+    ));
+    // Of a turn that is over it is no news.
+    codec.decode(&over("completed"));
+    codec.user_message("go");
+    codec.decode(&said("turn/started", json!({ "turn": { "id": "turn-2" } })));
+    codec.interrupt();
+    let ended = json!({ "turn": { "id": "turn-2", "status": "completed" } });
+    codec.decode(&said("turn/completed", ended));
+    let id = codec.next_id;
+    let refused = json!({ "id": id, "error": { "code": -32600, "message": "no" } });
+    assert_eq!(codec.decode(&refused.to_string()), []);
 
     // Before the conversation is open: the message is not sent at all.
     let mut codec = CodexCodec::new(Path::new("/w"));
@@ -236,6 +257,90 @@ fn an_interrupt_before_the_turn_has_an_id_is_not_lost() {
         updates.last(),
         Some(Update::TurnEnd { ok: false, .. })
     ));
+}
+
+#[test]
+fn an_interrupt_with_nothing_to_interrupt_does_not_eat_the_next_message() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.interrupt();
+    codec.hello();
+    codec.user_message("go");
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    let lines = sent(&codec.decode(&open_answer(2)));
+    assert_eq!(lines[0]["method"], "turn/start");
+    assert_eq!(lines[0]["params"]["input"][0]["text"], "go");
+    let started = said("turn/started", json!({ "turn": { "id": "turn-1" } }));
+    assert_eq!(codec.decode(&started), [Update::TurnStart]);
+}
+
+#[test]
+fn what_a_sub_agent_does_is_shown_as_its_own() {
+    let mut codec = working();
+    let turn = |status: &str| json!({ "turn": { "id": "t-a", "status": status } });
+    let item = |state: &str, item: Value| {
+        let method = format!("item/{state}");
+        sub_said("sub-a", &method, json!({ "item": item }))
+    };
+    codec.decode(&sub_said("sub-a", "turn/started", turn("inProgress")));
+    let task = json!({ "type": "userMessage", "id": "u",
+        "content": [{ "type": "text", "text": "run it" }] });
+    let updates = codec.decode(&item("started", task));
+    assert!(matches!(&updates[..],
+        [Update::Subagent { key, prompt: Some(prompt), .. }] if key == "t-a" && prompt == "run it"));
+
+    let run = json!({ "type": "commandExecution", "id": "exec-9", "command": "sleep 9",
+        "status": "inProgress" });
+    let updates = codec.decode(&item("started", run));
+    assert!(matches!(&updates[..],
+        [Update::Tool { parent: Some(parent), .. }] if parent == "t-a"));
+    let says = json!({ "type": "agentMessage", "id": "m", "text": "started" });
+    assert!(matches!(&codec.decode(&item("completed", says))[..],
+        [Update::SubagentText { parent, text }] if parent == "t-a" && text == "started"));
+
+    // The chat's own turn ends first: the sub-agent goes on, in the
+    // background, and so does its command.
+    let updates = codec.decode(&over("completed"));
+    assert!(matches!(&updates[..],
+        [Update::SubagentProgress { key, .. }, Update::TurnEnd { ok: true, .. }] if key == "t-a"));
+    let updates = codec.decode(&sub_said("sub-a", "turn/completed", turn("completed")));
+    assert!(matches!(&updates[..],
+        [Update::ToolBackground { key: command }, Update::ToolEnd { key, status: ToolStatus::Done, .. }]
+            if command == "exec-9" && key == "t-a"));
+    assert!(codec.has_work());
+}
+
+#[test]
+fn input_for_a_running_command_is_shown() {
+    let mut codec = working();
+    let typed = |text: &str| {
+        said(
+            "item/commandExecution/terminalInteraction",
+            json!({ "itemId": "exec-1", "processId": "1", "stdin": text }),
+        )
+    };
+    assert_eq!(codec.decode(&typed("")), []);
+    for (text, target) in [("rm -r x\n", "rm -r x"), ("a\nb\u{3}", "a\\nb\\u{3}")] {
+        let updates = codec.decode(&typed(text));
+        assert!(
+            matches!(&updates[..], [Update::Tool { call, .. }, Update::ToolEnd { .. }]
+                if call.tool == "Input" && call.target.as_deref() == Some(target)),
+            "{updates:?}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_sign_in_is_said_in_words() {
+    for info in [
+        json!("unauthorized"),
+        json!({ "httpConnectionFailed": { "httpStatusCode": 401 } }),
+    ] {
+        let error = json!({ "message": "unexpected status 401", "codexErrorInfo": info });
+        let turn = json!({ "turn": { "id": "turn-1", "status": "failed", "error": error } });
+        let updates = working().decode(&said("turn/completed", turn));
+        assert!(updates.iter().any(|update| matches!(update,
+            Update::TurnEnd { error: Some(error), .. } if error.contains("not signed in"))));
+    }
 }
 
 #[test]

@@ -8,8 +8,9 @@
 //!   which takes two answers from Codex. Until then messages wait here.
 //! - A message sent during a turn would join that turn. The chat counts a
 //!   turn for each message, so one that comes too early waits here too.
-//! - Interrupting a turn leaves its commands running. They are ended with a
-//!   request of their own.
+//! - Interrupting a turn leaves its commands and its sub-agents running. They
+//!   are ended with requests of their own.
+//! - Sub-agents have conversations of their own, told about in between.
 //!
 //! Everything about permissions is said for this conversation alone: Codex
 //! is told to ask, whatever the person's own settings say, and nothing is
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::claude::{adds_worktree, bounded_hunks, bounded_output, bounded_target};
-use super::{ChatAdapter, ChatCodec, NoticeLevel, ToolCall, Update};
+use super::{ChatAdapter, ChatCodec, NoticeLevel, SubagentProgress, ToolCall, Update};
 use workspace_protocol::agents::{PermissionDecision, ToolKind, ToolStatus};
 
 const MAX_ERROR_CHARS: usize = 2000;
@@ -49,7 +50,8 @@ enum Asked {
     Turn,
     /// To end the commands a turn left behind.
     Clean,
-    Interrupt,
+    /// To interrupt this turn.
+    Interrupt(String),
 }
 
 /// An item that has started and not ended.
@@ -58,6 +60,17 @@ struct OpenItem {
     keys: Vec<String>,
     /// It is a command, which can go on after its turn.
     command: bool,
+    /// The conversation of the sub-agent it belongs to.
+    thread: Option<String>,
+}
+
+/// The last turn of a sub-agent. Each is a row of its own in the chat.
+#[derive(Default)]
+struct SubagentTurn {
+    /// The turn that runs.
+    turn: Option<String>,
+    /// The key of its row, once it has one and until it is over.
+    row: Option<String>,
 }
 
 struct CodexCodec {
@@ -81,8 +94,8 @@ struct CodexCodec {
     /// The turn is to be interrupted as soon as it has an id.
     interrupt_wanted: bool,
     items: HashMap<String, OpenItem>,
-    /// The conversations of sub-agents, each with the turn that runs in it.
-    subagents: HashMap<String, Option<String>>,
+    /// The sub-agents, by conversation.
+    subagents: HashMap<String, SubagentTurn>,
     /// The last turn was cut short and nothing new was started: a sub-agent
     /// that starts now is a late one of that turn.
     cut_short: bool,
@@ -136,7 +149,7 @@ impl CodexCodec {
         }
         let params = json!({
             "cwd": self.cwd,
-            // The strictest there is: asks before every command and change,
+            // The strictest there is: asks before a command starts or a file changes,
             // unless a rule in the person's settings allows it.
             "approvalPolicy": "untrusted",
             // The person, not a model that reviews on their behalf.
@@ -179,8 +192,8 @@ impl CodexCodec {
 
     fn interrupt_turn(&mut self, turn: &str) -> String {
         self.interrupt_wanted = false;
-        let params = json!({ "threadId": self.thread, "turnId": turn });
-        self.request(Asked::Interrupt, "turn/interrupt", params)
+        let thread = self.thread.clone().unwrap_or_default();
+        self.interrupt_in(&thread, turn)
     }
 
     /// Ends the commands a conversation has left running.
@@ -191,38 +204,154 @@ impl CodexCodec {
 
     /// Ends what a sub-agent does: its turn, whose end then ends its
     /// commands, or only the commands if it has no turn.
-    fn end_subagent(&mut self, thread: &str, turn: Option<&str>) -> Update {
-        let Some(turn) = turn else {
-            return self.clean(thread);
-        };
-        let params = json!({ "threadId": thread, "turnId": turn });
-        Update::Send(self.request(Asked::Interrupt, "turn/interrupt", params))
+    fn end_subagent(&mut self, thread: &str) -> Update {
+        match self.subagents.get(thread).and_then(|one| one.turn.clone()) {
+            Some(turn) => Update::Send(self.interrupt_in(thread, &turn)),
+            None => self.clean(thread),
+        }
     }
 
-    /// Codex says something about the conversation of a sub-agent. What it
-    /// writes and does is not shown, but it must end with the turn.
+    fn interrupt_in(&mut self, thread: &str, turn: &str) -> String {
+        let params = json!({ "threadId": thread, "turnId": turn });
+        self.request(Asked::Interrupt(turn.into()), "turn/interrupt", params)
+    }
+
+    /// The row of a sub-agent's turn, made if there is none yet.
+    fn subagent_row(&mut self, thread: &str, task: Option<&str>) -> (String, Option<Update>) {
+        let one = self.subagents.entry(thread.into()).or_default();
+        if let Some(row) = &one.row {
+            return (row.clone(), None);
+        }
+        let row = one.turn.clone().unwrap_or_else(|| thread.into());
+        one.row = Some(row.clone());
+        let made = Update::Subagent {
+            key: row.clone(),
+            name: "Sub-agent".into(),
+            description: task.map(bounded_target),
+            prompt: task.map(str::to_string),
+            parent: None,
+            background: false,
+        };
+        (row, Some(made))
+    }
+
+    /// Codex says something about the conversation of a sub-agent.
     fn subagent_told(&mut self, method: &str, params: &Value) -> Vec<Update> {
         let Some(thread) = params["threadId"].as_str() else {
             return Vec::new();
         };
-        let turn = params["turn"]["id"].as_str();
+        let item = &params["item"];
         match method {
             "turn/started" => {
-                self.subagents
-                    .insert(thread.into(), turn.map(str::to_string));
+                let turn = params["turn"]["id"].as_str().map(str::to_string);
+                let one = SubagentTurn { turn, row: None };
+                self.subagents.insert(thread.into(), one);
                 if self.cut_short {
-                    return vec![self.end_subagent(thread, turn)];
+                    return vec![self.end_subagent(thread)];
                 }
+                Vec::new()
             }
-            "turn/completed" => {
-                let known = self.subagents.insert(thread.into(), None).is_some();
-                if known && params["turn"]["status"].as_str() != Some("completed") {
-                    return vec![self.clean(thread)];
-                }
+            "turn/completed" if self.subagents.contains_key(thread) => {
+                self.subagent_over(thread, params["turn"]["status"].as_str())
             }
-            _ => {}
+            // One that is being ended has no row any more.
+            _ if self.cut_short => Vec::new(),
+            "item/started" if item["type"] == "userMessage" => {
+                let task = item["content"][0]["text"].as_str();
+                self.subagent_row(thread, task).1.into_iter().collect()
+            }
+            "item/started" => {
+                let (row, made) = self.subagent_row(thread, None);
+                let mut updates: Vec<Update> = made.into_iter().collect();
+                updates.extend(self.item_started(item, Some((thread, &row))));
+                updates
+            }
+            "item/completed" if item["type"] == "agentMessage" => {
+                let (parent, made) = self.subagent_row(thread, None);
+                let text = item["text"].as_str().unwrap_or_default().to_string();
+                let mut updates: Vec<Update> = made.into_iter().collect();
+                updates.push(Update::SubagentText { parent, text });
+                updates
+            }
+            "item/completed" => self.item_ended(item),
+            "item/commandExecution/terminalInteraction" => {
+                let (row, made) = self.subagent_row(thread, None);
+                let mut updates: Vec<Update> = made.into_iter().collect();
+                updates.extend(self.typed(params, Some(row)));
+                updates
+            }
+            _ => Vec::new(),
         }
-        Vec::new()
+    }
+
+    fn subagent_over(&mut self, thread: &str, status: Option<&str>) -> Vec<Update> {
+        let ok = status == Some("completed");
+        let ended = self
+            .subagents
+            .insert(thread.into(), SubagentTurn::default());
+        let mut updates = Vec::new();
+        let mut left = Vec::new();
+        self.items.retain(|_, item| {
+            let its = item.thread.as_deref() == Some(thread);
+            if its {
+                left.extend(item.keys.iter().map(|key| (key.clone(), item.command)));
+            }
+            !its || (ok && item.command)
+        });
+        for (key, command) in left {
+            updates.push(if ok && command {
+                Update::ToolBackground { key }
+            } else {
+                ended_as(key, ToolStatus::Stopped)
+            });
+        }
+        if let Some(row) = ended.and_then(|one| one.row) {
+            updates.push(ended_as(
+                row,
+                match status {
+                    Some("completed") => ToolStatus::Done,
+                    Some("interrupted") => ToolStatus::Stopped,
+                    _ => ToolStatus::Failed,
+                },
+            ));
+        }
+        if !ok {
+            updates.push(self.clean(thread));
+        }
+        updates
+    }
+
+    /// Input for a command that runs. Codex does not ask about it (inside
+    /// its sandbox) and tells it afterwards: it gets a row.
+    fn typed(&mut self, params: &Value, parent: Option<String>) -> Vec<Update> {
+        let text = params["stdin"].as_str().unwrap_or_default();
+        // Without any it only looks at what the command has printed.
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let shown = text.strip_suffix('\n').unwrap_or(text);
+        let shown = if shown.contains(char::is_control) {
+            shown.escape_debug().to_string()
+        } else {
+            shown.to_string()
+        };
+        self.next_id += 1;
+        let key = format!("typed-{}", self.next_id);
+        let call = ToolCall {
+            tool: "Input".into(),
+            kind: ToolKind::Command,
+            target: Some(bounded_target(&shown)),
+            description: Some("Typed into a command that was running".into()),
+            summary: None,
+        };
+        vec![
+            Update::Tool {
+                key: key.clone(),
+                call,
+                parent,
+            },
+            ended_as(key, ToolStatus::Done),
+        ]
     }
 
     /// An answer to a request of ours.
@@ -258,10 +387,9 @@ impl CodexCodec {
                 updates
             }
             (Asked::Initialize | Asked::Open, Some(error)) => self.cannot_open(error),
-            (Asked::Turn, None) => {
-                let turn = message["result"]["turn"]["id"].as_str();
-                self.turn_is(turn).into_iter().collect()
-            }
+            // It names the turn, but Codex refuses to interrupt that before
+            // it has said `turn/started`.
+            (Asked::Turn, None) => Vec::new(),
             (Asked::Turn, Some(error)) => {
                 self.busy = false;
                 self.interrupt_wanted = false;
@@ -276,8 +404,15 @@ impl CodexCodec {
                 level: NoticeLevel::Warning,
                 once: false,
             }],
-            // The turn was over already: its end is on its way or was read.
-            (Asked::Interrupt, _) | (Asked::Clean, None) => Vec::new(),
+            (Asked::Interrupt(turn), Some(error)) if self.runs(&turn) => vec![Update::Notice {
+                text: format!(
+                    "Codex did not interrupt its work: {error}. Stop the agent to end it."
+                ),
+                level: NoticeLevel::Warning,
+                once: false,
+            }],
+            // An error: the turn was over already.
+            (Asked::Interrupt(_), _) | (Asked::Clean, None) => Vec::new(),
         }
     }
 
@@ -292,13 +427,17 @@ impl CodexCodec {
             .collect()
     }
 
+    /// True if this turn of the chat or of a sub-agent has not ended.
+    fn runs(&self, turn: &str) -> bool {
+        let of_subagents = self.subagents.values().map(|one| &one.turn);
+        of_subagents
+            .chain([&self.turn])
+            .any(|one| one.as_deref() == Some(turn))
+    }
+
     /// The running turn is this one. A line to write if it is to be
     /// interrupted.
     fn turn_is(&mut self, turn: Option<&str>) -> Option<Update> {
-        // Answered after its end was read.
-        if !self.busy {
-            return None;
-        }
         self.turn = Some(turn?.to_string());
         self.interrupt_wanted
             .then(|| Update::Send(self.interrupt_turn(turn.unwrap_or_default())))
@@ -330,7 +469,8 @@ impl CodexCodec {
                     _ => Vec::new(),
                 }
             }
-            "item/started" => self.item_started(&params["item"]),
+            "item/started" => self.item_started(&params["item"], None),
+            "item/commandExecution/terminalInteraction" => self.typed(params, None),
             "item/completed" => self.item_ended(&params["item"]),
             "warning" => params["message"]
                 .as_str()
@@ -349,9 +489,17 @@ impl CodexCodec {
         let ok = turn["status"].as_str() == Some("completed");
         let mut updates = Vec::new();
         if ok {
+            for key in self.subagents.values().filter_map(|one| one.row.clone()) {
+                let progress = SubagentProgress {
+                    background: Some(true),
+                    ..Default::default()
+                };
+                updates.push(Update::SubagentProgress { key, progress });
+            }
             // What still runs was left running on purpose.
-            self.items.retain(|_, item| item.command);
-            for item in self.items.values() {
+            self.items
+                .retain(|_, item| item.command || item.thread.is_some());
+            for item in self.items.values().filter(|item| item.thread.is_none()) {
                 updates.extend(
                     item.keys
                         .iter()
@@ -365,13 +513,16 @@ impl CodexCodec {
             updates.push(self.clean(&thread));
             // Codex lets sub-agents go on.
             self.cut_short = true;
-            for (thread, turn) in self.subagents.clone() {
-                updates.push(self.end_subagent(&thread, turn.as_deref()));
+            let threads: Vec<String> = self.subagents.keys().cloned().collect();
+            for thread in threads {
+                updates.push(self.end_subagent(&thread));
+                // The chat ends the row itself.
+                self.subagents.entry(thread).or_default().row = None;
             }
         }
         updates.push(Update::TurnEnd {
             ok,
-            error: error_text(&turn["error"]),
+            error: turn_error(&turn["error"]),
             duration_ms: turn["durationMs"].as_u64(),
             cost_usd: None,
             origin: (!self.ours).then(|| "codex".to_string()),
@@ -386,7 +537,13 @@ impl CodexCodec {
         updates
     }
 
-    fn item_started(&mut self, item: &Value) -> Vec<Update> {
+    /// `subagent`: the conversation it belongs to and the row of its turn.
+    fn item_started(&mut self, item: &Value, subagent: Option<(&str, &str)>) -> Vec<Update> {
+        let row = |key: String, call| Update::Tool {
+            key,
+            call,
+            parent: subagent.map(|(_, row)| row.to_string()),
+        };
         let Some(id) = item["id"].as_str() else {
             return Vec::new();
         };
@@ -397,7 +554,7 @@ impl CodexCodec {
             for (index, change) in item["changes"].as_array().into_iter().flatten().enumerate() {
                 let key = format!("{id}#{index}");
                 keys.push(key.clone());
-                updates.push(tool(key, self.file_call(change)));
+                updates.push(row(key, self.file_call(change)));
             }
         } else if let Some(call) = self.call(item) {
             if command {
@@ -406,15 +563,21 @@ impl CodexCodec {
                     updates.push(Update::MakesWorktree {
                         key: id.into(),
                         names: Some(bounded_target(unwrapped(line))),
-                        for_subagent: false,
+                        for_subagent: subagent.is_some(),
                     });
                 }
             }
             keys.push(id.to_string());
-            updates.push(tool(id.into(), call));
+            updates.push(row(id.into(), call));
         }
         if !keys.is_empty() {
-            self.items.insert(id.into(), OpenItem { keys, command });
+            let thread = subagent.map(|(thread, _)| thread.to_string());
+            let open = OpenItem {
+                keys,
+                command,
+                thread,
+            };
+            self.items.insert(id.into(), open);
         }
         updates
     }
@@ -583,7 +746,8 @@ impl ChatCodec for CodexCodec {
         Some(match self.turn.clone() {
             Some(turn) => self.interrupt_turn(&turn),
             None => {
-                self.interrupt_wanted = true;
+                // Kept for a turn that is on its way, not for a later one.
+                self.interrupt_wanted = self.busy || !self.waiting.is_empty();
                 String::new()
             }
         })
@@ -600,15 +764,21 @@ impl ChatCodec for CodexCodec {
     }
 
     fn has_work(&self) -> bool {
-        self.items.values().any(|item| item.command) || self.subagents.values().any(Option::is_some)
+        self.items.values().any(|item| item.command)
+            || self.subagents.values().any(|one| one.turn.is_some())
     }
 }
 
-fn tool(key: String, call: ToolCall) -> Update {
-    Update::Tool {
+/// The end of a row there is nothing more to say about.
+fn ended_as(key: String, status: ToolStatus) -> Update {
+    Update::ToolEnd {
         key,
-        call,
-        parent: None,
+        status,
+        added: None,
+        removed: None,
+        output: None,
+        diff: None,
+        diff_truncated: false,
     }
 }
 
@@ -623,6 +793,25 @@ fn turn_end(ok: bool, error: Option<String>) -> Update {
         output_tokens: None,
         num_turns: None,
     }
+}
+
+/// Why a turn failed. Codex words a missing sign-in as the answer of a web
+/// server.
+fn turn_error(error: &Value) -> Option<String> {
+    let info = &error["codexErrorInfo"];
+    let refused = |about: &Value| about["httpStatusCode"] == 401;
+    let signed_out = info == "unauthorized"
+        || info
+            .as_object()
+            .is_some_and(|info| info.values().any(refused));
+    if signed_out {
+        return Some(
+            "Codex is not signed in, or its sign-in has run out. Sign in under Settings, \
+             Agent accounts, and send the message again."
+                .into(),
+        );
+    }
+    error_text(error)
 }
 
 fn error_text(error: &Value) -> Option<String> {
