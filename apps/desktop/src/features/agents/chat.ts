@@ -218,6 +218,14 @@ export interface ChatSession {
   seq: number;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
+  /**
+   * The worktree the chat belongs to: `worktree` at the start; for a chat
+   * started with `make_worktree`, the first worktree credited or handed to it.
+   * Missing on an older daemon: `worktree` then.
+   */
+  home?: string;
+  /** Started with `make_worktree` and has no worktree of its own yet. Missing on an older daemon. */
+  awaiting_worktree?: boolean;
 }
 
 export interface ChatTranscript {
