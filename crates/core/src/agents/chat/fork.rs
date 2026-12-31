@@ -72,6 +72,14 @@ impl Lineage {
         }
     }
 
+    /// True for a copy that begins at the end of another conversation,
+    /// wherever that is: its agent took the copy when it started. Started
+    /// again it would also take what was said there since.
+    pub fn copies_an_open_end(&self) -> bool {
+        let start = self.start.as_ref();
+        start.is_some_and(|start| start.session.is_some() && start.at.is_none())
+    }
+
     /// The agent says its conversation is `id`; so far the chat knew
     /// `known`. False if this is not the chat's own conversation: a copy
     /// that still names its source's.
@@ -273,6 +281,7 @@ impl State {
             title,
             // Its agent is not started before something is said to it.
             running: false,
+            asleep: false,
             status: ChatStatus::Idle,
             resumable: true,
             cost_usd: None,

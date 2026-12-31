@@ -472,3 +472,33 @@ fn a_turn_that_ends_while_the_agent_thinks_ends_the_thinking() {
     );
     assert_eq!(updates.first(), Some(&Update::Activity(None)));
 }
+
+#[test]
+fn work_that_would_end_with_the_process_is_known() {
+    let mut codec = codec();
+    assert!(!codec.has_work());
+    // Whatever kind of task it is, and whether or not a row shows it.
+    let tasks = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks });
+    decode(
+        &mut codec,
+        tasks(json!([{ "task_id": "m1", "task_type": "monitor" }])),
+    );
+    assert!(codec.has_work());
+    decode(&mut codec, tasks(json!([])));
+    assert!(!codec.has_work());
+    // A line that says nothing about the tasks is read as none.
+    decode(
+        &mut codec,
+        json!({ "type": "system", "subtype": "background_tasks_changed" }),
+    );
+    assert!(!codec.has_work());
+
+    decode(&mut codec, uses("t1", "Read", json!({ "file_path": "/a" })));
+    assert!(!codec.has_work());
+    // It will wake itself later: nothing says when that is over.
+    decode(
+        &mut codec,
+        uses("t2", "CronCreate", json!({ "cron": "0 9 * * *" })),
+    );
+    assert!(codec.has_work());
+}

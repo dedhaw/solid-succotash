@@ -849,6 +849,7 @@ describe("helpers", () => {
       chats: [
         chat({ id: "live", status: "idle" }),
         chat({ id: "old", status: "done", running: false }),
+        chat({ id: "asleep", status: "done", running: false, asleep: true }),
         chat({ id: "shown", status: "failed", running: false }),
       ],
       sessions: [
@@ -869,8 +870,13 @@ describe("helpers", () => {
       agentRows(state, { path: "/code/app" }, open)
         .map((row) => row.key)
         .sort();
-    expect(keys()).toEqual(["chat:live"]);
-    expect(keys(new Set(["shown", "s-old"]))).toEqual(["chat:live", "chat:shown", "term:s-old"]);
+    expect(keys()).toEqual(["chat:asleep", "chat:live"]);
+    expect(keys(new Set(["shown", "s-old"]))).toEqual([
+      "chat:asleep",
+      "chat:live",
+      "chat:shown",
+      "term:s-old",
+    ]);
   });
 
   it("names a chat by its title, and lists the chat started last first", () => {

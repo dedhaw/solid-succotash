@@ -65,6 +65,8 @@ describe("chatMark", () => {
     // Between turns with its agent alive: nothing to say.
     expect(chatMark(chat({ status: "idle" }))).toBeNull();
     expect(chatMark(chat({ status: "done" }))).toBeNull();
+    // Shut down while idle: it did not end.
+    expect(chatMark(chat({ status: "done", running: false, asleep: true }))).toBeNull();
   });
 
   it("reads a request nobody answered as waiting, whatever the status says", () => {
