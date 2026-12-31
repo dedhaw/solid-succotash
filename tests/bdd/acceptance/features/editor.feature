@@ -21,18 +21,12 @@ Feature: Editor
     Then Dana sees editor tabs for "notes.txt" that tell "review" and "rework" apart
     And Dana sees that the editor shows a file of the worktree "repo-25-rework"
 
-  # FINDING (issue 244, new shell): the editor saves with Cmd/Ctrl+S and nothing else.
-  # Closing a file with unsaved changes offers Discard or Cancel, and there is
-  # no Save control, so a phone or tablet cannot save a file at all. The old
-  # editor offered "Save and close". Red until the editor has a way to save
-  # without a keyboard.
-  @finding
-  Scenario: Sam saves a file from a device with no keyboard
-    Given Sam has the repository "repo-26" in Workspace
-    And Sam has Workspace open and connected to the machine
-    And Sam has selected the "main" worktree of "repo-26"
-    When Sam adds "seen on the phone" to the file "notes.txt" and saves it without a keyboard
-    Then Sam still sees "seen on the phone" in the file "notes.txt" of "repo-26" after reloading Workspace
+  Scenario: Robin saves a file on a phone, with no Cmd or Ctrl key
+    Given Robin has the repository "repo-26" in Workspace
+    And Robin has Workspace open and connected to the machine
+    And Robin has "repo-26" open on the phone
+    When Robin adds "seen on the phone" to the file "notes.txt" on the phone and taps Save
+    Then Robin has "seen on the phone" in the file "notes.txt" of "repo-26" on the machine
 
   Scenario: Dana keeps her unsaved text when its worktree is removed
     Given Dana has the repository "repo-27" in Workspace

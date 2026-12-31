@@ -58,15 +58,6 @@ export const verbs = {
     return { unsaved: true };
   },
 
-  /** Opens a file of the selected worktree and types into it without saving. */
-  async typeWithoutSavingInSelected(
-    ctx: VerbContext,
-    body: { file: string; text: string },
-  ): Promise<{ unsaved: boolean }> {
-    await typeIntoFile(ctx, body.file, body.text);
-    return { unsaved: true };
-  },
-
   /**
    * Reads the names of the open editor tabs. With `file` opened in the
    * worktrees `first` and `second` of one workspace, each tab goes by the
@@ -156,7 +147,6 @@ export const verbsMeta = {
   openFromRepository: { title: "Open a file of a repository in the editor" },
   openFromWorktree: { title: "Open a file of a worktree in the editor" },
   typeWithoutSaving: { title: "Type into a file of a worktree without saving" },
-  typeWithoutSavingInSelected: { title: "Type into a file without saving" },
   toldApart: { title: "Read how the open files are named" },
   listsFilesOf: { title: "Read which worktree the editor says the file is in" },
   goneNotice: { title: "Read what the editor says about a file whose worktree is gone" },

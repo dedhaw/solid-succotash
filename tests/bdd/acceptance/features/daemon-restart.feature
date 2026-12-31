@@ -16,9 +16,6 @@ Feature: The daemon restarts
     And Dana finds her "Editor" tab still open
     And Dana sees the terminal answer "pwd" with "/repo-45"
 
-  # FINDING (issue 254): the new shell's prompt is written over the old output.
-  # PR 273 fixes it: remove the tag once that is merged.
-  @finding
   Scenario: Dana still reads what her terminal said before the daemon restarted
     Given Dana works on the machine "spare-4"
     And Dana has the repository "repo-48" in Workspace
