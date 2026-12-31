@@ -1,7 +1,14 @@
 import type { VerbContext } from "@sageox/attest";
 import { daemonCall, repoPath } from "../daemon/api.js";
-import { clickText, read } from "./page.js";
-import { closeSettings, openSettings } from "./shell.js";
+import { clickText, read, see } from "./page.js";
+import {
+  closeSettings,
+  openSettings,
+  WORKSPACE_ROW,
+  WORKSPACES,
+  WORKTREE_ROW,
+  workspaces,
+} from "./shell.js";
 import { openTerminal, runIn } from "./terminal.js";
 import { openWorktreesPage } from "./worktrees.js";
 
@@ -166,6 +173,58 @@ export const verbs = {
   },
 
   /**
+   * Whether a worktree is on the Worktrees page, marked "not in workspaces",
+   * and absent from the sidebar. The page lists it first: only then does its
+   * absence from the sidebar mean anything.
+   */
+  async outsideWorkspaces(
+    ctx: VerbContext,
+    body: { repo: string; branch: string },
+  ): Promise<{ listed: boolean; marked: boolean; inSidebar: boolean; sidebar: string[] }> {
+    const entry = await openWorktreesPage(ctx, body.repo);
+    const project = `(repo) => {
+      const row = (${ROW})(repo, ${JSON.stringify(body.branch)});
+      const says = (row?.querySelector(".wt-flags")?.textContent ?? "").trim();
+      return { listed: row !== null, says };
+    }`;
+    const found = await read<{ listed: boolean; says: string }>(
+      ctx,
+      entry,
+      project,
+      `Look for ${body.branch} of ${body.repo} on the Worktrees page`,
+      { done: "(value) => value.listed" },
+    );
+    await closeSettings(ctx);
+    const sidebar = await workspaces(ctx, body.branch, "Read the workspaces in the sidebar");
+    return {
+      listed: found?.listed ?? false,
+      marked: found?.says.includes("not in workspaces") ?? false,
+      inSidebar: sidebar.path !== "",
+      sidebar: sidebar.branches,
+    };
+  },
+
+  /** Shows a worktree made outside Workspace among the workspaces, from the Worktrees page. */
+  async showInWorkspaces(
+    ctx: VerbContext,
+    body: { repo: string; branch: string },
+  ): Promise<{ asked: boolean }> {
+    const entry = await openWorktreesPage(ctx, body.repo);
+    await clickText(
+      ctx,
+      { within: entry, candidates: "button", text: `Show ${body.branch} in workspaces` },
+      `Show ${body.branch} among the workspaces`,
+    );
+    await see(
+      ctx,
+      `${entry} button[title="Hide from workspaces"]`,
+      "The page says it is one of the workspaces",
+    );
+    await closeSettings(ctx);
+    return { asked: true };
+  },
+
+  /**
    * Whether Workspace has stopped pointing at a worktree that is gone: the
    * sidebar no longer lists it and does not mark it as the selected one.
    * `selected` says what is selected instead ("" for nothing: no repository
@@ -179,13 +238,15 @@ export const verbs = {
     const project = `(shell) => {
       // With no repository open the last list stays in the page, out of reach.
       const rows = Array.from(
-        shell.querySelectorAll('nav[aria-label="Workspace"] section[aria-label="Workspaces"] li > button'),
+        shell.querySelectorAll(${JSON.stringify(`${WORKSPACES} ${WORKSPACE_ROW}, ${WORKSPACES} ${WORKTREE_ROW}`)}),
       ).filter((row) => !row.closest('[inert], [aria-hidden="true"]'));
       // The first line of a row's title is its path; more may follow (its pull request).
       const pathOf = (row) => (row?.getAttribute("title") ?? "").split("\\n")[0];
       return {
         stillListed: rows.some((row) => pathOf(row) === ${JSON.stringify(gone)}),
-        selected: pathOf(rows.find((row) => row.getAttribute("aria-current") === "true")),
+        selected: pathOf(rows.find((row) =>
+          row.matches(${JSON.stringify(WORKSPACE_ROW)}) && row.getAttribute("aria-current") === "true",
+        )),
       };
     }`;
     const found = await read<{ stillListed: boolean; selected: string }>(
@@ -213,5 +274,7 @@ export const verbsMeta = {
   dirtyFromTerminal: { title: "Leave an uncommitted file from a terminal" },
   refresh: { title: "Refresh the worktree list" },
   uncommitted: { title: "Look for the uncommitted-changes mark" },
+  outsideWorkspaces: { title: "Look for a worktree that is not one of the workspaces" },
+  showInWorkspaces: { title: "Show a worktree among the workspaces" },
   deselected: { title: "Check that no removed worktree is still selected" },
 };

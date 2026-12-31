@@ -28,7 +28,7 @@ describe("Canvas", () => {
       </>,
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The diagram editor could not start.canvas is not supported",
+      "The diagram editor stopped working. canvas is not supported",
     );
     expect(screen.getByText("the rest")).toBeInTheDocument();
     // Its fonts come from this app, never from a public CDN.

@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{bail, Context as _};
 use clap::Parser;
@@ -31,11 +32,24 @@ struct Args {
     data_dir: Option<PathBuf>,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    // It has been read. What the daemon starts (terminals, agents, git and its
+    // hooks) inherits its environment, and has no business with the token.
+    // Before anything else runs: the environment is not safe to change while
+    // another thread reads it.
+    std::env::remove_var("WORKSPACE_TOKEN");
+    let runtime = tokio::runtime::Runtime::new()?;
+    let ended = runtime.block_on(run(args));
+    // Dropped, it would wait for a write to a disk that hangs, for good. It
+    // needs a moment to take down agents that would not leave.
+    runtime.shutdown_timeout(Duration::from_millis(250));
+    ended
+}
+
+async fn run(args: Args) -> anyhow::Result<()> {
     workspace_daemon::logging::init();
 
-    let args = Args::parse();
     let token = args.token.filter(|t| !t.is_empty());
     if !args.host.is_loopback() && token.is_none() {
         bail!(
@@ -85,8 +99,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("shutting down");
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
-            core.shutdown();
-            core.gone().await;
+            core.quit().await;
         }
     }
     Ok(())

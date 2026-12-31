@@ -468,6 +468,32 @@ async fn websocket_resets_a_client_that_fell_behind_instead_of_leaving_gaps() {
 }
 
 #[tokio::test]
+async fn clear_forgets_the_output_for_every_client() {
+    let daemon = daemon().await;
+    let id = daemon.sh("printf 'one\\ntwo\\n$ '; read line").await;
+    let mut socket = daemon.attach(&id).await;
+    output_until(&mut socket, |text| text.ends_with("$ ")).await;
+
+    let clear = format!("/api/terminal/{id}/clear");
+    let (status, body) = daemon.call("POST", &clear, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The client that was there starts over from the line that is left.
+    let next = timeout(PATIENCE, socket.next()).await.unwrap().unwrap();
+    assert_eq!(next.unwrap(), Message::text(r#"{"type":"reset"}"#));
+    let next = timeout(PATIENCE, socket.next()).await.unwrap().unwrap();
+    assert_eq!(next.unwrap(), Message::binary(&b"$ "[..]));
+    // And so does one that comes later.
+    let mut later = daemon.attach(&id).await;
+    assert_eq!(output_until(&mut later, |text| text == "$ ").await, "$ ");
+
+    daemon
+        .call("DELETE", &format!("/api/terminal/{id}"), None)
+        .await;
+    let (status, _) = daemon.call("POST", &clear, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn kill_ends_the_process_and_keeps_the_terminal_and_its_output() {
     let daemon = daemon().await;
     let id = daemon.sh("printf ready; read line").await;

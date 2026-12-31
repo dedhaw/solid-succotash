@@ -49,9 +49,9 @@ a remote client uses.
 - `apps/desktop/src-tauri/src/lib.rs` starts the embedded daemon on a loopback
   port and gives the UI only its URL and token.
 - `Core::shutdown()` in `crates/core/src/lib.rs`, with the test
-  `after_shutdown_what_was_running_is_there_at_the_next_start`. `Core::gone()`
-  then waits, for a few seconds at most, until the agents of chats have ended
-  their commands.
+  `after_shutdown_what_was_running_is_there_at_the_next_start`. `Core::quit()`
+  calls it, waits until the agents of chats have ended their commands, and
+  takes 3 seconds at most.
 - Review only: nothing stops UI code from keeping state it should not.
 
 ## Alternatives considered
