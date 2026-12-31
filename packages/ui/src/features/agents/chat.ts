@@ -618,6 +618,19 @@ export interface ChatSession {
    * message. Missing otherwise.
    */
   still_working?: boolean;
+  /**
+   * The agent has a command running that waits for a pull request's checks,
+   * or merges one; also after the turn, for a command in the background.
+   * Missing otherwise, and on an older daemon.
+   */
+  pull_step?: PullStep;
+}
+
+/** What a chat's agent is doing about a pull request right now. */
+export interface PullStep {
+  kind: "checks" | "merging";
+  /** The pull request's number, when the command names it. */
+  number?: number;
 }
 
 /** Where a chat was copied from. The source may be gone since. */

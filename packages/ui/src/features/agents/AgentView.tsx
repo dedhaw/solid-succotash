@@ -153,6 +153,7 @@ import {
   writtenPath,
 } from "./messageImages";
 import { Pictures } from "./Pictures";
+import { pullStepText, pullStepTitle } from "./pullStep";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
 import { RewindList } from "./RewindList";
@@ -740,6 +741,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const busy = turn || pendingShown;
   /** The turn is over and a sub-agent goes on; a message can be sent all the same. */
   const stillWorking = !turn && session?.still_working === true;
+  /** A command of the agent's waits for a pull request's checks, or merges one. */
+  const pullStep = session?.status === "needs" ? undefined : session?.pull_step;
   /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
   const activity = session?.status === "working" ? session.activity : undefined;
   const thinking = pendingShown || activity !== undefined || showsThinking(items, session?.status);
@@ -750,7 +753,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const status =
     session && turn
       ? session.status
-      : pendingShown || stillWorking
+      : pendingShown || stillWorking || pullStep
         ? "working"
         : ended
           ? "done"
@@ -2461,6 +2464,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             {chatMode && !noServers ? <McpNote servers={servers} onOpen={showServers} /> : null}
             {session && stillWorking ? (
               <StillWorking subagents={session.subagents} onStop={stopTurn} />
+            ) : null}
+            {pullStep ? (
+              <span className="ag-still ag-pull-step" role="status" title={pullStepTitle(pullStep)}>
+                {pullStepText(pullStep)}
+              </span>
             ) : null}
             {neverAsks ? (
               <span

@@ -58,6 +58,12 @@ const STATUS_WORDS: Record<Workspace["status"], string> = {
   done: "done",
 };
 
+/** What an agent at work is said to do when it waits for a pull request's checks, or merges one. */
+const WAIT_WORDS: Record<NonNullable<Workspace["waits"]>, string> = {
+  checks: "waiting on checks",
+  merging: "merging",
+};
+
 /** "2m", "1h 5m"; nothing under a minute. */
 function elapsed(since: number, now: number): string {
   const minutes = Math.floor((now - since) / 60_000);
@@ -73,6 +79,7 @@ export function subtitle(workspace: Workspace, harness: string | null, now: numb
   // A draft nobody has asked an agent in: there is nothing of it but the row.
   if (workspace.draft && harness === null) return "no worktree yet";
   let words = STATUS_WORDS[workspace.status];
+  if (workspace.status === "working" && workspace.waits) words = WAIT_WORDS[workspace.waits];
   if (workspace.status === "working" && typeof workspace.since === "number") {
     const time = elapsed(workspace.since, now);
     if (time) words = `${words} ${time}`;

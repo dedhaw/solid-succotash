@@ -9,8 +9,8 @@ use tokio::sync::broadcast::Receiver;
 use workspace_protocol::agents::{
     ActivityKind, AnswerPermission, AnswerQuestion, ChatActivity, ChatDeltaEvent, ChatItem,
     ChatItemBody, ChatItemEvent, ChatMode, ChatSession, ChatStatus, ChatTranscript, ContextUsage,
-    DiffHunk, NoticeLevel, PermissionDecision, PermissionStatus, PermissionSuggestion,
-    QuestionAnswer, QuestionStatus, RateLimit, StartChat, ToolKind, ToolStatus,
+    DiffHunk, NoticeLevel, PermissionDecision, PermissionStatus, PermissionSuggestion, PullStep,
+    PullStepKind, QuestionAnswer, QuestionStatus, RateLimit, StartChat, ToolKind, ToolStatus,
 };
 use workspace_protocol::Event;
 
@@ -2739,6 +2739,27 @@ impl Harness {
     pub(super) fn nudge(&self, id: &str) {
         self.agents.chat.set_mode(id, ChatMode::Auto).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_chat_says_that_its_agent_waits_for_a_pull_requests_checks() {
+    let h = Harness::new();
+    let session = h.start(Some("greenlight")).await;
+    // The turn is over, and the command that waits goes on behind it.
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(
+        transcript.session.pull_step,
+        Some(PullStep {
+            kind: PullStepKind::Checks,
+            number: Some(12),
+        })
+    );
+    // The command ended: nothing is waited for any more.
+    h.nudge(&session.id);
+    let transcript = h
+        .until(&session.id, |transcript| results(transcript) == 2)
+        .await;
+    assert_eq!(transcript.session.pull_step, None);
 }
 
 #[tokio::test]

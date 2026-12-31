@@ -663,6 +663,23 @@ describe("a running chat", () => {
     expect(screen.queryByText("A sub-agent still works")).toBeNull();
   });
 
+  it("says that the agent waits for a pull request's checks, or merges it", async () => {
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    const checks = { kind: "checks" as const, number: 532 };
+    act(() => emit("session", chat({ status: "done", pull_step: checks, seq: 9 })));
+    expect(screen.getByText("Waiting on checks of #532")).toHaveAttribute("role", "status");
+    // The turn is over, and the agent is not done: its command goes on.
+    expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
+    act(() =>
+      emit("session", chat({ status: "working", pull_step: { kind: "merging" }, seq: 10 })),
+    );
+    expect(screen.getByText("Merging a pull request")).toBeInTheDocument();
+    act(() => emit("session", chat({ status: "done", seq: 11 })));
+    expect(screen.queryByText(/Waiting on checks|Merging/)).toBeNull();
+    expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "done");
+  });
+
   it("stops with the button, and sends the next message to the same chat", async () => {
     const user = userEvent.setup();
     await show();
