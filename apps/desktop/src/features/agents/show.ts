@@ -1,9 +1,10 @@
 /**
- * Brings an agent's tab to the front in a workspace. An agent has one home
- * workspace (`agentsOf`, app/workspace/store.ts): the worktrees it created
- * do not list it.
+ * Brings an agent's tab to the front in a workspace, and says which tabs show
+ * an agent. An agent has one home workspace (`agentsOf`,
+ * app/workspace/store.ts): the worktree it made for itself once it has moved
+ * there, and never a worktree it only created.
  */
-import { findTab, type Tab } from "../../app/workspace/model";
+import { activeTab, findTab, type Pane, type Tab } from "../../app/workspace/model";
 import {
   agentsOf,
   findTabAnywhere,
@@ -13,6 +14,7 @@ import {
 } from "../../app/workspace/store";
 import { useAgentData } from "./agentData";
 import { knownChats } from "./chat";
+import { moveDraft } from "./drafts";
 
 /** Keys of "New agent tab". The first is the one buttons show. */
 export const NEW_AGENT_SHORTCUT = ["Mod+N", "Ctrl+N"];
@@ -48,6 +50,51 @@ export interface ShownAgent {
   kind: "chat" | "terminal";
   /** Provider id, to give a terminal agent's tab the right harness. */
   provider?: string;
+}
+
+/**
+ * The agent tabs bound to this chat or terminal agent (`tab.ref`), with their
+ * panes, in one workspace's stage: the selected one's unless another is named.
+ */
+export function agentTabs(agentId: string, workspaceId?: string): { pane: Pane; tab: Tab }[] {
+  if (agentId === "") return [];
+  const state = useWorkspace.getState();
+  const panes =
+    workspaceId === undefined || workspaceId === state.workspaceId
+      ? state.panes
+      : (state.parked[workspaceId]?.panes ?? []);
+  return panes.flatMap((pane) =>
+    pane.tabs
+      .filter((tab) => tab.kind === "agent" && tab.ref === agentId)
+      .map((tab) => ({ pane, tab })),
+  );
+}
+
+/** A tab bound to this agent is the one in front in its pane on screen: the person can see it. */
+export function agentInFront(agentId: string): boolean {
+  return agentTabs(agentId).some(({ pane, tab }) => activeTab(pane)?.id === tab.id);
+}
+
+/**
+ * The agent moved from one workspace into another (a worktree it made for
+ * itself): every tab of the old workspace's stage that is bound to it moves
+ * to the new workspace's stage (`moveTabToWorkspace`), with what was typed in
+ * it (`moveDraft`), and keeps the agent. Returns the ids of the tabs moved.
+ */
+export function takeAgentTabsAlong(agentId: string, from: string, to: string): string[] {
+  const moved: string[] = [];
+  for (const { tab } of agentTabs(agentId, from)) {
+    const state = useWorkspace.getState();
+    const scope = tabWorkspace(state, tab)?.id ?? from;
+    // The text goes first, so the tab finds it in the new workspace when it gets there.
+    moveDraft(tab.id, scope, to);
+    // Found in `from`'s stage just now, so it moves.
+    if (!state.moveTabToWorkspace(tab.id, to)) continue;
+    // Still bound to its agent, whatever the tab saw while it waited.
+    state.updateTab(tab.id, { ref: agentId });
+    moved.push(tab.id);
+  }
+  return moved;
 }
 
 /**

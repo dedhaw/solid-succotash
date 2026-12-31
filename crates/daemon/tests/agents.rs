@@ -1021,10 +1021,16 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
                 "provider": "claude",
                 "worktree": h.worktree(),
             },
+            "moved": true,
+            "from": h.worktree(),
         })
     );
     let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
     assert_eq!(sessions[0]["spawned"], json!([new]));
+    // It made the worktree to work in: that is where it belongs now, though
+    // it was started elsewhere.
+    assert_eq!(sessions[0]["home"], json!(new));
+    assert_eq!(sessions[0]["worktree"], h.worktree());
 
     // Who made it is also listed on its own, for when the session is gone.
     let (status, spawned) = h.send("GET", "/api/agents/spawned", None).await;
@@ -1366,6 +1372,32 @@ async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_
     let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
     assert_eq!(chats[0]["spawned"], json!([made]));
     assert_eq!(chats[0]["home"], made);
+
+    // A chat that was not waiting for a worktree is told to work in the one
+    // it is handed just the same: it belongs there from then on.
+    let (_, other) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree() })),
+        )
+        .await;
+    assert_eq!(other["home"], h.worktree());
+    let handed = std::path::Path::new(&h.worktree()).join("wt-handed");
+    std::fs::create_dir_all(&handed).unwrap();
+    let handed = handed.to_str().unwrap().to_string();
+    let other_uri = format!(
+        "/api/agents/chats/{}/worktrees",
+        other["id"].as_str().unwrap()
+    );
+    let (status, other) = h
+        .send("POST", &other_uri, Some(json!({ "path": handed })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other["home"], handed);
+    assert_eq!(other["worktree"], h.worktree());
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats[1]["home"], handed);
 
     for (uri, body, wanted) in [
         (

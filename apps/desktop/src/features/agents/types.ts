@@ -24,8 +24,14 @@ export interface Session {
   id: string;
   /** Provider id. */
   provider: string;
-  /** Absolute path on the daemon's machine. */
+  /** Absolute path on the daemon's machine: where it was started. It never changes. */
   worktree: string;
+  /**
+   * The worktree the agent belongs to: `worktree` at the start, then the
+   * worktree it made for itself. Back to `worktree` when that one is removed.
+   * Missing on an older daemon: `worktree` then.
+   */
+  home?: string;
   terminal_id: string;
   title: string;
   status: SessionStatus;
@@ -34,8 +40,6 @@ export interface Session {
   started_at_ms: number;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
-  /** The one workspace it is listed in; missing (an older daemon): `worktree`. */
-  home?: string;
   /** The model it was started with; null or missing (an older daemon): the CLI's own default. */
   model?: string | null;
 }

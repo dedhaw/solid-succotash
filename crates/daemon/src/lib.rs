@@ -12,6 +12,7 @@
 
 pub mod auth;
 pub mod error;
+pub mod logging;
 pub mod routes;
 pub mod token_file;
 
