@@ -7,5 +7,6 @@
 pub mod browser;
 pub mod links;
 pub mod native;
+pub mod scan;
 pub mod secrets;
 pub mod windows;

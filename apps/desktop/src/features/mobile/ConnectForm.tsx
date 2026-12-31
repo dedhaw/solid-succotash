@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { LoaderMark } from "../../app/ui/Loader";
 import { setDaemon } from "../../lib/daemon";
 import { checkDaemon } from "./connect";
+import { ScanButton } from "./Scanner";
 
 export interface ConnectFormProps {
   initialAddress?: string;
@@ -73,6 +74,7 @@ export function ConnectForm({
 
   return (
     <form className="connect-form" onSubmit={submit} noValidate>
+      <ScanButton />
       <label htmlFor={`${id}-address`}>Address</label>
       <input
         id={`${id}-address`}
