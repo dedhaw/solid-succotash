@@ -17,15 +17,20 @@
 //! - **Chat sessions** ([`chat`]) run a provider as a structured conversation
 //!   instead: a plain child process speaking JSON lines, with a transcript,
 //!   permission requests and a status. Only some providers can.
+//! - **Models** ([`models`]): what each provider's CLI offers, as the CLI
+//!   lists it, kept for a few minutes. A session or a chat can be started
+//!   with one.
 //!
 //! Credentials: this module never reads, stores, logs or returns a provider
 //! credential. Sign-in and sign-out run the provider's own login and logout
 //! commands in a terminal the user completes them in, and sign-in status is the
 //! exit code of the provider's own status command with its output discarded.
 //! Signing out deletes nothing itself: whatever is removed, the provider's own
-//! command removes.
+//! command removes. The output of a command that lists models is read for the
+//! models' ids, names and descriptions only, and is not kept.
 
 pub mod chat;
+pub mod models;
 pub mod providers;
 pub mod runner;
 pub mod testing;
@@ -34,20 +39,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
-    AgentKind, AuthStatus, LoginStarted, Provider, Session, SessionFinished, SessionStarted,
-    SessionStatus, SpawnedWorktree, SpawningAgent, StartSession, WorktreeSpawned,
+    AgentKind, AuthStatus, LoginStarted, Provider, ProviderModels, Session, SessionFinished,
+    SessionStarted, SessionStatus, SpawnedWorktree, SpawningAgent, StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 
-pub use providers::{PromptStyle, ProviderDef};
+use models::validate_model;
+pub use providers::{ModelSource, PromptStyle, ProviderDef};
 pub use runner::{CommandRunner, SystemRunner};
 
 /// Longest initial prompt accepted, in bytes. It travels as one command-line
@@ -91,6 +97,8 @@ pub struct Service {
     runner: Arc<dyn CommandRunner>,
     shared: Arc<Shared>,
     listener: JoinHandle<()>,
+    /// The model lists had from the providers' CLIs so far.
+    model_lists: models::Cache,
     /// Chat sessions: providers run as structured conversations.
     pub chat: chat::Service,
 }
@@ -170,6 +178,7 @@ impl Service {
             runner,
             shared,
             listener,
+            model_lists: models::Cache::default(),
         }
     }
 
@@ -234,6 +243,84 @@ impl Service {
         }
     }
 
+    /// The models of every provider that is installed and not signed out, in
+    /// registry order. A list had less than five minutes ago, in the same
+    /// sign-in state, is used again unless `refresh`. A provider whose CLI
+    /// gives no list, or fails to, is there with no models.
+    pub async fn models(&self, refresh: bool) -> Vec<ProviderModels> {
+        join_all(
+            self.definitions()
+                .into_iter()
+                .map(|definition| self.provider_models(definition, refresh)),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    async fn provider_models(
+        &self,
+        definition: ProviderDef,
+        refresh: bool,
+    ) -> Option<ProviderModels> {
+        let program = self.runner.locate(&definition.program)?;
+        let auth = self.auth_status(&program, &definition).await;
+        if auth == AuthStatus::SignedOut {
+            return None;
+        }
+        // A model that cannot be passed on is not offered.
+        let source = match definition.model_flag {
+            Some(_) => definition.models.clone(),
+            None => ModelSource::None,
+        };
+        let kept = match refresh {
+            true => None,
+            false => self
+                .model_lists
+                .get(&definition.id, auth, &source, Instant::now()),
+        };
+        let listing = match kept {
+            Some(listing) => listing,
+            None => {
+                // In the data directory: no worktree's settings apply there.
+                let cwd = &self.ctx.data_dir;
+                let listed = tokio::time::timeout(
+                    models::LIST_LIMIT,
+                    models::list(self.runner.as_ref(), &program, &source, cwd),
+                )
+                .await
+                .ok()
+                .flatten();
+                let keep_for = match listed {
+                    Some(_) => models::CACHE_FOR,
+                    None => {
+                        // What it printed, if anything, is not for the log.
+                        tracing::warn!(provider = %definition.id, "could not list the provider's models");
+                        models::RETRY_AFTER
+                    }
+                };
+                let listing = listed.unwrap_or_default();
+                self.model_lists.put(
+                    &definition.id,
+                    auth,
+                    &source,
+                    listing.clone(),
+                    keep_for,
+                    Instant::now(),
+                );
+                listing
+            }
+        };
+        Some(ProviderModels {
+            chat: self.chat.supports(&definition.id, definition.builtin),
+            provider: definition.id,
+            name: definition.name,
+            default_label: listing.default_label,
+            models: listing.models,
+        })
+    }
+
     /// Starts the provider's own sign-in flow in a terminal, where the user
     /// completes it. Nothing about the result passes through this service.
     pub async fn login(&self, provider_id: &str) -> Result<LoginStarted> {
@@ -288,6 +375,8 @@ impl Service {
         let worktree = validate_worktree(&request.worktree).await?;
         let prompt = validate_prompt(request.prompt)?;
         let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
+        let model = validate_model(request.model)?;
+        takes_model(&provider, model.as_deref())?;
         let program = self.installed_program(&provider)?;
 
         let mut sessions = self.shared.sessions.lock().await;
@@ -296,7 +385,7 @@ impl Service {
             .spawn(SpawnRequest {
                 cwd: PathBuf::from(&worktree),
                 program,
-                args: provider.session_args(prompt.as_deref()),
+                args: provider.session_args(prompt.as_deref(), model.as_deref()),
                 env: self.runner.env(),
                 title: Some(title.clone()),
             })
@@ -311,6 +400,7 @@ impl Service {
             exit_code: None,
             started_at_ms: now_ms(),
             spawned: Vec::new(),
+            model,
         };
         sessions.push(session.clone());
         self.shared.save(&sessions);
@@ -767,8 +857,10 @@ fn resume_session(
         SpawnRequest {
             cwd: worktree,
             program,
-            // Never the original prompt: that would do the work again.
-            args: provider.resume_session_args(),
+            // Never the original prompt: that would do the work again. The
+            // model it was started with, though: a restart is no reason for
+            // another one.
+            args: provider.resume_session_args(session.model.as_deref()),
             env: runner.env(),
             title: Some(session.title.clone()),
         },
@@ -780,6 +872,17 @@ fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
         .into_iter()
         .find(|provider| provider.id == id)
         .ok_or_else(|| Error::NotFound(format!("agent provider \"{id}\"")))
+}
+
+/// Refuses a model for a provider that has no way to be started with one.
+fn takes_model(provider: &ProviderDef, model: Option<&str>) -> Result<()> {
+    if model.is_some() && provider.model_flag.is_none() {
+        return Err(Error::Invalid(format!(
+            "{} cannot be started with a model of your choice; leave the model out",
+            provider.name
+        )));
+    }
+    Ok(())
 }
 
 fn locate_installed(runner: &dyn CommandRunner, provider: &ProviderDef) -> Result<String> {

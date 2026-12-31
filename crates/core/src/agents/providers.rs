@@ -2,14 +2,15 @@
 //!
 //! A provider is described by data, not code: which binary to run, which
 //! arguments start an interactive session, how an initial prompt is passed,
-//! and which arguments start sign-in or sign-out or report sign-in status. Built-in
-//! providers are listed here; users add their own in
-//! `data_dir/agents/providers.toml`.
+//! which arguments start sign-in or sign-out or report sign-in status, how its
+//! models are listed and which flag starts it with one. Built-in providers are
+//! listed here; users add their own in `data_dir/agents/providers.toml`.
 
 use std::path::Path;
 
 use serde::Deserialize;
 
+use super::models::listable_id;
 use crate::{Error, Result};
 
 /// File name of the user's provider list, inside `data_dir/agents/`.
@@ -25,6 +26,24 @@ pub enum PromptStyle {
     PositionalAfterSeparator,
     /// The prompt follows this flag, e.g. `--prompt <text>`.
     Flag(String),
+}
+
+/// Where the list of a provider's models comes from. The arguments are those
+/// of a command of the provider's own CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSource {
+    /// Nothing lists them.
+    None,
+    /// These ids, as written in `providers.toml`.
+    Fixed(Vec<String>),
+    /// A command that prints one model per line: `id`, or `id<TAB>name`.
+    Lines(Vec<String>),
+    /// A command that prints Codex's JSON: `{ "models": [{ "slug",
+    /// "display_name", "description", "visibility" }] }`.
+    CodexJson(Vec<String>),
+    /// A command that speaks Claude Code's JSON lines: it is sent an
+    /// `initialize` request, and its answer lists the models.
+    ClaudeInitialize(Vec<String>),
 }
 
 /// Everything needed to detect, sign in to and start one agent CLI.
@@ -52,13 +71,29 @@ pub struct ProviderDef {
     pub status_args: Option<Vec<String>>,
     /// Arguments that print the version.
     pub version_args: Vec<String>,
+    /// How the models this CLI offers are listed.
+    pub models: ModelSource,
+    /// The flag a model id follows on the command line, e.g. `--model`.
+    /// `None`: it cannot be started with a model, so none is offered.
+    pub model_flag: Option<String>,
     pub builtin: bool,
 }
 
 impl ProviderDef {
-    /// Arguments for an interactive session, with `prompt` if there is one.
-    pub fn session_args(&self, prompt: Option<&str>) -> Vec<String> {
+    /// The arguments that pick `model`. Empty for no model, and for a provider
+    /// that has no flag for one.
+    pub fn model_args(&self, model: Option<&str>) -> Vec<String> {
+        match (&self.model_flag, model) {
+            (Some(flag), Some(model)) => vec![flag.clone(), model.to_string()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Arguments for an interactive session, with `model` and `prompt` if
+    /// there are any. The model comes first: a prompt can end the options.
+    pub fn session_args(&self, prompt: Option<&str>, model: Option<&str>) -> Vec<String> {
         let mut args = self.args.clone();
+        args.extend(self.model_args(model));
         if let Some(prompt) = prompt {
             match &self.prompt {
                 PromptStyle::Positional => {}
@@ -72,11 +107,13 @@ impl ProviderDef {
 
     /// Arguments for an interactive session that carries on where the last
     /// one in the same directory stopped, for a provider that can; otherwise
-    /// for a new session. Never includes a prompt: handing the original one
-    /// over again would make the agent do the work twice.
-    pub fn resume_session_args(&self) -> Vec<String> {
+    /// for a new session, with `model` if there is one. Never includes a
+    /// prompt: handing the original one over again would make the agent do
+    /// the work twice.
+    pub fn resume_session_args(&self, model: Option<&str>) -> Vec<String> {
         let mut args = self.args.clone();
         args.extend(self.resume_args.iter().flatten().cloned());
+        args.extend(self.model_args(model));
         args
     }
 }
@@ -91,6 +128,11 @@ fn strings(items: &[&str]) -> Vec<String> {
 /// and Antigravity CLI 1.6. Gemini CLI was not installed when this was
 /// written, so its entry follows its documentation and is unconfirmed, and it
 /// has no `resume_args`.
+///
+/// The model commands were run with the same versions. opencode 2.5 lists its
+/// models, but its interactive session takes no model flag (`opencode --model
+/// x` prints the help and exits 1; only `opencode run` and `opencode mini`
+/// have the flag), so it has no `model_flag` and offers no models.
 pub fn builtin() -> Vec<ProviderDef> {
     vec![
         ProviderDef {
@@ -105,6 +147,17 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: Some(strings(&["auth", "logout"])),
             status_args: Some(strings(&["auth", "status"])),
             version_args: strings(&["--version"]),
+            // The start of a chat without a message: nothing is asked of a
+            // model, and the process is ended once it has answered.
+            models: ModelSource::ClaudeInitialize(strings(&[
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+            ])),
+            model_flag: Some("--model".into()),
             builtin: true,
         },
         ProviderDef {
@@ -120,6 +173,9 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "status"])),
             version_args: strings(&["--version"]),
+            models: ModelSource::CodexJson(strings(&["debug", "models"])),
+            // Also accepted after `resume --last`.
+            model_flag: Some("--model".into()),
             builtin: true,
         },
         ProviderDef {
@@ -137,6 +193,9 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: None,
             status_args: None,
             version_args: strings(&["--version"]),
+            // No command that lists its models is known.
+            models: ModelSource::None,
+            model_flag: Some("--model".into()),
             builtin: true,
         },
         ProviderDef {
@@ -154,6 +213,10 @@ pub fn builtin() -> Vec<ProviderDef> {
             // answering yes or no, so it is not used.
             status_args: None,
             version_args: strings(&["--version"]),
+            // One `provider/model` per line.
+            models: ModelSource::Lines(strings(&["models"])),
+            // Its interactive session has no flag for a model (see above).
+            model_flag: None,
             builtin: true,
         },
         ProviderDef {
@@ -169,6 +232,9 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "--status"])),
             version_args: strings(&["--version"]),
+            // `id<TAB>name` per line.
+            models: ModelSource::Lines(strings(&["models"])),
+            model_flag: Some("--model".into()),
             builtin: true,
         },
     ]
@@ -195,6 +261,9 @@ struct UserProvider {
     prompt_flag: Option<String>,
     resume_args: Option<Vec<String>>,
     version_args: Option<Vec<String>>,
+    models_args: Option<Vec<String>>,
+    models: Option<Vec<String>>,
+    model_flag: Option<String>,
 }
 
 const MAX_ID_CHARS: usize = 32;
@@ -249,6 +318,11 @@ fn no_nul(what: &str, name: &str, values: &[String]) -> Result<()> {
 /// logout_args = ["--logout"] # optional; enables "Sign out"
 /// status_args = ["whoami"]  # optional; must exit 0 only when signed in
 /// version_args = ["-V"]     # optional; default ["--version"]
+/// model_flag = "--model"    # optional; the flag a model id follows. Without
+///                           # it no model can be passed, and none is offered
+/// models_args = ["--list-models"] # optional; prints one model per line,
+///                           # `id` or `id<TAB>name`
+/// models = ["gpt-x", "o9"]  # optional, instead of models_args: a fixed list
 /// ```
 pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
     let file: UserFile = toml::from_str(text)
@@ -287,6 +361,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             &entry.status_args,
             &entry.resume_args,
             &entry.version_args,
+            &entry.models_args,
         ]
         .into_iter()
         .flatten()
@@ -302,6 +377,37 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             Some(flag) => PromptStyle::Flag(flag),
             None => PromptStyle::Positional,
         };
+        let model_flag = match entry.model_flag {
+            Some(flag) if flag.trim().is_empty() || flag.contains('\0') => {
+                return Err(Error::Invalid(format!(
+                    "provider \"{name}\": model_flag must not be empty"
+                )));
+            }
+            flag => flag,
+        };
+        let models = match (entry.models_args, entry.models) {
+            (Some(_), Some(_)) => {
+                return Err(Error::Invalid(format!(
+                    "provider \"{name}\": give models_args or models, not both"
+                )));
+            }
+            (Some(args), None) if args.is_empty() => {
+                return Err(Error::Invalid(format!(
+                    "provider \"{name}\": models_args must not be empty"
+                )));
+            }
+            (Some(args), None) => ModelSource::Lines(args),
+            (None, Some(ids)) => {
+                if let Some(bad) = ids.iter().find(|id| !listable_id(id)) {
+                    return Err(Error::Invalid(format!(
+                        "provider \"{name}\": \"{}\" in models cannot be a model id",
+                        bad.escape_default()
+                    )));
+                }
+                ModelSource::Fixed(ids)
+            }
+            (None, None) => ModelSource::None,
+        };
         providers.push(ProviderDef {
             id,
             name,
@@ -315,6 +421,8 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             version_args: entry
                 .version_args
                 .unwrap_or_else(|| strings(&["--version"])),
+            models,
+            model_flag,
             builtin: false,
         });
     }
@@ -373,13 +481,13 @@ mod tests {
 
     #[test]
     fn session_args_without_a_prompt_are_just_the_base_args() {
-        assert!(def("claude").session_args(None).is_empty());
-        assert!(def("opencode").session_args(None).is_empty());
+        assert!(def("claude").session_args(None, None).is_empty());
+        assert!(def("opencode").session_args(None, None).is_empty());
     }
 
     #[test]
     fn resume_args_carry_on_the_last_conversation_and_never_take_a_prompt() {
-        let resume = |id: &str| def(id).resume_session_args();
+        let resume = |id: &str| def(id).resume_session_args(None);
         assert_eq!(resume("claude"), ["--continue"]);
         assert_eq!(resume("codex"), ["resume", "--last"]);
         assert_eq!(resume("opencode"), ["--continue"]);
@@ -406,11 +514,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            parsed[0].resume_session_args(),
+            parsed[0].resume_session_args(None),
             ["--no-auto-commits", "--restore-chat-history"]
         );
         assert_eq!(parsed[1].resume_args, None);
-        assert!(parsed[1].resume_session_args().is_empty());
+        assert!(parsed[1].resume_session_args(None).is_empty());
         assert!(parse_user_providers(
             "[[provider]]\nname = \"A\"\nprogram = \"a\"\nresume_args = [\"a\\u0000b\"]\n"
         )
@@ -418,18 +526,103 @@ mod tests {
     }
 
     #[test]
+    fn a_model_follows_its_flag_before_the_prompt_and_after_the_resume_arguments() {
+        assert_eq!(
+            def("claude").session_args(None, Some("sonnet")),
+            ["--model", "sonnet"]
+        );
+        assert_eq!(
+            def("claude").session_args(Some("fix it"), Some("sonnet")),
+            ["--model", "sonnet", "--", "fix it"]
+        );
+        assert_eq!(
+            def("agy").session_args(Some("fix it"), Some("gemini-x")),
+            ["--model", "gemini-x", "--prompt-interactive", "fix it"]
+        );
+        assert_eq!(
+            def("codex").resume_session_args(Some("gpt-x")),
+            ["resume", "--last", "--model", "gpt-x"]
+        );
+        assert_eq!(
+            def("claude").resume_session_args(Some("opus")),
+            ["--continue", "--model", "opus"]
+        );
+        // opencode's interactive session takes no model.
+        assert_eq!(def("opencode").model_flag, None);
+        assert_eq!(
+            def("opencode").session_args(Some("hi"), Some("a/b")),
+            ["--prompt", "hi"]
+        );
+    }
+
+    #[test]
+    fn builtins_say_how_their_models_are_listed() {
+        let models = |id: &str| def(id).models;
+        assert!(matches!(
+            models("claude"),
+            ModelSource::ClaudeInitialize(args) if args[0] == "-p" && args.contains(&"stream-json".to_string())
+        ));
+        assert_eq!(
+            models("codex"),
+            ModelSource::CodexJson(strings(&["debug", "models"]))
+        );
+        assert_eq!(models("opencode"), ModelSource::Lines(strings(&["models"])));
+        assert_eq!(models("agy"), ModelSource::Lines(strings(&["models"])));
+        assert_eq!(models("gemini"), ModelSource::None);
+        for id in ["claude", "codex", "gemini", "agy"] {
+            assert_eq!(def(id).model_flag.as_deref(), Some("--model"), "{id}");
+        }
+    }
+
+    #[test]
+    fn user_providers_can_list_models_and_name_the_flag_for_one() {
+        let parsed = parse_user_providers(
+            r#"
+            [[provider]]
+            name = "Aider"
+            program = "aider"
+            model_flag = "--model"
+            models_args = ["--list-models", "all"]
+
+            [[provider]]
+            name = "Fixed"
+            program = "fixed"
+            model_flag = "-m"
+            models = ["gpt-x", "local/qwen:7b"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed[0].models,
+            ModelSource::Lines(strings(&["--list-models", "all"]))
+        );
+        assert_eq!(
+            parsed[0].session_args(Some("hi"), Some("gpt-x")),
+            ["--model", "gpt-x", "hi"]
+        );
+        assert_eq!(
+            parsed[1].models,
+            ModelSource::Fixed(strings(&["gpt-x", "local/qwen:7b"]))
+        );
+        assert_eq!(parsed[1].session_args(None, Some("gpt-x")), ["-m", "gpt-x"]);
+    }
+
+    #[test]
     fn positional_prompts_are_shielded_from_option_parsing() {
         assert_eq!(
-            def("claude").session_args(Some("--dangerously-skip-permissions")),
+            def("claude").session_args(Some("--dangerously-skip-permissions"), None),
             ["--", "--dangerously-skip-permissions"]
         );
-        assert_eq!(def("codex").session_args(Some("fix it")), ["--", "fix it"]);
+        assert_eq!(
+            def("codex").session_args(Some("fix it"), None),
+            ["--", "fix it"]
+        );
     }
 
     #[test]
     fn flag_prompts_follow_their_flag_as_one_argument() {
         assert_eq!(
-            def("opencode").session_args(Some("fix the; rm -rf thing")),
+            def("opencode").session_args(Some("fix the; rm -rf thing"), None),
             ["--prompt", "fix the; rm -rf thing"]
         );
     }
@@ -439,10 +632,10 @@ mod tests {
         let agy = def("agy");
         assert_eq!(agy.name, "Antigravity");
         assert_eq!(agy.program, "agy");
-        assert!(agy.session_args(None).is_empty());
+        assert!(agy.session_args(None, None).is_empty());
         // `--prompt` would answer once and exit instead of starting a session.
         assert_eq!(
-            agy.session_args(Some("--fix the build")),
+            agy.session_args(Some("--fix the build"), None),
             ["--prompt-interactive", "--fix the build"]
         );
         assert_eq!(agy.login_args, Some(strings(&["login"])));
@@ -487,7 +680,7 @@ mod tests {
         assert_eq!(aider.status_args, Some(vec!["whoami".to_string()]));
         assert_eq!(aider.version_args, ["-V"]);
         assert_eq!(
-            aider.session_args(Some("hi")),
+            aider.session_args(Some("hi"), None),
             ["--no-auto-commits", "--message", "hi"]
         );
     }
@@ -508,7 +701,11 @@ mod tests {
         assert_eq!(agent.logout_args, None);
         assert_eq!(agent.status_args, None);
         assert_eq!(agent.version_args, ["--version"]);
-        assert_eq!(agent.session_args(Some("go")), ["go"]);
+        assert_eq!(agent.session_args(Some("go"), None), ["go"]);
+        assert_eq!(agent.models, ModelSource::None);
+        assert_eq!(agent.model_flag, None);
+        // Without a flag there is no way to pass a model.
+        assert_eq!(agent.session_args(Some("go"), Some("m1")), ["go"]);
     }
 
     #[test]
@@ -546,6 +743,26 @@ mod tests {
             (
                 "[[provider]]\nname = \"A\"\nprogram = \"a\"\nlogout_args = \"logout\"",
                 "providers.toml",
+            ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nmodel_flag = \" \"",
+                "model_flag",
+            ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nmodels_args = [\"m\"]\nmodels = [\"x\"]",
+                "not both",
+            ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nmodels_args = []",
+                "models_args",
+            ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nmodels = [\"--yolo\"]",
+                "model id",
+            ),
+            (
+                "[[provider]]\nname = \"A\"\nprogram = \"a\"\nmodels_args = [\"a\\u0000b\"]",
+                "NUL",
             ),
         ];
         for (text, expected) in cases {

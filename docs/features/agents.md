@@ -15,6 +15,10 @@ Antigravity, or one you define). There are two ways to run one in a worktree:
 
 The two are independent: separate routes, separate lists, separate events.
 
+Either can be started with a **model**: one of those the provider's own CLI
+lists (`GET /models`). Without one the CLI uses its own default. See
+[Models](#models).
+
 ## Credentials
 
 The app never reads, copies, stores, logs or sends a provider's credentials.
@@ -34,6 +38,12 @@ The app never reads, copies, stores, logs or sends a provider's credentials.
   [Chat sessions](#chat-sessions): a line is never stored or logged whole
   (some carry account details), and nothing is passed to the CLI but the
   messages you type and your answers to its permission requests.
+- **Listing models** runs the provider's own command for it (never its status
+  command). Its output is read for each model's id, name and description and
+  for nothing else, then dropped: it is not stored, and not logged, also not
+  when it cannot be read (the log then names the provider and no more). Claude
+  Code's answer has an `account` object beside its models; that part is
+  skipped as the line is parsed and is never held.
 
 ## HTTP API
 
@@ -44,6 +54,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /providers` | Detects every provider | `Provider[]` |
 | `POST /providers/{id}/login` | Starts the provider's sign-in in a terminal | `{ terminal_id }` |
 | `POST /providers/{id}/logout` | Starts the provider's sign-out in a terminal | `{ terminal_id }` |
+| `GET /models` | Lists the models of every usable provider (`?refresh=true`: ask the CLIs again) | `ProviderModels[]` |
 | `GET /sessions` | Lists sessions, oldest first | `Session[]` |
 | `POST /sessions` | Starts an agent | `201` and the `Session` |
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
@@ -54,15 +65,25 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
 
-    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned }
+    ProviderModels { provider, name, chat, default_label, models }
+      provider, name, chat: the Provider's id, name and chat
+      default_label: name of the model the CLI uses when none is asked for
+                     ("Opus 5.5"); null when it does not say
+      models: AgentModel[]; empty when the CLI gave no list
+    AgentModel { id, name, description }
+      id: what follows the CLI's model flag, verbatim
+      name: the id again when the CLI gives no name; description: null when it gives none
+
+    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model }
       status: "running" | "finished" | "failed"
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
+      model: the model it was started with; null for the CLI's own default
 
     SpawnedWorktree { path, provider, kind, at_ms }
       kind: "terminal" | "chat": what the agent that created it was
       (see "Worktrees an agent creates")
 
-    POST /sessions body: { provider, worktree, prompt?, title? }
+    POST /sessions body: { provider, worktree, prompt?, title?, model? }
 
 Details worth knowing:
 
@@ -78,9 +99,12 @@ Details worth knowing:
   (`can_login` / `can_logout` is false) or its CLI is not installed.
 - `POST /sessions` answers `400 invalid` when the worktree is not an absolute
   path to an existing directory on the daemon's machine, the provider is not
-  installed, the prompt is over 16 KiB or the title is over 120 characters;
+  installed, the prompt is over 16 KiB, the title is over 120 characters or
+  the model is not acceptable (see [Models](#models));
   `404 not_found` for an unknown provider. `title` defaults to the first line
-  of the prompt, or the provider's name.
+  of the prompt, or the provider's name. With a `model` the session's
+  arguments gain the provider's model flag and the id, before the prompt:
+  `claude --model sonnet -- <prompt>`.
 - A session is `finished` when its process exits with code 0, otherwise
   `failed`. `exit_code` is null while running and when the process was killed.
 - **Stopping** an agent is ending its terminal's process:
@@ -95,6 +119,44 @@ Details worth knowing:
 - Sessions are saved in `<data dir>/agents/sessions.json` after every change
   and come back when the daemon starts again (next section).
 
+### Models
+
+`GET /models` answers one `ProviderModels` per provider that is **installed
+and not signed out**, in the order of `GET /providers`. A provider that is not
+installed, or whose status command says it is signed out, has no entry; one
+whose sign-in state is `unknown` has.
+
+- The list is the CLI's own: the daemon runs the provider's listing command
+  (see [Built-in providers](#built-in-providers)) in the data directory, so no
+  worktree's settings apply, and keeps each model's id, name and description.
+- `models` is empty when nothing lists the provider's models (Gemini CLI, a
+  provider of yours without `models_args` or `models`), when the provider
+  cannot be started with a model (no model flag: opencode, a provider of yours
+  without `model_flag`), and when the listing failed. A failure is never an
+  error for the whole call: it is logged with the provider's id, and the entry
+  is there with no models.
+- Each listing may take 10 seconds and print 4 MiB; at most 500 models are
+  kept. The call takes as long as the slowest provider.
+- A list is kept in the daemon for **5 minutes** per provider and used again
+  in that time. It is asked for again sooner when the provider's sign-in state
+  changed, when its entry in `providers.toml` changed, and with
+  `?refresh=true`, which asks every CLI. A listing that failed is tried again
+  after 30 seconds. Each call still runs the status commands.
+- `?refresh` takes `true` or `false`; anything else is `400 invalid`.
+
+A `model` in a request (`POST /sessions`, `POST /chats`,
+`POST /chats/{id}/model`):
+
+- is trimmed; an empty one, null and a missing one all mean "no model": the
+  CLI's own default.
+- is `400 invalid` when it is over 200 characters, contains a NUL, or starts
+  with `-` (it would be read as an option), and when the provider has no model
+  flag.
+- is **not** checked against the list: a list can be stale, and the CLI
+  refuses what it does not know. What each CLI does when started with a
+  model it does not know was not tried; a live Claude Code chat refuses the
+  change and goes on (see [Chat sessions](#chat-sessions)).
+
 ### After a restart
 
 When the daemon starts, before it answers its first request:
@@ -102,8 +164,10 @@ When the daemon starts, before it answers its first request:
 - A session that was **running** is started again **in the same terminal**
   (same `terminal_id`, so its tab reattaches and shows the old output above
   the new), with the provider's *resume arguments*: `args` followed by
-  `resume_args` (see the provider table). Its `id`, `title`, `started_at_ms`
-  and `spawned` are unchanged and it is `running`.
+  `resume_args` (see the provider table), and then the model flag and the
+  session's `model` if it has one (`codex resume --last --model gpt-6-luna`).
+  Its `id`, `title`, `started_at_ms`, `spawned` and `model` are unchanged and
+  it is `running`.
 - **The original prompt is never passed again**: that would make the agent do
   the work a second time. A provider without `resume_args` is simply started
   afresh in the worktree, idle.
@@ -118,7 +182,8 @@ When the daemon starts, before it answers its first request:
 
 What is saved is the `Session` object as the API returns it. There is no
 prompt in it and no environment; the `title` is saved, and by default that is
-the first line of the prompt.
+the first line of the prompt. A file saved before sessions had a `model` is
+read as sessions without one.
 
 Resume arguments continue "the most recent conversation in this directory",
 which is what each CLI offers without knowing its own conversation id. Two
@@ -204,12 +269,13 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, title?, mode? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, title?, mode?, model? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
+| `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
@@ -217,9 +283,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /chats` answers `404 not_found` for an unknown provider and `400
   invalid` when the provider has no chat mode (`chat: false`; the message says
   to use a terminal), is not installed, the worktree is not an absolute path
-  to an existing directory, the prompt is over 256 KiB or the title is over 120
-  characters. `title` defaults to the first line of the prompt, or the
-  provider's name. It returns as soon as the process has started: with a
+  to an existing directory, the prompt is over 256 KiB, the title is over 120
+  characters or the model is not acceptable (see [Models](#models)). `title`
+  defaults to the first line of the prompt, or the provider's name. It returns as soon as the process has started: with a
   prompt the session is already `working`, without one it is `idle`.
 - `POST /messages` answers `400 invalid` when the text is empty or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
@@ -252,6 +318,18 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   `session` event says which mode it is really in. For Claude Code this is
   `--permission-mode` at the start and a `set_permission_mode` control request
   afterwards. A restored chat is started again in the mode it was in.
+- `model` at the start is passed to the CLI with the provider's model flag
+  (Claude Code: `--model <id>`) and is the session's `requested_model`.
+  `POST /model` changes the model of a live chat, from its next turn on:
+  `{ "model": "sonnet" }`, or `{ "model": null }` for the CLI's own default.
+  It answers with the session, whose `requested_model` is already the new
+  one, and publishes `session`. It answers `400 invalid` for a model that is
+  not acceptable and once the session has ended. The session's `model` (what
+  the agent says it uses) follows when the agent has answered. If the agent
+  refuses the model (it does not know it), `requested_model` goes back to
+  what it was and a `session` event says so; nothing is added to the
+  transcript. For Claude Code this is a `set_model` control request. A
+  restored chat is started again with its `requested_model`.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
@@ -318,7 +396,7 @@ chat was last saved:
 
 | Last saved as | After the restart |
 |---|---|
-| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation (Claude Code: the usual arguments plus `--resume <its session id>`). Same status as before; the next message goes to it |
+| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
 | Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item, and the chat is `working` again |
 | Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started again |
 | Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
@@ -343,7 +421,8 @@ chat was last saved:
   is newer than anything a client saw before it. A client that kept a
   transcript across the restart sees a skipped `seq` and fetches again.
 - A saved file that cannot be read (damaged, another version, not named after
-  its chat) is logged and skipped; the other chats still come back.
+  its chat) is logged and skipped; the other chats still come back. A chat
+  saved before there was a `requested_model` has none.
 - When the daemon is told to stop, `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
@@ -358,6 +437,7 @@ chat was last saved:
       status,          // "idle" | "working" | "needs" | "done" | "failed"
       running,         // the agent's process is alive and can take a message
       model,           // e.g. "claude-fable-5-2"; null until the agent says
+      requested_model, // the model asked for, e.g. "fable"; null for the CLI's default
       cost_usd,        // total so far, as the agent reports it; null if unknown
       mode,            // "auto" | "ask" | "accept_edits" | "plan"; null if the provider has no modes
       pending,         // PendingPermission[]: unanswered requests, oldest first
@@ -382,6 +462,12 @@ Status, derived by the daemon:
 | `needs` | A turn is running and waits for a person: `pending` is not empty |
 | `done` | The last turn finished; its answer is in the transcript |
 | `failed` | The last turn ended in an error, or the process died |
+
+`model` and `requested_model` are two things. `requested_model` is what was
+asked for, at the start or with `POST /model`: an `AgentModel.id`, or null.
+`model` is what the agent reports, in its own words, once it has: asked for
+`sonnet`, Claude Code reports `claude-sonnet-5-5`. To mark the picked model
+in a menu compare `requested_model`; to show what is running use `model`.
 
 `running` is separate from `status`: after a `done` or `failed` turn the agent
 is normally still alive and takes the next message. `running: false` means the
@@ -446,7 +532,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 
 | kind | payload | Means |
 |---|---|---|
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `spawned`, `model`, `cost_usd` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `spawned`, `model`, `requested_model`, `mode`, `cost_usd` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -511,9 +597,22 @@ What a Claude Code chat does and does not do:
 - **Slash commands work**, typed as a message (see
   [Slash commands](#slash-commands)). The ones that open a screen in the
   terminal print text instead, or say they are not available here.
-- **No terminal UI features**: the model picker (use `/model <name>`) and
-  the `AskUserQuestion` form are not available (that tool is switched off,
-  so the agent asks in plain text instead).
+- **No terminal UI features**: the `AskUserQuestion` form is not available
+  (that tool is switched off, so the agent asks in plain text instead). The
+  model is picked through the API instead of the CLI's own picker
+  (`/model <name>` works too).
+- **Changing the model** was checked against Claude Code 2.1.352, without a
+  turn (so nothing was asked of a model): after `initialize`, a `set_model`
+  request with `"model": "sonnet"` was answered `success` with
+  `response.model: "claude-sonnet-5-5"`; one with no `model`, with
+  `"model": null` and with `"model": "default"` each went back to the default
+  model; one with a model that does not exist was answered `error` ("Model
+  '…' not found") and the process went on. Through a daemon: a chat started
+  with `model: "sonnet"` and no prompt, `POST /model` with `haiku` (the
+  session's `model` became `claude-haiku-5-5`), with an unknown model
+  (`requested_model` went back to `haiku`) and with null (`model` became the
+  default's). That a turn then runs on the new model, and `--model` together
+  with `--resume`, were not exercised with the real CLI.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty.
 - **Usage**: `cost_usd` (dollars, cumulative) and `model` are all that is
@@ -552,6 +651,11 @@ session: `decode(line)` turns a line of the CLI's output into `Update`s
 `user_message`, `interrupt` and `answer` produce the lines to write back;
 `hello` gives lines to write once when the process starts (Claude Code's asks
 for the slash commands, reported as `Update::Commands`).
+`set_mode` and `set_model` are optional: the lines that change the mode or
+the model of the running agent (the default is `None`: `POST /mode` or
+`POST /model` then answers `400`). A codec that implements `set_model`
+reports the agent's answer as `Update::ModelChange`. The flag that starts
+the CLI with a model is the provider's `model_flag`, not the adapter's.
 Register the adapter under the provider's id in `chat::builtin_adapters()`;
 `Provider.chat` follows from that. The transcript, status, events and process
 handling are shared and need no change.
@@ -567,6 +671,42 @@ handling are shared and need no change.
 | `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy --continue` | `agy login` | `agy logout` | `agy login --status` | no |
 
 The prompt is always passed as one argument, never through a shell.
+
+Models:
+
+| id | Models are listed by | What is read | Model flag |
+|---|---|---|---|
+| `claude` | `claude -p --input-format stream-json --output-format stream-json --verbose`, sent one `initialize` control request on its standard input | `models[]` of the answer: `value` (the id), `displayName`, `description`, `resolvedModel` | `--model` |
+| `codex` | `codex debug models` | JSON `models[]` with `visibility: "list"`: `slug` (the id), `display_name`, `description` | `--model` |
+| `gemini` | nothing known | | `--model` |
+| `opencode` | `opencode models` (one `provider/model` per line) | not asked: see below | none |
+| `agy` | `agy models` | `id<TAB>name` per line | `--model` |
+
+- Claude Code is started as for a chat but sent no message, so nothing is
+  asked of a model. Lines are read until the `control_response` to our
+  request, then its input is closed and it leaves (it is killed if it has not
+  after 2 seconds). The entry with `value: "default"` is not a model to pick:
+  it gives `default_label`, the `displayName` of the other entry with the
+  same `resolvedModel` ("Opus 5.5"), or null when there is none.
+- A line without a tab among lines with tabs is not a model ("Fetching
+  available models...", which `agy` prints on its error output anyway). A
+  line with blanks in what would be its id never is.
+- **opencode has no model flag**, so `GET /models` lists it with no models
+  and a model in a request for it is `400 invalid`. opencode 2.5.1's
+  interactive session does not take one: `opencode --model <id>` prints the
+  help and exits 1 (seen). `opencode run` and `opencode mini` have `--model`,
+  but those are another interface. Its 15 models were listed by
+  `opencode models`; the registry keeps that command for the day the session
+  takes a flag.
+- Checked by running a daemon on this machine with Claude Code 2.1.352, Codex
+  0.179, opencode 2.5.1 and Antigravity 1.6.6 installed and Gemini CLI not:
+  `GET /models` answered Claude Code (14 models, default "Opus 5.5"), Codex
+  (2), opencode (none) and Antigravity (23), no entry for Gemini CLI, in
+  under 3 seconds; again from the kept lists in 0.2 seconds.
+- `--model` was read from the `--help` of `claude`, `codex` (also under
+  `codex resume`) and `agy`. No session was started with one against a real
+  CLI, and that `agy --continue --model <id>` accepts both is not stated by
+  its help. Gemini CLI's flag is from its documentation.
 
 What was checked, and what was not:
 
@@ -622,9 +762,18 @@ edits apply without a restart.
     logout_args = ["--logout"]  # optional; enables "Sign out"
     status_args = ["whoami"]    # optional; must exit 0 only when signed in
     version_args = ["-V"]       # optional; default ["--version"]
+    model_flag = "--model"      # optional; the flag a model id follows. Without it
+                                # no model can be passed, and none is offered
+    models_args = ["--list-models"]  # optional; a command that prints one model
+                                # per line: `id`, or `id<TAB>name`
+    models = ["gpt-x", "o9"]    # optional, instead of models_args: a fixed list of ids
 
 Ids are 1 to 32 characters of `a-z`, `0-9`, `-` and `_`. An entry that reuses a
-built-in id is skipped. If the file does not parse, or has an unknown key, the
+built-in id is skipped. `models_args` and `models` cannot both be given; an id
+in `models` is at most 200 characters, with no blanks and no leading `-`. The
+`models_args` command is run with the same limits as the built-in ones (10
+seconds, in the data directory), and its output is read for ids and names
+only. If the file does not parse, or has an unknown key, the
 whole file is ignored and the reason is written to the daemon log; the built-in
 providers keep working.
 
@@ -730,14 +879,21 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
   to "Allowed" / "Denied" / "Not answered" and the target. There is no
   "always allow": the API has none.
-- **Harness**: with no tab strip it is a tab on the text bar's top-left; with
-  one it is the tab's label and a menu button beside it. The menu lists
-  `GET /providers` (asked again each time it opens), marks "Not installed"
-  (cannot be picked) and "Signed out". Picking one for an empty chat changes
-  its harness; for a tab that has a chat it starts a new empty chat (the old
-  one stays on the daemon); it is disabled while a turn runs. The last pick
-  is the default of the next empty chat (`localStorage["agents.harness"]`),
-  else the first installed provider with `chat: true`.
+- **Model**: with no tab strip it is a selector on the text bar's top-left;
+  with one, the tab's label names the provider and a menu button sits beside
+  it. The menu lists `GET /models` (asked again each time it opens): one
+  section per provider that is installed and not signed out, and in it
+  "Default" (the CLI's own choice) and each model the CLI lists. Providers
+  that are not installed or are signed out are not in the menu. Picking a
+  model of the provider a live chat runs changes that chat's model
+  (`POST /chats/{id}/model`); picking one of another provider starts a new
+  empty chat on the tab (the old one stays on the daemon); with no live chat
+  the pick is used for the next start. Everything but the current row is
+  disabled while a turn runs. The last pick is the default of the next empty
+  chat (`localStorage["agents.harness"]` for the provider,
+  `localStorage["agents.model"]` for the model), else the first listed
+  provider with `chat: true` and its default. A daemon without `GET /models`
+  gets one section per installed provider with "Default" only.
 - **A provider without a chat** (`chat: false`): the tab shows that
   provider's running terminal session in the worktree (`GET /sessions`,
   `TerminalEmbed`), or "Start <name>" (`POST /sessions`) and, when signed
@@ -787,7 +943,8 @@ not of the content (`trayExclusion.ts`, `useTrayExclusion.ts`).
   tray has grown down onto it. A terminal agent's panel ends at the tray.
 
 `agentData.ts` holds what the tabs share (providers, the chat list from
-`watchChats`, terminal sessions, each tab's picked harness, the open menu),
+`watchChats`, terminal sessions, the model lists, each tab's picked provider
+and model, the open menu),
 with one set of watchers for all tabs.
 
 ### Settings: Terminal agents
@@ -850,13 +1007,22 @@ with `FakeSpawner::active_now(id)` or `active_at(id, at_ms)`, which is what
 lets a terminal session be linked to a worktree it "created". `crates/daemon/tests/agents.rs` shows how to assemble a
 `Core` around it.
 
+A command that lists models fails with a `FakeRunner` until the test says
+what it prints: `FakeRunner::printing(program, output)` (for `claude`, the
+lines it answers with), changed later with `print(program, Some(output))` or
+`print(program, None)`. `sign(program, exit_code)` changes a program's
+sign-in state on a runner already in use, and `directories()` lists where
+each listing command was run.
+
 For chats there is `ScriptedClaude`: `sh` running a script
 (`FAKE_CLAUDE_SCRIPT`) that prints what Claude Code prints, decoded by the
 real Claude codec. A word in the user message picks what it does (`hello`,
 `edit`, `permission`, `subagent`, `worktree`, `swarm`, `hang`, `garbage`,
 `fail`, `crash`, `quit`, and `which`, answered with "resumed <id>" or "fresh" depending on how it was
-started). Asked to `initialize`, it lists two slash commands, `compact` and
-`usage`.
+started). Its model is `claude-test-1`, or what follows `--model` in its
+arguments; a `set_model` request is answered with `full-<id>`, or with an
+error for the model `no-such-model`. Asked to `initialize`, it lists two slash
+commands, `compact` and `usage`.
 Build the service with
 
     agents::Service::with_chat_adapters(

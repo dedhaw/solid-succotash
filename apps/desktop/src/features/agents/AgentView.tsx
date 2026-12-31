@@ -1,6 +1,6 @@
 /**
  * One agent tab: one chat in one workspace. The transcript, the line of
- * status pills, the mode switch, the text bar and the harness selector; or,
+ * status pills, the mode switch, the text bar and the model selector; or,
  * for a provider that cannot chat, its terminal.
  *
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
@@ -27,7 +27,15 @@ import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
-import { freshKey, harnessFor, providerName, useAgentData, useAgentFeed } from "./agentData";
+import {
+  freshKey,
+  harnessFor,
+  modelFor,
+  modelName,
+  providerName,
+  useAgentData,
+  useAgentFeed,
+} from "./agentData";
 import {
   answerPermission,
   type ChatMode,
@@ -43,6 +51,7 @@ import {
   providerSupportsChat,
   sendChatMessage,
   setChatMode,
+  setChatModel,
   startChat,
   stopChat,
   watchChat,
@@ -55,11 +64,11 @@ import {
   slashCommands,
   slashQuery,
 } from "./commands";
-import { HarnessMenu } from "./HarnessMenu";
+import { ModelMenu } from "./ModelMenu";
 import { SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
-import { TerminalAgent } from "./TerminalAgent";
+import { runningSession, TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
-import type { Provider } from "./types";
+import type { AgentModel, ProviderModels } from "./types";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -166,9 +175,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   });
   const updateTab = useWorkspace((state) => state.updateTab);
   const providers = useAgentData((state) => state.providers);
+  const models = useAgentData((state) => state.models);
+  const sessions = useAgentData((state) => state.sessions);
   const picked = useAgentData((state) => state.picked);
+  const pickedModel = useAgentData((state) => state.pickedModel);
   const menuOpen = useAgentData((state) => state.menu === tab.id);
-  const { toggleMenu, pick, setFresh, noteChat } = useAgentData.getState();
+  const { toggleMenu, pick, noteModel, setFresh, noteChat } = useAgentData.getState();
 
   const worktree = workspace?.path ?? null;
   const { transcript, session, loading, clear } = useTabChat(tab, worktree);
@@ -202,10 +214,30 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   }
 
   const providerId =
-    session?.provider ?? harnessFor(tab.id, { providers, picked }, workspace?.harness);
+    session?.provider ?? harnessFor(tab.id, { providers, models, picked }, workspace?.harness);
   const provider = providers?.find((candidate) => candidate.id === providerId);
   const name = providerName(providers, providerId);
   const chatMode = session !== null || !provider || providerSupportsChat(provider);
+  const alive = session?.running === true;
+
+  // The model. A chat's own is the daemon's (`requested_model`); it is kept
+  // for the tab too, so a pick shows at once and the tab's next chat starts
+  // with it. A terminal agent that runs has the one it started with.
+  const asked = session?.requested_model;
+  const chatId = session?.id;
+  const chatProvider = session?.provider;
+  useLayoutEffect(() => {
+    if (chatId && chatProvider && asked !== undefined) noteModel(tab.id, chatProvider, asked);
+  }, [chatId, chatProvider, asked, tab.id, noteModel]);
+  const inTerminal = chatMode ? undefined : runningSession(sessions, providerId, worktree);
+  const modelId = inTerminal
+    ? (inTerminal.model ?? null)
+    : alive && asked === undefined
+      ? // A daemon from before models: the chat is on its harness's default.
+        null
+      : modelFor(tab.id, providerId, { models, picked, pickedModel }, !alive);
+  /** What the selector says: the model, or the harness when the model is its default. */
+  const selected = modelId === null ? name : modelName(models, providerId, modelId);
 
   const items = transcript?.items ?? [];
   const userCount = useMemo(
@@ -220,7 +252,6 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // The mode switch. A running chat's mode is the daemon's; it is kept here
   // too, so a press shows at once and the next chat of this tab starts in it.
   const [mode, setMode] = useState<ChatMode>(DEFAULT_CHAT_MODE);
-  const alive = session?.running === true;
   const liveMode = alive ? session?.mode : undefined;
   useEffect(() => {
     if (liveMode) setMode(liveMode);
@@ -334,6 +365,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           worktree,
           prompt: value,
           ...(hasModes ? { mode } : {}),
+          ...(modelId ? { model: modelId } : {}),
         });
         noteChat(started);
         updateTab(tab.id, { ref: started.id });
@@ -521,16 +553,32 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     [session],
   );
 
-  const pickHarness = (next: Provider) => {
-    pick(tab.id, next.id);
-    if (!session || !worktree) return;
-    // A chat keeps its harness: another one means a new, empty chat.
-    setFresh(tab.id, worktree, true);
-    updateTab(tab.id, { ref: undefined });
+  const pickModel = (next: ProviderModels, model: AgentModel | null) => {
+    const id = model?.id ?? null;
+    pick(tab.id, next.provider, id);
+    if (next.provider !== providerId) {
+      if (!session || !worktree) return;
+      // A chat keeps its harness: another one means a new, empty chat.
+      setFresh(tab.id, worktree, true);
+      updateTab(tab.id, { ref: undefined });
+      return;
+    }
+    // Another model of the same harness. A chat that has ended, or none: the
+    // next one starts with it. A chat that runs changes its model in place.
+    if (!session || !alive) return;
+    setError(null);
+    setChatModel(session.id, id)
+      .then(noteChat)
+      .catch((cause: unknown) => {
+        pick(tab.id, session.provider, session.requested_model ?? null);
+        setError(message(cause));
+      });
   };
 
   // The menu's item had the focus and goes away with it: typing goes on in the text bar.
   const focusInput = () => input.current?.focus({ preventScroll: true });
+
+  const current = { provider: providerId, model: modelId };
 
   const foot = useRef<HTMLDivElement>(null);
   const underTray = useUnderTray(foot);
@@ -563,6 +611,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : provider ? (
           <TerminalAgent
             provider={provider}
+            model={modelId}
             worktree={worktree}
             visible={visible}
             focused={focused}
@@ -595,22 +644,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               className="ag-sel"
               aria-haspopup="menu"
               aria-expanded={menuOpen && solo}
-              aria-label={`Agent harness: ${name}`}
+              aria-label={`Agent model: ${name}, ${modelId === null ? "Default" : selected}`}
               data-ag-menu={tab.id}
               tabIndex={solo ? undefined : -1}
               onClick={() => toggleMenu(tab.id)}
             >
               <span className="ag-sel-dot" data-status={status} />
-              <span className="ag-sel-name">{name}</span>
+              <span className="ag-sel-name">{selected}</span>
               <ChevronDown size={12} aria-hidden="true" />
             </button>
             {solo ? (
-              <HarnessMenu
+              <ModelMenu
                 tabId={tab.id}
                 placement="up"
-                current={providerId}
+                current={current}
                 canChange={!busy}
-                onPick={pickHarness}
+                onPick={pickModel}
                 onDone={focusInput}
               />
             ) : null}
@@ -722,12 +771,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : null}
       </div>
       {solo ? null : (
-        <HarnessMenu
+        <ModelMenu
           tabId={tab.id}
           placement="down"
-          current={providerId}
+          current={current}
           canChange={!busy}
-          onPick={pickHarness}
+          onPick={pickModel}
           onDone={focusInput}
         />
       )}
