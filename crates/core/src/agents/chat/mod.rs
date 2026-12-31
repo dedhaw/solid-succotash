@@ -741,7 +741,7 @@ impl Service {
 
     /// Writes every changed chat now instead of a moment later.
     pub fn flush(&self) {
-        save_dirty(&self.store, &self.sessions, false);
+        save_dirty(&self.store, &self.sessions, Save::All, Instant::now());
     }
 
     /// The daemon is going away. Writes every changed chat, then stops
@@ -749,7 +749,7 @@ impl Service {
     /// on (they die with the daemon) is not recorded, so a chat that was alive
     /// is carried on by the next daemon. Does not wait for the agents.
     pub fn shutdown(&self) {
-        save_dirty(&self.store, &self.sessions, true);
+        save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
             entry.ask_to_leave();
@@ -2832,14 +2832,27 @@ fn drop_detail(body: &mut ChatItemBody) {
     }
 }
 
-/// Writes every chat marked as changed. With `freeze`, nothing is written
-/// after this any more.
-fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, freeze: bool) {
+/// Which of the chats that could not be written [`save_dirty`] tries again,
+/// beside writing every changed one.
+#[derive(Clone, Copy, PartialEq)]
+enum Save {
+    /// Those that have waited long enough.
+    Due,
+    All,
+    /// All, and nothing is written after this any more.
+    Last,
+}
+
+/// Writes every chat marked as changed. One that cannot be written is tried
+/// again later (see [`Store::write_failed`]) and does not hold up the others.
+fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, now: Instant) {
     let _writing = store.writing();
     if store.frozen() {
         return;
     }
-    for id in store.take_dirty() {
+    let mut ids = store.take_dirty();
+    ids.extend(store.retries((which == Save::Due).then_some(now)));
+    for id in ids {
         let entry = sessions
             .lock()
             .unwrap()
@@ -2847,31 +2860,50 @@ fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, freeze: bool)
             .find(|entry| entry.id == id)
             .cloned();
         // Not listed: removed since it was marked.
-        let Some(entry) = entry else { continue };
+        let Some(entry) = entry else {
+            store.forget_failure(&id);
+            continue;
+        };
         let saved = entry.state.lock().unwrap().snapshot();
-        if let Err(error) = store.write(&saved) {
-            tracing::warn!(%error, chat = %id, "could not save a chat");
+        // Said when it starts to fail and when it is over, not at every try.
+        match store.write(&saved) {
+            Ok(()) if store.forget_failure(&id) => {
+                tracing::info!(chat = %id, "a chat that could not be saved is saved again");
+            }
+            Ok(()) => {}
+            Err(error) if store.write_failed(&id, now) => {
+                tracing::warn!(%error, chat = %id, "could not save a chat; trying again");
+            }
+            Err(_) => {}
         }
     }
-    if freeze {
+    if which == Save::Last {
         store.freeze();
     }
 }
 
 /// Writes changed chats, a moment after the first change or at once when the
-/// session itself changed, for as long as the service lives.
+/// session itself changed, for as long as the service lives. Also tries the
+/// ones again that could not be written.
 async fn save_when_dirty(store: Arc<Store>, sessions: Arc<StdMutex<Vec<Arc<Entry>>>>) {
     loop {
-        store.woken().await;
-        if store.closed() {
-            return;
+        tokio::select! {
+            _ = store.woken() => {
+                if store.closed() {
+                    return;
+                }
+                store.settle(SAVE_DELAY).await;
+            }
+            _ = store.retry_due() => {}
         }
-        store.settle(SAVE_DELAY).await;
         if store.closed() {
             return;
         }
         let (store, sessions) = (store.clone(), sessions.clone());
-        let _ = tokio::task::spawn_blocking(move || save_dirty(&store, &sessions, false)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            save_dirty(&store, &sessions, Save::Due, Instant::now())
+        })
+        .await;
     }
 }
 

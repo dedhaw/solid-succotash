@@ -1216,3 +1216,227 @@ async fn the_writing_task_ends_with_the_service() {
     assert!(!tmp.path().join("chats").exists());
     assert!(store.take_dirty().contains("one"), "it was not written");
 }
+
+// ---- Saving again after a failure ----
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// Two chats, and a store of their own that only this test writes to: the
+/// service's saves go elsewhere.
+struct Saving {
+    bench: Bench,
+    store: Arc<Store>,
+    /// The chat that will not be written while [`Saving::block`] is in force.
+    bad: String,
+    good: String,
+}
+
+impl Saving {
+    async fn new(first_retry: Option<Duration>) -> Self {
+        let bench = Bench::new(plain(SILENT));
+        let (bad, good) = (bench.start(None).await, bench.start(None).await);
+        let mut store = Store::new(bench.dir("saved"));
+        store.first_retry = first_retry.unwrap_or(store.first_retry);
+        let store = Arc::new(store);
+        Self {
+            bench,
+            store,
+            bad,
+            good,
+        }
+    }
+
+    fn obstacle(&self) -> PathBuf {
+        self.bench
+            .dir("saved")
+            .join(format!("{}.json.tmp", self.bad))
+    }
+
+    /// Puts a directory where the bad chat's temporary file goes.
+    fn block(&self) {
+        std::fs::create_dir(self.obstacle()).unwrap();
+    }
+
+    fn unblock(&self) {
+        std::fs::remove_dir(self.obstacle()).unwrap();
+    }
+
+    fn save(&self, which: Save, now: Instant) {
+        save_dirty(&self.store, &self.bench.chat.sessions, which, now);
+    }
+
+    fn is_saved(&self, id: &str) -> bool {
+        self.bench.dir("saved").join(format!("{id}.json")).exists()
+    }
+}
+
+/// Polls until `done`. The limit only stops a test that will never get there.
+async fn eventually(done: impl Fn() -> bool) {
+    for _ in 0..12_000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("it never happened");
+}
+
+#[tokio::test]
+async fn a_chat_that_could_not_be_saved_is_saved_later_without_another_change() {
+    let s = Saving::new(Some(Duration::from_millis(1))).await;
+    s.block();
+    let task = tokio::spawn(save_when_dirty(
+        s.store.clone(),
+        s.bench.chat.sessions.clone(),
+    ));
+    s.store.mark_now(&s.bad);
+    let failing = || !s.store.retries(None).is_empty();
+    eventually(failing).await;
+    assert!(!s.is_saved(&s.bad));
+
+    // The disk is fine again. Nothing else happens to the chat.
+    s.unblock();
+    eventually(|| s.is_saved(&s.bad) && !failing()).await;
+    s.store.close();
+    task.await.unwrap();
+}
+
+/// [`Service::flush`] can be what fails, while the writing task sleeps.
+#[tokio::test]
+async fn a_failure_outside_the_writing_task_is_tried_again_by_it() {
+    let s = Saving::new(Some(Duration::from_millis(1))).await;
+    let task = tokio::spawn(save_when_dirty(
+        s.store.clone(),
+        s.bench.chat.sessions.clone(),
+    ));
+    // Lets the task find that there is nothing to do.
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    s.store.write_failed(&s.bad, Instant::now());
+    eventually(|| s.is_saved(&s.bad)).await;
+    s.store.close();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn the_wait_doubles_up_to_a_minute_and_starts_over_after_a_success() {
+    let s = Saving::new(None).await;
+    s.block();
+    let mut now = Instant::now();
+    s.store.mark(&s.bad);
+    s.save(Save::Due, now);
+    for wait in [1, 2, 4, 8, 16, 32, 60, 60] {
+        let due = now + wait * SECOND;
+        let early = due - Duration::from_millis(1);
+        assert!(s.store.retries(Some(early)).is_empty(), "{wait}");
+        assert_eq!(
+            s.store.retries(Some(due)),
+            std::slice::from_ref(&s.bad),
+            "{wait}"
+        );
+        now = due;
+        s.save(Save::Due, now);
+    }
+
+    // Not tried before its time, even now that it would work.
+    s.unblock();
+    s.save(Save::Due, now + 59 * SECOND);
+    assert!(!s.is_saved(&s.bad));
+    s.save(Save::Due, now + 60 * SECOND);
+    assert!(s.is_saved(&s.bad));
+    assert!(s.store.retries(None).is_empty());
+
+    s.block();
+    s.store.mark(&s.bad);
+    s.save(Save::Due, now);
+    assert_eq!(
+        s.store.retries(Some(now + SECOND)),
+        std::slice::from_ref(&s.bad)
+    );
+}
+
+#[tokio::test]
+async fn a_new_change_does_not_wait_for_the_next_try() {
+    let s = Saving::new(None).await;
+    s.block();
+    let now = Instant::now();
+    s.store.mark(&s.bad);
+    s.save(Save::Due, now);
+    s.unblock();
+    s.store.mark(&s.bad);
+    s.save(Save::Due, now);
+    assert!(s.is_saved(&s.bad));
+    assert!(s.store.retries(None).is_empty());
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_saved_does_not_hold_up_another() {
+    let s = Saving::new(None).await;
+    s.block();
+    let now = Instant::now();
+    s.store.mark(&s.bad);
+    s.save(Save::Due, now);
+    // While the one waits, and in the same pass as it fails again.
+    for later in [Duration::ZERO, SECOND] {
+        s.store.mark(&s.good);
+        s.save(Save::Due, now + later);
+        assert!(s.is_saved(&s.good));
+        assert_eq!(s.store.retries(None), std::slice::from_ref(&s.bad));
+        let file = s.bench.dir("saved").join(format!("{}.json", s.good));
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_chat_removed_while_it_waits_is_not_written_back() {
+    let bench = Bench::new(plain(SILENT));
+    std::fs::create_dir_all(bench.tmp.path().join("data/agents")).unwrap();
+    std::fs::write(bench.chats_dir(), "in the way").unwrap();
+    let id = bench.start(None).await;
+    bench.chat.flush();
+    assert_eq!(bench.chat.store.retries(None), std::slice::from_ref(&id));
+
+    bench.chat.remove(&id).await.unwrap();
+    assert!(bench.chat.store.retries(None).is_empty());
+    std::fs::remove_file(bench.chats_dir()).unwrap();
+    bench.chat.flush();
+    assert!(!bench.chats_dir().exists());
+
+    // Nor if it left the list but a try was still to come.
+    let s = Saving::new(None).await;
+    s.store.write_failed("gone", Instant::now());
+    s.save(Save::All, Instant::now());
+    assert!(!s.is_saved("gone"));
+    assert!(s.store.retries(None).is_empty());
+}
+
+#[tokio::test]
+async fn shutting_down_tries_a_failed_chat_at_once_and_then_no_more() {
+    for works in [true, false] {
+        let s = Saving::new(None).await;
+        s.block();
+        let now = Instant::now();
+        s.store.mark(&s.bad);
+        s.save(Save::Due, now);
+        if works {
+            s.unblock();
+        }
+        s.save(Save::Last, now);
+        assert_eq!(s.is_saved(&s.bad), works);
+        // A try left over would keep the writing task busy for nothing.
+        assert!(s.store.retries(None).is_empty());
+    }
+}
+
+#[test]
+fn a_failure_is_news_once_and_so_is_its_end() {
+    let (_tmp, store, _) = store();
+    let now = Instant::now();
+    assert!(!store.forget_failure("one"), "it never failed");
+    assert!(store.write_failed("one", now));
+    assert!(!store.write_failed("one", now));
+    assert!(store.write_failed("two", now), "each chat has its own");
+    assert!(store.forget_failure("one"));
+    assert!(!store.forget_failure("one"));
+}
