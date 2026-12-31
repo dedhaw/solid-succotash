@@ -33,12 +33,14 @@ fn lock(data_dir: &Path, wait: Duration) -> Result<File> {
     std::fs::create_dir_all(data_dir)?;
     // Not passed on to terminals and agents, which can outlive the daemon: the
     // standard library opens every file as close-on-exec.
+    let path = data_dir.join(FILE);
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(data_dir.join(FILE))?;
+        .open(&path)
+        .map_err(|error| Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     let started = Instant::now();
     let mut told = false;
     loop {
@@ -114,6 +116,14 @@ mod tests {
         let _owner = lock(tmp.path(), NOW).unwrap();
         let written = std::fs::read_to_string(tmp.path().join(FILE)).unwrap();
         assert_eq!(written, std::process::id().to_string());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(FILE)).unwrap();
+        let error = lock(tmp.path(), NOW).unwrap_err().to_string();
+        assert!(error.contains(FILE), "{error}");
     }
 
     #[test]
