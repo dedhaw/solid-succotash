@@ -9,6 +9,7 @@ import { Check } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useShell } from "../../app/store";
 import { Loader } from "../../app/ui/Loader";
+import { AgentLogo } from "./AgentLogo";
 import { useAgentData } from "./agentData";
 import type { AgentModel, ProviderModels } from "./types";
 
@@ -201,7 +202,8 @@ export function ModelMenu({
               aria-labelledby={head}
             >
               <div className="ag-menu-head" id={head}>
-                {section.name}
+                <AgentLogo name={section.name} size={14} />
+                <span className="ag-menu-name">{section.name}</span>
               </div>
               {row(section, null)}
               {section.models.map((model) => row(section, model))}

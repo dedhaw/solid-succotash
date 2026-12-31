@@ -1601,9 +1601,13 @@ What a Claude Code chat does and does not do:
   `tool_use_id` of its call: `system`/`task_started` (`is_backgrounded`),
   `task_progress` (`description`: what it is doing; `usage` with
   `total_tokens`, `tool_uses`, `duration_ms`) and `task_notification`
-  (`status`, `summary`: its final report, `usage`). `task_updated` says
+  (`status`, `summary`: its final report, `usage`). A sub-agent hands its
+  report back with a tool of its own (`SubagentHandback`): then the report is
+  in `handback_report.text` and `summary` is a note about it, not read. That
+  call is no row: its `message` is the sub-agent's last text. The `summary` of
+  one that was stopped is its description, not a report. `task_updated` says
   nothing that is shown. The report also comes with the call's result, in
-  `tool_use_result.content` with `totalTokens`, `totalToolUseCount` and
+  `tool_use_result.handbackReport.text`, or `tool_use_result.content`, with `totalTokens`, `totalToolUseCount` and
   `totalDurationMs`; the `tool_result` block has it wrapped in a note to
   the agent, which is only read when there is no other. A sub-agent started
   by a sub-agent is told by the `parent_tool_use_id` of the `assistant` line
@@ -1615,8 +1619,8 @@ What a Claude Code chat does and does not do:
   whose `summary` is one line ("Background command "…" completed (exit code
   0)"). The `tool` item stays `running` from the first to the last. A
   notification `status` of `completed` is `done`; `killed`, `stopped` or
-  `cancelled` is `stopped`; anything else `failed` (only `completed` was
-  recorded).
+  `cancelled` is `stopped`; anything else `failed` (`completed`, `stopped`
+  and `failed` were recorded).
   A sub-agent sent to the background stays `running` until the CLI reports
   its end (`system`/`task_notification`), and so do its own calls. Recorded
   with Claude Code 2.1.352: the turn's `result` comes first; when the
@@ -1760,6 +1764,33 @@ and, under the home directory, `.local/bin`, `.cargo/bin`, `.bun/bin`,
 `.npm-global/bin` and `.opencode/bin`. A Mac app started from Finder has a
 minimal `PATH`, so `PATH` alone would miss most installs. The same search path
 is passed as `PATH` to the processes the service starts.
+
+## Agent marks
+
+Wherever the app names an agent it draws a mark before the name: agent tabs,
+the sidebar's rows, the model menu's headings, the selector on the text bar,
+the Environment's Agents tab, "needs you", the notification history, a tab's
+chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
+(`features/agents/AgentLogo.tsx`) draws it from the agent's name: two letters
+on a small tile, in the theme's text colours. It is decoration (`aria-hidden`);
+the name is always said beside it. A provider of your own gets one too.
+
+It is the app's own neutral mark for every agent, not the makers' logos. This
+repository is public, and none of the terms below were found to allow the logo
+in this place, small and beside a name and a model. Read on 31 December 2026:
+
+| Agent | Official mark | What the terms say |
+|---|---|---|
+| Claude Code | [Trademark guidelines](https://www.anthropic.com/legal/trademark-guidelines) | Trademarks only "as specifically permitted by us and only in materials we approve beforehand" |
+| Codex | [Brand guidelines](https://openai.com/brand/) | Product logos only within the usage terms ("solely for the purposes expressly authorized by OpenAI") or "with separate permission" |
+| opencode | [Brand guidelines](https://opencode.ai/brand) | The most open: tools that work with it may say so. But at least 16 by 20 pixels, clear space of half the logo's width, no recolouring, and "Do not put other words next to the logo" |
+| Antigravity | [Press assets](https://antigravity.google/press) | Files to download, no terms for them; Google's [general terms](https://partnermarketinghub.withgoogle.com/brands/google/trademarks-and-terms/terms-and-conditions/) ask for an approved request |
+| Gemini CLI | the same general terms | as above |
+
+Icon collections (Simple Icons, Lobe Icons) license their own files, not the
+trademark, so they do not settle it. To use an official mark once its owner
+allows it, return its drawing from `AgentLogo` for that agent and record the
+permission here.
 
 ## Your own providers
 
