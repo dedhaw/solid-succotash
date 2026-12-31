@@ -1,7 +1,6 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, q, read, see, textContaining, textOf } from "./page.js";
-import { showMainTab } from "./shell.js";
 
 // The Agents section of the sidebar (apps/desktop/src/features/agents). Each
 // scenario has one agent, in its own repository, so a session is found by the
@@ -62,7 +61,14 @@ export const verbs = {
   ): Promise<{ closed: boolean }> {
     const stopped = await verbs.stop(ctx, body);
     if (!stopped.stopped) return { closed: false };
-    await showMainTab(ctx, "Terminal");
+    // The way a user gets there: the agent's row opens its terminal, also
+    // from the welcome screen, where the main tabs are not on screen.
+    await click(
+      ctx,
+      `${sessionRow(ctx, body.repo)} button.agents-session-main`,
+      "Open the agent's terminal",
+    );
+    await see(ctx, ".terminal-pane:not([hidden]) .xterm-rows", "A terminal is in front");
     const tab = await agentTab(ctx, body.repo);
     await click(ctx, `${tab} .terminal-tab-close`, "Close the agent's terminal tab");
     return { closed: true };

@@ -183,6 +183,19 @@ describe("AgentsPanel", () => {
     expect(useShell.getState().activeMain).toBe("terminal");
   });
 
+  it("shows a session's terminal from the welcome screen, which covers the panels", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [session({ terminal_id: "t42" })];
+    // No worktree selected: the welcome screen fills the main area.
+    useShell.setState({ activeWorktree: null, welcomeDismissed: false });
+    render(<AgentsPanel />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /Fix login.*Running/ }));
+
+    expect(useShell.getState().activeMain).toBe("terminal");
+    expect(useShell.getState().welcomeDismissed).toBe(true);
+  });
+
   it("starts an agent in the active worktree and shows its terminal", async () => {
     const daemon = fakeDaemon();
     const created = session({ id: "new", terminal_id: "t9", title: "Add a test" });

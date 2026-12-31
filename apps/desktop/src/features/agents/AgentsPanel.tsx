@@ -19,7 +19,10 @@ import "./agents.css";
 
 /** Shows a terminal in the main area. The terminal feature listens for the event. */
 function focusTerminal(id: string) {
-  useShell.getState().setActiveMain("terminal");
+  const shell = useShell.getState();
+  // The panels are behind the welcome screen while no worktree is selected.
+  shell.dismissWelcome();
+  shell.setActiveMain("terminal");
   window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id } }));
 }
 
