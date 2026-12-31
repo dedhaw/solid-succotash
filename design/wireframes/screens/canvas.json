@@ -8,7 +8,16 @@
  "launch": {
   "view": "canvas"
  },
- "pages": [],
+ "pages": [
+  {
+   "id": "workspace",
+   "name": "Workspace"
+  },
+  {
+   "id": "settings",
+   "name": "Settings"
+  }
+ ],
  "boards": {
   "Returning.dc.html": {
    "x": 0,
@@ -273,6 +282,78 @@
    "h": 800,
    "title": "Editor: with agent and terminal",
    "is_interactive": true
+  },
+  "SetAccount.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Account, signed out",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetAccountIn.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Account, signed in",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetAccountMenu.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Account menu",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetMachines.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Machines",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetAccounts.dc.html": {
+   "x": 0,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Agent accounts",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetTerminal.dc.html": {
+   "x": 1360,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Terminal settings",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetNotifications.dc.html": {
+   "x": 2720,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Notifications",
+   "page": "settings",
+   "is_interactive": true
+  },
+  "SetAdvanced.dc.html": {
+   "x": 4080,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings: Advanced",
+   "page": "settings",
+   "is_interactive": true
   }
  },
  "order": [
@@ -308,7 +389,15 @@
   "EditConflict.dc.html",
   "SoloEdit.dc.html",
   "EditSplit.dc.html",
-  "EditSplit3.dc.html"
+  "EditSplit3.dc.html",
+  "SetAccount.dc.html",
+  "SetAccountIn.dc.html",
+  "SetAccountMenu.dc.html",
+  "SetMachines.dc.html",
+  "SetAccounts.dc.html",
+  "SetTerminal.dc.html",
+  "SetNotifications.dc.html",
+  "SetAdvanced.dc.html"
  ],
  "notes": {},
  "designSystems": []
