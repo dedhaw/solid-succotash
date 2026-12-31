@@ -2300,8 +2300,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   say "Claude Code asks Which colour?": a click goes to the chat, where it
   is answered.
 - **Model**: with no tab strip it is a selector on the text bar's top-left;
-  with one, the tab's label names the provider and a menu button sits beside
-  it. The menu lists `GET /models` (asked again each time it opens): one
+  with one, the tab in front has the provider, its model and the menu button
+  together, before the chat's title. Both say the model the agent is on
+  (`runningModel.ts`): the chat's `model`, in words ("claude-opus-5-5" is
+  "Opus 5.5"); until the agent has reported one, and for a terminal agent,
+  the model it was asked for; with neither, "Default". A chat whose agent is
+  not running says the model picked for its next message. The menu lists
+  `GET /models` (asked again each time it opens): one
   section per provider that is installed and not signed out, and in it
   "Default" (the CLI's own choice) and each model the CLI lists. Providers
   that are not installed or are signed out are not in the menu. Picking a

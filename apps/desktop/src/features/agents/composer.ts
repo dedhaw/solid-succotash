@@ -35,6 +35,23 @@ export function isCommand(text: string): boolean {
   return shellCommand(text) !== null || text.trimStart().startsWith("/");
 }
 
+/**
+ * The text bar's text with dictated words in place of what is selected
+ * (`start` to `end`), apart from the words around them, and where the caret
+ * goes: after them.
+ */
+export function withSpoken(
+  text: string,
+  start: number,
+  end: number,
+  spoken: string,
+): { text: string; caret: number } {
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const head = `${before}${before && !/\s$/.test(before) ? " " : ""}${spoken}`;
+  return { text: `${head}${after && !/^\s/.test(after) ? " " : ""}${after}`, caret: head.length };
+}
+
 /** The last item, but for the shell commands the person ran after it: they are no part of a turn. */
 export function lastOfAgent(items: readonly ChatItem[]): ChatItem | undefined {
   let at = items.length - 1;

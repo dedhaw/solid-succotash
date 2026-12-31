@@ -39,6 +39,7 @@ import {
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { rankPaths } from "../editor/quickOpen";
+import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { AgentLogo } from "./AgentLogo";
@@ -49,7 +50,6 @@ import {
   lastMode,
   lastShownIn,
   modelFor,
-  modelName,
   noteShown,
   providerName,
   rememberMode,
@@ -110,6 +110,7 @@ import {
   menuRoom,
   shellCommand,
   showsThinking,
+  withSpoken,
 } from "./composer";
 import {
   draftKey,
@@ -148,6 +149,7 @@ import { Pictures } from "./Pictures";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
 import { RewindList } from "./RewindList";
+import { runningModel } from "./runningModel";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
@@ -600,8 +602,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       ? // A daemon from before models: the chat is on its harness's default.
         null
       : modelFor(tab.id, providerId, { models, picked, pickedModel }, !alive);
-  /** What the selector says: the model, or the harness when the model is its default. */
-  const selected = modelId === null ? name : modelName(models, providerId, modelId);
+  /** The model the agent is on, as it reports it: what the selector says after the harness. */
+  const onModel = runningModel(models, providerId, session, modelId);
 
   // The effort level, kept as the model is. No levels: neither picker nor command.
   const levels = effortLevels(models, providerId, modelId);
@@ -1968,6 +1970,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
+  /**
+   * Dictated words go in where the caret is. They are not sent. They come a
+   * while after the talking: who types somewhere else by then keeps the keyboard.
+   */
+  const onSpoken = (spoken: string) => {
+    const current = draftOf(key).text;
+    const { selectionStart, selectionEnd } = input.current ?? {};
+    const start = selectionStart ?? current.length;
+    const next = withSpoken(current, start, selectionEnd ?? start, spoken);
+    const at = document.activeElement;
+    const here = !at || at === document.body || input.current?.closest(".ag-bar")?.contains(at);
+    // WebKit can move the focus with the caret, so away from here neither is touched.
+    if (here) caret.current = next.caret;
+    setText(next.text);
+    setRecall(null);
+    if (here) focusInput();
+  };
+
   const removePicture = (index: number) => {
     editDraft(key, (draft) => ({
       ...draft,
@@ -2234,14 +2254,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               className="ag-sel"
               aria-haspopup="menu"
               aria-expanded={menuOpen && solo}
-              aria-label={`Agent model: ${name}, ${modelId === null ? "Default" : selected}`}
+              aria-label={`Agent model: ${name}, ${onModel}`}
+              title={`${name}\nModel: ${onModel}`}
               data-ag-menu={tab.id}
               tabIndex={solo ? undefined : -1}
               onClick={() => toggleMenu(tab.id)}
             >
               <span className="ag-sel-dot" data-status={status} />
               <AgentLogo name={name} />
-              <span className="ag-sel-name">{selected}</span>
+              <span className="ag-sel-name">{name}</span>
+              <span className="ag-sel-model">{onModel}</span>
               <ChevronDown size={12} aria-hidden="true" />
             </button>
             {solo ? (
@@ -2467,6 +2489,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             >
               <Paperclip size={15} aria-hidden="true" />
             </button>
+            <Dictation
+              onText={onSpoken}
+              onError={setError}
+              disabled={worktree === null}
+              shown={visible}
+            />
             {turn && shell === null ? (
               <button
                 type="button"
