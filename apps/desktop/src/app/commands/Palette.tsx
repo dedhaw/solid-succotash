@@ -197,6 +197,8 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    // The keys that pick a word while typing Japanese or Chinese are the input method's.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActive(results.length ? (current + 1) % results.length : 0);

@@ -335,6 +335,17 @@ describe("choosing from the palette", () => {
     await waitFor(() => expect(runs.one).toHaveBeenCalledTimes(1));
   });
 
+  it("does not run a row with the Return that ends typing Japanese or Chinese", async () => {
+    await openWith(three);
+    const input = screen.getByRole("combobox");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    // Safari's, and so the Mac app's: composing is over, the key code says it was the input method's.
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    await act(async () => {});
+    expect(runs.one).not.toHaveBeenCalled();
+    expect(useCommandStore.getState().paletteOpen).toBe(true);
+  });
+
   it("gives the focus back when it closes, unless the command moved it", async () => {
     render(
       <>
