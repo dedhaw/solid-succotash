@@ -893,7 +893,8 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   Environment tray's Agents tab stay consistent with the bell by reading the
   same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
   of their own.
-- `AttentionList.tsx`: the popover's rows. A row names the workspace the chat
+- `AttentionList.tsx`: the popover's rows. A row has the whole command, over as
+  many lines as it takes, because it can be allowed there. It names the workspace the chat
   belongs in (`item.home`, the store's `homeOf`). `goToAgent(item)` shows the
   chat that asked: the workspace of the tab that already has it, else the
   draft it was started in, else its home (opening its repository if needed),
