@@ -621,9 +621,11 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   like the answer. When a turn ends well while a sub-agent still runs in the
   background, that sub-agent, its calls and its text stay `running`; they
   end when the CLI says so.
-- `POST /interrupt` does nothing, and still answers `204`, when no turn is
-  running. The turn's end arrives afterwards as events: a `result` item with
-  `interrupted: true` and status `idle`.
+- `POST /interrupt` answers `204`. The turn's end arrives afterwards as events:
+  a `result` item with `interrupted: true` and status `idle`. When no turn is
+  running it does nothing, unless a sub-agent in the background waits for the
+  person: then it stops what runs there, the status is `idle` at once, and no
+  `result` item comes.
 - `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
   `message` (optional, with `deny`) is told to the agent as the reason.
   Answers `404 not_found` when the request is not pending: already answered
@@ -1359,6 +1361,13 @@ null, an empty list or false); a daemon from before the field never sends it:
   the 4 MiB of detail. The numbers are the provider's: one that is absent was
   not reported, so a client shows none. What the agents of a workflow say and
   call is not in the transcript.
+- A permission request or question outlives a turn while a sub-agent goes on
+  after it, since it may be that sub-agent's. The chat stays `needs` until it is
+  answered, the CLI withdraws it, or the chat is interrupted. An interrupt then
+  stops that sub-agent and all else in the background, and the chat is `idle`.
+  Recorded with Claude Code 2.1.352: between turns the CLI answers an interrupt
+  with `control_cancel_request` and a `stopped` `task_notification`, and prints
+  no `result`. So the daemon does not wait for one.
 - What was left in the background (`background` on a `tool` or `subagent`, and
   every `workflow`) goes on when a turn fails, and ends with an interrupt:
   Claude Code stops it then (recorded).
