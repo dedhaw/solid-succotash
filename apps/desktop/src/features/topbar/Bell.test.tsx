@@ -10,6 +10,7 @@ import type { RepoWorktrees, Worktree } from "../worktrees/api";
 
 let report: (chats: ChatSession[]) => void = () => {};
 const answerPermission = vi.fn();
+const markChatSeen = vi.fn();
 
 vi.mock("../agents/chat", async (original) => ({
   ...(await original<typeof import("../agents/chat")>()),
@@ -18,6 +19,7 @@ vi.mock("../agents/chat", async (original) => ({
     return () => {};
   },
   answerPermission: (...args: unknown[]) => answerPermission(...args),
+  markChatSeen: (...args: unknown[]) => markChatSeen(...args),
 }));
 vi.mock("../notifications/native", () => ({
   announcesNatively: () => false,
@@ -61,6 +63,7 @@ const NOW = 1_000_000_000;
 beforeEach(() => {
   vi.clearAllMocks();
   answerPermission.mockResolvedValue(undefined);
+  markChatSeen.mockResolvedValue(undefined);
   vi.spyOn(Date, "now").mockReturnValue(NOW);
   useShell.setState({ settings: null, activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
@@ -134,7 +137,9 @@ describe("Bell", () => {
     expect(list()).toHaveFocus();
     expect(within(list()).getByText("2 tasks")).toBeInTheDocument();
     expect(
-      within(list()).getByText("Agents that are working or done don't show up here."),
+      within(list()).getByText(
+        "Agents that are working, or done and looked at, don't show up here.",
+      ),
     ).toBeInTheDocument();
 
     const rows = list().querySelectorAll(".at-item");
@@ -242,6 +247,38 @@ describe("Bell", () => {
     fireEvent.mouseDown(bell());
     document.removeEventListener("mousedown", reached);
     expect(reached).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists what finished and nobody looked at apart, and can clear it", () => {
+    render(<Bell />);
+    const finished = chatSession({ id: "c9", status: "done", unseen: true, title: "Tidy up" });
+    say([login(), finished, chatSession({ id: "c8", status: "done", title: "Old news" })]);
+    expect(bell()).toHaveAccessibleName("Needs your attention: 1, 1 finished");
+    expect(bell().querySelector(".at-news")).toBeNull();
+    fireEvent.click(bell());
+    expect(within(list()).getByText("1 task")).toBeInTheDocument();
+    expect(within(list()).getByText("Finished, not looked at yet")).toBeInTheDocument();
+    expect(within(list()).getByRole("button", { name: /Tidy up/ })).toHaveTextContent(
+      "Codex finished",
+    );
+    expect(within(list()).queryByText("Old news")).toBeNull();
+
+    say([finished]);
+    expect(bell()).toHaveAccessibleName("Needs your attention, 1 finished");
+    expect(bell().querySelector(".at-news")).not.toBeNull();
+    fireEvent.click(within(list()).getByRole("button", { name: "Clear" }));
+    expect(markChatSeen.mock.calls).toEqual([["c9"]]);
+  });
+
+  it("has a command and a shortcut that go to the next agent", async () => {
+    render(<Bell />);
+    say([login()]);
+    const next = listCommands().find((command) => command.id === "attention.next");
+    expect(next?.shortcut).toBe("Mod+Shift+J");
+    act(() => {
+      runCommand("attention.next");
+    });
+    await waitFor(() => expect(useWorkspace.getState().workspaceId).toBe("/code/app-login"));
   });
 
   it("has a command that opens the list", async () => {
