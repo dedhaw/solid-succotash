@@ -85,7 +85,7 @@ daemon. **No answer of a real model has been seen in it.**
 | | Antigravity, chat |
 |---|---|
 | Starts, streamed answer, tool calls, changes to files | yes |
-| Model and effort | yes; each level is one of its models. Also switched in a session |
+| Model and effort | yes; each level is one of its models. Switched in a session, the next request asked for the other model |
 | Asks, approve and deny | yes, for commands and new or changed files. Once only: agy offers no "always allow" |
 | Modes | Ask, Accept edits and Plan, with #492. agy has no Auto |
 | When agy's own settings say never to ask | it acts without asking, and the chat says so all the time, with #501 [^web] |
@@ -93,11 +93,12 @@ daemon. **No answer of a real model has been seen in it.**
 | Comes back after a daemon restart | yes, it knew the conversation |
 | A sub-agent's command | asks, and has the sub-agent's row |
 | Its own questions | as text with numbered options; the next message answers |
-| Images, context meter | yes; a picture also from the browser [^web] |
+| Images | yes, also from the browser [^web] |
+| Context meter | yes, the tokens agy says, in the daemon's answers |
 | Its list of steps | yes, with #510 [^web] |
-| Slash commands | yes, with #510: those agy lists, the skills among them [^web] |
+| Slash commands | yes, with #510: the menu shows those agy lists [^web]. A person's skill was in the daemon's list, and given to the model when it was sent |
 | Usage and limits | with #506. The command behind it was run once with a real sign-in; the row in the app is only in tests |
-| An error of the model's | shown as a text of agy's, but the turn counts as done |
+| An error of the model's | the turn fails with agy's words, with #513: an ordinary message and `/compact`, refused by the stand-in. A real limit was not reached |
 | When signed out | only in a test |
 | MCP servers | not tested |
 | Fork and rewind | no |
