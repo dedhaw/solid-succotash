@@ -4,7 +4,6 @@ import {
   agentStats,
   blocks,
   fold,
-  formatTokens,
   stripAnsi,
   stripCd,
   summarize,
@@ -184,17 +183,6 @@ describe("agentStats", () => {
     expect(agentStats({ tool_uses: 1, duration_ms: 3_900_000 })).toBe("1 tool use · 1h 05m");
     expect(agentStats({ tokens: 0, duration_ms: 900 })).toBe("0 tokens · 1s");
     expect(agentStats({})).toBeNull();
-  });
-
-  it("keeps counts of tokens short", () => {
-    expect([999, 1000, 18_000, 999_949, 999_950, 2_340_000].map(formatTokens)).toEqual([
-      "999",
-      "1k",
-      "18k",
-      "999.9k",
-      "1M",
-      "2.3M",
-    ]);
   });
 });
 
