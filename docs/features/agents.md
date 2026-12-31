@@ -887,6 +887,24 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
+- **A command's choices** (`choices.ts`, `ChoiceMenu` in `SlashMenu.tsx`):
+  once a listed command's name is typed in full and a space follows
+  (`/effort `, which is also what Enter on a command that needs an argument
+  leaves in the text bar), the same list shows the values of its first
+  argument, narrowed by what is typed of it. They come from the command's own
+  hint when it spells them out (`<low|medium|high>`, `[on|off]`; a
+  `<placeholder>` is not a choice, and a hint with fewer than two values gives
+  no list). `/model` lists the models of the tab's harness instead, as the
+  model menu does (the default first, the one in use marked). A command that
+  needs its argument starts on a row (the model in use, else the first); one
+  that runs without starts on none, so Enter still sends it as typed and Down
+  goes into the list. Enter or a click sends `/name value`; Tab writes it into
+  the text bar; a value more is typed after (`/mcp disable`, or a command
+  with further arguments such as `/code-review high`) is always written, not
+  sent. A model is not sent as a message: it changes the way the model menu
+  changes it (`POST /chats/{id}/model` for a chat that runs, and not while
+  the agent works), so the selector and the chat agree. Escape closes the
+  list; a value the list does not have is sent as typed.
 - **Transcript**: user bubbles, the agent's text as markdown with the HTML
   agents mix into it (see "What the agent's text may draw" below), a
   `notice` as a quiet row of plain text (a hook's words are never read as

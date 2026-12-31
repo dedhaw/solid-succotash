@@ -63,6 +63,7 @@ import {
   stopChat,
   watchChat,
 } from "./chat";
+import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } from "./choices";
 import {
   appCommand,
   matchCommands,
@@ -72,7 +73,7 @@ import {
   slashQuery,
 } from "./commands";
 import { ModelMenu } from "./ModelMenu";
-import { SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { runningSession, TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { AgentModel, ProviderModels } from "./types";
@@ -326,8 +327,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const slash = chatMode ? slashQuery(text) : null;
   /** The text the menu was closed at with Escape: it stays closed until the text changes. */
   const [slashClosed, setSlashClosed] = useState<string | null>(null);
+  // Closed for that text only: the same words typed again open it again.
+  if (slashClosed !== null && slashClosed !== text) setSlashClosed(null);
   const slashWanted = slash !== null && focus && slashClosed !== text;
-  const listed = useChatCommands(providerId, worktree, slashWanted);
+  // Its name typed in full, a command with a set of arguments lists them.
+  const argument = chatMode ? choiceQuery(text) : null;
+  const choiceWanted = argument !== null && focus && slashClosed !== text;
+  const listed = useChatCommands(providerId, worktree, slashWanted || choiceWanted);
   const matches = useMemo(
     () => (slashWanted ? matchCommands(slashCommands(listed), slash ?? "") : []),
     [slashWanted, listed, slash],
@@ -338,6 +344,41 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const slashIndex = Math.min(slashAt.index, Math.max(matches.length - 1, 0));
   /** The highlighted command; none when the menu is closed. */
   const chosen = matches[slashIndex];
+
+  /** The command whose argument is being typed, when the agent lists it. */
+  const argued = useMemo(
+    () =>
+      choiceWanted && argument
+        ? (slashCommands(listed).find((command) =>
+            [command.name, ...command.aliases].some((name) => name.toLowerCase() === argument.name),
+          ) ?? null)
+        : null,
+    [choiceWanted, argument, listed],
+  );
+  const ofModel = argued?.name === "model";
+  const choices = useMemo(() => {
+    if (!argued || !argument) return [];
+    const all = ofModel
+      ? modelChoices(models, providerId, modelId)
+      : hintChoices(argued.argument_hint);
+    return matchChoices(all, argument.arg);
+  }, [argued, argument, ofModel, models, providerId, modelId]);
+  // A command that needs its argument starts on a row: the model in use, else
+  // the first. One that runs without starts on none, and Enter sends what is typed.
+  const choiceStart =
+    argued && needsArguments(argued)
+      ? Math.max(
+          choices.findIndex((choice) => choice.current),
+          0,
+        )
+      : -1;
+  // Other text or other rows (the list came): the highlight starts over.
+  const choiceKey = `${choices.length}\n${text}`;
+  const [choiceAt, setChoiceAt] = useState({ key: choiceKey, index: choiceStart });
+  if (choiceAt.key !== choiceKey) setChoiceAt({ key: choiceKey, index: choiceStart });
+  const choiceIndex =
+    choiceAt.key === choiceKey ? Math.min(choiceAt.index, choices.length - 1) : choiceStart;
+  const choosing = choices.length > 0;
 
   const fitInput = useCallback(() => {
     const node = input.current;
@@ -482,6 +523,33 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     void submit(now, `/${command.name}`);
   };
 
+  /**
+   * A row of the choices was chosen. It is sent with its command, unless more
+   * is typed after it or `complete` (Tab) asks for it in the text bar. A
+   * model is changed the way the model menu changes it.
+   */
+  const pickChoice = (choice: Choice, complete: boolean, now = false) => {
+    if (!argued) return;
+    input.current?.focus({ preventScroll: true });
+    if (ofModel) {
+      setText("");
+      if (choice.current) return;
+      if (busy) {
+        setError("The model can be changed when the agent is done.");
+        return;
+      }
+      const section = models?.find((entry) => entry.provider === providerId);
+      const model = section?.models.find((entry) => entry.id === choice.value) ?? null;
+      if (section) pickModel(section, model);
+      return;
+    }
+    if (complete || choice.more) {
+      setText(`/${argued.name} ${choice.value} `);
+      return;
+    }
+    void submit(now, `/${argued.name} ${choice.value}`);
+  };
+
   const stopTurn = () => {
     if (!session) return;
     interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
@@ -504,6 +572,27 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       if ((event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
         event.preventDefault();
         pickSlash(chosen, event.key === "Tab", event.ctrlKey || event.metaKey);
+        return;
+      }
+    }
+    if (choosing && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+      const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (step !== 0) {
+        event.preventDefault();
+        // From no row, down is the first and up the last.
+        const from = choiceIndex < 0 && step < 0 ? 0 : choiceIndex;
+        setChoiceAt({ key: choiceKey, index: (from + step + choices.length) % choices.length });
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashClosed(text);
+        return;
+      }
+      const choice = choices[choiceIndex];
+      if (choice && (event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
+        event.preventDefault();
+        pickChoice(choice, event.key === "Tab", event.ctrlKey || event.metaKey);
         return;
       }
     }
@@ -751,6 +840,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onHover={(index) => setSlashAt({ query: slash, index })}
                 onPick={(command) => pickSlash(command, false)}
               />
+            ) : choosing && argued ? (
+              <ChoiceMenu
+                id={slashId}
+                command={argued.name}
+                choices={choices}
+                active={choiceIndex}
+                onHover={(index) => setChoiceAt({ key: choiceKey, index })}
+                onPick={(choice) => pickChoice(choice, false)}
+              />
             ) : null}
             <textarea
               ref={input}
@@ -765,8 +863,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               }
               aria-label="Message"
               aria-autocomplete="list"
-              aria-controls={chosen ? slashId : undefined}
-              aria-activedescendant={chosen ? slashOptionId(slashId, slashIndex) : undefined}
+              aria-controls={chosen || choosing ? slashId : undefined}
+              aria-activedescendant={
+                chosen
+                  ? slashOptionId(slashId, slashIndex)
+                  : choosing && choiceIndex >= 0
+                    ? slashOptionId(slashId, choiceIndex)
+                    : undefined
+              }
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => setText(event.target.value)}

@@ -730,6 +730,107 @@ describe("slash commands", () => {
     });
   });
 
+  it("list a command's choices once its name is typed in full, and send the one picked", async () => {
+    const user = userEvent.setup();
+    daemon.commands = [
+      ...listed,
+      command("effort", { argument_hint: "<low|medium|high|ultracode [on|off]>" }),
+      command("fast", { argument_hint: "[on|off]" }),
+    ];
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    // A command that needs its argument: Enter on its name opens the choices.
+    await user.type(box(), "/eff");
+    await screen.findByRole("option");
+    await user.keyboard("{Enter}");
+    expect(box()).toHaveValue("/effort ");
+    expect(screen.getByRole("listbox", { name: "/effort" })).toBeInTheDocument();
+    expect(options()).toEqual(["low", "medium", "high", "ultracode…"]);
+    expect(selected()).toHaveTextContent("low");
+    expect(box()).toHaveAttribute("aria-activedescendant", selected().id);
+
+    // Narrowed by what is typed; Tab writes it, Enter sends it.
+    await user.type(box(), "h");
+    expect(options()).toEqual(["high"]);
+    await user.keyboard("{Tab}");
+    expect(box()).toHaveValue("/effort high ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.clear(box());
+    await user.type(box(), "/effort ");
+    await user.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/messages")[0]?.[1]).toMatchObject({
+      body: { text: "/effort medium" },
+    });
+    expect(box()).toHaveValue("");
+
+    // One more is typed after is written, not sent: here with the pointer.
+    await user.type(box(), "/effort u");
+    await user.click(await screen.findByRole("option", { name: /ultracode/ }));
+    expect(box()).toHaveValue("/effort ultracode ");
+    expect(box()).toHaveFocus();
+    expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(1);
+  });
+
+  it("offer the choices of a command that runs without one, with no row picked for it", async () => {
+    const user = userEvent.setup();
+    daemon.commands = [command("fast", { argument_hint: "[on|off]" })];
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/fast ");
+    await waitFor(() => expect(options()).toEqual(["on", "off"]));
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    // Up from no row is the last one; Escape closes the list until the text changes.
+    await user.keyboard("{ArrowUp}");
+    expect(selected()).toHaveTextContent("off");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/messages")[0]?.[1]).toMatchObject({
+      body: { text: "/fast" },
+    });
+
+    // The same words again: the list is back.
+    await user.type(box(), "/fast ");
+    expect(await screen.findAllByRole("option")).toHaveLength(2);
+  });
+
+  it("list the models for /model, starting on the one in use, and change the chat's model", async () => {
+    const user = userEvent.setup();
+    daemon.commands = listed;
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/model");
+    await screen.findByRole("option");
+    await user.keyboard("{Enter}");
+    expect(box()).toHaveValue("/model ");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+    expect(selected()).toHaveTextContent("Default");
+    expect(selected()).toHaveAttribute("aria-current", "true");
+
+    // The model in use again: nothing changes, and nothing is sent.
+    await user.keyboard("{Enter}");
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+
+    await user.type(box(), `/model ${OPUS.name.slice(0, 2).toLowerCase()}`);
+    await waitFor(() => expect(selected()).toHaveTextContent(OPUS.name));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: OPUS.id },
+    });
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
+  });
+
   it("can be picked with the pointer, and closed with Escape until the text changes", async () => {
     const user = userEvent.setup();
     daemon.commands = listed;
