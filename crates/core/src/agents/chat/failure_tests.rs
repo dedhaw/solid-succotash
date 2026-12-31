@@ -997,6 +997,23 @@ fn every_kind_of_detail_counts_and_can_be_dropped() {
     let mut expected = vec![asked(None); 5];
     expected.push(reported(None));
     assert_eq!(bare, expected, "only the detail goes");
+
+    // A request that still waits keeps its own, however much there is.
+    let mut waits = asked(Some(PermissionDetail::Command {
+        text: text(),
+        truncated: false,
+    }));
+    if let ChatItemBody::Permission { status, .. } = &mut waits {
+        *status = PermissionStatus::Pending;
+    }
+    let mut items = vec![ChatItem {
+        id: "i1".into(),
+        at_ms: 0,
+        body: waits.clone(),
+    }];
+    let mut total = 7;
+    make_room(&mut items, &mut total, 0);
+    assert_eq!((total, &items[0].body), (7, &waits));
 }
 
 #[tokio::test]

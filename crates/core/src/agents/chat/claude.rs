@@ -162,11 +162,16 @@ const MAX_WRITE_BYTES: usize = 8 * 1024;
 const MAX_PLAN_BYTES: usize = 24 * 1024;
 const MAX_COMMAND_BYTES: usize = 16 * 1024;
 const MAX_JSON_BYTES: usize = 4 * 1024;
+/// How much of it is sent when a person asks for the whole of it. More than
+/// this is not something one reads: it can only be denied.
+const MAX_WHOLE_BYTES: usize = 1024 * 1024;
 const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
 /// Ways to "always allow" kept from one request, and how big one may be.
 const MAX_SUGGESTIONS: usize = 8;
 const MAX_SUGGESTION_BYTES: usize = 4 * 1024;
-const MAX_SUGGESTION_LABEL_CHARS: usize = 200;
+/// A longer label is more than one reads on a button: it is not offered.
+const MAX_SUGGESTION_LABEL_CHARS: usize = 1000;
+const MAX_SUGGESTION_LABEL_LINES: usize = 10;
 /// Tool calls remembered until their result arrives.
 const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
@@ -681,15 +686,22 @@ impl ClaudeCodec {
     }
 
     /// What a permission request asks for, in full. `None` when the target
-    /// already says all of it.
-    fn permission_detail(&self, tool: &str, input: &Value) -> Option<PermissionDetail> {
+    /// already says all of it. It is cut to fit in the transcript, or with
+    /// `whole` only at [`MAX_WHOLE_BYTES`].
+    fn permission_detail(
+        &self,
+        tool: &str,
+        input: &Value,
+        whole: bool,
+    ) -> Option<PermissionDetail> {
+        let most = |bytes: usize| if whole { MAX_WHOLE_BYTES } else { bytes };
         let path = |key: &str| {
             let path = input[key].as_str().unwrap_or("");
             bounded_target(&self.relative(path))
         };
         match tool {
             "Edit" | "MultiEdit" => {
-                let change = input_change(tool, input)?;
+                let change = input_change(tool, input, whole)?;
                 Some(PermissionDetail::Diff {
                     path: path("file_path"),
                     hunks: change.hunks,
@@ -697,7 +709,7 @@ impl ClaudeCodec {
                 })
             }
             "Write" => {
-                let (text, truncated) = head(input["content"].as_str()?, MAX_WRITE_BYTES);
+                let (text, truncated) = head(input["content"].as_str()?, most(MAX_WRITE_BYTES));
                 Some(PermissionDetail::Content {
                     path: path("file_path"),
                     text,
@@ -705,7 +717,7 @@ impl ClaudeCodec {
                 })
             }
             "ExitPlanMode" if input["plan"].is_string() => {
-                let (text, truncated) = head(input["plan"].as_str()?, MAX_PLAN_BYTES);
+                let (text, truncated) = head(input["plan"].as_str()?, most(MAX_PLAN_BYTES));
                 Some(PermissionDetail::Plan { text, truncated })
             }
             "Bash" => {
@@ -713,7 +725,7 @@ impl ClaudeCodec {
                 if command.chars().count() <= MAX_TARGET_CHARS {
                     return None;
                 }
-                let (text, truncated) = head(command, MAX_COMMAND_BYTES);
+                let (text, truncated) = head(command, most(MAX_COMMAND_BYTES));
                 Some(PermissionDetail::Command { text, truncated })
             }
             "Read" => None,
@@ -722,7 +734,7 @@ impl ClaudeCodec {
                     return None;
                 }
                 let pretty = serde_json::to_string_pretty(input).ok()?;
-                let (text, truncated) = head(&pretty, MAX_JSON_BYTES);
+                let (text, truncated) = head(&pretty, most(MAX_JSON_BYTES));
                 Some(PermissionDetail::Json { text, truncated })
             }
         }
@@ -735,7 +747,8 @@ impl ClaudeCodec {
     /// would write a rule to a settings file (`localSettings` and the like),
     /// the entry is sent back with `session` as its destination, so a click
     /// in the app never changes the user's files. A change to a mode the app
-    /// does not have is not offered at all.
+    /// does not have is not offered at all, and neither is what a button
+    /// cannot show whole: allowing this one call is always possible.
     fn suggestions(&self, list: &Value) -> Vec<(PermissionSuggestion, Value)> {
         let mut offered = Vec::new();
         let entries = list.as_array().into_iter().flatten().take(MAX_SUGGESTIONS);
@@ -750,20 +763,25 @@ impl ClaudeCodec {
                     _ => None,
                 },
                 Some("addDirectories") => {
-                    let folders: Vec<String> = entry["directories"]
+                    // One that is not a text would be allowed unsaid.
+                    let folders: Option<Vec<String>> = entry["directories"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(Value::as_str)
-                        .map(|folder| format!("`{folder}`"))
+                        .map(|folder| Some(format!("`{}`", folder.as_str()?)))
                         .collect();
-                    (!folders.is_empty()).then(|| {
-                        format!("Always allow access to {} in this chat", folders.join(", "))
-                    })
+                    folders
+                        .filter(|folders| !folders.is_empty())
+                        .map(|folders| {
+                            format!("Always allow access to {} in this chat", folders.join(", "))
+                        })
                 }
                 _ => None,
             };
-            let Some(label) = label else { continue };
+            // The button must say all that it allows, or not be there.
+            let Some(label) = label.filter(|label| says_it_all(label)) else {
+                continue;
+            };
             let mut entry = entry.clone();
             entry["destination"] = json!("session");
             if entry.to_string().len() > MAX_SUGGESTION_BYTES {
@@ -772,7 +790,7 @@ impl ClaudeCodec {
             offered.push((
                 PermissionSuggestion {
                     id: format!("s{index}"),
-                    label: cut(&label, MAX_SUGGESTION_LABEL_CHARS),
+                    label,
                 },
                 entry,
             ));
@@ -920,7 +938,7 @@ impl ClaudeCodec {
                             let open = OpenTool {
                                 name: name.to_string(),
                                 kind: call.kind,
-                                change: input_change(name, input),
+                                change: input_change(name, input, false),
                             };
                             self.open_tools.insert(id.to_string(), open);
                         }
@@ -1276,7 +1294,7 @@ impl ClaudeCodec {
                     return;
                 }
                 let call = self.tool_call(tool, &input);
-                let detail = self.permission_detail(tool, &input);
+                let detail = self.permission_detail(tool, &input, false);
                 let (suggestions, entries): (Vec<_>, Vec<_>) = self
                     .suggestions(&request["permission_suggestions"])
                     .into_iter()
@@ -1795,6 +1813,10 @@ impl ChatCodec for ClaudeCodec {
         )
     }
 
+    fn whole_request(&self, request_id: &str, tool: &str) -> Option<PermissionDetail> {
+        self.permission_detail(tool, self.permission_inputs.get(request_id)?, true)
+    }
+
     /// An answer goes back as the call's own input with `answers` added: by
     /// question text, one label as a string, several as a list. Dismissing
     /// denies the call, and the agent goes on without an answer.
@@ -1973,6 +1995,8 @@ struct Change {
 /// Collects the hunks of one diff within the limits.
 #[derive(Default)]
 struct Diff {
+    /// Cut only at [`MAX_WHOLE_BYTES`].
+    whole: bool,
     hunks: Vec<DiffHunk>,
     lines: usize,
     bytes: usize,
@@ -1981,17 +2005,27 @@ struct Diff {
 
 impl Diff {
     fn hunk<'a>(&mut self, old_start: u32, new_start: u32, lines: impl Iterator<Item = &'a str>) {
-        if self.hunks.len() >= MAX_DIFF_HUNKS {
+        let (hunks, most_lines, bytes, chars) = if self.whole {
+            (usize::MAX, usize::MAX, MAX_WHOLE_BYTES, usize::MAX)
+        } else {
+            (
+                MAX_DIFF_HUNKS,
+                MAX_DIFF_LINES,
+                MAX_DIFF_BYTES,
+                MAX_DIFF_LINE_CHARS,
+            )
+        };
+        if self.hunks.len() >= hunks {
             self.truncated = true;
             return;
         }
         let mut kept = Vec::new();
         for line in lines {
-            if self.lines >= MAX_DIFF_LINES || self.bytes >= MAX_DIFF_BYTES {
+            if self.lines >= most_lines || self.bytes >= bytes {
                 self.truncated = true;
                 break;
             }
-            let short = cut(line, MAX_DIFF_LINE_CHARS);
+            let short = cut(line, chars);
             self.truncated |= short.len() != line.len();
             self.lines += 1;
             self.bytes += short.len();
@@ -2048,8 +2082,11 @@ impl Diff {
 
 /// What a file tool asks to change, from its input alone: the text an edit
 /// replaces and what it puts there, or the whole of a written file.
-fn input_change(tool: &str, input: &Value) -> Option<Change> {
-    let mut diff = Diff::default();
+fn input_change(tool: &str, input: &Value, whole: bool) -> Option<Change> {
+    let mut diff = Diff {
+        whole,
+        ..Diff::default()
+    };
     match tool {
         "Edit" => {
             let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
@@ -2263,6 +2300,17 @@ fn input_gist(input: &Value) -> Option<String> {
         .find_map(|key| fields.get(*key).and_then(said))
         .or_else(|| fields.values().find_map(said))
         .or_else(|| Some(input.to_string()))
+}
+
+/// Whether a person who reads `label` on a button sees all of it: it is short,
+/// has no empty lines that push the rest out of sight, and nothing in it is
+/// invisible.
+fn says_it_all(label: &str) -> bool {
+    let lines: Vec<&str> = label.lines().collect();
+    label.chars().count() <= MAX_SUGGESTION_LABEL_CHARS
+        && lines.len() <= MAX_SUGGESTION_LABEL_LINES
+        && lines.iter().all(|line| !line.trim().is_empty())
+        && crate::unseen::find(label).is_none()
 }
 
 /// "Always allow `npm test *` in this chat" for the rules of an `addRules`
@@ -3140,7 +3188,7 @@ mod tests {
 
         let big = "x".repeat(MAX_DIFF_LINE_CHARS - 1);
         let many: Vec<String> = (0..MAX_DIFF_LINES).map(|_| format!("+{big}")).collect();
-        let change = input_change("Write", &json!({ "content": many.join("\n") })).unwrap();
+        let change = input_change("Write", &json!({ "content": many.join("\n") }), false).unwrap();
         assert!(change.truncated);
         assert_eq!(change.added, MAX_DIFF_LINES as u32);
         let bytes: usize = change
@@ -3309,6 +3357,79 @@ mod tests {
             panic!("expected the input");
         };
         assert!(truncated && text.len() == MAX_JSON_BYTES);
+    }
+
+    #[test]
+    fn all_of_a_request_that_was_cut_can_be_had_until_it_is_answered() {
+        let mut codec = codec();
+        let mut all_of = |tool: &str, input: Value| {
+            let cut = match asks(
+                &mut codec,
+                "r",
+                json!({ "tool_name": tool, "input": input }),
+            ) {
+                Update::Permission { detail, .. } => detail.expect("a detail"),
+                other => panic!("expected a permission request, not {other:?}"),
+            };
+            assert!(cut.truncated(), "{tool} was not cut");
+            codec.whole_request("r", tool).expect("all of it")
+        };
+        let long = format!("{}rm -rf build", "echo line\n".repeat(4000));
+        assert_eq!(
+            all_of("Bash", json!({ "command": long })),
+            PermissionDetail::Command {
+                text: long.clone(),
+                truncated: false
+            }
+        );
+        assert_eq!(
+            all_of("Write", json!({ "file_path": "big", "content": long })),
+            PermissionDetail::Content {
+                path: "big".into(),
+                text: long.clone(),
+                truncated: false
+            }
+        );
+        assert_eq!(
+            all_of("ExitPlanMode", json!({ "plan": long })),
+            PermissionDetail::Plan {
+                text: long.clone(),
+                truncated: false
+            }
+        );
+        let PermissionDetail::Json { text, truncated } = all_of("mcp__x__y", json!({ "a": long }))
+        else {
+            panic!("expected the input");
+        };
+        assert!(!truncated && text.contains("rm -rf build"));
+        // More hunks, more lines and longer lines than the transcript keeps.
+        let edits: Vec<Value> = (0..MAX_DIFF_HUNKS + 5)
+            .map(|at| {
+                json!({ "old_string": format!("old {at}"),
+                        "new_string": format!("{}{at}", "n".repeat(MAX_DIFF_LINE_CHARS)) })
+            })
+            .collect();
+        let PermissionDetail::Diff {
+            hunks, truncated, ..
+        } = all_of("MultiEdit", json!({ "file_path": "a", "edits": edits }))
+        else {
+            panic!("expected a diff");
+        };
+        assert!(!truncated);
+        assert_eq!(hunks.len(), MAX_DIFF_HUNKS + 5);
+        assert!(hunks
+            .iter()
+            .enumerate()
+            .all(|(at, hunk)| hunk.lines[1].ends_with(&format!("n{at}"))));
+        // Too much to read at all still says so.
+        assert!(all_of(
+            "Bash",
+            json!({ "command": "x".repeat(MAX_WHOLE_BYTES + 1) })
+        )
+        .truncated());
+
+        codec.answer("r", PermissionDecision::Deny, None, None);
+        assert_eq!(codec.whole_request("r", "Bash"), None);
     }
 
     #[test]

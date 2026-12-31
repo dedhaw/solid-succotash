@@ -713,6 +713,19 @@ pub enum PermissionDetail {
     },
 }
 
+impl PermissionDetail {
+    /// There is more than this: it must not be allowed on the strength of it.
+    pub fn truncated(&self) -> bool {
+        match self {
+            Self::Diff { truncated, .. }
+            | Self::Content { truncated, .. }
+            | Self::Plan { truncated, .. }
+            | Self::Command { truncated, .. }
+            | Self::Json { truncated, .. } => *truncated,
+        }
+    }
+}
+
 /// A way to allow a permission request and not be asked again. It only ever
 /// covers this chat: nothing in the user's settings files changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

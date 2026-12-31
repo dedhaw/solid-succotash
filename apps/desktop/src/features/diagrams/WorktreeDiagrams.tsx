@@ -1,5 +1,6 @@
 import { Pencil, Plus, Shapes, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { isComposing } from "../../app/commands";
 import { toast } from "../../app/overlays";
 import { Loader } from "../../app/ui/Loader";
 import {
@@ -170,6 +171,7 @@ function RenameInput({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       void commit().then((ok) => {
@@ -745,7 +747,7 @@ export function WorktreeDiagrams({
   useEffect(() => {
     if (!overlay) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setListOpen(false);
+      if (event.key === "Escape" && !isComposing(event)) setListOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

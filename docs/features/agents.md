@@ -474,6 +474,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
+| `GET /chats/{id}/permissions/{request_id}` | | All that a pending request asks for, when its `detail` is `truncated` | `200` `PermissionDetail` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
@@ -623,6 +624,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
   running. The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.
+- `GET /permissions/{request_id}` answers with the request's `detail`, of the
+  same `type`, without the limits that keep it small in the transcript. A
+  client must not offer to allow a request whose `detail` is `truncated`
+  before the person has seen all of this. `404 not_found` when the daemon no
+  longer has it (the request is not pending), `400 invalid` when it is over
+  1 MiB: such a request can only be denied.
 - `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
   `message` (optional, with `deny`) is told to the agent as the reason.
   Answers `404 not_found` when the request is not pending: already answered
@@ -1280,7 +1287,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 - A chat keeps at most 4 MiB of such detail (`output`, `diff`, a request's
   `detail`). Past that the oldest items lose theirs: the rows stay, what was
   behind them is gone the next time the transcript is fetched. No event says
-  so.
+  so. A request that is still `pending` keeps its own.
 - `subagent` on a `tool` item is the `id` of the `subagent` item that made the
   call; null when the agent itself made it.
 - `subagent` on an `assistant` item is the `id` of the `subagent` item that
@@ -1334,7 +1341,9 @@ null, an empty list or false); a daemon from before the field never sends it:
   edits in this chat", "Always allow access to `/path` in this chat"). Send
   the `id` as `suggestion` with `allow`. They are only of use while the
   request is `pending`. Which are offered is the provider's choice; see
-  [Providers](#providers).
+  [Providers](#providers). `label` is never cut: one that a button cannot show
+  whole is not offered (over 1000 characters or 10 lines, an empty line, or a
+  character that does not show, `core/src/unseen.rs`).
 - `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
   null); `ok` false otherwise carries the reason in `error`, for example that
   the CLI is not signed in. `duration_ms` is the provider's own figure.
@@ -2266,7 +2275,17 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `json` as the tool's name and its input. Without a `detail`, or with a
   type the app does not know, it shows the target. Nothing is shortened in
   silence: each block scrolls in a box of its own (with the arrow keys too),
-  and a `truncated` one says "There is more than is shown here."
+  and a `truncated` one says "There is more than is shown here." Such a
+  request has no Allow, no "Always allow" and no A or Y key, only Deny and
+  **Show all of it**, which loads the whole (`GET /permissions/{request_id}`)
+  in the same, taller, box. Allow comes once the end of it has been in sight.
+  When the daemon no longer has all of it, or it is too long to show, the card
+  says so and the request can only be denied. Under a text
+  of several lines is their number ("13 lines."), and under a box that scrolls
+  "Scroll to see all of it.", as scrollbars can hide themselves. Long lines
+  wrap. A character that does not show, or that turns the text around, is
+  written as its code (`‹U+202E›`, `lib/unseen.ts`; the daemon has the same
+  set in `core/src/unseen.rs`), in the "Always allow" buttons too.
   Deny opens a field, "Tell the agent what to do instead": Enter (or Deny)
   sends the denial, with what was written as its `message`, or with none;
   Escape (or Back) goes back to the two buttons. With the keyboard on one of

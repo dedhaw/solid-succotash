@@ -395,6 +395,12 @@ pub trait ChatCodec: Send {
         message: Option<&str>,
         suggestion: Option<&str>,
     ) -> Option<String>;
+    /// What a pending permission request to use `tool` asks for, without the
+    /// limits that keep it small in the transcript: `truncated` when it is
+    /// too much to show at all. `None` if it is not known (any more).
+    fn whole_request(&self, _request_id: &str, _tool: &str) -> Option<PermissionDetail> {
+        None
+    }
     /// The line that answers a question to the person. `answers`: for each
     /// question, in the order of [`Update::Question`], what was chosen or
     /// said; `None`: the person dismissed it. `None` back if the request is
@@ -1449,6 +1455,28 @@ impl Service {
         state.session.effort = effort;
         state.publish_session();
         Ok(state.session.clone())
+    }
+
+    /// All that a pending permission request asks for, for one whose `detail`
+    /// is `truncated`.
+    pub fn whole_request(&self, id: &str, request_id: &str) -> Result<PermissionDetail> {
+        let entry = self.entry(id)?;
+        let state = entry.state.lock().unwrap();
+        let detail = state
+            .session
+            .pending
+            .iter()
+            .find(|pending| pending.request_id == request_id)
+            .and_then(|pending| state.codec.whole_request(request_id, &pending.tool))
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "all of permission request \"{request_id}\" (it may already be answered)"
+                ))
+            })?;
+        if detail.truncated() {
+            return Err(Error::Invalid("this request is too long to show".into()));
+        }
+        Ok(detail)
     }
 
     /// Answers a pending permission request.
@@ -3540,7 +3568,8 @@ fn detail_size(body: &ChatItemBody) -> usize {
 
 /// If `items` hold more than `limit` bytes of detail (`total` is the count),
 /// takes it out of the oldest ones until they hold well under the limit, so
-/// that this is not done again for every item that follows.
+/// that this is not done again for every item that follows. A request that
+/// still waits keeps its own: the person must see what they allow.
 fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
     if *total <= limit {
         return;
@@ -3551,7 +3580,14 @@ fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
             break;
         }
         let size = detail_size(&item.body);
-        if size > 0 {
+        let waits = matches!(
+            item.body,
+            ChatItemBody::Permission {
+                status: PermissionStatus::Pending,
+                ..
+            }
+        );
+        if size > 0 && !waits {
             drop_detail(&mut item.body);
             *total = total.saturating_sub(size);
         }
