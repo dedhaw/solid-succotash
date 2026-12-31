@@ -381,16 +381,14 @@ impl Service {
 
     #[cfg(unix)]
     fn end_commands(&self) {
-        let commands: Vec<i32> = lock(&self.terminals)
+        let (commands, leaders): (Vec<i32>, Vec<_>) = lock(&self.terminals)
             .values()
             .filter(|terminal| !terminal.shared.shell)
             .filter(|terminal| lock(&terminal.shared.state).exit.is_none())
             .filter_map(|terminal| terminal.process.as_ref()?.pid)
-            .collect();
-        let leaders: Vec<_> = commands
-            .iter()
-            .filter_map(|pid| family::member(*pid))
-            .collect();
+            // One that ended just now has an id that can be another's.
+            .filter_map(|pid| Some((pid, family::member(pid)?)))
+            .unzip();
         let started: Vec<_> = commands
             .iter()
             .flat_map(|pid| family::descendants(*pid))
