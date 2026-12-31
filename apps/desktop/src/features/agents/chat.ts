@@ -234,6 +234,8 @@ export interface WorkflowPhase {
 export interface WorkflowAgent {
   /** Unique in its workflow. */
   index: number;
+  /** The provider's own id. With one, its transcript can be asked for. */
+  id?: string;
   label: string | null;
   /** `index` of its phase. Missing: it belongs to none. */
   phase?: number;
@@ -748,6 +750,26 @@ export function sendChatMessage(
  */
 export function runShell(id: string, command: string): Promise<ShellItem> {
   return api<ShellItem>(`${chatPath(id)}/shell`, { method: "POST", body: { command } });
+}
+
+/** What one agent of a workflow said and did, as far as the provider's files tell. */
+export interface WorkflowTranscript {
+  /** With ids of their own, and `at_ms` 0: not known. */
+  items: ChatItem[];
+  /** What came before `items` was left out. */
+  truncated?: boolean;
+  /** Why there is nothing. */
+  missing?: "not_recorded" | "no_file" | "not_understood";
+}
+
+/** Asks for it. Nothing is published when it grows: ask again. */
+export function fetchWorkflowAgent(
+  id: string,
+  itemId: string,
+  index: number,
+): Promise<WorkflowTranscript> {
+  const item = encodeURIComponent(itemId);
+  return api<WorkflowTranscript>(`${chatPath(id)}/workflows/${item}/agents/${index}`);
 }
 
 /** Ends a shell command and all it started. No-op when it is over. */
