@@ -232,7 +232,7 @@ saved as failed and not started again.
 | topic | kind | payload |
 |---|---|---|
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
-| `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
+| `agents` | `finished` | `{ id, provider, provider_name, worktree, exit_code }` |
 | `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from, workspace }` |
 | `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
 
