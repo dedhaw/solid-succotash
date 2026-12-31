@@ -14,6 +14,11 @@ The app never reads, copies, stores, logs or sends a provider's credentials.
 
 - **Sign-in** starts the provider's own login command in a terminal. You
   complete it there, exactly as you would in your own shell.
+- **Sign-out** starts the provider's own logout command in a terminal, the
+  same way. The app deletes nothing itself and opens no credential file:
+  whatever is removed, the provider's command removes. Some CLIs ask a
+  question first (opencode asks which integration to remove), so you finish
+  it in that terminal.
 - **Sign-in status** is the exit code of the provider's own status command.
   Its output is discarded without being read. No credential file is opened.
 
@@ -25,12 +30,14 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 |---|---|---|
 | `GET /providers` | Detects every provider | `Provider[]` |
 | `POST /providers/{id}/login` | Starts the provider's sign-in in a terminal | `{ terminal_id }` |
+| `POST /providers/{id}/logout` | Starts the provider's sign-out in a terminal | `{ terminal_id }` |
 | `GET /sessions` | Lists sessions, oldest first | `Session[]` |
 | `POST /sessions` | Starts an agent | `201` and the `Session` |
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
 
-    Provider { id, name, installed, version, auth, can_login, builtin }
+    Provider { id, name, installed, version, auth, can_login, can_logout, builtin }
       auth: "signed_in" | "signed_out" | "unknown"
+      can_login, can_logout: the provider has a sign-in / sign-out command
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms }
       status: "running" | "finished" | "failed"
@@ -43,6 +50,12 @@ Details worth knowing:
   is one, its status command, with a 5 second limit each. It takes as long as
   the slowest of them. `auth` is `unknown` when the CLI has no yes/no status
   command, is not installed, or did not answer.
+- `POST /providers/{id}/login` and `/logout` start the command in a terminal
+  titled `Sign in to <name>` or `Sign out of <name>` and answer at once; they
+  do not wait for it. Read `GET /providers` again when that terminal exits
+  (`terminal`/`exited`) to see the new state. They answer `404 not_found` for
+  an unknown provider and `400 invalid` when the provider has no such command
+  (`can_login` / `can_logout` is false) or its CLI is not installed.
 - `POST /sessions` answers `400 invalid` when the worktree is not an absolute
   path to an existing directory on the daemon's machine, the provider is not
   installed, the prompt is over 16 KiB or the title is over 120 characters;
@@ -71,13 +84,13 @@ only way it learns that an agent ended.
 
 ## Built-in providers
 
-| id | Session | With a prompt | Sign in | Status check |
-|---|---|---|---|---|
-| `claude` | `claude` | `claude -- <prompt>` | `claude auth login` | `claude auth status` |
-| `codex` | `codex` | `codex -- <prompt>` | `codex login` | `codex login status` |
-| `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (it asks on start) | none |
-| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode auth login` | none |
-| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy login` | `agy login --status` |
+| id | Session | With a prompt | Sign in | Sign out | Status check |
+|---|---|---|---|---|---|
+| `claude` | `claude` | `claude -- <prompt>` | `claude auth login` | `claude auth logout` | `claude auth status` |
+| `codex` | `codex` | `codex -- <prompt>` | `codex login` | `codex logout` | `codex login status` |
+| `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (it asks on start) | none | none |
+| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode auth login` | `opencode auth logout` (it asks which) | none |
+| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy login` | `agy logout` | `agy login --status` |
 
 The prompt is always passed as one argument, never through a shell.
 
@@ -90,7 +103,10 @@ What was checked, and what was not:
   not tested (`agy`'s help says it exits 1).
 - `agy --prompt` is not used: it prints an answer and exits.
   `--prompt-interactive` starts a session with the prompt.
-- `gemini` was not installed, so its row is from its documentation only.
+- The sign-out commands were read from each CLI's `--help`. None was run, so
+  as not to sign this machine out.
+- `gemini` was not installed, so its row is from its documentation only. No
+  sign-out command is known for it, so it has none here.
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
 - A one-word prompt that is also a subcommand name (for example `update`) may
@@ -114,6 +130,7 @@ edits apply without a restart.
     args = ["--no-auto-commits"]  # optional; always passed
     prompt_flag = "--message"   # optional; default: the prompt is the last argument
     login_args = ["--login"]    # optional; enables "Sign in"
+    logout_args = ["--logout"]  # optional; enables "Sign out"
     status_args = ["whoami"]    # optional; must exit 0 only when signed in
     version_args = ["-V"]       # optional; default ["--version"]
 
