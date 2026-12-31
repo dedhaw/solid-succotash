@@ -14,6 +14,7 @@
 use std::sync::Mutex;
 
 use serde_json::Value;
+use tauri::{Emitter, Manager};
 
 /// Emitted when a link arrived. No payload: the UI takes the link.
 pub const OPENED_EVENT: &str = "links:pair";
@@ -41,10 +42,8 @@ impl Opened {
 
 /// The system opened the app with `links`. Any app or web page can cause this,
 /// so nothing happens beyond asking the person (`features/mobile/PairScreen`).
-#[cfg(target_os = "ios")]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn opened(app: &tauri::AppHandle, links: &[tauri::Url]) {
-    use tauri::{Emitter, Manager};
-
     let state = app.state::<Opened>();
     if links.iter().any(|link| state.put(link.as_str())) {
         let _ = app.emit(OPENED_EVENT, ());
