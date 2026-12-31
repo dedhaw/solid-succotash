@@ -10,6 +10,7 @@ import {
   findTabAnywhere,
   samePath,
   showTab,
+  tabRoot,
   tabWorkspace,
   useWorkspace,
 } from "../../app/workspace/store";
@@ -197,7 +198,8 @@ export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
   let hit = findTab(state, (tab) => ofWorkspace(tab) && free(tab));
   if (hit) {
     // Shown an agent: no longer the empty chat that was asked for.
-    if (path !== undefined) data.setFresh(hit.tab.id, path, false);
+    const root = tabRoot(state, hit.tab) ?? path;
+    if (root !== undefined) data.setFresh(hit.tab.id, root, false);
     state.updateTab(hit.tab.id, { ref: agent.id });
     state.activateTab(hit.pane.id, hit.tab.id);
   } else {
