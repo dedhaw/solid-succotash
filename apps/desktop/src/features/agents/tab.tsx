@@ -15,6 +15,7 @@ import { AgentView } from "./AgentView";
 import { harnessFor, modelFor, providerName, useAgentData } from "./agentData";
 import { chatTitle } from "./history";
 import { runningModel } from "./runningModel";
+import { sessionState } from "./types";
 
 /**
  * The harness a tab talks to, with its status dot and mark, then the title of
@@ -62,14 +63,8 @@ export function AgentName({
     chat?.provider ??
     terminal?.provider ??
     harnessFor(tab.id, { providers, models, picked }, fallback);
-  const status =
-    chat?.status === "working" || chat?.status === "needs"
-      ? chat.status
-      : chat?.status === "done" || chat?.status === "failed"
-        ? "done"
-        : terminal && !chat
-          ? "working"
-          : "idle";
+  const state = chat?.status ?? (terminal ? sessionState(terminal) : "idle");
+  const status = state === "failed" ? "done" : state;
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);
   const shown = tab.name ?? name;
@@ -87,7 +82,8 @@ export function AgentName({
   return (
     <>
       <span className="st-tab-icon">
-        <span className="st-dot" data-status={status} />
+        <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
+        {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
       <AgentLogo name={name} />
       {/* A name the user typed wins over the harness's. */}

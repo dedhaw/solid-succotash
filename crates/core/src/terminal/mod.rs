@@ -34,6 +34,7 @@ mod modes;
 mod scrollback;
 #[cfg(unix)]
 pub(crate) mod signal;
+mod status;
 mod store;
 
 /// Variables by which other terminals tell programs who they are.
@@ -67,15 +68,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::watch;
+use workspace_protocol::agents::AgentReport;
 use workspace_protocol::terminal::{
-    CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo,
+    CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo, TerminalStatus,
 };
 
+use crate::blocking::blocking;
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 use modes::Modes;
 use scrollback::Scrollback;
@@ -108,13 +111,6 @@ const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a process gets to end after a hang-up before it is force-killed.
 #[cfg(unix)]
 const KILL_GRACE: Duration = Duration::from_millis(250);
-
-/// Held while a pty is opened and its process started. Opening a pty is not
-/// safe to do from several threads at once on macOS (it fails now and then),
-/// and between opening and starting, the new pty's descriptors could leak into
-/// another terminal's process being started at the same moment, which would
-/// keep the pty open after its own process ended.
-static PTY_SETUP: Mutex<()> = Mutex::new(());
 
 /// Something a terminal emitted, as one attached client receives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,11 +235,21 @@ struct Terminal {
 /// waiter thread kill the process, so no process outlives the daemon's
 /// interest in it.
 struct Process {
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Shared so that it can be used without holding the lock on the list of
+    /// terminals: every client needs that one, and asking a pty anything can
+    /// wait for the process in it.
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     /// The process the terminal started, when the system gave it an id.
     pid: Option<i32>,
-    input: Mutex<mpsc::Sender<Vec<u8>>>,
+    input: Mutex<mpsc::Sender<Input>>,
     kill: Mutex<mpsc::Sender<()>>,
+}
+
+/// Something for the process to read.
+enum Input {
+    Typed(Vec<u8>),
+    /// The answer to an agent that asks whether its reports are understood.
+    Answer,
 }
 
 /// The parts of a terminal its threads share with the service.
@@ -270,6 +276,10 @@ struct Shared {
     removed: Mutex<bool>,
     /// What runs in the terminal, as last sampled.
     activity: Mutex<Activity>,
+    /// How often the agent in it is passed on and answered.
+    pace: Mutex<status::Pace>,
+    /// An answer to the agent is not written yet.
+    answer_waits: AtomicBool,
 }
 
 /// What a terminal's process is doing, as the sampler last saw it.
@@ -297,6 +307,8 @@ struct State {
     scrollback: Scrollback,
     /// `Some` once the process has ended.
     exit: Option<Option<i32>>,
+    /// What the agent in it last said it is doing.
+    report: Option<AgentReport>,
 }
 
 /// A validated request to start a terminal.
@@ -308,6 +320,8 @@ struct Spec {
     cols: Option<u16>,
     rows: Option<u16>,
     title: Option<String>,
+    /// Listen to what the program says it is doing.
+    reports: bool,
 }
 
 /// The terminal a process is started as.
@@ -407,6 +421,7 @@ impl Service {
                 cols: request.cols,
                 rows: request.rows,
                 title: request.title,
+                reports: false,
             },
             Place::New,
         )
@@ -450,6 +465,7 @@ impl Service {
                     cols: None,
                     rows: None,
                     title: Some(meta.title.clone()),
+                    reports: false,
                 },
                 Place::Again {
                     id: meta.id.clone(),
@@ -481,6 +497,7 @@ impl Service {
                 scrollback: seeded,
                 // Cut off counts as killed: no exit code.
                 exit: Some(meta.exit_code.filter(|_| meta.ended)),
+                report: None,
             })),
             changed,
             events: self.ctx.events.clone(),
@@ -489,6 +506,8 @@ impl Service {
             active_at_ms: AtomicU64::new(0),
             removed: Mutex::new(false),
             activity: Mutex::new(Activity::default()),
+            pace: Mutex::default(),
+            answer_waits: AtomicBool::new(false),
         });
         // Not written back: the files already say all of this, and a command
         // that was cut off stays "running" on disk until something (an agent
@@ -525,7 +544,7 @@ impl Service {
             if let (Some(process), false) = (&terminal.process, bytes.is_empty()) {
                 terminal.shared.touch();
                 // Fails only when the writer thread is gone, i.e. the pty is closed.
-                let _ = lock(&process.input).send(bytes.to_vec());
+                let _ = lock(&process.input).send(Input::Typed(bytes.to_vec()));
             }
             Ok(())
         })
@@ -533,15 +552,13 @@ impl Service {
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
         let size = pty_size(Some(cols), Some(rows))?;
-        self.with(id, |terminal| {
-            let Some(process) = &terminal.process else {
-                // Restored as ended: there is no pty to resize.
-                return Ok(());
-            };
-            lock(&process.master)
-                .resize(size)
-                .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
-        })
+        let process = |terminal: &Terminal| terminal.process.as_ref().map(|it| it.master.clone());
+        let Some(master) = self.with(id, |terminal| Ok(process(terminal)))? else {
+            // Restored as ended: there is no pty to resize.
+            return Ok(());
+        };
+        blocking("resize a terminal", || lock(&master).resize(size))
+            .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
     }
 
     /// Ends the process (hang-up, then a forced kill if it ignores that). The
@@ -563,6 +580,8 @@ impl Service {
         // Whatever the sampler is looking at, it says nothing more about it.
         *lock(&terminal.shared.removed) = true;
         terminal.kill();
+        // Closes the pty.
+        blocking("close a terminal", || drop(terminal));
         self.store.forget(id);
         Ok(())
     }
@@ -616,17 +635,19 @@ impl Service {
             )));
         }
 
-        let (pair, child) = {
-            let _one_at_a_time = lock(&PTY_SETUP);
+        // Opening a pty is not safe to do from several threads at once on
+        // macOS either: it fails now and then.
+        let (pair, child) = crate::process::start("open a terminal", || {
             let pair = native_pty_system()
                 .openpty(size)
                 .map_err(|error| Error::other(format!("could not open a pty: {error}")))?;
-            let child = pair.slave.spawn_command(command).map_err(|error| {
+            let child = pair.slave.spawn_command(command); // inside process::start
+            let child = child.map_err(|error| {
                 let what = spec.program.as_deref().unwrap_or("the default shell");
                 Error::Invalid(format!("could not start {what}: {error}"))
             })?;
-            (pair, child)
-        };
+            Ok::<_, Error>((pair, child))
+        })?;
         // The process has its own copy. Holding ours open would keep the
         // reader from ever seeing end-of-file.
         drop(pair.slave);
@@ -656,6 +677,7 @@ impl Service {
             state: Arc::new(Mutex::new(State {
                 scrollback,
                 exit: None,
+                report: None,
             })),
             changed,
             events: self.ctx.events.clone(),
@@ -667,9 +689,12 @@ impl Service {
                 live_cwd: pid.and_then(activity::working_dir),
                 ..Activity::default()
             }),
+            pace: Mutex::default(),
+            answer_waits: AtomicBool::new(false),
         });
 
-        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let (input_tx, input_rx) = mpsc::channel::<Input>();
+        let answers = spec.reports.then(|| input_tx.clone());
         let (kill_tx, kill_rx) = mpsc::channel::<()>();
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
 
@@ -680,7 +705,7 @@ impl Service {
             Terminal {
                 shared: shared.clone(),
                 process: Some(Process {
-                    master: Mutex::new(pair.master),
+                    master: Arc::new(Mutex::new(pair.master)),
                     pid,
                     input: Mutex::new(input_tx),
                     kill: Mutex::new(kill_tx),
@@ -706,11 +731,12 @@ impl Service {
         let spawned = [
             std::thread::Builder::new().name(name("read")).spawn({
                 let shared = shared.clone();
-                move || read_output(reader, &shared, drained_tx)
+                move || read_output(reader, &shared, answers, drained_tx)
             }),
-            std::thread::Builder::new()
-                .name(name("write"))
-                .spawn(move || write_input(writer, input_rx)),
+            std::thread::Builder::new().name(name("write")).spawn({
+                let shared = shared.clone();
+                move || write_input(writer, input_rx, &shared)
+            }),
             std::thread::Builder::new().name(name("wait")).spawn({
                 let shared = shared.clone();
                 move || wait_for_exit(child, &shared, kill_rx, drained_rx)
@@ -741,6 +767,18 @@ impl Spawner for Service {
         Ok(info.id)
     }
 
+    fn end(&self, id: &str) {
+        // Not there any more: nothing runs in it.
+        let _ = self.kill(id);
+    }
+
+    fn ended(&self, id: &str) -> Option<Option<i32>> {
+        match lock(&self.terminals).get(id) {
+            Some(terminal) => lock(&terminal.shared.state).exit,
+            None => Some(None),
+        }
+    }
+
     fn last_activity_ms(&self, id: &str) -> Option<u64> {
         let terminals = lock(&self.terminals);
         let at = terminals
@@ -749,6 +787,12 @@ impl Spawner for Service {
             .active_at_ms
             .load(Ordering::Relaxed);
         (at > 0).then_some(at)
+    }
+
+    fn report(&self, id: &str) -> Option<AgentReport> {
+        let terminals = lock(&self.terminals);
+        let state = lock(&terminals.get(id)?.shared.state);
+        state.report.clone().filter(|_| state.exit.is_none())
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
@@ -804,6 +848,7 @@ fn spawn_spec(request: SpawnRequest) -> Spec {
         cols: None,
         rows: None,
         title: request.title,
+        reports: request.reports,
     }
 }
 
@@ -850,10 +895,7 @@ impl Terminal {
 impl Shared {
     /// Notes that the process printed something or was sent input just now.
     fn touch(&self) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        self.active_at_ms.store(now, Ordering::Relaxed);
+        self.active_at_ms.store(now_ms(), Ordering::Relaxed);
     }
 
     /// What the store keeps about this terminal. Whether it has ended is
@@ -898,19 +940,25 @@ fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Dura
             let Some(terminals) = terminals.upgrade() else {
                 return;
             };
-            // Only the cheap part under the lock: which process each pty has
-            // in front. Asking about those processes comes after.
-            let running: Vec<(Arc<Shared>, Option<i32>, Option<i32>)> = lock(&terminals)
+            // Only what to ask about under the lock. Asking comes after.
+            let running: Vec<_> = lock(&terminals)
                 .values()
                 .filter_map(|terminal| {
                     let process = terminal.process.as_ref()?;
-                    Some((terminal.shared.clone(), foreground_of(process), process.pid))
+                    let master = Arc::downgrade(&process.master);
+                    Some((terminal.shared.clone(), master, process.pid))
                 })
                 .collect();
             // Not held while sampling: the service may be dropped meanwhile,
             // and its terminals must go with it, not with this thread.
             drop(terminals);
-            for (shared, foreground, own) in running {
+            for (shared, master, own) in running {
+                // Closed meanwhile: there is nothing left to say about it.
+                let Some(master) = master.upgrade() else {
+                    continue;
+                };
+                let foreground = foreground_of(&master);
+                drop(master);
                 shared.sample(foreground, own);
             }
         });
@@ -920,16 +968,16 @@ fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Dura
 }
 
 /// The process group in the pty's foreground, where the system can tell.
-fn foreground_of(process: &Process) -> Option<i32> {
+fn foreground_of(master: &Mutex<Box<dyn MasterPty + Send>>) -> Option<i32> {
     #[cfg(unix)]
     {
-        lock(&process.master)
+        lock(master)
             .process_group_leader()
             .filter(|group| *group > 0)
     }
     #[cfg(not(unix))]
     {
-        let _ = process;
+        let _ = master;
         None
     }
 }
@@ -949,7 +997,7 @@ impl Shared {
         let (command, named) = match job {
             None => (None, None),
             // Seen twice running: it is what the terminal is busy with.
-            Some(pid) if before.seen == Some(pid) => match activity::command_line(pid) {
+            Some(pid) if before.seen == Some(pid) => match activity::command_line(pid, own) {
                 Some(command) => (Some(command), Some(pid)),
                 // It can no longer be read, and its group is still in front:
                 // the first program of a pipeline ended and the rest runs
@@ -1009,6 +1057,76 @@ impl Shared {
             },
         );
     }
+}
+
+impl Shared {
+    /// Takes in what the agent in the terminal says about itself, and
+    /// announces it when it is news, but not more often than [`status::Pace`] allows.
+    fn said(&self, said: status::Said, answers: &mpsc::Sender<Input>) {
+        let report = match said {
+            status::Said::Asks => {
+                let waits = self.answer_waits.load(Ordering::Relaxed);
+                if lock(&self.pace).answers(Instant::now(), waits) {
+                    self.answer_waits.store(true, Ordering::Relaxed);
+                    // Fails only when the terminal is gone.
+                    let _ = answers.send(Input::Answer);
+                }
+                return;
+            }
+            status::Said::Nothing => None,
+            status::Said::Is {
+                state,
+                question,
+                message,
+            } => Some(AgentReport {
+                state,
+                question,
+                message,
+                at_ms: now_ms(),
+            }),
+        };
+        {
+            let mut state = lock(&self.state);
+            let same = match (&state.report, &report) {
+                (Some(before), Some(now)) => {
+                    (before.state, before.question, &before.message)
+                        == (now.state, now.question, &now.message)
+                }
+                (before, now) => before.is_none() && now.is_none(),
+            };
+            if same {
+                return;
+            }
+            state.report = report;
+        }
+        if lock(&self.pace).changed(Instant::now()) {
+            self.tell_report();
+        }
+    }
+
+    /// Announces a change of the report that was held back, once it may be.
+    fn tell_held_report(&self) {
+        if lock(&self.pace).due(Instant::now()) {
+            self.tell_report();
+        }
+    }
+
+    fn tell_report(&self) {
+        self.events.publish(
+            "terminal",
+            "status",
+            TerminalStatus {
+                id: self.id.clone(),
+            },
+        );
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn not_found(id: &str) -> Error {
@@ -1154,8 +1272,15 @@ fn resolve_title(title: Option<String>, program: Option<&str>, command: &Command
 }
 
 /// Reader thread: pty output into the scrollback, where attached clients pick
-/// it up, until the pty reports end-of-file.
-fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc::Sender<()>) {
+/// it up, until the pty reports end-of-file. With `answers`, what goes to the
+/// process as input, it also listens to what the process says it is doing.
+fn read_output(
+    mut reader: Box<dyn Read + Send>,
+    shared: &Shared,
+    answers: Option<mpsc::Sender<Input>>,
+    _drained: mpsc::Sender<()>,
+) {
+    let mut status = status::Reader::default();
     let mut buffer = [0u8; 8192];
     loop {
         match reader.read(&mut buffer) {
@@ -1177,6 +1302,11 @@ fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc
                     shared.store.wake();
                 }
                 shared.changed.send_replace(());
+                if let Some(answers) = &answers {
+                    for said in status.read(&buffer[..read]) {
+                        shared.said(said, answers);
+                    }
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             // Linux reports a closed pty as EIO rather than end-of-file.
@@ -1188,33 +1318,45 @@ fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc
 
 /// Writer thread: queued input into the pty, so a process that is not reading
 /// can never block a request handler.
-fn write_input(mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Vec<u8>>) {
-    for bytes in input {
+fn write_input(mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Input>, shared: &Shared) {
+    for input in input {
+        let (bytes, answer) = match &input {
+            Input::Typed(bytes) => (bytes.as_slice(), false),
+            Input::Answer => (status::ANSWER, true),
+        };
         if writer
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| writer.flush())
             .is_err()
         {
             break;
         }
+        if answer {
+            shared.answer_waits.store(false, Ordering::Relaxed);
+        }
     }
 }
 
 /// Waiter thread: owns the process. Notices when it ends, or ends it when
-/// asked to (or when the terminal is dropped), then announces the exit.
+/// asked to (or when the terminal is dropped), then announces the exit. It
+/// wakes often for that, so it also announces what was held back meanwhile.
 fn wait_for_exit(
     mut child: Box<dyn Child + Send + Sync>,
     shared: &Shared,
     kill: mpsc::Receiver<()>,
     drained: mpsc::Receiver<()>,
 ) {
+    // Whether a signal nobody here sent ended it.
+    let mut crashed = false;
     // The exit code, or `None` when the process did not end by itself.
     let exit_code = loop {
         match kill.recv_timeout(EXIT_POLL) {
             Err(RecvTimeoutError::Timeout) => match child.try_wait() {
-                Ok(None) => {}
-                // Ended by a signal from somewhere else: also "killed".
-                Ok(Some(status)) if status.signal().is_some() => break None,
+                Ok(None) => shared.tell_held_report(),
+                Ok(Some(status)) if status.signal().is_some() => {
+                    crashed = true;
+                    break None;
+                }
                 Ok(Some(status)) => break Some(status.exit_code() as i32),
                 Err(_) => break None,
             },
@@ -1241,6 +1383,7 @@ fn wait_for_exit(
         TerminalExited {
             id: shared.id.clone(),
             exit_code,
+            crashed,
         },
     );
 }
@@ -1271,8 +1414,8 @@ fn end_process(child: &mut (dyn Child + Send + Sync), shell: bool) {
             false => family::descendants(group),
         };
         signal::send_to_group(group, signal::Signal::HangUp);
-        let deadline = std::time::Instant::now() + KILL_GRACE;
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + KILL_GRACE;
+        while Instant::now() < deadline {
             if !matches!(child.try_wait(), Ok(None)) {
                 end_family(&started);
                 return;

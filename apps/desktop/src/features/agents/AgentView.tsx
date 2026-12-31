@@ -38,7 +38,9 @@ import {
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
+import { focusForTyping } from "../../lib/touch";
 import { rankPaths } from "../editor/quickOpen";
+import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { AgentLogo } from "./AgentLogo";
@@ -88,6 +90,7 @@ import {
   stopChat,
   stopShell,
   watchChat,
+  wholeRequest,
 } from "./chat";
 import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } from "./choices";
 import {
@@ -101,7 +104,16 @@ import {
   slashCommands,
   slashQuery,
 } from "./commands";
-import { asTyped, inputHistory, menuRoom, shellCommand, showsThinking } from "./composer";
+import {
+  asTyped,
+  holdsQuote,
+  inputHistory,
+  isCommand,
+  menuRoom,
+  shellCommand,
+  showsThinking,
+  withSpoken,
+} from "./composer";
 import {
   draftKey,
   draftOf,
@@ -152,6 +164,9 @@ import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
 const MODE_SHORTCUT = "Mod+Shift+M";
+/** Why a text with a quote in it (`holdsQuote`) is not run or sent as a command. */
+const QUOTE_IN_COMMAND =
+  "This is not run as a command: it holds a quote that others may have written. To send it as a message, take away the ! or / at its start.";
 
 const NO_SERVERS: readonly McpServer[] = [];
 
@@ -522,7 +537,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** A copy of the chat is on its way: a second press does not make another. */
   const copying = useRef(false);
   // Typing goes on in the text bar after a press on anything else here.
-  const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
+  const focusInput = useCallback(() => focusForTyping(input.current), []);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
   const agentId = session?.id ?? terminal?.id;
@@ -687,7 +702,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const ready = worktree !== null && !loading;
   /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
-  const shell = chatMode && !editing ? shellCommand(text) : null;
+  const shell = chatMode && !editing && !holdsQuote(text) ? shellCommand(text) : null;
   const canSend =
     worktree !== null &&
     (shell === null ? !busy && (text.trim() !== "" || images.length > 0) : ready && shell !== "");
@@ -996,6 +1011,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
   const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
     if (!worktree) return false;
+    // The agent's CLI would run it, with the quote as its arguments.
+    if (holdsQuote(words) && words.trimStart().startsWith("/")) {
+      setError(QUOTE_IN_COMMAND);
+      return false;
+    }
     // The harness was changed since they were added: it gets their paths.
     const canSee = takesPictures(provider);
     const value = canSee ? words : withPaths(words, sentImages);
@@ -1085,9 +1105,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     }
     const withImages = draftOf(key).images ?? NO_IMAGES;
     if (!worktree || (value === "" && withImages.length === 0)) return;
+    const raw = typed ?? draftOf(key).text;
+    if (holdsQuote(raw) && isCommand(raw)) {
+      setError(QUOTE_IN_COMMAND);
+      return;
+    }
     // A shell command runs now, also while the agent works: it is never
     // queued. Pictures in the bar stay there for the next message.
-    const command = shellCommand(typed ?? draftOf(key).text);
+    const command = shellCommand(raw);
     if (command !== null) {
       if (command === "" || !ready) return;
       setText("");
@@ -1947,6 +1972,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
+  /**
+   * Dictated words go in where the caret is. They are not sent. They come a
+   * while after the talking: who types somewhere else by then keeps the keyboard.
+   */
+  const onSpoken = (spoken: string) => {
+    const current = draftOf(key).text;
+    const { selectionStart, selectionEnd } = input.current ?? {};
+    const start = selectionStart ?? current.length;
+    const next = withSpoken(current, start, selectionEnd ?? start, spoken);
+    const at = document.activeElement;
+    const here = !at || at === document.body || input.current?.closest(".ag-bar")?.contains(at);
+    // WebKit can move the focus with the caret, so away from here neither is touched.
+    if (here) caret.current = next.caret;
+    setText(next.text);
+    setRecall(null);
+    if (here) focusInput();
+  };
+
   const removePicture = (index: number) => {
     editDraft(key, (draft) => ({
       ...draft,
@@ -1998,6 +2041,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       focusInput();
     },
     [session, focusInput],
+  );
+
+  const loadWhole = useMemo(
+    () => (chatId ? (requestId: string) => wholeRequest(chatId, requestId) : undefined),
+    [chatId],
   );
 
   const reply = useCallback<AnswerQuestion>(
@@ -2090,6 +2138,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
             onAnswer={answer}
+            onWhole={loadWhole}
             onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
@@ -2168,6 +2217,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             entering
             root={session.worktree ?? worktree}
             onAnswer={answer}
+            onWhole={loadWhole}
           />
         ) : null}
       </div>
@@ -2448,6 +2498,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             >
               <Paperclip size={15} aria-hidden="true" />
             </button>
+            <Dictation
+              onText={onSpoken}
+              onError={setError}
+              disabled={worktree === null}
+              shown={visible}
+            />
             {turn && shell === null ? (
               <button
                 type="button"

@@ -304,6 +304,7 @@ async fn starting_a_session_spawns_the_agent_in_the_worktree_and_announces_it() 
             args: vec!["--".into(), "Fix the flaky test\nand explain why".into()],
             env: vec![("PATH".into(), FAKE_PATH.into())],
             title: Some("Fix the flaky test".into()),
+            reports: true,
         }]
     );
 
@@ -364,6 +365,40 @@ async fn titles_default_to_the_provider_and_long_prompts_are_shortened() {
 }
 
 #[tokio::test]
+async fn finished_has_the_name_a_user_provider_has_now_or_its_id() {
+    let fx = Fixture::new(all_installed());
+    let define = |name: &str| {
+        let entry = format!("[[provider]]\nid = \"mine\"\nname = \"{name}\"\nprogram = \"agy\"\n");
+        fx.write_user_providers(&entry);
+    };
+    define("My Agent");
+    fx.service.start(fx.request("mine")).await.unwrap();
+    fx.service.start(fx.request("mine")).await.unwrap();
+    let mut events = fx.events.subscribe();
+    fx.exit("t1", Some(0));
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["provider_name"], "My Agent");
+
+    fx.write_user_providers("");
+    fx.exit("t2", Some(0));
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["provider_name"], "mine");
+}
+
+#[tokio::test]
+async fn finished_says_when_an_agent_crashed() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("codex")).await.unwrap();
+    let mut events = fx.events.subscribe();
+    let exited = json!({ "id": session.terminal_id, "exit_code": null, "crashed": true });
+    fx.events.publish("terminal", "exited", exited);
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["crashed"], true);
+    assert_eq!(finished.payload["exit_code"], json!(null));
+    assert_eq!(fx.service.sessions().await[0].status, SessionStatus::Failed);
+}
+
+#[tokio::test]
 async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
     let fx = Fixture::new(all_installed());
     let session = fx.service.start(fx.request("claude")).await.unwrap();
@@ -377,6 +412,7 @@ async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
         json!({
             "id": session.id,
             "provider": "claude",
+            "provider_name": "Claude Code",
             "worktree": fx.worktree("wt-a"),
             "exit_code": 0,
         })
@@ -384,6 +420,36 @@ async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
     let sessions = fx.service.sessions().await;
     assert_eq!(sessions[0].status, SessionStatus::Finished);
     assert_eq!(sessions[0].exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn what_an_agent_says_it_is_doing_is_listed_until_it_ends_and_never_saved() {
+    let fx = Fixture::new(all_installed());
+    let mut events = fx.events.subscribe();
+    let session = fx.service.start(fx.request("codex")).await.unwrap();
+    assert_eq!(fx.service.sessions().await[0].report, None);
+
+    let waits = workspace_protocol::agents::AgentReport {
+        state: workspace_protocol::agents::AgentState::Needs,
+        question: false,
+        message: None,
+        at_ms: 5,
+    };
+    fx.spawner.say(&session.terminal_id, waits.clone());
+    let changed = json!({ "id": session.terminal_id });
+    fx.events.publish("terminal", "status", changed);
+    let told = next_agents_event(&mut events, "status").await;
+    assert_eq!(
+        told.payload,
+        json!({ "id": session.id, "provider": "codex", "worktree": session.worktree })
+    );
+    assert_eq!(fx.service.sessions().await[0].report, Some(waits));
+    let saved = std::fs::read_to_string(fx.root().join("data/agents/sessions.json")).unwrap();
+    assert!(!saved.contains("report"), "{saved}");
+
+    fx.exit(&session.terminal_id, Some(0));
+    next_agents_event(&mut events, "finished").await;
+    assert_eq!(fx.service.sessions().await[0].report, None);
 }
 
 #[tokio::test]
@@ -1022,6 +1088,12 @@ struct Logs {
 
 impl Logs {
     fn capture() -> Self {
+        // While only one subscriber exists, `tracing` asks the thread that
+        // reaches a log line first whether anybody wants it, and keeps the
+        // answer for all threads. Another test's thread says no. With a second
+        // one it asks every subscriber there is.
+        static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(Capture(Arc::default())));
         let lines = Arc::new(StdMutex::new(Vec::new()));
         let subscriber = Capture(lines.clone());
         Self {
@@ -1075,6 +1147,17 @@ impl tracing::Subscriber for Capture {
     fn enter(&self, _: &tracing::span::Id) {}
 
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_log_line_another_thread_reached_first_is_still_captured() {
+    fn say() {
+        tracing::info!("said by two threads");
+    }
+    let logs = Logs::capture();
+    std::thread::spawn(say).join().unwrap();
+    say();
+    assert_eq!(logs.with("said by two threads").len(), 1);
 }
 
 /// Each worktree made outside the app is one line in the log: who was
@@ -1698,6 +1781,7 @@ async fn a_running_session_is_started_again_in_its_terminal_with_the_resume_argu
             args: vec!["--continue".into()],
             env: vec![("PATH".into(), FAKE_PATH.into())],
             title: Some("Refactor auth".into()),
+            reports: true,
         }
     );
     assert_eq!(respawns[1].1.args, ["resume", "--last"]);

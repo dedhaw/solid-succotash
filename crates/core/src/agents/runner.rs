@@ -135,7 +135,8 @@ impl CommandRunner for SystemRunner {
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
         let mut command = self.command(program, args);
         command.stdout(Stdio::piped());
-        let output = tokio::time::timeout(TIMEOUT, command.output())
+        let child = crate::process::spawn(&mut command).ok()?;
+        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
             .ok()?
             .ok()?;
@@ -148,7 +149,8 @@ impl CommandRunner for SystemRunner {
     async fn exit_code(&self, program: &Path, args: &[String]) -> Option<i32> {
         let mut command = self.command(program, args);
         command.stdout(Stdio::null());
-        let status = tokio::time::timeout(TIMEOUT, command.status())
+        let mut child = crate::process::spawn(&mut command).ok()?;
+        let status = tokio::time::timeout(TIMEOUT, child.wait())
             .await
             .ok()?
             .ok()?;
@@ -165,7 +167,7 @@ impl CommandRunner for SystemRunner {
         let mut command = self.command(program, args);
         command.current_dir(cwd).stdout(Stdio::piped());
         // Dropped, and with that killed, when the time is up.
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::process::spawn(&mut command).ok()?;
         let stdout = child.stdout.take()?;
         let finished = async {
             let mut output = Vec::new();
@@ -196,7 +198,7 @@ impl CommandRunner for SystemRunner {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::process::spawn(&mut command).ok()?;
         let mut stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let answered = async {

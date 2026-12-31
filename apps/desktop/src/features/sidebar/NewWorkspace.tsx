@@ -6,7 +6,7 @@
  */
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { type Command, useCommands } from "../../app/commands";
+import { type Command, isComposing, useCommands } from "../../app/commands";
 import { BranchIcon } from "../../app/icons/ws";
 import { LoaderMark } from "../../app/ui/Loader";
 import { selectWorktree, useWorkspace, workspaceOfPath } from "../../app/workspace/store";
@@ -95,7 +95,7 @@ function BranchPrompt({ repoId, onClose }: { repoId: string; onClose: () => void
         aria-label="New workspace"
         onSubmit={submit}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
+          if (event.key === "Escape" && !isComposing(event)) {
             event.stopPropagation();
             onClose();
           }

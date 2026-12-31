@@ -1,6 +1,7 @@
 /**
  * The list behind the bell: one row per request waiting for a person, with
- * Allow and Deny. A row whose request was answered (here or anywhere else)
+ * Allow and Deny. Where the row cannot show all that is asked it leads to the
+ * chat instead of Allow. A row whose request was answered (here or anywhere else)
  * collapses away.
  */
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
@@ -17,8 +18,9 @@ import {
   workspaceOfPath,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { reveal } from "../../lib/unseen";
 import { AgentLogo } from "../agents/AgentLogo";
-import { answerPermission, type PermissionDecision } from "../agents/chat";
+import { answerPermission, markChatSeen, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
 import { type AttentionItem, ago, harnessName, useAttention, wants } from "./store";
 
@@ -32,7 +34,9 @@ export const LEAVE_MS = 340;
  * False, with a toast, when that worktree is gone or is not a workspace:
  * nothing is opened for a folder the daemon does not list as one.
  */
-export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): boolean {
+export function goToAgent(
+  item: Pick<AttentionItem, "sessionId" | "home" | "terminal" | "provider">,
+): boolean {
   const store = useWorkspace.getState();
   const listed = (id: string | undefined) =>
     id === undefined ? undefined : store.workspaces.find((workspace) => workspace.id === id);
@@ -51,7 +55,13 @@ export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): bool
     return false;
   }
   const shown = useWorkspace.getState().workspaceId;
-  if (shown !== null) showAgentTab(shown, { id: item.sessionId, kind: "chat" });
+  if (shown !== null) {
+    showAgentTab(shown, {
+      id: item.sessionId,
+      kind: item.terminal ? "terminal" : "chat",
+      provider: item.provider,
+    });
+  }
   return true;
 }
 
@@ -166,7 +176,7 @@ function Row({
       data-session={item.sessionId}
     >
       <button type="button" className="at-body" title="Go to workspace" onClick={onGo}>
-        <span className="at-dot" aria-hidden="true" />
+        <span className="at-dot" data-finished={item.finished} aria-hidden="true" />
         <AgentLogo name={harness} />
         <span className="at-text">
           <span className="at-title">{item.title || `${harness} needs you`}</span>
@@ -175,7 +185,9 @@ function Row({
             {item.target ? (
               <>
                 {" "}
-                <span className="at-target ws-mono">{item.target}</span>
+                <span className="at-target ws-mono" data-partial={item.partial}>
+                  {reveal(item.target)}
+                </span>
               </>
             ) : null}
           </span>
@@ -186,14 +198,23 @@ function Row({
       </button>
       {item.requestId !== null ? (
         <div className="at-actions">
-          <button
-            type="button"
-            className="ws-btn ws-btn-primary"
-            disabled={busy}
-            onClick={() => void answer("allow")}
-          >
-            Allow
-          </button>
+          {item.partial ? (
+            <>
+              <span className="at-more">There is more to it. Read it all before you allow it.</span>
+              <button type="button" className="ws-btn ws-btn-primary" onClick={onGo}>
+                Go to workspace
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="ws-btn ws-btn-primary"
+              disabled={busy}
+              onClick={() => void answer("allow")}
+            >
+              Allow
+            </button>
+          )}
           <button
             type="button"
             className="ws-btn"
@@ -210,11 +231,14 @@ function Row({
 
 export function AttentionList({
   items,
+  finished = [],
   open,
   onGo,
   onAnswered,
 }: {
   items: AttentionItem[];
+  /** Chats that finished and nobody has looked at (`finishedItems`). */
+  finished?: AttentionItem[];
   /** The popover is showing: only then does "3m ago" need to keep time. */
   open: boolean;
   /** A row was clicked: the workspace is on screen now. */
@@ -223,6 +247,7 @@ export function AttentionList({
   onAnswered: () => void;
 }) {
   const rows = useLingering(items);
+  const finishedRows = useLingering(finished);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -233,6 +258,19 @@ export function AttentionList({
   }, [open]);
 
   const count = items.length;
+  const draw = ({ item, leaving }: { item: AttentionItem; leaving: boolean }) => (
+    <Row
+      key={item.key}
+      item={item}
+      leaving={leaving}
+      now={now}
+      onGo={() => {
+        goToAgent(item);
+        onGo();
+      }}
+      onAnswered={onAnswered}
+    />
+  );
   return (
     <>
       {count > 0 ? (
@@ -241,23 +279,29 @@ export function AttentionList({
           <span className="at-count">{count === 1 ? "1 task" : `${count} tasks`}</span>
         </div>
       ) : null}
-      <div className="at-list">
-        {rows.map(({ item, leaving }) => (
-          <Row
-            key={item.key}
-            item={item}
-            leaving={leaving}
-            now={now}
-            onGo={() => {
-              goToAgent(item);
-              onGo();
+      <div className="at-list">{rows.map(draw)}</div>
+      {finished.length > 0 ? (
+        <div className="at-head">
+          <span className="at-heading">Finished, not looked at yet</span>
+          <button
+            type="button"
+            className="ws-btn"
+            onClick={() => {
+              onAnswered();
+              for (const item of finished) {
+                markChatSeen(item.sessionId).catch(() => toast("Could not mark that agent."));
+              }
             }}
-            onAnswered={onAnswered}
-          />
-        ))}
-      </div>
-      {count > 0 ? (
-        <div className="at-foot">Agents that are working or done don't show up here.</div>
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
+      <div className="at-list">{finishedRows.map(draw)}</div>
+      {count > 0 || finished.length > 0 ? (
+        <div className="at-foot">
+          Agents that are working, or done and looked at, don't show up here.
+        </div>
       ) : (
         <div className="at-empty">Nothing needs you</div>
       )}

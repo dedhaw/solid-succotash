@@ -83,7 +83,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let child = command(dir, args).spawn().map_err(spawn_error)?;
+    let child = crate::process::spawn(&mut command(dir, args)).map_err(spawn_error)?;
 
     // Dropping the wait when the limit passes stops git (`kill_on_drop`).
     let finished = tokio::time::timeout(limit, child.wait_with_output())
@@ -115,7 +115,7 @@ where
     /// Enough for any explanation git gives; more is noise.
     const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
-    let mut child = command(dir, args).spawn().map_err(spawn_error)?;
+    let mut child = crate::process::spawn(&mut command(dir, args)).map_err(spawn_error)?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
 
