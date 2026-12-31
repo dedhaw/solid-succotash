@@ -19,6 +19,15 @@ const features: FeatureModule = [
     order: 15,
     Panel: AccountsPanel,
   },
+  {
+    // Settings: the agents that run in terminals (start, show, stop, remove)
+    // and the providers. The agent tab is the chat; this list has no place in it.
+    id: "agent-sessions",
+    title: "Terminal agents",
+    area: "settings",
+    order: 16,
+    Panel: AgentsPanel,
+  },
 ];
 
 export default features;

@@ -11,21 +11,58 @@ the same against the embedded daemon and a remote one.
 
 ## What the user gets
 
-- A list of the worktree's diagrams on the left; click one to open it.
-- **New diagram** asks for a name and creates the file. Rename and delete are
-  on each row (delete asks first).
-- Edits are saved automatically, 0.8 s after the last change. The header says
-  `Edited`, `Saving…`, `Saved` or `Not saved`. Pending edits are also written
-  when you open another diagram, switch tab, or switch worktree.
-- If the file changed on disk under your unsaved edits (an agent rewrote it),
-  nothing is written; you choose **Reload from disk** or **Overwrite**.
-- A diagram you have not edited is refreshed from disk when you come back to
-  the tab or the window, so an agent's changes show up.
-- With no worktree selected there is one **scratch diagram**, kept in this
-  device's `localStorage` (key `workspace.diagrams.scratch`) and nowhere else.
-- The theme follows the app: dark, or light when the system asks for it.
+One **Diagrams** tab browses every diagram of the selected workspace (the
+design's tab is labelled "Diagrams", with the list inside it). The layout is
+the clickable prototype's (`design/prototype/js/diagrams.js`, mocks DrawTab,
+DrawConflict, DrawSplit, SoloDraw); the canvas is Excalidraw.
+
+- **List** (DIAGRAMS, left, 196px): the worktree's diagrams; click one to open
+  it. The first one opens by itself. **+** makes `untitled-N`, opens it and
+  puts its row into rename. Each row has Rename (also a double click) and
+  Delete on hover or focus: rename is a field in the row (a refused name
+  shakes it; Escape cancels), delete asks "Delete? Yes / No" in the row.
+  Deleting the open diagram opens the next one.
+- **Narrow pane** (under 560px, e.g. beside an agent): the list is hidden; the
+  button at the left of the header slides it over the canvas. Picking a
+  diagram, pressing the canvas or Escape puts it away. It is the pane's width
+  that counts, not the window's.
+- **Header**: the name, the save status and **Export** (PNG or SVG, drawn by
+  Excalidraw's own exporter, on the file's background).
+- **Save status**: `Edited`, `Saving…`, `Saved`, `Not saved`, and `Updated
+  from disk` for a moment after an agent's version was loaded. Edits are saved
+  0.8 s after the last change, and when you open another diagram, switch tab
+  or switch workspace.
+- **Changed on disk**: the open file is compared with the disk when the tab or
+  the window comes back and every 3 s while the tab shows. With nothing
+  unsaved the new version is shown without asking. With unsaved edits nothing
+  is written and a banner slides down: **Overwrite** or **Reload from disk**.
+  A save that fails for another reason shows the reason there with **Try
+  again**.
+- **Zoom strip** (bottom left): − / the zoom in percent / +. The percentage
+  fits the drawing to the view. It drives Excalidraw; nothing is scaled here.
+- **Tools**: Excalidraw's own toolbar, top centre, in the app's colours.
+- With no workspace there is one **scratch diagram**, kept in this device's
+  `localStorage` (key `workspace.diagrams.scratch`) and nowhere else. It has
+  no list.
+- The theme follows the app: dark, or light when the system asks for it. A
+  diagram with the default white background is drawn on the app's own canvas
+  colour with a dotted grid that moves with the drawing; the file keeps its
+  background. A background chosen in Excalidraw's menu is shown as chosen.
 - Works in a pop-out window (`?view=diagrams`). A pop-out does not know the
   main window's worktree yet, so today it shows the scratch diagram.
+
+## Which diagram a tab shows
+
+The tab's `ref` (docs/ui-shell.md) is the file's path in the worktree,
+`diagrams/<name>.excalidraw`. It is written whenever another diagram is
+opened, renamed or deleted, so the tab comes back to the same diagram after a
+reload or a move to another pane. A ref whose file is not in the selected
+workspace falls back to the first diagram.
+
+To show a diagram from elsewhere (a file list, an agent's "Wrote
+diagrams/…"), call `openDiagram(path)` from `features/diagrams/ref.ts`: it
+points the open Diagrams tab at the file, or opens a tab. Pending edits to
+the diagram that was showing are saved first.
 
 ## Where files live
 
@@ -70,9 +107,9 @@ no `elements` list, is not opened and the tab says why.
 ## For coding agents: creating or editing a diagram
 
 Write `diagrams/<name>.excalidraw` in the worktree with the JSON above. The
-app picks the change up when the user returns to the tab; if they have
-unsaved edits they are asked which version to keep, so prefer small, complete
-writes over many partial ones.
+app picks the change up within a few seconds while the tab shows, and when
+the user returns to it; if they have unsaved edits they are asked which
+version to keep, so prefer small, complete writes over many partial ones.
 
 A minimal labelled box, a second box, and an arrow bound to both:
 
@@ -120,12 +157,30 @@ Rules that matter:
 - `DiagramCanvas.tsx` is the only file that imports Excalidraw. It is loaded
   with `React.lazy` the first time a diagram is shown, so the library is not
   in the main bundle, and it is replaced by a textarea in the panel tests.
-  Nothing at all is loaded until the tab is first shown.
+  Nothing at all is loaded until the tab is first shown. The frame
+  (`frame.tsx`: header, banner, zoom strip; `WorktreeDiagrams.tsx`: list and
+  files) drives it through a small handle: `zoomBy`, `fit`, `exportAs`.
 - Excalidraw reports pointer moves and its own start-up as changes. The
   wrapper only reports a change to the drawing that follows real input, so
   opening a file never rewrites it.
 - Writes for one file run one at a time, each sent with the modification time
-  the previous one returned (`expected_modified_ms`).
+  the previous one returned (`expected_modified_ms`). The disk check ignores
+  what it read if a save of ours went out meanwhile.
+- The fs API has no cheap "has it changed" call, so the disk check reads the
+  file. That is fine for diagrams of ordinary size on a local daemon; an fs
+  change event would be better.
+- A hidden tab keeps its size, but its pane may have moved: the canvas
+  re-measures when the tab shows again, when its size changes and when the
+  pointer enters it. Nothing above the canvas is animated with a transform,
+  because Excalidraw would measure the wrong place (so a diagram arriving
+  from disk fades in; it does not scale in as the prototype's shapes do).
+- Excalidraw's colours are set through its documented CSS variables
+  (`diagrams.css`, under `.dg-canvas .excalidraw.theme--dark`). Its file,
+  image-export and theme menu items are turned off with `UIOptions`. Two
+  things have no option and are hidden by class name: the library button, and
+  its own zoom and undo buttons (`.layer-ui__wrapper__footer-left`), which sit
+  where the zoom strip is; undo and redo stay on the keyboard. If a later
+  Excalidraw renames that class, both zoom controls show.
 - Excalidraw's fonts are served by the app from `/excalidraw-assets/`
   (`apps/desktop/vite-excalidraw-assets.ts`). Without that it would download
   them from a public CDN. They add about 13 MB to the built app, nearly all
@@ -148,5 +203,9 @@ None.
 - Pop-out windows do not receive the active worktree.
 - A save that fails after you have already switched worktree is not reported.
 - No shared shape library, no export to draw.io / Mermaid formats.
-- Export to PNG/SVG uses the browser's download or file picker; inside the
-  desktop and mobile web views this has not been tried.
+- Export saves through a download link; inside the desktop and mobile web
+  views this has not been tried.
+- The new frame has not been looked at on screen: it was built from the
+  prototype's stylesheet and checked with unit tests and a build only.
+- The prototype's own tool strip is not rebuilt: Excalidraw's toolbar has
+  more tools and cannot be left out through its options.
