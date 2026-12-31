@@ -91,6 +91,13 @@ pub trait CommandRunner: Send + Sync {
         dirs::home_dir()
     }
 
+    /// Where Claude Code keeps its files, when it was told another place than
+    /// the home directory's `.claude`.
+    fn claude_config(&self) -> Option<PathBuf> {
+        let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+        set.map(PathBuf::from)
+    }
+
     /// Extra environment for processes started for a provider.
     fn env(&self) -> Vec<(String, String)> {
         Vec::new()
