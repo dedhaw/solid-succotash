@@ -296,7 +296,9 @@ function WorkspaceRow({
         )}
         {acted && !renaming ? (
           <div className="sb-acts">
-            {pull && openable ? <PullAction pull={pull} branch={workspace.branch} /> : null}
+            {pull && openable ? (
+              <PullAction pull={pull} branch={workspace.branch} worktree={workspace.path} />
+            ) : null}
             {reveal ? (
               <button
                 type="button"

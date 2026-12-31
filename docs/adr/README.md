@@ -21,6 +21,7 @@ decided, why, and what enforces it.
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
 | [017](017-codex-chats-through-app-server.md) | Codex chats run on `codex app-server` | Accepted | 2026-12-31 |
 | [011](011-new-worktrees-get-ignored-files.md) | New worktrees get the ignored files `.worktreeinclude` names | Accepted | 2026-12-31 |
+| [015](015-outside-text-reaches-an-agent-only-through-a-person.md) | Outside text reaches an agent only through a person, quoted and named | Proposed | 2026-12-31 |
 | [012](012-a-repositorys-command-runs-only-as-approved.md) | A repository's command runs only as the user approved it | Accepted | 2026-12-31 |
 | [013](013-the-phone-keeps-tokens-in-the-keychain.md) | The phone keeps daemon tokens in the Keychain | Proposed | 2026-12-31 |
 
