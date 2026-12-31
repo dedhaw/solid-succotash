@@ -176,7 +176,11 @@ daemon older than these fields, both are left out: use `title` and `cwd`.
 
 Killing (through either route) sends a hang-up to the process and everything
 in its process group, then force-kills the group if the process is still there
-250 ms later.
+250 ms later. Of a command (`shell: false`: an agent, say) nothing is left:
+every process it started, and those started by them, gets the same, also in a
+process group of its own. Codex runs each shell command in one. A process
+whose parent had already ended is not found, and on Windows only the command
+itself is ended. In the user's own shell, what they detached (`nohup`) stays.
 
 `CreateTerminal`: every field is optional, so `{}` is a valid body.
 
@@ -242,11 +246,12 @@ exactly what a client attaching at that moment would see.
 - Killing sends a hang-up to the process group, waits briefly, then force-kills
   the group, so a process that ignores the hang-up still ends and takes the
   processes it started with it. The process is the leader of its own group
-  (the pty layer starts it in a new session). The signal is sent with the C
-  library's `killpg`, declared in `terminal/signal.rs` because the crate does
-  not depend on `libc`.
+  (the pty layer starts it in a new session). `terminal/family.rs` finds what a
+  command started outside that group, by asking the system for every process's
+  parent.
 - When the daemon stops, or a terminal is removed, its pty is closed and its
-  process is killed. Processes do not survive a daemon restart; terminals do
+  process is killed. `Service::shutdown()` ends commands and what they started
+  before it returns (at most half a second). Processes do not survive a daemon restart; terminals do
   (next section).
 - `apps/desktop/src/features/terminal/`: `TerminalView` connects one
   terminal's WebSocket to the screen, and `Xterm` is the only file that uses
