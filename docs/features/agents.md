@@ -1608,9 +1608,10 @@ What a Claude Code chat does and does not do:
 - **A line has a limit.** What the CLI prints is read line by line, for every
   provider. A line of more than 64 MB is skipped and the chat says so; the next
   line is read as usual. If its start says that it ended the turn, the turn is
-  over (`ChatCodec::decode_cut`; Claude Code only so far). Without a limit, one
-  line that never ended took all the memory of the daemon. Real lines can be
-  long: they hold the pictures and documents that tools return.
+  over (`ChatCodec::decode_cut`). A request of Codex in such a line is refused.
+  Without a limit, one line that never ended took all the memory of the daemon.
+  Real lines can be long: they hold the pictures and documents that tools
+  return.
 - **Compacting** is `activity` too: from a `system`/`status` line with
   `status: "compacting"` to the next `status` line that says otherwise
   (recorded: `status: null, compact_result: "success"`). A `status` line

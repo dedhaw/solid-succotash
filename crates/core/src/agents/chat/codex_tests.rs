@@ -1386,6 +1386,99 @@ fn odd_lines_do_no_harm() {
     assert_eq!(codec.decode(other), []);
 }
 
+/// A line of Codex 0.179.0, cut in the long text it holds.
+fn cut(line: &str) -> String {
+    let at = line.find("LONG").expect("a long text");
+    line[..at + 2].to_string()
+}
+
+#[test]
+fn a_cut_line_that_ended_the_turn_ends_it() {
+    let line = |thread: &str, id: &str| {
+        cut(&format!(
+            r#"{{"method":"turn/completed","params":{{"threadId":"{thread}","turn":{{"id":"{id}","clientTurnId":null,"rootTurnId":"turn-1","items":[{{"type":"agentMessage","moderation":null,"id":"m, \"}}]","text":"LONG"}}],"itemsView":"full","status":"completed"}}}}}}"#
+        ))
+    };
+    let mut codec = working();
+    let updates = codec.decode_cut(&line(THREAD, "turn-1"));
+    assert!(
+        matches!(updates[..], [Update::TurnEnd { ok: true, .. }]),
+        "{updates:?}"
+    );
+    // The next message is not held back.
+    assert!(codec.user_message("next").contains("turn/start"));
+
+    // After an interrupt nothing may be left running.
+    let mut codec = working();
+    codec.interrupt();
+    let updates = codec.decode_cut(&line(THREAD, "turn-1"));
+    assert_eq!(
+        sent(&updates)[0]["method"],
+        "thread/backgroundTerminals/clean"
+    );
+    assert!(matches!(
+        updates.last(),
+        Some(Update::TurnEnd { ok: false, .. })
+    ));
+
+    // A sub-agent's turn is not the chat's.
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    assert!(codec.still_works());
+    let updates = codec.decode_cut(&line("sub-a", "t-a"));
+    assert!(!updates
+        .iter()
+        .any(|it| matches!(it, Update::TurnEnd { .. })));
+    assert!(!codec.still_works());
+}
+
+#[test]
+fn a_cut_request_is_refused_and_a_cut_item_is_over() {
+    let mut codec = working();
+    let ask = r#"{"method":"item/commandExecution/requestApproval","id":4,"params":{"kind":"command","command":"LONG"#;
+    let updates = codec.decode_cut(&cut(ask));
+    assert_eq!(
+        sent(&updates),
+        [json!({ "id": 4, "result": { "decision": "decline" } })]
+    );
+
+    codec.decode(&command("started", "inProgress", "cat big"));
+    let over = r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-1","command":"cat big","status":"failed","aggregatedOutput":"LONG"#;
+    let updates = codec.decode_cut(&cut(over));
+    assert!(matches!(&updates[..],
+        [Update::ToolEnd { key, status: ToolStatus::Failed, .. }] if key == "exec-1"));
+    assert!(!codec.has_work());
+}
+
+#[test]
+fn a_cut_answer_still_opens_the_conversation() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.user_message("go");
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    let answer = format!(
+        r#"{{"id":2,"result":{{"thread":{{"id":"{THREAD}","turns":[{{"id":"x","items":["LONG"#
+    );
+    let updates = codec.decode_cut(&cut(&answer));
+    assert!(sent(&updates)
+        .iter()
+        .any(|line| line["method"] == "turn/start"));
+}
+
+#[test]
+fn other_cut_lines_say_nothing() {
+    for line in [
+        "",
+        "xxxx",
+        r#"{"method":"turn/comp"#,
+        r#"{"method":"turn/completed","params":{"threadId":"x"#,
+        // It only quotes one.
+        r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m","text":"{\"method\":\"turn/completed\",\"params\":{},"#,
+    ] {
+        assert_eq!(working().decode_cut(line), [], "{line}");
+    }
+}
+
 /// Plays the part of `codex app-server` in a shell.
 struct Scripted;
 
