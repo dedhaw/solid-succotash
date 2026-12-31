@@ -954,7 +954,8 @@ changed (`system`/`commands_changed`), the new list replaces the old one.
 The lists are kept per provider and worktree (the latest 40), also on disk
 (`<data dir>/agents/commands.json`): after the daemon starts most chats are
 asleep, and a list that is a little old is better than an empty menu.
-What a Codex chat lists is under [Codex chats](#codex-chats).
+A Codex chat lists `/compact` and the person's skills; the notes on Codex
+above "Adding a provider" say how.
 
 Checked with Claude Code 2.1.352:
 
