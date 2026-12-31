@@ -61,8 +61,8 @@ Codex in a terminal. The chat, with the real CLI:
 | "Needs you" while it asks | yes, in the sidebar and the bell |
 | A second try without the sandbox | asks, allowed and denied. Every request for a command says that it may run outside the sandbox, since Codex does not tell |
 | Network | off in the sandbox (`curl` failed). A request for the network by itself was not seen: Codex sends it only with a proxy that is off by default |
-| An MCP server's tool | asks, allowed and denied. A server's own question is refused, also one that copies Codex's words [^forge] |
-| A sub-agent's command | asks, allowed and denied, also after the chat's own turn ended; Interrupt ends it |
+| An MCP server's tool | asks, allowed and denied. A server's own question is refused, also one that copies Codex's words [^forge], except when Codex is set to call that tool without asking (see [agents.md](agents.md)) |
+| A sub-agent's command | asks, allowed and denied, also after the chat's own turn ended. Interrupt ends it during the chat's own turn; after that only Stop does |
 | Codex's own questions | yes, with #421 |
 | Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model |
 | Context meter | yes, with #423 |
