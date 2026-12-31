@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
-use workspace_protocol::agents::ChatMode;
+use workspace_protocol::agents::{AgentReport, ChatMode};
 
 use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
 use super::runner::Limits;
@@ -203,6 +203,8 @@ pub struct FakeSpawner {
     exits_at_once: Option<(EventBus, i32)>,
     /// terminal id -> when it last printed or was typed into.
     activity: StdMutex<HashMap<String, u64>>,
+    /// terminal id -> what the agent in it says.
+    reports: StdMutex<HashMap<String, AgentReport>>,
 }
 
 /// A worktrees feature that lists what it is told to and remembers what it
@@ -297,6 +299,12 @@ impl FakeSpawner {
         self.active_at(id, super::now_ms());
     }
 
+    /// The agent in the terminal `id` says this from now on. Announce it with
+    /// `terminal` / `status`.
+    pub fn say(&self, id: &str, report: AgentReport) {
+        self.reports.lock().unwrap().insert(id.to_string(), report);
+    }
+
     /// Every terminal started again so far, as (terminal id, request).
     pub fn respawns(&self) -> Vec<(String, SpawnRequest)> {
         self.respawns.lock().unwrap().clone()
@@ -327,6 +335,10 @@ impl Spawner for FakeSpawner {
 
     fn last_activity_ms(&self, id: &str) -> Option<u64> {
         self.activity.lock().unwrap().get(id).copied()
+    }
+
+    fn report(&self, id: &str) -> Option<AgentReport> {
+        self.reports.lock().unwrap().get(id).cloned()
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
@@ -686,12 +698,16 @@ while IFS= read -r line; do
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"review","args":"must never be kept"}}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"Launching skill: review"}]}]},"tool_use_result":{"success":true,"commandName":"review"}}'
       text_start; delta 'Printed'; text_end 'Printed'; ok ;;
+    *longcmd*)
+      long=$(i=0; while [ $i -lt 2000 ]; do printf 'echo line %s\\n' "$i"; i=$((i+1)); done)
+      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"'"$long"'rm -rf build"},"tool_use_id":"t1"}}'
+      gate; ok ;;
     *permission*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install"}}]}}'
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'
       gate; answer="$gate"
       case "$answer" in
-        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"}]'*)
+        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"},{"behavior":"ask","destination":"session","rules":[{"ruleContent":"dangerouslyDisableSandbox:true","toolName":"Bash"}],"type":"addRules"}]'*)
           say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
           text_start; delta 'Installed, always'; text_end 'Installed, always'; ok ;;
         *'"updatedPermissions"'*)

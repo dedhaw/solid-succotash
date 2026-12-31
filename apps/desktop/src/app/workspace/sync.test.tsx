@@ -229,6 +229,38 @@ describe("a worktree made or removed outside the app", () => {
   });
 });
 
+describe("ignored files copied into a new worktree", () => {
+  const copied = (overrides: object) =>
+    emit("worktrees", "copied", {
+      repo: "/code/app",
+      repo_id: "r1",
+      path: "/code/app-login",
+      copied: 2,
+      skipped: [],
+      skipped_total: 0,
+      error: null,
+      ...overrides,
+    });
+  const said = () => useOverlays.getState().toasts.map((toast) => toast.text);
+
+  it("says nothing when all were, and what is missing when not", async () => {
+    await openWindow();
+    copied({});
+    expect(said()).toEqual([]);
+    copied({
+      skipped: [{ path: "data", reason: "a link that leaves the repository" }],
+      skipped_total: 3,
+    });
+    expect(said()).toEqual([
+      "Not copied into app-login: data (a link that leaves the repository) and 2 more",
+    ]);
+    copied({ error: "git did not finish in time" });
+    expect(said()).toContain(
+      "Could not copy ignored files into app-login: git did not finish in time",
+    );
+  });
+});
+
 describe("a worktree that is gone", () => {
   it("closed here or removed outside, gives way to the workspace used before it", async () => {
     listed = [app(MAIN, LOGIN, CART)];
@@ -1023,6 +1055,70 @@ describe("the event stream coming back", () => {
     await waitFor(() => expect(store().workspaces[2]).toMatchObject({ status: "working" }));
     await waitFor(() => expect(store().workspaces[1]).toMatchObject({ opener: "codex" }));
     expect(store().workspaceId).toBe("/code/app-login");
+  });
+});
+
+describe("the first list while the window starts", () => {
+  /** Holds every answer to a list request until it is let go, oldest first. */
+  function holdLists() {
+    const held: (() => void)[] = [];
+    const fetched = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const answer = await fetched(input, init);
+      if (new URL(String(input)).pathname === "/api/worktrees") {
+        await new Promise<void>((resolve) => held.push(resolve));
+      }
+      return answer;
+    });
+    const release = async (index: number) => act(async () => held[index]?.());
+    return { held, release };
+  }
+
+  it("shows at once, though the window has asked again since", async () => {
+    const { held, release } = holdLists();
+    render(<Window />);
+    emit("connection", "open", {});
+    await waitFor(() => expect(held).toHaveLength(2));
+    await release(0);
+    expect(store().repos).toHaveLength(1);
+
+    // From then on an answer that was overtaken is dropped, as always.
+    listed = [app(MAIN), { ...app(MAIN), repo: { id: "r2", path: "/code/old", name: "old" } }];
+    emit("worktrees", "changed", {});
+    await waitFor(() => expect(held).toHaveLength(3));
+    listed = [app(MAIN, LOGIN)];
+    emit("worktrees", "changed", {});
+    await waitFor(() => expect(held).toHaveLength(4));
+    await release(2);
+    expect(store().repos).toHaveLength(1);
+    await release(3);
+    expect(store().repos).toHaveLength(1);
+  });
+
+  it("does not say the worktree selected at launch is gone", async () => {
+    useShell.setState({ activeWorktree: "/code/app-new" });
+    const { held, release } = holdLists();
+    render(<Window />);
+    listed = [app(MAIN, LOGIN, worktree("/code/app-new", "new"))];
+    emit("connection", "open", {});
+    await waitFor(() => expect(held).toHaveLength(2));
+    await release(0);
+    expect(useShell.getState().activeWorktree).toBe("/code/app-new");
+    await release(1);
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-new"));
+  });
+
+  it("is never one from the daemon the window has left", async () => {
+    const { held, release } = holdLists();
+    render(<Window />);
+    await waitFor(() => expect(held).toHaveLength(1));
+    listed = [{ ...app(MAIN), repo: { id: "r2", path: "/srv/site", name: "site" } }];
+    act(() => setDaemon({ url: "http://other.test" }));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await release(0);
+    expect(store().repos).toEqual([]);
+    await release(1);
+    expect(store().repos).toMatchObject([{ id: "r2" }]);
   });
 });
 

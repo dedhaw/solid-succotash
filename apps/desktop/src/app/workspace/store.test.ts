@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatSession } from "../../features/agents/chat";
-import type { Session } from "../../features/agents/types";
+import type { AgentReport, Session } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { useShell } from "../store";
 import {
@@ -406,6 +406,19 @@ describe("workspaces", () => {
     ]);
     workspace().syncDaemon(null, []);
     expect(workspace().workspaces.map((ws) => ws.status)).toEqual(["idle", "idle"]);
+  });
+
+  it("have the status a terminal agent gives itself, since when it does", () => {
+    const says = (state: AgentReport["state"]) => {
+      const report = { state, question: false, message: null, at_ms: 50 };
+      workspace().syncDaemon(null, [{ ...session("/code/app-login", "running", 2), report }]);
+      return workspace().workspaces[1];
+    };
+    expect(says("needs")).toMatchObject({ status: "needs", since: 50 });
+    expect(attention(workspace()).map((ws) => ws.branch)).toEqual(["feat/login"]);
+    expect(says("working")).toMatchObject({ status: "working", since: 50 });
+    expect(says("done")).toMatchObject({ status: "done", since: null });
+    expect(says("idle")).toMatchObject({ status: "idle", since: null });
   });
 
   it("can be marked as needing a person, which is what attention lists", () => {
