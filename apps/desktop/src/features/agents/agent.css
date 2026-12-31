@@ -1418,6 +1418,11 @@ label.ag-choice:hover {
   scrollbar-color: var(--border-strong) transparent;
 }
 
+/* Loaded to be read to its end: more room than a glance needs. */
+.ag-approval-text[data-whole] :is(.ag-approval-cmd, .ag-approval-block, .ag-diff-scroll) {
+  max-height: min(440px, 55vh);
+}
+
 .ag-approval-btns {
   display: flex;
   flex: 0 1 auto;
@@ -1559,6 +1564,13 @@ label.ag-choice:hover {
 
 .ag-btn:active {
   transform: scale(0.96);
+}
+
+.ag-approval-load {
+  display: block;
+  margin-top: 4px;
+  background: var(--ag-chip);
+  color: var(--text);
 }
 
 /* After `.ag-btn`, whose fixed height would cut a long label off, and with one

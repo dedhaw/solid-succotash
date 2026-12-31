@@ -16,7 +16,7 @@ import {
   useState,
 } from "react";
 import { Loader } from "../../app/ui/Loader";
-import { type Answer, ApprovalRow } from "./Approval";
+import { type Answer, ApprovalRow, type LoadWhole } from "./Approval";
 import { CopyButton } from "./Copy";
 import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
 import { lastOfAgent } from "./composer";
@@ -140,6 +140,7 @@ interface RowProps {
   fresh: boolean;
   harness: string;
   onAnswer: Answer;
+  onWhole: LoadWhole | undefined;
   onQuestion: AnswerQuestion;
   root: string | null;
   /** On the last row only: sends the turn's message again. */
@@ -175,6 +176,7 @@ const Row = memo(function Row({
   fresh,
   harness,
   onAnswer,
+  onWhole,
   onQuestion,
   root,
   onRetry,
@@ -208,7 +210,14 @@ const Row = memo(function Row({
       );
     case "permission":
       return (
-        <ApprovalRow item={item} fresh={fresh} harness={harness} root={root} onAnswer={onAnswer} />
+        <ApprovalRow
+          item={item}
+          fresh={fresh}
+          harness={harness}
+          root={root}
+          onAnswer={onAnswer}
+          onWhole={onWhole}
+        />
       );
     case "question":
       return <QuestionRow item={item} fresh={fresh} harness={harness} onAnswer={onQuestion} />;
@@ -289,6 +298,8 @@ export interface TranscriptProps {
   root?: string | null;
   /** `message` comes with a denial that says what to do instead. */
   onAnswer: Answer;
+  /** Loads all of a request the daemon cut. Without it, one that was cut cannot be allowed. */
+  onWhole?: LoadWhole | undefined;
   /** Answers a question of the agent; null skips it. */
   onQuestion?: AnswerQuestion;
   /** Shows a sub-agent: its rows are then buttons. */
@@ -330,6 +341,7 @@ export function Transcript({
   entering,
   root = null,
   onAnswer,
+  onWhole,
   onQuestion,
   onAgent,
   onRetry,
@@ -415,11 +427,12 @@ export function Transcript({
         fresh={isNew}
         harness={harness}
         onAnswer={answer}
+        onWhole={onWhole}
         onQuestion={answerQuestion}
         root={root}
       />
     ),
-    [harness, answer, answerQuestion, root],
+    [harness, answer, onWhole, answerQuestion, root],
   );
   const waits = useMemo(
     () =>
@@ -546,6 +559,7 @@ export function Transcript({
                   fresh={isFresh(block.item.id)}
                   harness={harness}
                   onAnswer={answer}
+                  onWhole={onWhole}
                   onQuestion={answerQuestion}
                   root={root}
                   onStopShell={stopShell}

@@ -833,6 +833,15 @@ export function answerPermission(
 }
 
 /**
+ * All that a pending request asks for, for one whose `detail` is `truncated`.
+ * Rejects with `not_found` when it no longer waits, and with `invalid` when
+ * there is too much to show.
+ */
+export function wholeRequest(id: string, requestId: string): Promise<PermissionDetail> {
+  return api<PermissionDetail>(`${chatPath(id)}/permissions/${encodeURIComponent(requestId)}`);
+}
+
+/**
  * Answers a pending question of the agent. `answers`: for every question of
  * the request, by its text, the label chosen (or the person's own words), or
  * a list of them where `multi_select` allows several. Rejects with `invalid`

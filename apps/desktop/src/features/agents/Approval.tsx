@@ -7,14 +7,22 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { isComposing } from "../../app/commands";
+import { DaemonError } from "../../lib/daemon";
 import { reveal, revealFile } from "../../lib/unseen";
-import type { DiffHunk, PermissionDecision, PermissionItem, ToolKind } from "./chat";
+import type {
+  DiffHunk,
+  PermissionDecision,
+  PermissionDetail,
+  PermissionItem,
+  ToolKind,
+} from "./chat";
 import { DiffView } from "./Diff";
 import { Markdown } from "./Markdown";
 import { useCollapse } from "./motion";
@@ -66,6 +74,9 @@ export type Answer = (
   message?: string,
   suggestion?: string,
 ) => void;
+
+/** Loads all of what a request asks for, by its `request_id`. */
+export type LoadWhole = (requestId: string) => Promise<PermissionDetail>;
 
 /** What the field under Deny asks for. */
 const REASON_LABEL = "Tell the agent what to do instead";
@@ -126,22 +137,42 @@ function Scroll({
 /**
  * What is asked for, with a line under it when it can have more than is in
  * sight: a box that scrolls looks complete where scrollbars hide themselves,
- * and empty lines can push the end of a command out of it.
+ * and empty lines can push the end of a command out of it. `onEnd` is called
+ * once its end has been in sight. `cut`: this is not all there is, which is
+ * said elsewhere, and a count of its lines would say otherwise.
  */
-function InSight({ text, children }: { text?: string; children: ReactNode }) {
+function InSight({
+  text,
+  cut = false,
+  onEnd,
+  children,
+}: {
+  text?: string;
+  cut?: boolean | undefined;
+  onEnd?: (() => void) | undefined;
+  children: ReactNode;
+}) {
   const element = useRef<HTMLDivElement>(null);
   const [scrolls, setScrolls] = useState(false);
   useLayoutEffect(() => {
     const node = element.current;
     const box = node?.querySelector(".ag-diff-scroll") ?? node?.firstElementChild;
     if (!box) return;
-    const measure = () => setScrolls(box.scrollHeight > box.clientHeight + 1);
+    const measure = () => {
+      setScrolls(box.scrollHeight > box.clientHeight + 1);
+      // In a tab that is not on screen nothing has a height, or is seen.
+      const seen = box.checkVisibility?.() ?? true;
+      if (seen && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) onEnd?.();
+    };
     measure();
-    if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, []);
+    box.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(box);
+    return () => {
+      box.removeEventListener("scroll", measure);
+      observer?.disconnect();
+    };
+  }, [onEnd]);
   const lines = text === undefined ? 1 : text.replace(/\n$/, "").split("\n").length;
   const said = [lines > 1 ? `${lines} lines.` : "", scrolls ? "Scroll to see all of it." : ""];
   return (
@@ -149,7 +180,7 @@ function InSight({ text, children }: { text?: string; children: ReactNode }) {
       <div className="ag-approval-sight" ref={element}>
         {children}
       </div>
-      {lines > 1 || scrolls ? (
+      {!cut && (lines > 1 || scrolls) ? (
         <span className="ag-approval-more">{said.filter(Boolean).join(" ")}</span>
       ) : null}
     </>
@@ -162,8 +193,22 @@ const revealHunks = (hunks: DiffHunk[]): DiffHunk[] =>
     lines: hunk.lines.map((line) => reveal(line.replace(/\r$/, ""))),
   }));
 
-/** What is asked for: as much of it as the daemon sent, else the target. */
-function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
+/**
+ * What is asked for: as much of it as the daemon sent, else the target.
+ * `onEnd`: the end of it has been in sight. `quiet`: that it was cut is said
+ * by whoever draws this.
+ */
+function Asked({
+  item,
+  root,
+  onEnd,
+  quiet = false,
+}: {
+  item: PermissionItem;
+  root: string | null;
+  onEnd?: (() => void) | undefined;
+  quiet?: boolean;
+}) {
   const { detail } = item;
   const what = reveal(item.target ?? item.tool);
   const target = (
@@ -182,17 +227,18 @@ function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
     case "diff":
       // It says by itself when there is more.
       return (
-        <InSight>
+        <InSight cut={detail.truncated} onEnd={onEnd}>
           <DiffView
             hunks={revealHunks(detail.hunks)}
             truncated={detail.truncated}
             path={reveal(detail.path)}
+            tabbable
           />
         </InSight>
       );
     case "plan":
       shown = (
-        <InSight>
+        <InSight cut={detail.truncated} onEnd={onEnd}>
           <Scroll className="ag-approval-plan" label="The plan">
             <Markdown text={revealFile(detail.text)} root={root} />
           </Scroll>
@@ -201,7 +247,7 @@ function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
       break;
     case "command":
       shown = (
-        <InSight text={detail.text}>
+        <InSight text={detail.text} cut={detail.truncated} onEnd={onEnd}>
           <Scroll className="ag-approval-cmd" label="The command">
             {reveal(detail.text)}
           </Scroll>
@@ -212,7 +258,7 @@ function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
       shown = (
         <>
           <span className="ag-approval-cmd">{reveal(detail.path)}</span>
-          <InSight text={detail.text}>
+          <InSight text={detail.text} cut={detail.truncated} onEnd={onEnd}>
             <Scroll className="ag-approval-block" label={`What ${reveal(detail.path)} will say`}>
               {revealFile(detail.text)}
             </Scroll>
@@ -224,7 +270,7 @@ function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
       shown = (
         <>
           {target}
-          <InSight text={detail.text}>
+          <InSight text={detail.text} cut={detail.truncated} onEnd={onEnd}>
             <Scroll className="ag-approval-block" label="What the tool is given">
               {reveal(detail.text)}
             </Scroll>
@@ -239,7 +285,7 @@ function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
   return (
     <>
       {shown}
-      {detail.truncated ? (
+      {detail.truncated && !quiet ? (
         <span className="ag-approval-cut">There is more than is shown here.</span>
       ) : null}
     </>
@@ -276,6 +322,71 @@ function AnsweredPlan({
   );
 }
 
+type Whole =
+  | { state: "cut" | "loading" | "gone" | "long" | "failed" }
+  | { state: "loaded"; detail: PermissionDetail; read: boolean };
+
+/**
+ * All of a request, when the daemon sent only the start of it: `load` fetches
+ * it. `complete` is true once nothing of what would be allowed is unseen.
+ */
+function useWhole(item: PermissionItem, onWhole: LoadWhole | undefined) {
+  const cut = item.detail?.truncated === true;
+  const [whole, setWhole] = useState<Whole>({ state: "cut" });
+  const load = async () => {
+    if (!onWhole) return setWhole({ state: "gone" });
+    setWhole({ state: "loading" });
+    try {
+      const detail = await onWhole(item.request_id);
+      setWhole(detail.truncated ? { state: "long" } : { state: "loaded", detail, read: false });
+    } catch (error) {
+      const status = error instanceof DaemonError ? error.status : 0;
+      // 405: a daemon from before it could be asked.
+      const gone = status === 404 || status === 405;
+      setWhole({ state: gone ? "gone" : status === 400 ? "long" : "failed" });
+    }
+  };
+  const onEnd = useCallback(
+    () => setWhole((was) => (was.state === "loaded" && !was.read ? { ...was, read: true } : was)),
+    [],
+  );
+  const loaded = whole.state === "loaded";
+  return {
+    whole: cut ? whole : null,
+    load,
+    onEnd: loaded ? onEnd : undefined,
+    detail: loaded ? whole.detail : (item.detail ?? null),
+    complete: !cut || (loaded && whole.read),
+  };
+}
+
+const UNSEEN: Record<Exclude<Whole["state"], "loaded">, string> = {
+  cut: "There is more than is shown here. To allow it, look at all of it first.",
+  loading: "There is more than is shown here. Loading the rest…",
+  gone: "There is more than is shown here, and the app no longer has the rest, so it can only be denied.",
+  long: "There is more than is shown here, too much for the app to show, so it can only be denied.",
+  failed: "There is more than is shown here, and the rest could not be loaded.",
+};
+
+/** Why a request cannot be allowed yet, with the way to see the rest of it. */
+function Unseen({ whole, onLoad }: { whole: Whole; onLoad: () => void }) {
+  if (whole.state === "loaded") {
+    return whole.read ? null : (
+      <span className="ag-approval-cut">This is all of it. To allow it, scroll to its end.</span>
+    );
+  }
+  return (
+    <span className="ag-approval-cut">
+      {UNSEEN[whole.state]}
+      {whole.state === "cut" || whole.state === "failed" ? (
+        <button type="button" className="ag-btn ag-approval-load" onClick={onLoad}>
+          {whole.state === "cut" ? "Show all of it" : "Try again"}
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
 /**
  * A request to allow a tool call. Pending, it is a card: what is asked, then
  * Deny and Allow, and under them the ways to allow it and not be asked again.
@@ -283,7 +394,9 @@ function AnsweredPlan({
  * denial, with or without words; Escape goes back). With the keyboard on one
  * of the buttons that answer, A or Y allows and D or N opens the field. The
  * card itself does not take the keyboard: a click on its text followed by
- * typing must never answer. Answered, it is one quiet line.
+ * typing must never answer. Answered, it is one quiet line. Of a request the
+ * daemon cut, all must be loaded and scrolled through before it can be
+ * allowed; until then there is only Deny.
  *
  * To move the keyboard to a waiting request from outside:
  *
@@ -295,6 +408,7 @@ export function ApprovalRow({
   harness,
   root,
   onAnswer,
+  onWhole,
 }: {
   item: PermissionItem;
   fresh: boolean;
@@ -302,6 +416,7 @@ export function ApprovalRow({
   /** The folder the agent works in: where the files a plan names are. */
   root: string | null;
   onAnswer: Answer;
+  onWhole?: LoadWhole | undefined;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const [denying, setDenying] = useState(false);
@@ -315,7 +430,20 @@ export function ApprovalRow({
   const plan = isPlan(item);
   const line = plan ? null : about(item);
   const reasonLabel = plan ? PLAN_REASON_LABEL : REASON_LABEL;
+  const { whole, load, onEnd, detail, complete } = useWhole(item, onWhole);
+  const text = useRef<HTMLDivElement>(null);
+  const loaded = whole?.state === "loaded";
   useCollapse(element, item.status);
+
+  // The button that loaded it is gone: the keyboard goes on to the text.
+  useEffect(() => {
+    if (!loaded) return;
+    text.current
+      ?.querySelector<HTMLElement>(
+        ".ag-diff-scroll, .ag-approval-block, .ag-approval-plan, .ag-approval-cmd[tabindex]",
+      )
+      ?.focus({ preventScroll: true });
+  }, [loaded]);
 
   useEffect(() => {
     if (!moved.current) return;
@@ -337,7 +465,7 @@ export function ApprovalRow({
     const key = event.key.toLowerCase();
     if (key === "a" || key === "y") {
       event.preventDefault();
-      onAnswer(item, "allow");
+      if (complete) onAnswer(item, "allow");
     } else if (key === "d" || key === "n") {
       event.preventDefault();
       openField(true);
@@ -371,10 +499,15 @@ export function ApprovalRow({
         data-approval="pending"
         onKeyDown={onKeyDown}
       >
-        <div className={item.detail ? "ag-approval-text ag-approval-wide" : "ag-approval-text"}>
+        <div
+          ref={text}
+          className={item.detail ? "ag-approval-text ag-approval-wide" : "ag-approval-text"}
+          data-whole={loaded || undefined}
+        >
           <span className="ag-approval-title">{title}</span>
           {line ? <span className="ag-approval-about">{line}</span> : null}
-          <Asked item={item} root={root} />
+          <Asked item={{ ...item, detail }} root={root} onEnd={onEnd} quiet={whole !== null} />
+          {whole ? <Unseen whole={whole} onLoad={() => void load()} /> : null}
         </div>
         {denying ? (
           <form
@@ -420,16 +553,18 @@ export function ApprovalRow({
               >
                 {plan ? "Keep planning" : "Deny"}
               </button>
-              <button
-                type="button"
-                className="ag-btn ag-btn-primary"
-                aria-keyshortcuts="A"
-                onClick={() => onAnswer(item, "allow")}
-              >
-                {plan ? "Approve" : "Allow"}
-              </button>
+              {complete ? (
+                <button
+                  type="button"
+                  className="ag-btn ag-btn-primary"
+                  aria-keyshortcuts="A"
+                  onClick={() => onAnswer(item, "allow")}
+                >
+                  {plan ? "Approve" : "Allow"}
+                </button>
+              ) : null}
             </div>
-            {item.suggestions && item.suggestions.length > 0 ? (
+            {complete && item.suggestions && item.suggestions.length > 0 ? (
               <div className="ag-approval-always" data-answers="">
                 {item.suggestions.map((suggestion) => (
                   <button
