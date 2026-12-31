@@ -1062,6 +1062,58 @@
   font-weight: 600;
 }
 
+/* With the change, the file or the plan in it, the text has the whole width
+   and the buttons are under it. */
+.ag-approval-wide {
+  flex-basis: 100%;
+  gap: 6px;
+}
+
+/* What the call is for, in the provider's words. */
+.ag-approval-about {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+/* A file to be written, or a tool's input. */
+.ag-approval-block,
+.ag-approval-plan {
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-approval-block {
+  color: var(--text-soft);
+  font: 12px / 1.5 var(--font-mono);
+  white-space: pre;
+}
+
+/* A plan is read, not skimmed: it has more room. */
+.ag-approval-plan {
+  max-height: min(440px, 55vh);
+  overflow-x: hidden;
+  padding: 10px 14px;
+}
+
+.ag-approval-block:focus-visible,
+.ag-approval-plan:focus-visible,
+.ag-approval-cmd:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-approval-cut {
+  color: var(--warn);
+  font-size: 12px;
+}
+
 /* What is asked for, all of it: a long command wraps, and a very long one scrolls. */
 .ag-approval-cmd {
   display: block;
@@ -1083,6 +1135,50 @@
   justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
+}
+
+/* The ways to allow it and not be asked again: quieter than Allow, on lines
+   of their own. A long label wraps. */
+.ag-approval-always {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.ag-btn-quiet {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 13px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.ag-btn-quiet code {
+  color: var(--accent);
+  font: 11.5px var(--font-mono);
+}
+
+/* An answered plan's line opens to the plan. */
+.ag-approval-again {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ag-approval-again:hover,
+.ag-approval-again:focus-visible {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* Deny was pressed: a line for what the agent should do instead, the whole
@@ -1244,6 +1340,14 @@
   height: 26px;
   margin-top: 8px;
   opacity: 1;
+}
+
+.ag-activity {
+  overflow: hidden;
+  color: var(--text-faint);
+  font: 12px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-thinking i {
@@ -2050,6 +2154,7 @@
   transition: background-color var(--med) ease;
 }
 
+.ag-mode[data-mode="other"] .ag-mode-dot,
 .ag-mode[data-mode="ask"] .ag-mode-dot {
   background: var(--warn);
 }
@@ -2057,6 +2162,21 @@
 .ag-mode[data-mode="accept_edits"] .ag-mode-dot,
 .ag-mode[data-mode="plan"] .ag-mode-dot {
   background: var(--dim);
+}
+
+/* One of the account's usage limits is close, or reached. */
+.ag-limit {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font: 11.5px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-limit[data-reached] {
+  color: var(--warn);
 }
 
 /* ---------- model menu ---------- */
