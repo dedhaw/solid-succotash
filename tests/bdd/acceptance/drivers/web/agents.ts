@@ -2,7 +2,6 @@ import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, q, read, see, textContaining, textOf } from "./page.js";
 import { showMainTab } from "./shell.js";
-import { verbs as terminal } from "./terminal.js";
 
 // The Agents section of the sidebar (apps/desktop/src/features/agents). Each
 // scenario has one agent, in its own repository, so a session is found by the
@@ -88,7 +87,19 @@ export const verbs = {
     const front =
       (await textOf(ctx, ".terminal-tab.selected .terminal-tab-title", "Read the tab in front")) ??
       "";
-    const shown = await terminal.shows(ctx, { text: body.text });
+    // Read the terminal in front here: the shared `shows` verb only knows a
+    // terminal the scenario opened itself with the shared `run` verb.
+    const found = await read<{ text: string }>(
+      ctx,
+      ".terminal-pane:not([hidden]) .xterm-rows",
+      `(screen) => ({
+        text: Array.from(screen.children).map((line) => line.textContent ?? "").join("\\n").replace(/\\u00a0/g, " "),
+      })`,
+      "Read the terminal in front",
+      { done: `(value) => value.text.includes(${JSON.stringify(body.text)})` },
+    );
+    const screen = (found?.text ?? "").trimEnd();
+    const shown = { shown: screen.includes(body.text), screen };
     return {
       readable: row.includes("Stopped") && front === `Tidy ${body.repo}` && shown.shown,
       row,
