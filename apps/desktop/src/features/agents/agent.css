@@ -2883,7 +2883,7 @@ label.ag-choice:hover {
     padding: 0 16px 16px;
   }
 
-  /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
+  /* Nor is there an Environment tray beside it to keep clear of: it is a menu here. */
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }
@@ -2899,6 +2899,11 @@ label.ag-choice:hover {
   .ag-toggle,
   .ag-user-more {
     min-height: 0;
+  }
+
+  .ag-btn-quiet {
+    min-height: 44px;
+    border-radius: 22px;
   }
 
   /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */

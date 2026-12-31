@@ -380,6 +380,45 @@ async fn an_agent_killed_in_the_middle_of_a_turn_is_said_to_be_killed() {
     );
 }
 
+/// Whether the process whose id is in `file` in the worktree is there.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn child_runs(bench: &Bench, file: &str) -> bool {
+    let pid = std::fs::read_to_string(bench.dir("wt").join(file)).unwrap();
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status();
+    alive.unwrap().success()
+}
+
+/// Starts a command in a process group of its own, as Claude Code does, says
+/// so, and does what `then` says once there is a file `go`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+macro_rules! with_a_command {
+    ($then:literal) => {
+        concat!(
+            "set -m; read -r line; /bin/sleep 600 >/dev/null 2>&1 & echo $! > child; ",
+            "echo Running; while [ ! -e go ]; do /bin/sleep 0.05; done; ",
+            $then
+        )
+    };
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn the_command_of_an_agent_that_crashes_ends_with_it() {
+    let bench = Bench::new(plain(with_a_command!("kill -9 $$")));
+    let id = bench.start(Some("go")).await;
+    bench.until(&id, |it| said(it) == ["Running"]).await;
+    assert!(child_runs(&bench, "child"));
+    // Long enough to be looked at.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    std::fs::write(bench.dir("wt").join("go"), "").unwrap();
+    let transcript = bench.until_gone(&id).await;
+    assert_eq!(transcript.session.status, ChatStatus::Failed);
+    assert!(!child_runs(&bench, "child"), "it outlived its agent");
+}
+
 #[tokio::test]
 async fn the_last_line_counts_even_without_its_line_end() {
     let bench = Bench::new(plain("read -r line; printf 'First\\nLast words'; exit 3"));

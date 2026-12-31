@@ -1,10 +1,11 @@
-//! `/api/changes`: what is uncommitted in a worktree. Documented in
+//! `/api/changes`: what is uncommitted in a worktree, or everything its
+//! branch changed. Documented in
 //! `docs/features/changes.md`.
 //!
 //! | Method | Path | |
 //! |---|---|---|
-//! | `GET` | `/?worktree=` | every file that differs from HEAD, with line counts (`Changes`) |
-//! | `GET` | `/diff?worktree=&path=[&old_path=]` | the unified diff of one file (`FileDiff`) |
+//! | `GET` | `/?worktree=[&against=branch]` | every file that differs from HEAD (or from where the branch began), with line counts (`Changes`) |
+//! | `GET` | `/diff?worktree=&path=[&old_path=][&base=]` | the unified diff of one file (`FileDiff`) |
 //!
 //! `worktree` must be the root of a worktree of a registered repository;
 //! anything else is `404 not_found`.
@@ -37,7 +38,11 @@ async fn list(
     request: Result<Query<ChangesQuery>, QueryRejection>,
 ) -> ApiResult<Json<Changes>> {
     let request = query(request)?;
-    Ok(Json(core.changes.list(&request.worktree).await?))
+    Ok(Json(
+        core.changes
+            .list(&request.worktree, request.against)
+            .await?,
+    ))
 }
 
 async fn diff(
@@ -51,6 +56,7 @@ async fn diff(
                 &request.worktree,
                 &request.path,
                 request.old_path.as_deref(),
+                request.base.as_deref(),
             )
             .await?,
     ))

@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useDrawerStore } from "../../features/mobile/drawer";
+import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
 import {
   CommandLayer,
   formatShortcut,
@@ -375,6 +375,23 @@ describe("views", () => {
     expect(front()?.id).toBe("t1");
     expect(workspace().trayTab).toBe("changes");
     expect(workspace().trayMenuOpen).toBe(true);
+  });
+
+  it("drops the menu down over an agent too on a narrow screen, and only there", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === NARROW_QUERY,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      render(<Window />);
+      await show(AGENT);
+      expect(await press({ key: "G", code: "KeyG", meta: true, shift: true })).toBe(true);
+      expect(workspace().trayTab).toBe("changes");
+      expect(workspace().trayMenuOpen).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("has no tray to show with no repository", async () => {

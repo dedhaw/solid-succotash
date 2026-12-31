@@ -87,6 +87,7 @@ impl Core {
     /// recording that as their having ended would leave nothing to bring back
     /// the next time it starts.
     pub fn shutdown(&self) {
+        self.notify.shutdown();
         self.agents.shutdown();
         self.agents.chat.shutdown();
         self.terminal.shutdown();

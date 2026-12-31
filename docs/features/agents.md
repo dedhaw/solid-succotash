@@ -79,7 +79,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
                      words ("low", "xhigh"); absent when it has no levels
       name: the id again when the CLI gives no name; description: null when it gives none
 
-    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home }
+    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home, report? }
       status: "running" | "finished" | "failed"
       worktree: where the agent was started, as the file system names the
                 directory (the path `GET /api/worktrees` lists), however the
@@ -89,6 +89,15 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
             (see "Where an agent belongs")
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
+      report: what the agent itself last said it is doing; absent when it said
+              nothing or has ended (see "What a terminal agent says it is doing")
+
+    AgentReport { state, question, message, at_ms }
+      state: "working" | "needs" | "done" | "idle" | "failed"
+      question: with "needs", it waits for an answer, not for a permission
+      message: with "needs", what it waits for in its own words; null when it
+               gives none (Codex)
+      at_ms: since when
 
     SpawnedWorktree { path, provider, kind, at_ms }
       kind: "terminal" | "chat": what the agent that created it was
@@ -211,17 +220,52 @@ directory is where it began, until it moves again by itself.
 The daemon going away kills the agents' terminals; without this they would be
 saved as failed and not started again.
 
+### What a terminal agent says it is doing
+
+Claude Code, Codex, opencode and Antigravity ask the terminal at their start
+whether it understands OSC 7501 (`ESC ] 7501 ; ? ST`). When it answers, they
+report each change of state from then on, such as
+`ESC ] 7501 ; state=blocked:app=codex:kind=permission ST`. Nothing is
+configured for this, in the CLI's own settings or for the session.
+
+- **The daemon answers**, not the window, so an agent is heard with no window
+  open. It only answers in a terminal it started an agent in: a `claude` typed
+  into a shell gets no answer, because nothing would show what it says.
+- **Only the CLI's own word counts.** Nothing is worked out from silence, the
+  bell, the title or the text on the screen. An agent that reports nothing has
+  no `report`, and the UI shows it as working, as before.
+- `blocked` is `needs` and `error` is `failed`; `clear`, the end of the process
+  and a restart of the daemon take the report away. It is never saved.
+- opencode says everything a second time per conversation, with an `id`; those
+  are left out. It says `idle` when a turn ends, never `done`, so a finished
+  opencode shows as idle.
+- What it waits for (`message`) is cut to one line of 300 characters without
+  invisible ones (`unseen.rs`), and is neither logged nor put in an event.
+- **Whatever prints in that terminal can report**, a file shown with `cat` too;
+  the daemon cannot tell it from the agent. So a report only changes what is
+  shown, and is kept from becoming a flood (`Pace` in `terminal/status.rs`):
+  the report itself is always the newest, but its changes are announced at most
+  four times a second per terminal, the last one always. The question is
+  answered at most once a second, and not while an answer still waits to be
+  read. The system notification has its own limit: see
+  [notifications.md](notifications.md).
+
+Recorded with Claude Code 2.1.352, Codex, opencode and Antigravity; the
+sequences are in the tests of `crates/core/src/terminal/status.rs`.
+
 ## Events
 
 | topic | kind | payload |
 |---|---|---|
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
-| `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
+| `agents` | `finished` | `{ id, provider, provider_name, worktree, exit_code, crashed? }` |
 | `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from, workspace }` |
 | `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
+| `agents` | `status` | `{ id, provider, worktree }`: a terminal session's `report` changed; read it with `GET /sessions` |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
-success, null means killed). `started` always comes before `finished`.
+success, null means it was killed: stopped in the app, or, with `crashed:
+true`, by something else). `started` always comes before `finished`.
 
 The service consumes `terminal`/`exited` (`{ id, exit_code }`): that is the
 only way it learns that an agent ended. It also consumes `worktrees`/`created`
@@ -487,6 +531,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
 | `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
+| `POST /chats/{id}/seen` | | Says that a person looked at how the chat finished: `unseen` goes, and a `session` event says so. Nothing if it was not unseen | `204` |
 | `POST /chats/{id}/typing` | | Says that a person writes to the chat: its agent is not shut down for being idle now | `204` |
 | `GET /chat-settings` | | How the daemon looks after chats | `ChatSettings` |
 | `PATCH /chat-settings` | any of the fields of `ChatSettings` | Changes only what is given | The `ChatSettings` |
@@ -993,6 +1038,16 @@ with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
 
+### Finished and not looked at
+
+`ChatSession.unseen` is true from the moment a chat becomes `done` or `failed`
+until a person looks at it (`POST /chats/{id}/seen`), asks it something or stops
+it. The daemon keeps it with the chat, so it is the same in every window and
+device and is still there after a restart. Falling asleep does not change it, a
+turn that was interrupted does not set it, and `updated_at_ms` does not move.
+What counts as looking is the client's to say: `features/attention/seen.ts`.
+Agents that run in a terminal have no such mark.
+
 ### Deleting chats
 
 A chat is deleted for good (its file, and its pictures that no other chat
@@ -1404,7 +1459,11 @@ null, an empty list or false); a daemon from before the field never sends it:
   `cancelled` when the daemon restarts: the agent is told to go on, and asks
   again if it still wants to know.
 - `error` items are written by the daemon: "Claude Code stopped unexpectedly
-  (exit code 3). It said: …" with the end of the CLI's error output.
+  (exit code 3). It said: …" with the end of the CLI's error output. What the
+  CLI was running (a shell command, an MCP server) is ended then: while it
+  works, the daemon looks once a second at what its process has started
+  (`agents/chat/leftovers.rs`, macOS and Linux). A command that started less
+  than a second before the crash can be missed.
 - `notice`: plain text, cut at 2000 characters. `level` is `info` or
   `warning` (something was stopped: a hook blocked the prompt). The daemon
   writes one itself, "Claude Code ended the session.", when the CLI exits
@@ -2556,6 +2615,36 @@ not of the content (`trayExclusion.ts`, `useTrayExclusion.ts`).
 `watchChats`, terminal sessions, the model lists, each tab's picked provider
 and model, the open menu),
 with one set of watchers for all tabs.
+
+### Text put in the text bar
+
+Other parts of the app can put a text in an agent's text bar, for the person to
+read, change and send. `textBar.ts` is the only way in, and it never sends:
+
+- `putInTextBar(worktree, tabId, text)` adds it after what is already there and
+  shows the tab; `tabId` null opens a new agent tab. It says what became of the
+  text: `done`, `no text bar`, `busy` while a queued message is being changed
+  there, or `command` when a command is there (it starts with `!` or `/`): what
+  comes after a `!` is run in the person's shell. Keep the text until it is
+  `done`.
+- `hasTextBar` is true only for a tab that shows a text bar for certain. An
+  agent that runs in a terminal has none.
+- `AgentPick.tsx` lets the person pick which agent: `useAgentPick(worktree)` and
+  `<AgentPick />`.
+- `fenced(text, language)` quotes a text that may hold backticks. Its first line
+  ends in `quoted`, which is how `holdsQuote` (`composer.ts`) knows such a quote.
+  A text without one is put in a quote by `putInTextBar`.
+- **A text with such a quote is never a command**, also when a `!` or a `/` is
+  put before it later, or it comes back from the queue or with Up: Enter says so
+  and sends nothing. Take the quote's first line away by hand and it is a text
+  like any other.
+- **It names no file** (`withoutMentions`): each `@` that could begin a file's
+  name has a backslash before it. Claude Code 2.1.352 puts the file that `@path`
+  names in the message, also in a fence, and also from outside the worktree
+  (`@/…`, `@../…`). Checked by running it, with a stand-in for the API that kept
+  what it was sent. What other agents do with `@` was not checked.
+
+The review tab's comments use it (docs/features/changes.md, "Comments").
 
 ### Settings: Terminal agents
 

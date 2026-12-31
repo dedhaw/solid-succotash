@@ -560,6 +560,8 @@ export interface ChatSession {
   rewindable_from?: string;
   /** The chat this one is a copy of. */
   forked_from?: ChatForkedFrom;
+  /** It finished or failed and nobody has looked at it since (`markChatSeen`). Missing otherwise. */
+  unseen?: boolean;
   /** The MCP servers of the running agent. Missing: it has none, or has ended. */
   mcp_servers?: McpServer[];
   /**
@@ -805,6 +807,11 @@ export function forkChat(id: string, beforeItem?: string): Promise<ChatSession> 
 /** Ends the agent's process. The session and its transcript stay listed. */
 export function stopChat(id: string): Promise<void> {
   return api<void>(`${chatPath(id)}/stop`, { method: "POST" });
+}
+
+/** A person has looked at how the chat finished: it is not `unseen` any more, in any window. */
+export function markChatSeen(id: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/seen`, { method: "POST" });
 }
 
 /** Stops the session if needed and removes it from the daemon. */
