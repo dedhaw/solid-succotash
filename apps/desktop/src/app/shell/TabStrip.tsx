@@ -185,7 +185,7 @@ export function newAgentWorkspace(
  * always opens a new one. For the others it jumps to the tab already open,
  * because their panel is still one shared panel.
  */
-const PER_TAB: TabKind[] = ["term", "editor"];
+const PER_TAB: TabKind[] = ["term", "editor", "browser"];
 
 /** What the new-tab menu does for a kind. */
 export function openNewTab(paneId: string, kind: TabKind): void {
