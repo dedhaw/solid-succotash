@@ -312,7 +312,7 @@ export function AgentsPanel() {
   useEffect(
     () =>
       subscribe((event) => {
-        if (event.kind !== "open") return;
+        if (event.kind !== "open" && event.kind !== "lagged") return;
         loadSessions();
         loadProviders();
       }, "connection"),

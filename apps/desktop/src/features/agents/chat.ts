@@ -562,7 +562,8 @@ export function watchChat(
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
-    if (event.topic === "connection" && event.kind === "open") return refetch();
+    if (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+      return refetch();
     if (event.topic !== CHAT_TOPIC) return;
     if (event.kind === "removed") {
       if ((event.payload as { id?: string }).id !== id) return;
@@ -682,7 +683,8 @@ function startWatching(): () => void {
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
-    if (event.topic === "connection" && event.kind === "open") return refetch();
+    if (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+      return refetch();
     if (event.topic !== CHAT_TOPIC) return;
     // The answer under way is from before this event: it is applied to that too.
     if (loading) waiting.push(event);

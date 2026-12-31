@@ -257,7 +257,7 @@ function start(): void {
       if (event.kind === "exited") ended();
     }, "terminal"),
     subscribe((event: DaemonEvent) => {
-      if (event.kind !== "open") return;
+      if (event.kind !== "open" && event.kind !== "lagged") return;
       // The daemon may have been restarted as a newer one.
       unsupportedAt = null;
       void load(false);
