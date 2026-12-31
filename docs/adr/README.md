@@ -15,6 +15,7 @@ decided, why, and what enforces it.
 | [005](005-the-phone-runs-no-daemon.md) | The phone runs no daemon | Accepted | 2026-12-30 |
 | [006](006-workspaces-are-stored-groups-of-worktrees.md) | Workspaces are groups of worktrees, stored by the daemon | Accepted | 2026-12-31 |
 | [007](007-logs-never-hold-what-people-or-agents-wrote.md) | Logs never hold what a person or an agent wrote | Accepted | 2026-12-31 |
+| [019](019-one-daemon-owns-a-data-directory.md) | One daemon at a time owns a data directory | Proposed | 2026-12-31 |
 | [008](008-native-access-through-narrow-commands.md) | Native access goes through narrow Rust commands | Accepted | 2026-12-30 |
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
