@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import type { DaemonEvent } from "../../lib/events";
 import { AgentsPanel } from "./AgentsPanel";
@@ -90,6 +91,15 @@ function fakeDaemon() {
   const made = (method: string, path: string) =>
     calls.filter((call) => call.method === method && call.path === path);
   return { state, routes, json, made };
+}
+
+const commandIds = () => listCommands().map((command) => command.id);
+
+/** Runs a command the way the palette does, and waits for what it sets off. */
+async function run(id: string) {
+  await act(async () => {
+    expect(runCommand(id)).toBe(true);
+  });
 }
 
 function focusRequests() {
@@ -373,5 +383,100 @@ describe("AgentsPanel", () => {
 
     expect(await screen.findByText("No agents yet. Start one to see it here.")).toBeInTheDocument();
     expect(await screen.findByText("No providers are configured.")).toBeInTheDocument();
+  });
+});
+
+describe("Agents commands", () => {
+  it("starts a new agent from the keyboard: the form opens with the prompt focused", async () => {
+    fakeDaemon();
+    useShell.setState({ sidebarHidden: true });
+    render(<AgentsPanel />);
+    await screen.findByText("Claude Code");
+
+    expect(listCommands().find((command) => command.id === "agents.new")).toMatchObject({
+      title: "New agent",
+      group: "Agents",
+      shortcut: "Mod+Shift+A",
+    });
+    await run("agents.new");
+    expect(screen.getByLabelText("Prompt (optional)")).toHaveFocus();
+    expect(useShell.getState().sidebarHidden).toBe(false);
+    useShell.setState({ sidebarHidden: false });
+  });
+
+  it("offers no new agent when the button is disabled", async () => {
+    const daemon = fakeDaemon();
+    useShell.setState({ activeWorktree: null });
+    render(<AgentsPanel />);
+    await screen.findByText("Claude Code");
+    expect(screen.getByRole("button", { name: "New agent" })).toBeDisabled();
+    expect(commandIds()).not.toContain("agents.new");
+
+    // A worktree, but nothing installed to run in it.
+    daemon.state.providers = [gemini];
+    act(() => useShell.getState().setActiveWorktree("/repos/app/main"));
+    await run("agents.checkProviders");
+    await screen.findByText("No agent CLI is installed on this machine yet.");
+    expect(commandIds()).not.toContain("agents.new");
+  });
+
+  it("checks providers again", async () => {
+    const daemon = fakeDaemon();
+    render(<AgentsPanel />);
+    await screen.findByText("Claude Code");
+    const before = daemon.made("GET", "/api/agents/providers").length;
+
+    await run("agents.checkProviders");
+    await waitFor(() =>
+      expect(daemon.made("GET", "/api/agents/providers")).toHaveLength(before + 1),
+    );
+  });
+
+  it("stops a running agent, shows its terminal, and drops an ended one from the list", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [
+      session({}),
+      session({ id: "s2", terminal_id: "t2", title: "Write docs", status: "finished" }),
+    ];
+    daemon.routes.set("DELETE /api/terminal/t1", () => new Response(null, { status: 204 }));
+    daemon.routes.set("DELETE /api/agents/sessions/s2", () => new Response(null, { status: 204 }));
+    const seen = focusRequests();
+    render(<AgentsPanel />);
+    await screen.findByRole("button", { name: "Stop Fix login" });
+
+    const titles = listCommands().map((command) => command.title);
+    expect(titles).toContain("Stop agent: Fix login");
+    expect(titles).toContain("Show agent's terminal: Fix login");
+    expect(titles).toContain("Remove agent from the list: Write docs");
+    // Only a running agent can be stopped, only an ended one removed.
+    expect(commandIds()).not.toContain("agents.stop.s2");
+    expect(commandIds()).not.toContain("agents.dismiss.s1");
+
+    await run("agents.show.s1");
+    expect(seen).toContain("t1");
+    expect(useShell.getState().activeMain).toBe("terminal");
+
+    await run("agents.stop.s1");
+    expect(daemon.made("DELETE", "/api/terminal/t1")).toHaveLength(1);
+
+    await run("agents.dismiss.s2");
+    expect(daemon.made("DELETE", "/api/agents/sessions/s2")).toHaveLength(1);
+  });
+
+  it("signs in to a provider that shows a Sign in button", async () => {
+    const daemon = fakeDaemon();
+    daemon.routes.set("POST /api/agents/providers/codex/login", () =>
+      daemon.json({ terminal_id: "login-1" }),
+    );
+    const seen = focusRequests();
+    render(<AgentsPanel />);
+    await screen.findByText("Codex");
+
+    // Claude is signed in and Gemini is not installed.
+    expect(commandIds().filter((id) => id.startsWith("agents.signIn."))).toEqual([
+      "agents.signIn.codex",
+    ]);
+    await run("agents.signIn.codex");
+    await waitFor(() => expect(seen).toContain("login-1"));
   });
 });

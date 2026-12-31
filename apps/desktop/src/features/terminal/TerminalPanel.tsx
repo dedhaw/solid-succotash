@@ -1,6 +1,7 @@
 import { Plus, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useShell } from "../../app/store";
+import { type Command, isMac, useCommands } from "../../app/commands";
+import { useIsFront, useShell } from "../../app/store";
 import { DaemonError, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { createTerminal, listTerminals, removeTerminal } from "./api";
@@ -35,8 +36,18 @@ function endState(terminal: TerminalInfo): { label: string; failed: boolean } | 
 
 const CLOSED_NOTICE = "That terminal was closed.";
 
+/** Brings the Terminal tab to the front, past the welcome screen. */
+function showPanel() {
+  const shell = useShell.getState();
+  shell.dismissWelcome();
+  shell.setActiveMain("terminal");
+}
+
 export function TerminalPanel() {
   const activeWorktree = useShell((state) => state.activeWorktree);
+  // The tab shortcuts are shared with the editor and the browser: whichever
+  // panel is on screen answers them. The welcome screen covers all three.
+  const front = useIsFront("terminal");
   const daemonStatus = useShell((state) => state.daemonStatus);
   /** Null until the first answer from the daemon. */
   const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null);
@@ -175,6 +186,71 @@ export function TerminalPanel() {
     const tab = document.getElementById(`terminal-tab-${currentId}`)?.parentElement;
     tab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [currentId]);
+
+  const cycle = (delta: -1 | 1) => {
+    const index = list.findIndex((terminal) => terminal.id === current?.id);
+    const next = list[(index + delta + list.length) % list.length];
+    if (next) select(next.id);
+  };
+
+  const commands: Command[] = [
+    {
+      id: "terminal.new",
+      title: "New terminal",
+      group: "Terminal",
+      shortcut: "Mod+T",
+      keywords: ["shell", "console", "open"],
+      run: () => {
+        showPanel();
+        if (!creating) return open();
+      },
+    },
+    {
+      id: "terminal.close",
+      title: "Close terminal",
+      group: "Terminal",
+      // Control+W deletes a word in a shell, so only Command+W may close one.
+      shortcut: isMac() ? "Mod+W" : undefined,
+      keywords: ["kill", "end"],
+      enabled: front && current !== undefined,
+      run: () => {
+        if (current) return close(current);
+      },
+    },
+    {
+      id: "terminal.next",
+      title: "Next terminal",
+      group: "Terminal",
+      // With Shift held the key arrives as "}", not "]".
+      shortcut: "Mod+Shift+]",
+      keywords: ["tab", "switch"],
+      enabled: front && list.length > 1,
+      run: () => cycle(1),
+    },
+    {
+      id: "terminal.previous",
+      title: "Previous terminal",
+      group: "Terminal",
+      shortcut: "Mod+Shift+[",
+      keywords: ["tab", "switch"],
+      enabled: front && list.length > 1,
+      run: () => cycle(-1),
+    },
+    ...list.map(
+      (terminal): Command => ({
+        id: `terminal.show.${terminal.id}`,
+        // Titles repeat ("zsh"); the folder tells them apart, as on the tabs.
+        title: `Switch to terminal: ${terminal.title} (${folderName(terminal.cwd)})`,
+        group: "Terminal",
+        keywords: [terminal.cwd],
+        run: () => {
+          showPanel();
+          select(terminal.id);
+        },
+      }),
+    ),
+  ];
+  useCommands(commands);
 
   const newButton = (
     <button type="button" className="terminal-new" onClick={open} disabled={creating}>

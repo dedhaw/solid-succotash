@@ -38,10 +38,20 @@ button {
   white-space: nowrap;
 }
 
+/* The shell is a canvas with rounded panels floating on it: regions are told
+   apart by surface and space, not by dividing lines. */
 .shell {
   display: grid;
-  grid-template: "topbar topbar" 38px "sidebar main" minmax(0, 1fr) / 260px minmax(0, 1fr);
+  grid-template: "topbar topbar" 38px "sidebar main" minmax(0, 1fr) / 268px minmax(0, 1fr);
+  column-gap: var(--gap-shell);
   height: 100%;
+  padding: 0 var(--gap-shell) var(--gap-shell);
+  background: var(--bg-sunken);
+}
+
+.shell[data-sidebar="hidden"] {
+  grid-template-columns: 0 minmax(0, 1fr);
+  column-gap: 0;
 }
 
 .topbar {
@@ -50,9 +60,7 @@ button {
   align-items: center;
   gap: var(--space-3);
   /* Room for the macOS window buttons, which overlay the title bar. */
-  padding: 0 var(--space-3) 0 84px;
-  background: var(--bg-raised);
-  border-bottom: 1px solid var(--border);
+  padding: 0 var(--space-2) 0 76px;
   user-select: none;
 }
 
@@ -97,8 +105,8 @@ button {
 .icon-button {
   display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-s);
@@ -116,14 +124,90 @@ button {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
+  border-radius: var(--radius-l);
   background: var(--bg-raised);
-  border-right: 1px solid var(--border);
+}
+
+.shell[data-sidebar="hidden"] .sidebar {
+  visibility: hidden;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 .sidebar-section {
-  padding: var(--space-3);
-  border-bottom: 1px solid var(--border);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  padding: var(--space-2);
+}
+
+.sidebar-footer .icon-button {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+}
+
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+  padding: 4px var(--space-3) 4px 4px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  text-align: left;
+}
+
+.user-chip:hover {
+  background: var(--bg-hover);
+}
+
+.user-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-active));
+  color: var(--accent);
+}
+
+.user-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.user-text strong,
+.user-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-text strong {
+  font-weight: 600;
+}
+
+.user-text span {
+  color: var(--text-faint);
+  font-size: var(--text-s);
 }
 
 .sidebar-section h2 {
@@ -141,22 +225,29 @@ button {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-l);
+  background: var(--bg);
 }
 
 .tabs {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 34px;
+  flex: none;
+  height: 44px;
   padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--border);
+}
+
+.tabs[hidden] {
+  display: none;
 }
 
 .tabs [role="tab"] {
-  height: 26px;
-  padding: 0 var(--space-3);
+  height: 28px;
+  padding: 0 14px;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--text-muted);
 }
@@ -202,8 +293,10 @@ button {
   inset: 38px 0 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  background: var(--bg);
+  grid-template-columns: 268px minmax(0, 1fr);
+  gap: var(--gap-shell);
+  padding: 0 var(--gap-shell) var(--gap-shell);
+  background: var(--bg-sunken);
 }
 
 .settings-nav {
@@ -211,8 +304,8 @@ button {
   flex-direction: column;
   gap: 2px;
   padding: var(--space-3);
+  border-radius: var(--radius-l);
   background: var(--bg-raised);
-  border-right: 1px solid var(--border);
 }
 
 .settings-title {
@@ -243,6 +336,8 @@ button {
   position: relative;
   padding: var(--space-5);
   overflow: auto;
+  border-radius: var(--radius-l);
+  background: var(--bg);
 }
 
 .settings-close {

@@ -185,7 +185,8 @@ fn handle_reopen(app: &tauri::AppHandle, has_visible_windows: bool) {
 pub fn run() {
     init_logging();
 
-    let builder = tauri::Builder::default()
+    // On macOS this replaces the default menu: see `features::windows::menu`.
+    let builder = features::windows::with_app_menu(tauri::Builder::default())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Phones and tablets run no daemon of their own.
@@ -198,6 +199,7 @@ pub fn run() {
                 })?;
                 tracing::info!(url = %info.url, "embedded daemon listening");
                 app.manage(info);
+                features::windows::focus_first_page(app.handle());
             }
             #[cfg(mobile)]
             let _ = app;

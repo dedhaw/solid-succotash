@@ -12,9 +12,12 @@ export interface FeatureDef {
   order: number;
   Panel: ComponentType;
   /**
-   * Mounted once for the life of the main window, outside any panel. Use it for
-   * work that must keep running while the panel is hidden (listening to
-   * events, showing toasts). Not mounted in pop-out windows.
+   * Mounted once for the life of each full workspace window, outside any
+   * panel. Use it for work that must keep running while the panel is hidden
+   * (listening to events, showing toasts, registering commands). Not mounted
+   * in pop-out windows. There can be several workspace windows, so anything
+   * that must happen once per machine, not once per window, has to arrange
+   * that itself.
    */
   Background?: ComponentType;
 }

@@ -1,10 +1,20 @@
-import { ExternalLink, Settings, X } from "lucide-react";
-import { useEffect } from "react";
-import { DrawerButton, DrawerScrim, useDrawer } from "../features/mobile/drawer";
+import { UserIcon } from "@phosphor-icons/react";
+import { ExternalLink, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  DrawerButton,
+  DrawerScrim,
+  NARROW_QUERY,
+  useDrawer,
+  useDrawerStore,
+} from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { popOut } from "../features/windows";
-import { daemonReady, onDaemonChange, pingDaemon } from "../lib/daemon";
+import { daemonReady, getDaemon, onDaemonChange, pingDaemon } from "../lib/daemon";
+import { type Command, CommandLayer, useCommandStore, useCommands } from "./commands";
+import { SettingsIcon } from "./icons/settings";
 import { useShell } from "./store";
+import { Welcome } from "./Welcome";
 
 /** `?view=<featureId>` renders one panel with no shell: used by pop-out and widget windows. */
 function requestedView() {
@@ -55,6 +65,59 @@ function StatusDot() {
   );
 }
 
+/** Where the connected daemon runs, in words: "This Mac" or the other machine's host name. */
+function machineLabel(): { name: string; detail: string } {
+  const target = getDaemon();
+  let host = "";
+  try {
+    host = new URL(target.url).hostname;
+  } catch {
+    host = target.url;
+  }
+  const local = target.embedded || ["127.0.0.1", "localhost", "[::1]"].includes(host);
+  return local
+    ? { name: "This machine", detail: "Local daemon" }
+    : { name: host, detail: "Remote daemon" };
+}
+
+/** Pinned to the bottom of the sidebar: who and where you are, and settings. */
+function SidebarFooter() {
+  const openSettings = useShell((state) => state.openSettings);
+  const settingsOpen = useShell((state) => state.settings !== null);
+  const [machine, setMachine] = useState(machineLabel);
+  const [hovered, setHovered] = useState(false);
+  useEffect(() => onDaemonChange(() => setMachine(machineLabel())), []);
+
+  return (
+    <footer className="sidebar-footer">
+      <button
+        type="button"
+        className="user-chip"
+        title="Machines"
+        onClick={() => openSettings("network")}
+      >
+        <span className="user-avatar">
+          <UserIcon size={18} weight="duotone" aria-hidden="true" />
+        </span>
+        <span className="user-text">
+          <strong>{machine.name}</strong>
+          <span>{machine.detail}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="icon-button"
+        onClick={() => openSettings()}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+      >
+        <SettingsIcon active={hovered || settingsOpen} />
+        <span className="sr-only">Settings</span>
+      </button>
+    </footer>
+  );
+}
+
 function SettingsView() {
   const settings = useShell((state) => state.settings);
   const openSettings = useShell((state) => state.openSettings);
@@ -89,11 +152,82 @@ function SettingsView() {
   );
 }
 
+/** Commands that belong to the shell itself: the palette, settings, tabs, the sidebar. */
+function ShellCommands() {
+  const main = featuresIn("main");
+  const settings = featuresIn("settings");
+  const commands: Command[] = [
+    {
+      id: "palette.open",
+      title: "Show all commands",
+      group: "Workspace",
+      shortcut: "Mod+K",
+      keywords: ["command palette", "search"],
+      run: () => useCommandStore.getState().setPaletteOpen(!useCommandStore.getState().paletteOpen),
+    },
+    {
+      id: "shell.welcome",
+      title: "Go to the welcome screen",
+      group: "Workspace",
+      keywords: ["home", "start", "close worktree"],
+      run: () => useShell.getState().showWelcome(),
+    },
+    {
+      id: "shell.sidebar",
+      title: "Show or hide the sidebar",
+      group: "Workspace",
+      shortcut: "Mod+B",
+      keywords: ["toggle"],
+      run: () => {
+        // On a phone the sidebar is a drawer with its own open state.
+        if (window.matchMedia?.(NARROW_QUERY).matches) {
+          useDrawerStore.getState().setOpen(!useDrawerStore.getState().open);
+        } else {
+          useShell.getState().toggleSidebar();
+        }
+      },
+    },
+    ...main.map(
+      (feature, index): Command => ({
+        id: `shell.show.${feature.id}`,
+        title: `Show ${feature.title}`,
+        group: "Workspace",
+        shortcut: index < 9 ? `Mod+${index + 1}` : undefined,
+        keywords: ["tab", "switch"],
+        run: () => {
+          useShell.getState().dismissWelcome();
+          useShell.getState().setActiveMain(feature.id);
+        },
+      }),
+    ),
+    {
+      id: "settings.open",
+      title: "Open settings",
+      group: "Settings",
+      shortcut: "Mod+,",
+      keywords: ["preferences"],
+      run: () => useShell.getState().openSettings(),
+    },
+    ...settings.map(
+      (feature): Command => ({
+        id: `settings.open.${feature.id}`,
+        title: `Open ${feature.title} settings`,
+        group: "Settings",
+        keywords: ["preferences"],
+        run: () => useShell.getState().openSettings(feature.id),
+      }),
+    ),
+  ];
+  useCommands(commands);
+  return null;
+}
+
 function Shell() {
   const activeMain = useShell((state) => state.activeMain);
   const setActiveMain = useShell((state) => state.setActiveMain);
   const activeWorktree = useShell((state) => state.activeWorktree);
-  const openSettings = useShell((state) => state.openSettings);
+  const showWelcome = useShell((state) => state.activeWorktree === null && !state.welcomeDismissed);
+  const sidebarHidden = useShell((state) => state.sidebarHidden);
   const sidebar = featuresIn("sidebar");
   const main = featuresIn("main");
   const visible = main.some((feature) => feature.id === activeMain) ? activeMain : main[0]?.id;
@@ -101,7 +235,11 @@ function Shell() {
   const drawer = useDrawer();
 
   return (
-    <div className="shell" data-drawer={drawer}>
+    <div
+      className="shell"
+      data-drawer={drawer}
+      data-sidebar={sidebarHidden && !drawer ? "hidden" : undefined}
+    >
       <header className="topbar" data-tauri-drag-region>
         <DrawerButton />
         <span className="brand">Workspace</span>
@@ -109,23 +247,31 @@ function Shell() {
           {activeWorktree ?? "No worktree selected"}
         </span>
         <StatusDot />
-        <button type="button" className="icon-button" onClick={() => openSettings()}>
-          <Settings size={16} aria-hidden="true" />
-          <span className="sr-only">Settings</span>
-        </button>
       </header>
 
-      <aside className="sidebar" id="sidebar" inert={drawer === "closed"}>
-        {sidebar.map((feature) => (
-          <section key={feature.id} className="sidebar-section" aria-label={feature.title}>
-            <h2>{feature.title}</h2>
-            <feature.Panel />
-          </section>
-        ))}
+      <aside
+        className="sidebar"
+        id="sidebar"
+        inert={drawer === "closed" || (sidebarHidden && !drawer)}
+      >
+        <div className="sidebar-scroll">
+          {sidebar.map((feature) => (
+            <section key={feature.id} className="sidebar-section" aria-label={feature.title}>
+              <h2>{feature.title}</h2>
+              <feature.Panel />
+            </section>
+          ))}
+        </div>
+        <SidebarFooter />
       </aside>
 
       <main className="main">
-        <div className="tabs" role="tablist">
+        {showWelcome ? (
+          <div className="welcome-scroll">
+            <Welcome />
+          </div>
+        ) : null}
+        <div className="tabs" role="tablist" hidden={showWelcome}>
           {main.map((feature) => (
             <button
               key={feature.id}
@@ -147,7 +293,12 @@ function Shell() {
         </div>
         {/* Every panel stays mounted so terminals and editors keep their state. */}
         {main.map((feature) => (
-          <div key={feature.id} className="panel" role="tabpanel" hidden={feature.id !== visible}>
+          <div
+            key={feature.id}
+            className="panel"
+            role="tabpanel"
+            hidden={showWelcome || feature.id !== visible}
+          >
             <feature.Panel />
           </div>
         ))}
@@ -155,6 +306,8 @@ function Shell() {
 
       <DrawerScrim />
       <SettingsView />
+      <ShellCommands />
+      <CommandLayer />
       {registry.map((feature) =>
         feature.Background ? <feature.Background key={feature.id} /> : null,
       )}
@@ -173,6 +326,8 @@ export function App() {
         data-tauri-drag-region={widget || undefined}
       >
         <single.Panel />
+        {/* A pop-out window runs its own panel's commands; a widget is too small. */}
+        {widget ? null : <CommandLayer />}
       </div>
     );
   }

@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonEvent } from "../../lib/events";
+import { CHANGED_EVENT } from "./Background";
 import { Panel } from "./Panel";
 import type { History, Notification, Settings } from "./types";
 
@@ -311,6 +312,16 @@ describe("recent notifications", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Clear" }));
     expect(await screen.findByText(/Nothing yet/)).toBeInTheDocument();
     expect(called("DELETE", "/api/notify")).toHaveLength(1);
+  });
+
+  it("reads the history again after a command changed it from outside", async () => {
+    render(<Panel />);
+    await screen.findAllByRole("listitem");
+    history = [];
+    act(() => {
+      window.dispatchEvent(new Event(CHANGED_EVENT));
+    });
+    expect(await screen.findByText(/Nothing yet/)).toBeInTheDocument();
   });
 
   it("adds a notification as it arrives", async () => {

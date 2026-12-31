@@ -1,8 +1,10 @@
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { revealSidebar } from "../mobile/drawer";
 import {
   type Activity,
   activity,
@@ -20,6 +22,15 @@ import {
   type Worktree,
 } from "./api";
 import "./worktrees.css";
+
+/**
+ * What a command asks one part of the panel to do, for the state that lives
+ * there. `target` is a repository id or a worktree path.
+ */
+interface Ask {
+  kind: "new" | "forget" | "remove" | "add";
+  target?: string;
+}
 
 function messageOf(error: unknown): string {
   if (!(error instanceof Error) || !error.message) return "Something went wrong.";
@@ -195,6 +206,7 @@ function WorktreeRow({
   active,
   agents,
   terminals,
+  ask,
   onChanged,
 }: {
   worktree: Worktree;
@@ -202,6 +214,7 @@ function WorktreeRow({
   agents: number;
   /** Running terminals in it that are not an agent's own. */
   terminals: number;
+  ask: Ask | null;
   onChanged: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -213,6 +226,10 @@ function WorktreeRow({
   const flags = flagsOf(worktree);
   // Nothing to open in a bare repository or a directory that is gone.
   const selectable = !worktree.bare && !worktree.prunable;
+
+  useEffect(() => {
+    if (ask?.kind === "remove" && ask.target === worktree.path) setConfirming(true);
+  }, [ask, worktree.path]);
 
   const remove = async () => {
     setBusy(true);
@@ -300,11 +317,13 @@ function RepoSection({
   entry,
   activeWorktree,
   running,
+  ask,
   onChanged,
 }: {
   entry: RepoWorktrees;
   activeWorktree: string | null;
   running: Activity;
+  ask: Ask | null;
   onChanged: () => void;
 }) {
   const { repo, worktrees } = entry;
@@ -312,6 +331,17 @@ function RepoSection({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const section = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    if (ask?.target !== repo.id) return;
+    if (ask.kind === "forget") setConfirming(true);
+    if (ask.kind === "new") {
+      setCreating(true);
+      // A form that was already open does not mount again, so focus it here.
+      section.current?.querySelector<HTMLInputElement>(".wt-form input")?.focus();
+    }
+  }, [ask, repo.id]);
 
   const forget = async () => {
     setBusy(true);
@@ -329,7 +359,7 @@ function RepoSection({
   };
 
   return (
-    <li className="wt-repo">
+    <li className="wt-repo" ref={section}>
       <div className="wt-repo-head">
         <span className="wt-repo-name" title={repo.path}>
           {repo.name}
@@ -393,6 +423,7 @@ function RepoSection({
               active={worktree.path === activeWorktree}
               agents={agentsIn(running.agents, worktree.path)}
               terminals={terminalsIn(running.terminals, worktree.path)}
+              ask={ask}
               onChanged={onChanged}
             />
           ))}
@@ -402,11 +433,24 @@ function RepoSection({
   );
 }
 
-function AddRepoForm({ onAdded, onRefresh }: { onAdded: () => void; onRefresh: () => void }) {
+function AddRepoForm({
+  ask,
+  onAdded,
+  onRefresh,
+}: {
+  ask: Ask | null;
+  onAdded: () => void;
+  onRefresh: () => void;
+}) {
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (ask?.kind === "add") input.current?.focus();
+  }, [ask]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -437,6 +481,7 @@ function AddRepoForm({ onAdded, onRefresh }: { onAdded: () => void; onRefresh: (
           placeholder="/path/to/repository or ~/…"
           autoComplete="off"
           spellCheck={false}
+          ref={input}
         />
         <button type="submit" className="wt-button" disabled={!path.trim() || busy}>
           {busy ? "Adding…" : "Add"}
@@ -466,6 +511,7 @@ export function WorktreesPanel() {
   const [repos, setRepos] = useState<RepoWorktrees[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState<Activity>(NO_ACTIVITY);
+  const [ask, setAsk] = useState<Ask | null>(null);
   // Only the newest request may update the list, however the replies are ordered.
   const latest = useRef(0);
   const latestActivity = useRef(0);
@@ -591,6 +637,102 @@ export function WorktreesPanel() {
     };
   }, [load, loadActivity, refresh]);
 
+  // The rows and forms act on an ask in their own effects, which run before
+  // this one. Dropping it here keeps a row that mounts later from acting on it.
+  useEffect(() => {
+    if (ask) setAsk(null);
+  }, [ask]);
+
+  /** Asks from a command: the sidebar may be hidden, and the ask needs it. */
+  const request = (next: Ask) => {
+    revealSidebar();
+    setAsk(next);
+  };
+
+  const entries = repos ?? [];
+  const readable = entries.filter((entry) => entry.error === null);
+  const activeEntry = entries.find((entry) =>
+    entry.worktrees.some((worktree) => worktree.path === activeWorktree),
+  );
+  const current = activeEntry?.worktrees.find((worktree) => worktree.path === activeWorktree);
+  // A new worktree goes where the user is working, else in the first repository.
+  const newIn = activeEntry ?? readable[0];
+
+  const commands: Command[] = [
+    {
+      id: "worktrees.new",
+      title: "New worktree",
+      group: "Worktrees",
+      shortcut: "Mod+N",
+      keywords: ["branch", "create", "checkout"],
+      enabled: newIn !== undefined,
+      run: () => newIn && request({ kind: "new", target: newIn.repo.id }),
+    },
+    // With one repository, "New worktree" already says it all.
+    ...(readable.length > 1 ? readable : []).map(
+      ({ repo }): Command => ({
+        id: `worktrees.new.${repo.id}`,
+        title: `New worktree in ${repo.name}`,
+        group: "Worktrees",
+        keywords: ["branch", "create", "checkout"],
+        run: () => request({ kind: "new", target: repo.id }),
+      }),
+    ),
+    {
+      id: "worktrees.addRepo",
+      title: "Add repository",
+      group: "Worktrees",
+      shortcut: "Mod+O",
+      keywords: ["open", "repo", "folder", "project"],
+      run: () => request({ kind: "add" }),
+    },
+    {
+      id: "worktrees.refresh",
+      title: "Refresh worktrees",
+      group: "Worktrees",
+      keywords: ["reload"],
+      run: () => {
+        load();
+        loadActivity();
+      },
+    },
+    ...entries.flatMap(({ repo, worktrees }) =>
+      worktrees
+        // Same rule as the row's button, and no command to go where you are.
+        .filter((worktree) => !worktree.bare && !worktree.prunable)
+        .map(
+          (worktree): Command => ({
+            id: `worktrees.switch.${worktree.path}`,
+            title: `Switch to worktree: ${repo.name} / ${worktreeLabel(worktree)}`,
+            group: "Worktrees",
+            keywords: ["open", "go to", worktree.path],
+            enabled: worktree.path !== activeWorktree,
+            run: () => useShell.getState().setActiveWorktree(worktree.path),
+          }),
+        ),
+    ),
+    {
+      id: "worktrees.remove",
+      title: "Remove current worktree",
+      group: "Worktrees",
+      keywords: ["delete"],
+      // The main worktree cannot be removed. This opens the row's own
+      // confirmation; nothing is deleted until the user confirms there.
+      enabled: current !== undefined && !current.main,
+      run: () => current && request({ kind: "remove", target: current.path }),
+    },
+    ...entries.map(
+      ({ repo }): Command => ({
+        id: `worktrees.removeRepo.${repo.id}`,
+        title: `Remove repository: ${repo.name}`,
+        group: "Worktrees",
+        keywords: ["forget", "close"],
+        run: () => request({ kind: "forget", target: repo.id }),
+      }),
+    ),
+  ];
+  useCommands(commands);
+
   return (
     <div className="wt">
       {error ? (
@@ -618,6 +760,7 @@ export function WorktreesPanel() {
               entry={entry}
               activeWorktree={activeWorktree}
               running={running}
+              ask={ask}
               onChanged={load}
             />
           ))}
@@ -625,6 +768,7 @@ export function WorktreesPanel() {
       )}
 
       <AddRepoForm
+        ask={ask}
         onAdded={load}
         onRefresh={() => {
           load();

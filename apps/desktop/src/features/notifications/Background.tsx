@@ -1,9 +1,16 @@
 import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { type Command, useCommands } from "../../app/commands";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
-import { getSettings } from "./api";
-import { showNative } from "./native";
+import { clearHistory, getSettings, markAllRead, sendTest, updateSettings } from "./api";
+import {
+  announcesNatively,
+  getPermission,
+  type Permission,
+  requestPermission,
+  showNative,
+} from "./native";
 import type { Level, NotificationEvent, Settings } from "./types";
 
 /** Events older than this are not announced: they happened before we were listening. */
@@ -13,6 +20,12 @@ export const TOAST_MS = 6_000;
 export const ERROR_TOAST_MS = 12_000;
 const MAX_TOASTS = 4;
 const MAX_REMEMBERED_IDS = 1000;
+
+/**
+ * Fired on `window` after a command changed something the settings page shows
+ * and the daemon does not announce: the history, the system permission.
+ */
+export const CHANGED_EVENT = "workspace:notifications-changed";
 
 const LEVELS: Level[] = ["info", "success", "error"];
 
@@ -67,12 +80,97 @@ function Toast({
  * Listens for `notify` events for the life of the main window and announces
  * each `notification` as a system notification and a toast. What the daemon
  * records quietly (an agent the user stopped) arrives as `history` instead
- * and is deliberately not announced here.
+ * and is deliberately not announced here. Also holds the feature's commands,
+ * because the settings page is only mounted while it is open.
  */
 export function Background() {
   const [toasts, setToasts] = useState<NotificationEvent[]>([]);
   const sound = useRef(true);
   const seen = useRef(new Set<string>());
+  const [permission, setPermission] = useState<Permission | null>(null);
+
+  useEffect(() => {
+    const check = () => {
+      getPermission().then(setPermission);
+    };
+    check();
+    // The settings page can grant it too.
+    window.addEventListener(CHANGED_EVENT, check);
+    return () => window.removeEventListener(CHANGED_EVENT, check);
+  }, []);
+
+  /**
+   * A command's work. There is no page to show a failure on, so it becomes a
+   * toast; the open settings page is told to read its data again.
+   */
+  const act = (failed: string, work: () => Promise<unknown>) => async () => {
+    try {
+      await work();
+      window.dispatchEvent(new Event(CHANGED_EVENT));
+    } catch (error) {
+      const toast: NotificationEvent = {
+        id: `command-${Date.now()}`,
+        title: failed,
+        body: error instanceof Error ? error.message : "",
+        level: "error",
+        source: "command",
+      };
+      setToasts((current) => [...current, toast].slice(-MAX_TOASTS));
+    }
+  };
+
+  const commands: Command[] = [
+    {
+      id: "notifications.markAllRead",
+      title: "Mark all notifications as read",
+      group: "Notifications",
+      keywords: ["unread"],
+      run: act("Could not mark notifications as read", markAllRead),
+    },
+    {
+      id: "notifications.clear",
+      title: "Clear notification history",
+      group: "Notifications",
+      keywords: ["delete", "recent"],
+      run: act("Could not clear notifications", clearHistory),
+    },
+    {
+      id: "notifications.test",
+      title: "Send test notification",
+      group: "Notifications",
+      keywords: ["try"],
+      run: act("Could not send a test notification", sendTest),
+    },
+    {
+      id: "notifications.toggleSound",
+      title: "Turn notification sound on or off",
+      group: "Notifications",
+      keywords: ["mute", "silent", "toggle"],
+      // The daemon holds the setting: read it now, not from when this mounted.
+      run: act("Could not change the notification sound", async () =>
+        updateSettings({ sound: !(await getSettings()).sound }),
+      ),
+    },
+    {
+      id: "notifications.toggleAgents",
+      title: "Turn agent-finished notifications on or off",
+      group: "Notifications",
+      keywords: ["toggle", "agent finishes"],
+      run: act("Could not change agent notifications", async () =>
+        updateSettings({ agents: !(await getSettings()).agents }),
+      ),
+    },
+    {
+      id: "notifications.allow",
+      title: "Allow system notifications",
+      group: "Notifications",
+      keywords: ["permission", "native", "enable"],
+      // Only while the system has not been asked: afterwards it will not ask again.
+      enabled: permission === "default",
+      run: act("Could not ask for permission", requestPermission),
+    },
+  ];
+  useCommands(commands);
 
   const dismiss = useCallback((id: string) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
@@ -107,7 +205,8 @@ export function Background() {
       if (Date.now() - event.ts_ms > STALE_AFTER_MS) return;
 
       setToasts((current) => [...current, notification].slice(-MAX_TOASTS));
-      void showNative(notification, sound.current);
+      // Every window shows the toast; one of them tells the system.
+      if (announcesNatively()) void showNative(notification, sound.current);
     }, "notify");
     // A `settings` event may have been missed while the stream was down.
     // Reloading announces nothing: only live `notification` events do.

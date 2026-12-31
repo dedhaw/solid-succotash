@@ -1,7 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
+import { useShell } from "../../app/store";
 import { setDaemon } from "../../lib/daemon";
+import { useModelsAsk } from "./commands";
 import feature from "./index";
 import { joinedArgLines, ModelsPanel, splitJoinedArgs } from "./ModelsPanel";
 import type { Backend, ModelsConfig } from "./types";
@@ -354,5 +357,57 @@ describe("Local models panel", () => {
     expect(
       await screen.findByText("Could not run the test: there is no backend named x"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Local models commands", () => {
+  const Background = Array.isArray(feature) ? undefined : feature.Background;
+  if (!Background) throw new Error("the models feature has no Background");
+
+  beforeEach(() => {
+    useShell.setState({ settings: null });
+    useModelsAsk.setState({ addAsked: false });
+  });
+
+  it("opens the settings page on its add-a-backend form", async () => {
+    daemon(config("whisper.cpp", WHISPER));
+    render(<Background />);
+    expect(listCommands().find((command) => command.id === "models.addBackend")).toMatchObject({
+      title: "Add a speech-to-text backend",
+      group: "Local models",
+    });
+
+    await act(async () => {
+      expect(runCommand("models.addBackend")).toBe(true);
+    });
+    expect(useShell.getState().settings).toBe("models");
+
+    // The shell mounts the page once settings open.
+    render(<ModelsPanel />);
+    expect(await screen.findByRole("form", { name: "Add backend" })).toBeInTheDocument();
+    // The request is spent: closing the form does not bring it back.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Add a backend" })).toBeInTheDocument();
+  });
+
+  it("opens the form on a page that is already showing, without discarding an edit", async () => {
+    daemon(config("whisper.cpp", WHISPER));
+    render(
+      <>
+        <Background />
+        <ModelsPanel />
+      </>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Edit whisper.cpp" }));
+    await act(async () => {
+      runCommand("models.addBackend");
+    });
+    expect(screen.getByRole("form", { name: "Edit backend" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => {
+      runCommand("models.addBackend");
+    });
+    expect(screen.getByRole("form", { name: "Add backend" })).toBeInTheDocument();
   });
 });

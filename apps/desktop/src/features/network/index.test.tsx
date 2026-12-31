@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
+import { useShell } from "../../app/store";
 import { getDaemon, resetDaemon, setDaemon } from "../../lib/daemon";
 import feature from "./index";
 import { checkMachine, loadMachines, saveMachine } from "./machines";
@@ -159,6 +161,15 @@ function network(remotes: Record<string, Remote> = {}, discovery: "ok" | "broken
 const def = Array.isArray(feature) ? feature[0] : feature;
 if (!def) throw new Error("the network feature exports nothing");
 const { Panel } = def;
+
+const commandIds = () => listCommands().map((command) => command.id);
+
+/** Runs a command the way the palette does, and waits for what it sets off. */
+async function run(id: string) {
+  await act(async () => {
+    expect(runCommand(id)).toBe(true);
+  });
+}
 
 beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn());
@@ -423,5 +434,62 @@ describe("saved machines", () => {
       JSON.stringify([{ name: "ok", url: "http://a:1", token: "" }, { name: 3 }, null]),
     );
     expect(loadMachines()).toEqual([{ name: "ok", url: "http://a:1", token: "" }]);
+  });
+});
+
+describe("Machines commands", () => {
+  const { Background } = def;
+  if (!Background) throw new Error("the network feature has no Background");
+
+  beforeEach(() => useShell.setState({ settings: null }));
+
+  it("are there while the settings page is closed", () => {
+    network();
+    render(<Background />);
+    expect(
+      listCommands()
+        .filter((command) => command.group === "Machines")
+        .map((command) => [command.id, command.title, command.shortcut]),
+    ).toEqual([
+      ["network.connect", "Connect to another machine", undefined],
+      ["network.reset", "Back to this machine", undefined],
+      ["network.refresh", "Refresh machines", undefined],
+    ]);
+  });
+
+  it("opens the Machines page to connect", async () => {
+    network();
+    render(<Background />);
+    await run("network.connect");
+    expect(useShell.getState().settings).toBe("network");
+  });
+
+  it("goes back to this machine, and offers that only away from the built-in daemon", async () => {
+    network();
+    render(<Background />);
+    act(() => setDaemon({ url: BUILD_BOX, token: "s3cret" }));
+
+    await run("network.reset");
+    await waitFor(() => expect(getDaemon().url).toBe(LOCAL));
+
+    act(() => setDaemon({ url: LOCAL, embedded: true }));
+    expect(commandIds()).not.toContain("network.reset");
+  });
+
+  it("makes the open page look for machines again", async () => {
+    const calls = network();
+    render(
+      <>
+        <Background />
+        <Panel />
+      </>,
+    );
+    await screen.findByRole("region", { name: /Tailscale/ });
+    const searches = () => calls.filter((call) => call.url.includes("/api/network/peers")).length;
+    const before = searches();
+
+    await run("network.refresh");
+    await waitFor(() => expect(searches()).toBe(before + 1));
+    expect(useShell.getState().settings).toBe("network");
   });
 });

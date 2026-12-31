@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { Browser } from "./Browser";
 import feature from "./index";
@@ -62,8 +63,25 @@ beforeEach(() => {
     tauri.handlers.set(event, handler);
     return Promise.resolve(() => tauri.handlers.delete(event));
   });
-  useShell.setState({ settings: null, activeMain: "browser" });
+  useShell.setState({
+    settings: null,
+    activeMain: "browser",
+    activeWorktree: null,
+    welcomeDismissed: true,
+  });
 });
+
+const commandIds = () => listCommands().map((command) => command.id);
+const command = (id: string) => listCommands().find((candidate) => candidate.id === id);
+
+/** Runs a command the way the palette does, and waits for what it sets off. */
+async function run(id: string) {
+  let found = false;
+  await act(async () => {
+    found = runCommand(id);
+  });
+  expect(found, `command ${id} is not available`).toBe(true);
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -413,5 +431,126 @@ describe("Browser panel in the desktop app (native webviews)", () => {
     unmount();
     await waitFor(() => expect(calls("close_all")).toHaveLength(2));
     expect(tauri.handlers.size).toBe(0);
+  });
+});
+
+describe("Browser commands", () => {
+  it("opens, switches between and closes tabs", async () => {
+    render(<Browser />);
+    // One blank tab: nothing to close or step to.
+    expect(commandIds()).toEqual(["browser.newTab", "browser.focusAddress"]);
+
+    await visit("localhost:5173");
+    expect(commandIds()).toContain("browser.closeTab");
+    expect(commandIds()).not.toContain("browser.nextTab");
+
+    await run("browser.newTab");
+    expect(tabList().getAllByRole("button", { name: /^(?!Close)/ })).toHaveLength(2);
+    expect(address()).toHaveValue("");
+    await visit("localhost:8080/admin");
+
+    await run("browser.nextTab");
+    expect(address()).toHaveValue("http://localhost:5173/");
+    await run("browser.previousTab");
+    expect(address()).toHaveValue("http://localhost:8080/admin");
+
+    expect(command("browser.closeTab")).toMatchObject({ shortcut: "Mod+W" });
+    await run("browser.closeTab");
+    expect(frames()).toHaveLength(1);
+    expect(address()).toHaveValue("http://localhost:5173/");
+  });
+
+  it("offers each tab with a page and shows it from another main tab", async () => {
+    render(<Browser />);
+    await visit("localhost:5173");
+    await run("browser.newTab");
+    const shows = () => listCommands().filter((item) => item.id.startsWith("browser.show."));
+    // The blank tab is not offered.
+    expect(shows().map((item) => item.title)).toEqual(["Switch to browser tab: localhost:5173"]);
+
+    act(() => useShell.setState({ activeMain: "terminal", welcomeDismissed: false }));
+    await run(shows()[0]?.id ?? "");
+    expect(address()).toHaveValue("http://localhost:5173/");
+    expect(useShell.getState()).toMatchObject({ activeMain: "browser", welcomeDismissed: true });
+  });
+
+  it("goes back, forward and reloads, when there is somewhere to go", async () => {
+    render(<Browser />);
+    await visit("localhost:5173");
+    expect(commandIds()).toContain("browser.reload");
+    expect(commandIds()).not.toContain("browser.back");
+    await visit("example.com/docs");
+    expect(commandIds()).not.toContain("browser.forward");
+
+    await run("browser.back");
+    expect(frames()[0]).toHaveAttribute("src", "http://localhost:5173/");
+    expect(commandIds()).not.toContain("browser.back");
+    await run("browser.forward");
+    expect(frames()[0]).toHaveAttribute("src", "https://example.com/docs");
+
+    const before = frames()[0];
+    await run("browser.reload");
+    expect(frames()[0]).not.toBe(before);
+    expect(frames()[0]).toHaveAttribute("src", "https://example.com/docs");
+  });
+
+  it("drives the native webview", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+      ...RECT,
+      top: RECT.y,
+      left: RECT.x,
+      right: 0,
+      bottom: 0,
+      toJSON: () => RECT,
+    }));
+    render(<Browser />);
+    await visit("localhost:5173");
+    await waitFor(() => expect(calls("open")).toHaveLength(1));
+    const id = calls("open")[0]?.[1].id;
+
+    await run("browser.back");
+    await run("browser.forward");
+    await run("browser.reload");
+    await waitFor(() => expect(calls("reload")).toEqual([["reload", { id }]]));
+    expect(calls("back")).toEqual([["back", { id }]]);
+    expect(calls("forward")).toEqual([["forward", { id }]]);
+
+    await run("browser.closeTab");
+    await waitFor(() => expect(calls("close")).toEqual([["close", { id }]]));
+  });
+
+  it("answers its shortcuts only while the Browser tab is showing", async () => {
+    render(
+      <>
+        <Browser />
+        <CommandLayer />
+      </>,
+    );
+    await visit("localhost:5173");
+    await visit("example.com/docs");
+    expect(address()).not.toHaveFocus();
+
+    await userEvent.keyboard("{Control>}l{/Control}");
+    await waitFor(() => expect(address()).toHaveFocus());
+    // "[[" is how the keyboard helper spells a literal "[".
+    await userEvent.keyboard("{Control>}[[{/Control}");
+    await waitFor(() => expect(frames()[0]).toHaveAttribute("src", "http://localhost:5173/"));
+    await userEvent.keyboard("{Control>}]{/Control}");
+    await waitFor(() => expect(frames()[0]).toHaveAttribute("src", "https://example.com/docs"));
+
+    const gated = ["browser.closeTab", "browser.reload", "browser.back", "browser.focusAddress"];
+    expect(commandIds()).toEqual(expect.arrayContaining(gated));
+    for (const hidden of [
+      { activeMain: "editor" },
+      // The welcome screen covers the panel while no worktree is selected.
+      { activeMain: "browser", welcomeDismissed: false },
+    ]) {
+      act(() => useShell.setState(hidden));
+      for (const id of gated) expect(commandIds()).not.toContain(id);
+      expect(commandIds()).toContain("browser.newTab");
+    }
+    act(() => useShell.setState({ activeWorktree: "/repo" }));
+    expect(commandIds()).toEqual(expect.arrayContaining(gated));
   });
 });

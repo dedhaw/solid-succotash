@@ -1,4 +1,5 @@
 import type { FeatureModule } from "../types";
+import { Background } from "./commands";
 import { ModelsPanel } from "./ModelsPanel";
 
 // For other features: dictation into any text field, backed by whichever
@@ -14,6 +15,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 40,
   Panel: ModelsPanel,
+  Background,
 };
 
 export default feature;

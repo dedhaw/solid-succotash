@@ -9,7 +9,12 @@ import { stubViewport } from "./testing";
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
   window.history.replaceState(null, "", "/");
-  useShell.setState({ settings: null, activeMain: "terminal", activeWorktree: null });
+  useShell.setState({
+    settings: null,
+    activeMain: "terminal",
+    activeWorktree: null,
+    welcomeDismissed: true,
+  });
   useDrawerStore.setState({ open: false });
 });
 

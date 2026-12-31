@@ -43,6 +43,15 @@ export const useDrawerStore = create<DrawerState>((set) => ({
 }));
 
 /**
+ * Makes the sidebar usable: opens the drawer on a narrow screen, brings the
+ * column back elsewhere. For commands that put the keyboard in a sidebar form.
+ */
+export function revealSidebar(): void {
+  if (window.matchMedia?.(NARROW_QUERY).matches) useDrawerStore.getState().setOpen(true);
+  else if (useShell.getState().sidebarHidden) useShell.getState().toggleSidebar();
+}
+
+/**
  * Drawer state for the shell: `undefined` at desktop widths (the sidebar is a
  * normal column), otherwise `"open"` or `"closed"`. Also closes the drawer on
  * Escape and when the user picks something that changes the main area.
