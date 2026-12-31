@@ -1,6 +1,6 @@
 # App icon
 
-The icon agreed on the design canvas on 31 Dec 2026. The Mac app ships it (`apps/desktop/src-tauri/icons`). Otherwise design only: the apps still ship the old placeholder icon, and nothing else under `apps/` uses these files yet. The app has no final name, so the icon is a symbol with no letters.
+The icon agreed on the design canvas on 31 Dec 2026. The Mac app ships it (`apps/desktop/src-tauri/icons`), and so does the iPhone app (`apps/mobile/src-tauri/icons`). Otherwise design only: nothing else under `apps/` uses these files yet. The app has no final name, so the icon is a symbol with no letters.
 
 | Dark | Light |
 |---|---|
@@ -36,9 +36,13 @@ The icon agreed on the design canvas on 31 Dec 2026. The Mac app ships it (`apps
 
 The tile has no drop shadow, which Apple's template has.
 
+## The iPhone app's icon files
+
+`apps/mobile/src-tauri/icons` holds the dark icon on a square tile that fills the canvas, with no rounded corners and no transparency: iOS cuts the corners itself. How the files are made and how they reach the Xcode project is in [`docs/features/mobile.md`](../../docs/features/mobile.md#the-app-icon).
+
 ## Not done yet
 
-- The real icon files for the iPhone app (`apps/mobile/src-tauri/icons`) and the favicon.
+- The favicon.
 - A one-colour version for the menu bar.
 - At 16 px the pupil is about one pixel tall, so that size may need its own drawing.
 - The icon has not been checked against existing logos or trademarks.
