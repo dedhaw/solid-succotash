@@ -12,13 +12,14 @@ use workspace_protocol::agents::{
 };
 use workspace_protocol::Event;
 
-use super::TOPIC;
+use super::{mentions, recently_named, SPAWN_WINDOW_MS, TOPIC};
 use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::Service;
 use crate::{Context, Error, EventBus};
 
 struct Harness {
     agents: Service,
+    bus: EventBus,
     events: Receiver<Event>,
     tmp: tempfile::TempDir,
 }
@@ -31,6 +32,7 @@ impl Harness {
             data_dir: tmp.path().join("data"),
         };
         let events = ctx.events.subscribe();
+        let bus = ctx.events.clone();
         let runner = FakeRunner::default()
             .with("claude", Some("claude 1.0.0"), Some(0))
             .with("codex", Some("codex 1.0.0"), Some(0))
@@ -43,6 +45,7 @@ impl Harness {
         );
         Self {
             agents,
+            bus,
             events,
             tmp,
         }
@@ -679,4 +682,215 @@ async fn nothing_from_the_agent_but_the_named_fields_is_kept() {
     assert!(!kept.contains("must never be kept"), "{kept}");
     assert!(!kept.contains("apiKeySource"));
     assert!(!kept.contains("credential"));
+}
+
+impl Harness {
+    /// A directory `name` to use as a worktree.
+    fn dir(&self, name: &str) -> String {
+        let path = self.tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    async fn start_in(&self, name: &str, prompt: Option<&str>) -> ChatSession {
+        let request = StartChat {
+            provider: "claude".into(),
+            worktree: self.dir(name),
+            prompt: prompt.map(str::to_string),
+            title: None,
+        };
+        self.agents.chat.start(request).await.unwrap()
+    }
+
+    /// Says, as the worktrees feature would, that `wt-new` on branch
+    /// `feat/new` was made outside the app in the repository whose worktrees
+    /// are `a` and `b`.
+    fn worktree_created(&self) {
+        self.bus.publish(
+            "worktrees",
+            "created",
+            serde_json::json!({
+                "repo": self.dir("a"),
+                "repo_id": "r1",
+                "path": self.tmp.path().join("wt-new"),
+                "branch": "feat/new",
+                "origin": "external",
+                "worktrees": [self.dir("a"), self.dir("b"), self.tmp.path().join("wt-new")],
+            }),
+        );
+    }
+
+    fn new_worktree(&self) -> String {
+        self.tmp.path().join("wt-new").to_str().unwrap().to_string()
+    }
+
+    /// Lets the agents service handle everything published so far.
+    async fn settle(&self) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    fn spawned(&self) -> Vec<Vec<String>> {
+        let sessions = self.agents.chat.sessions();
+        sessions.into_iter().map(|s| s.spawned).collect()
+    }
+}
+
+#[tokio::test]
+async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
+    let mut h = Harness::new();
+    // Three agents run in the repository; only one made a worktree.
+    let maker = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&maker.id, ChatStatus::Done).await;
+    let other = h.start_in("a", None).await;
+    let terminal = crate::agents::StartSession {
+        provider: "codex".into(),
+        worktree: h.dir("a"),
+        prompt: None,
+        title: None,
+    };
+    h.agents.start(terminal).await.unwrap();
+    h.drain();
+
+    h.worktree_created();
+
+    let transcript = h
+        .until(&maker.id, |transcript| {
+            !transcript.session.spawned.is_empty()
+        })
+        .await;
+    assert_eq!(transcript.session.spawned, [h.new_worktree()]);
+    assert!(h
+        .agents
+        .chat
+        .transcript(&other.id)
+        .unwrap()
+        .session
+        .spawned
+        .is_empty());
+    assert!(h.agents.sessions().await[0].spawned.is_empty());
+
+    // Chat lists refresh from the session event; the rest from `agents`.
+    h.settle().await;
+    let mut session_events = Vec::new();
+    let mut spawned_events = Vec::new();
+    while let Ok(event) = h.events.try_recv() {
+        match (event.topic.as_str(), event.kind.as_str()) {
+            ("agent_chat", "session") => session_events.push(event.payload),
+            ("agents", "worktree_spawned") => spawned_events.push(event.payload),
+            _ => {}
+        }
+    }
+    assert_eq!(session_events.len(), 1);
+    assert_eq!(session_events[0]["id"], maker.id.as_str());
+    assert_eq!(
+        session_events[0]["spawned"],
+        serde_json::json!([h.new_worktree()])
+    );
+    assert_eq!(session_events[0]["seq"], transcript.session.seq);
+    assert_eq!(
+        spawned_events,
+        [serde_json::json!({
+            "repo": h.dir("a"),
+            "path": h.new_worktree(),
+            "branch": "feat/new",
+            "agent": {
+                "kind": "chat",
+                "id": maker.id,
+                "provider": "claude",
+                "worktree": h.dir("b"),
+            },
+        })]
+    );
+}
+
+#[tokio::test]
+async fn the_only_chat_running_in_the_repository_made_the_worktree() {
+    let h = Harness::new();
+    // It never named the worktree: its harness may have made it.
+    let chat = h.start_in("a", None).await;
+
+    h.worktree_created();
+
+    h.until(&chat.id, |transcript| {
+        transcript.session.spawned == [h.new_worktree()]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stopped_chat_and_two_silent_chats_are_linked_to_nothing() {
+    let h = Harness::new();
+    let stopped = h.start_in("a", None).await;
+    h.agents.chat.stop(&stopped.id).await.unwrap();
+    h.worktree_created();
+    h.settle().await;
+    assert!(h.spawned().iter().all(Vec::is_empty));
+
+    // Two running, and neither named it: it could be either, so it is neither.
+    h.start_in("a", None).await;
+    h.start_in("b", None).await;
+    h.worktree_created();
+    h.settle().await;
+    assert!(h.spawned().iter().all(Vec::is_empty));
+}
+
+fn tool(at_ms: u64, target: &str) -> ChatItem {
+    ChatItem {
+        id: "i1".into(),
+        at_ms,
+        body: ChatItemBody::Tool {
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            target: Some(target.into()),
+            status: ToolStatus::Done,
+            added: None,
+            removed: None,
+            subagent: None,
+        },
+    }
+}
+
+#[test]
+fn only_a_recent_tool_call_counts_as_naming_a_worktree() {
+    let now = 10 * SPAWN_WINDOW_MS;
+    let named =
+        |items: &[ChatItem]| recently_named(items, now, "/repos/app-fix/", Some("feat/fix"));
+
+    assert!(named(&[tool(now - 1000, "git worktree add ../app-fix")]));
+    assert!(named(&[tool(
+        now - 1000,
+        "git worktree add /repos/app-fix"
+    )]));
+    assert!(named(&[tool(
+        now - 1000,
+        "git branch feat/fix && ./make-worktree.sh"
+    )]));
+    assert!(!named(&[tool(now - 1000, "git status")]));
+    assert!(!named(&[tool(
+        now - SPAWN_WINDOW_MS - 1,
+        "git worktree add ../app-fix"
+    )]));
+
+    // What the agent or the person said does not count, only what it ran.
+    let said = ChatItem {
+        id: "i2".into(),
+        at_ms: now,
+        body: ChatItemBody::User {
+            text: "make a worktree called app-fix".into(),
+        },
+    };
+    assert!(!named(&[said]));
+}
+
+#[test]
+fn a_name_is_only_found_as_a_whole_word() {
+    assert!(mentions("git worktree add ../fix -b x", "fix"));
+    assert!(mentions("cd ../fix/src && ls", "fix"));
+    assert!(mentions("git switch -c 'feat/fix'", "feat/fix"));
+    assert!(mentions("made fix.", "fix"));
+    assert!(!mentions("git commit -m prefix", "fix"));
+    assert!(!mentions("git worktree add ../fix-2", "fix"));
+    assert!(!mentions("cat fix.txt", "fix"));
+    assert!(!mentions("cat my.fix", "fix"));
+    assert!(!mentions("anything", ""));
 }

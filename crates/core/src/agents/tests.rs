@@ -71,6 +71,36 @@ impl Fixture {
     }
 }
 
+impl Fixture {
+    /// Says, as the worktrees feature would, that a worktree `name` was made
+    /// outside the app in the repository whose worktrees are `wt-a` and `wt-b`.
+    fn worktree_created(&self, name: &str) {
+        self.events.publish(
+            "worktrees",
+            "created",
+            json!({
+                "repo": self.worktree("wt-a"),
+                "repo_id": "r1",
+                "path": self.worktree(name),
+                "branch": format!("feat/{name}"),
+                "origin": "external",
+                "worktrees": [self.worktree("wt-a"), self.worktree("wt-b"), self.worktree(name)],
+            }),
+        );
+    }
+
+    async fn start_in(&self, provider: &str, worktree: &str) -> Session {
+        let mut request = self.request(provider);
+        request.worktree = self.worktree(worktree);
+        self.service.start(request).await.unwrap()
+    }
+
+    async fn spawned(&self) -> Vec<Vec<String>> {
+        let sessions = self.service.sessions().await;
+        sessions.into_iter().map(|s| s.spawned).collect()
+    }
+}
+
 fn all_installed() -> FakeRunner {
     FakeRunner::default()
         .with("claude", Some("2.1.0 (Claude Code)"), Some(0))
@@ -584,4 +614,138 @@ async fn logout_is_refused_when_impossible() {
         }
     }
     assert!(fx.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_worktree_made_outside_the_app_is_linked_to_the_only_agent_running_there() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-new");
+
+    let event = next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(
+        event.payload,
+        json!({
+            "repo": fx.worktree("wt-a"),
+            "path": fx.worktree("wt-new"),
+            "branch": "feat/wt-new",
+            "agent": {
+                "kind": "terminal",
+                "id": session.id,
+                "provider": "claude",
+                "worktree": fx.worktree("wt-a"),
+            },
+        })
+    );
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+#[tokio::test]
+async fn a_worktree_the_app_made_is_linked_to_nobody() {
+    let fx = Fixture::new(all_installed());
+    fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.events.publish(
+        "worktrees",
+        "created",
+        json!({
+            "repo": fx.worktree("wt-a"),
+            "repo_id": "r1",
+            "path": fx.worktree("wt-new"),
+            "branch": "feat/new",
+            "origin": "app",
+            "worktrees": [fx.worktree("wt-a"), fx.worktree("wt-new")],
+        }),
+    );
+    settle().await;
+
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.topic, "agents");
+    }
+}
+
+#[tokio::test]
+async fn with_two_agents_running_in_the_repository_nobody_is_guessed() {
+    let fx = Fixture::new(all_installed());
+    fx.start_in("claude", "wt-a").await;
+    fx.start_in("codex", "wt-b").await;
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-new");
+    settle().await;
+
+    assert!(fx.spawned().await.iter().all(Vec::is_empty));
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.kind, "worktree_spawned");
+    }
+}
+
+#[tokio::test]
+async fn only_agents_still_running_in_that_repository_can_be_linked() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.tmp.path().join("elsewhere")).unwrap();
+    let ended = fx.start_in("claude", "wt-a").await;
+    fx.start_in("claude", "elsewhere").await;
+    fx.exit(&ended.terminal_id, Some(0));
+    settle().await;
+
+    // Neither the agent that ended nor the one in another repository made it.
+    fx.worktree_created("wt-new");
+    settle().await;
+    assert!(fx.spawned().await.iter().all(Vec::is_empty));
+
+    // An agent started inside the new worktree did not make it either.
+    std::fs::create_dir_all(fx.tmp.path().join("wt-new")).unwrap();
+    fx.start_in("codex", "wt-new").await;
+    fx.worktree_created("wt-new");
+    settle().await;
+    assert!(fx.spawned().await.iter().all(Vec::is_empty));
+}
+
+#[tokio::test]
+async fn a_worktree_is_linked_once_and_unlinked_when_it_is_removed() {
+    let fx = Fixture::new(all_installed());
+    fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    // The same news twice, as when two watchers notice the same change.
+    fx.worktree_created("wt-new");
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    settle().await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.kind, "worktree_spawned", "announced twice");
+    }
+
+    fx.events.publish(
+        "worktrees",
+        "removed",
+        json!({ "repo": fx.worktree("wt-a"), "repo_id": "r1", "path": fx.worktree("wt-new") }),
+    );
+    settle().await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+
+    // Made again at the same path, it is linked again.
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+#[tokio::test]
+async fn two_spellings_of_a_worktree_path_are_the_same_worktree() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("claude");
+    request.worktree = format!("{}/", fx.worktree("wt-a"));
+    fx.service.start(request).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-new");
+
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
 }
