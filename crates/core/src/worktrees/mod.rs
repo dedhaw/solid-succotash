@@ -32,6 +32,7 @@ pub(crate) mod git;
 mod groups;
 mod porcelain;
 mod pulls;
+mod run;
 mod setup;
 mod shown;
 mod watch;
@@ -87,6 +88,8 @@ struct Inner {
     groups: groups::Store,
     /// What new worktrees of each repository get.
     setup: setup::Store,
+    /// How the setup command of each worktree stands.
+    runs: run::Runs,
 }
 
 /// Held while a repository's worktrees are compared with the last look, and
@@ -170,6 +173,7 @@ impl Service {
             shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
             groups: groups::Store::load(ctx.data_dir.join("worktrees").join("workspaces.json")),
             setup: setup::Store::load(ctx.data_dir.join("worktrees").join("setup.json")),
+            runs: run::Runs::load(ctx.data_dir.join("worktrees").join("runs.json")),
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
@@ -502,6 +506,8 @@ impl Service {
             self.inner.changed(&repo);
         }
         self.inner.prepare_soon(&repo, &worktree.path).await;
+        let of = self.inner.runs.of(&[(worktree.path.as_str(), None)]).await;
+        worktree.setup = of.into_iter().next().flatten();
         Ok(worktree)
     }
 
@@ -916,6 +922,7 @@ impl Inner {
             }
             self.shown.hide(&worktree.path);
             self.groups.leave(&worktree.path);
+            self.runs.forget(&worktree.path).await;
             self.ctx.events.publish(
                 "worktrees",
                 "removed",
@@ -1060,6 +1067,7 @@ impl Inner {
                     dirty,
                     shown,
                     workspace: None,
+                    setup: None,
                 }
             },
         ))
@@ -1092,6 +1100,15 @@ impl Inner {
                 .find(|group| group.worktrees.contains(&worktree.path))
                 .map(|group| group.id.clone());
         }
+        let known: Vec<(&str, Option<&str>)> = worktrees
+            .iter()
+            .zip(&identities)
+            .map(|(worktree, id)| (worktree.path.as_str(), id.as_deref()))
+            .collect();
+        let setups = self.runs.of(&known).await;
+        for (worktree, setup) in worktrees.iter_mut().zip(setups) {
+            worktree.setup = setup;
+        }
         if assigned.changed {
             self.changed(&repo);
         }
@@ -1112,7 +1129,8 @@ impl Inner {
     }
 }
 
-/// Follows the agents service's news of worktrees its agents made. Ends when
+/// Follows the agents service's news of worktrees its agents made, and the
+/// terminals setup commands run in. Ends when
 /// the bus closes, or with the first event after the service is dropped.
 fn listen(inner: &Arc<Inner>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -1132,6 +1150,13 @@ fn listen(inner: &Arc<Inner>) {
             let Some(inner) = inner.upgrade() else { break };
             if event.topic == "agents" && event.kind == "worktree_spawned" {
                 inner.spawned(&event.payload);
+            }
+            if event.topic == "terminal" && event.kind == "exited" {
+                let code = event.payload["exit_code"].as_i64();
+                let code = code.and_then(|code| i32::try_from(code).ok());
+                if let Some(id) = event.payload["id"].as_str() {
+                    inner.terminal_exited(id, code).await;
+                }
             }
         }
     });
@@ -1373,6 +1398,7 @@ fn created(
                 dirty: false,
                 shown: false,
                 workspace: None,
+                setup: None,
             })
         }
     }

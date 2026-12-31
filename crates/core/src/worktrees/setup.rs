@@ -7,7 +7,8 @@
 //!
 //! It is done once for each worktree made through the app
 //! ([`Service::create`]) or by an agent of the app
-//! ([`Service::show_joining`]), and never for any other.
+//! ([`Service::show_joining`]), and never for any other. Then the setup
+//! command runs: see `run`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,11 @@ use crate::{Error, Result};
 /// Names the ignored files to copy, in gitignore syntax. Claude Code and
 /// Conductor read the same file.
 const INCLUDE: &str = ".worktreeinclude";
+/// The repository's setup command: a script for `sh`, all of it.
+pub(super) const SCRIPT: &str = ".worktreesetup";
+/// How many approved texts are kept per repository, the newest. Several, so
+/// that going back and forth between branches does not ask each time.
+const MAX_APPROVED: usize = 20;
 /// More than anybody writes by hand.
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// How many matches [`Service::repo_setup`] names.
@@ -34,9 +40,15 @@ const COPY_WAIT: Duration = Duration::from_secs(10);
 
 /// What the user set for one repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Settings {
+pub(super) struct Settings {
     #[serde(default)]
     copy: String,
+    #[serde(default)]
+    pub command: String,
+    /// The texts of [`SCRIPT`] the user approved, whole: comparing them needs
+    /// no hash, and the file says what was agreed to.
+    #[serde(default)]
+    approved: Vec<String>,
 }
 
 pub(super) struct Store {
@@ -74,17 +86,41 @@ impl Store {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn get(&self, repo: &str) -> Settings {
+    pub fn get(&self, repo: &str) -> Settings {
         self.lock().get(repo).cloned().unwrap_or_default()
     }
 
+    pub fn is_approved(&self, repo: &str, script: &str) -> bool {
+        let settings = self.lock();
+        let entry = settings.get(repo);
+        entry.is_some_and(|entry| entry.approved.iter().any(|text| text == script))
+    }
+
+    pub fn approve(&self, repo: &str, script: &str) -> Result<()> {
+        self.edit(repo, |entry| {
+            entry.approved.retain(|text| text != script);
+            entry.approved.push(script.to_string());
+            let extra = entry.approved.len().saturating_sub(MAX_APPROVED);
+            entry.approved.drain(..extra);
+        })
+    }
+
     fn change(&self, repo: &str, change: ChangeRepoSetup) -> Result<()> {
+        self.edit(repo, |entry| {
+            if let Some(copy) = change.copy {
+                entry.copy = copy;
+            }
+            if let Some(command) = change.command {
+                entry.command = command;
+            }
+        })
+    }
+
+    fn edit(&self, repo: &str, edit: impl FnOnce(&mut Settings)) -> Result<()> {
         let mut settings = self.lock();
         let mut next = settings.clone();
         let entry = next.entry(repo.to_string()).or_default();
-        if let Some(copy) = change.copy {
-            entry.copy = copy;
-        }
+        edit(entry);
         if *entry == Settings::default() {
             next.remove(repo);
         }
@@ -129,12 +165,17 @@ impl Service {
     pub async fn repo_setup(&self, id: &str) -> Result<RepoSetup> {
         let repo = self.repo(id)?;
         let root = Path::new(&repo.path);
-        let copy = self.inner.setup.get(id).copy;
+        let Settings { copy, command, .. } = self.inner.setup.get(id);
         let mut problems = Vec::new();
-        let include = include_text(root).unwrap_or_else(|problem| {
-            problems.push(problem);
-            None
-        });
+        let mut text = |file| {
+            read_text(root, file).unwrap_or_else(|problem| {
+                problems.push(problem);
+                None
+            })
+        };
+        let include = text(INCLUDE);
+        let script = text(SCRIPT);
+        problems.extend(script.as_deref().and_then(|text| usable_script(text).err()));
         let patterns = Patterns::new(&[include.as_deref().unwrap_or_default(), &copy]);
         problems.extend(
             patterns
@@ -149,6 +190,11 @@ impl Service {
         Ok(RepoSetup {
             copy,
             include,
+            command,
+            script_approved: script
+                .as_deref()
+                .is_some_and(|text| self.inner.setup.is_approved(id, text)),
+            script,
             matches_total: items.len(),
             matches: items
                 .into_iter()
@@ -164,12 +210,13 @@ impl Service {
 
     pub async fn change_setup(&self, id: &str, change: ChangeRepoSetup) -> Result<RepoSetup> {
         self.repo(id)?;
-        if change
-            .copy
-            .as_ref()
-            .is_some_and(|text| text.len() > MAX_TEXT_BYTES)
-        {
-            return Err(Error::Invalid("that is too long".into()));
+        for text in [&change.copy, &change.command].into_iter().flatten() {
+            if text.len() > MAX_TEXT_BYTES {
+                return Err(Error::Invalid("that is too long".into()));
+            }
+            if text.contains('\0') {
+                return Err(Error::Invalid("that has a NUL byte in it".into()));
+            }
         }
         self.inner.setup.change(id, change)?;
         self.repo_setup(id).await
@@ -188,9 +235,10 @@ impl Inner {
             return None;
         }
         let (inner, repo, path) = (self.clone(), repo.clone(), path.to_string());
-        Some(tokio::spawn(
-            async move { inner.copy_into(&repo, &path).await },
-        ))
+        Some(tokio::spawn(async move {
+            inner.copy_into(&repo, &path).await;
+            inner.set_up(&repo, &path).await;
+        }))
     }
 
     /// [`Inner::prepare`], waiting a while for it to be done.
@@ -233,7 +281,7 @@ impl Inner {
     /// `None` when there is nothing to copy.
     async fn copy_files(&self, repo: &Repo, path: &str) -> Result<Option<Report>> {
         let root = PathBuf::from(&repo.path);
-        let include = include_text(&root).map_err(Error::Other)?;
+        let include = read_text(&root, INCLUDE).map_err(Error::Other)?;
         let settings = self.setup.get(&repo.id);
         let patterns = Patterns::new(&[include.as_deref().unwrap_or_default(), &settings.copy]);
         let items: Vec<Item> = copy::select(&root, patterns).await?;
@@ -247,23 +295,40 @@ impl Inner {
     }
 }
 
-/// The text of the repository's `.worktreeinclude`, or why it is not used.
-/// A link is not followed: it could name any file, whose text would then be
+/// The text of a file at the root of a worktree, or why it is not used. A
+/// link is not followed: it could name any file, whose text would then be
 /// shown.
-fn include_text(root: &Path) -> std::result::Result<Option<String>, String> {
-    let file = root.join(INCLUDE);
+pub(super) fn read_text(root: &Path, name: &str) -> std::result::Result<Option<String>, String> {
+    let file = root.join(name);
     let found = match file.symlink_metadata() {
         Ok(found) => found,
         Err(_) => return Ok(None),
     };
     if !found.is_file() {
-        return Err(format!("{INCLUDE} is not a plain file, so it is not used"));
+        return Err(format!("{name} is not a plain file, so it is not used"));
     }
     if found.len() > MAX_TEXT_BYTES as u64 {
-        return Err(format!("{INCLUDE} is too long, so it is not used"));
+        return Err(format!("{name} is too long, so it is not used"));
     }
     match std::fs::read(&file) {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Err(error) => Err(format!("{INCLUDE} cannot be read: {error}")),
+        Err(error) => Err(format!("{name} cannot be read: {error}")),
     }
+}
+
+/// Refuses a script that would not look like what it does: characters that do
+/// not show, or that change the order others are shown in.
+pub(super) fn usable_script(text: &str) -> std::result::Result<(), String> {
+    let hidden = |c: char| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    if text.contains(hidden) {
+        return Err(format!(
+            "{SCRIPT} has characters that do not show (or Windows line ends), so it is not used"
+        ));
+    }
+    Ok(())
 }

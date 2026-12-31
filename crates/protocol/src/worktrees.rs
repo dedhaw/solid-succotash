@@ -50,6 +50,10 @@ pub struct Worktree {
     /// false: only the user's workspaces belong to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// How its setup command stands. `None` when there was none to run, or
+    /// it was dismissed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<WorktreeSetup>,
 }
 
 /// A workspace: a named group of worktrees of one repository, which clients
@@ -305,6 +309,14 @@ pub struct RepoSetup {
     pub copy: String,
     /// The text of `.worktreeinclude` in the main worktree, if there is one.
     pub include: Option<String>,
+    /// The setup command kept by the daemon, run in every new worktree. With
+    /// one, the repository's own is not used. Empty: none.
+    pub command: String,
+    /// The text of `.worktreesetup` in the main worktree, if there is one:
+    /// the repository's setup command.
+    pub script: Option<String>,
+    /// The user approved exactly that text.
+    pub script_approved: bool,
     /// What a new worktree would get now, relative to the main worktree. At
     /// most 50; `matches_total` counts them all.
     pub matches: Vec<CopyMatch>,
@@ -327,6 +339,75 @@ pub struct CopyMatch {
 pub struct ChangeRepoSetup {
     #[serde(default)]
     pub copy: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+/// Where a setup command came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupSource {
+    /// The user's own setting: [`RepoSetup::command`].
+    Settings,
+    /// `.worktreesetup` in the repository, which needs the user's approval.
+    Repository,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupState {
+    /// The repository's command is not approved. Nothing runs until it is.
+    Waiting,
+    Running,
+    /// It ended with exit code 0.
+    Done,
+    /// It ended some other way, or could not be started.
+    Failed,
+}
+
+/// How the setup command of a worktree stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSetup {
+    pub state: SetupState,
+    /// What runs, ran, or waits to be approved.
+    pub command: String,
+    pub source: SetupSource,
+    /// The terminal it runs in, kept when it is run again.
+    pub terminal_id: Option<String>,
+    /// `None` unless it ended by itself.
+    pub exit_code: Option<i32>,
+    /// Why it could not be started, in words for the user.
+    pub error: Option<String>,
+}
+
+/// Body of `POST /api/worktrees/setup/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSetup {
+    /// Absolute path of a linked worktree of a registered repository.
+    pub path: String,
+    /// The repository's command exactly as the user was shown it, when they
+    /// approve it. It is approved only if it still reads the same.
+    #[serde(default)]
+    pub approve: Option<String>,
+}
+
+/// Body of `POST /api/worktrees/setup/dismiss`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissSetup {
+    pub path: String,
+}
+
+/// Payload of the `worktrees` / `setup` event: how a worktree's setup command
+/// stands changed. `changed` follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSetupChanged {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Absolute path of the worktree.
+    pub path: String,
+    pub setup: WorktreeSetup,
 }
 
 /// Something that was to be copied into a new worktree and was not.
