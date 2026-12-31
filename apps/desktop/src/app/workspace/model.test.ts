@@ -181,6 +181,28 @@ describe("tabs", () => {
     expect(activeTab(state.panes[0] as never)).toBeDefined();
   });
 
+  it("replaces a closed last agent tab with one pinned to the workspace: an empty chat", () => {
+    const state = initialPanes();
+    const pane = state.panes[0];
+    if (!pane) throw new Error("expected a pane");
+    const next = closeTab(state, pane.id, pane.active, "/code/app");
+    const tab = next.panes[0]?.tabs[0];
+    expect(tab).toMatchObject({ kind: "agent", ws: "/code/app" });
+    expect(tab?.id).not.toBe(pane.active);
+    // Another kind of last tab gives way to the workspace's agent as it is.
+    const term = openTab(closeTab(state, pane.id, pane.active), "term");
+    const only = term.panes[0];
+    if (!only) throw new Error("expected a pane");
+    let after = term;
+    for (const each of only.tabs) {
+      if (each.kind === "agent") after = closeTab(after, only.id, each.id, "/code/app");
+    }
+    const last = after.panes[0]?.tabs[0];
+    if (!last) throw new Error("expected a tab");
+    after = closeTab(after, only.id, last.id, "/code/app");
+    expect(after.panes[0]?.tabs[0]).toMatchObject({ kind: "agent", ws: null });
+  });
+
   it("moves a tab to another pane, keeping its id, and drops a pane left empty", () => {
     let state = setLayout(initialPanes(), "cols2");
     const [left, right] = state.panes;

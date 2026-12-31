@@ -5,7 +5,7 @@
  * run in a terminal are plain rows.
  */
 import { ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "../../app/overlays";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
@@ -37,10 +37,22 @@ function useAgentRows(): { scope: string; rows: AgentRow[] } {
   const chats = useEnv((state) => state.chats);
   const sessions = useEnv((state) => state.sessions);
   const providers = useEnv((state) => state.providers);
-  return {
-    scope: workspace?.id ?? "",
-    rows: workspace ? agentRows({ chats, sessions, providers }, workspace) : [],
-  };
+  // What the open agent tabs of this workspace show, as one string so the selector stays stable.
+  const shownRefs = useWorkspace((state) =>
+    state.panes
+      .flatMap((pane) => pane.tabs)
+      .filter((tab) => tab.kind === "agent" && tab.ref !== undefined)
+      .map((tab) => tab.ref)
+      .join("\n"),
+  );
+  const rows = useMemo(
+    () =>
+      workspace
+        ? agentRows({ chats, sessions, providers }, workspace, new Set(shownRefs.split("\n")))
+        : [],
+    [chats, sessions, providers, workspace, shownRefs],
+  );
+  return { scope: workspace?.id ?? "", rows };
 }
 
 /** The number on the Agents tab: agents working or waiting. Hidden at zero. */
