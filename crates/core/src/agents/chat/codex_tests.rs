@@ -103,7 +103,9 @@ fn a_message_during_a_turn_waits_for_its_own() {
     let mut codec = working();
     assert_eq!(codec.user_message("and then this"), "");
     let updates = codec.decode(&over("completed"));
-    assert!(matches!(updates[0], Update::TurnEnd { ok: true, .. }));
+    // Where the conversation ends is said before the next turn can begin.
+    assert_eq!(updates[0], Update::At("turn-1".into()));
+    assert!(matches!(updates[1], Update::TurnEnd { ok: true, .. }));
     let next = &sent(&updates)[0];
     assert_eq!(next["method"], "turn/start");
     assert_eq!(next["params"]["input"][0]["text"], "and then this");
@@ -345,7 +347,8 @@ fn what_a_sub_agent_does_is_shown_as_its_own() {
     // background, and so does its command.
     let updates = codec.decode(&over("completed"));
     assert!(matches!(&updates[..],
-        [Update::SubagentProgress { key, .. }, Update::TurnEnd { ok: true, .. }] if key == "t-a"));
+        [Update::At(_), Update::SubagentProgress { key, .. }, Update::TurnEnd { ok: true, .. }]
+            if key == "t-a"));
     let updates = codec.decode(&sub_said("sub-a", "turn/completed", turn("completed")));
     assert!(matches!(&updates[..],
         [Update::ToolBackground { key: command }, Update::ToolEnd { key, status: ToolStatus::Done, .. }]
@@ -559,7 +562,7 @@ fn a_command_that_outlives_its_turn_is_in_the_background() {
     ));
     let updates = codec.decode(&over("completed"));
     assert_eq!(
-        updates[0],
+        updates[1],
         Update::ToolBackground {
             key: "exec-1".into()
         }
@@ -1587,7 +1590,10 @@ fn a_cut_line_that_ended_the_turn_ends_it() {
     let mut codec = working();
     let updates = codec.decode_cut(&line(THREAD, "turn-1"));
     assert!(
-        matches!(updates[..], [Update::TurnEnd { ok: true, .. }]),
+        matches!(
+            updates[..],
+            [Update::At(_), Update::TurnEnd { ok: true, .. }]
+        ),
         "{updates:?}"
     );
     // The next message is not held back.
@@ -2520,4 +2526,55 @@ async fn a_chat_starts_in_ask_and_has_no_mode_that_never_asks() {
     };
     let other = bench.chat.start(request).await.unwrap();
     assert_eq!(other.mode, Some(ChatMode::Ask));
+}
+
+#[test]
+fn a_copy_begins_on_a_fork_of_the_conversation() {
+    for (copy, up_to) in [
+        (CopyUpTo::At("turn-7".into()), json!("turn-7")),
+        (CopyUpTo::End, Value::Null),
+    ] {
+        let mut codec = CodexCodec::new(Path::new("/w"));
+        codec.begin(Beginning {
+            session: Some("source".into()),
+            copy: Some(copy),
+            ..Beginning::default()
+        });
+        codec.hello();
+        codec.user_message("go on");
+        let open = &sent(&codec.decode(r#"{"id":1,"result":{}}"#))[1];
+        assert_eq!(open["method"], "thread/fork");
+        assert_eq!(open["params"]["threadId"], "source");
+        assert_eq!(open["params"]["lastTurnId"], up_to);
+        // It asks as a new one does.
+        assert_eq!(open["params"]["approvalPolicy"], "untrusted");
+        assert_eq!(open["params"]["approvalsReviewer"], "user");
+        assert_eq!(open["params"]["sandbox"], "read-only");
+        let gone = r#"{"error":{"code":-32600,"message":"turn not found: turn-7"},"id":2}"#;
+        let ends = codec.decode(gone);
+        assert!(
+            matches!(&ends[0], Update::TurnEnd { ok: false, error: Some(error), .. }
+                if error == "Codex could not copy the conversation: turn not found: turn-7"),
+            "{ends:?}"
+        );
+    }
+}
+
+#[test]
+fn a_slash_message_stopped_while_it_waits_is_not_sent() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.hello();
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    codec.decode(&open_answer(2));
+    assert_eq!(codec.user_message("/greet Ann"), "");
+    codec.interrupt();
+    let updates = codec.decode(&skills(&json!(3)));
+    assert!(updates
+        .iter()
+        .any(|update| matches!(update, Update::TurnEnd { ok: false, .. })));
+    assert!(sent(&updates).is_empty());
+    // The next one is not stopped with it.
+    assert!(codec.user_message("Hello").contains("turn/start"));
+    let started = said("turn/started", json!({ "turn": { "id": "turn-1" } }));
+    assert!(sent(&codec.decode(&started)).is_empty());
 }
