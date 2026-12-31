@@ -52,9 +52,11 @@ describe("WorkflowRow", () => {
   });
 });
 
+const place = { chatId: "c", harness: "Claude Code", root: null, visible: true };
+
 describe("WorkflowView", () => {
   it("shows each phase with its agents, and an agent's task on a click", () => {
-    render(<WorkflowView item={flow()} />);
+    render(<WorkflowView {...place} item={flow()} />);
     const read = screen.getByRole("region", { name: "Read" });
     expect(read).toHaveTextContent("1 running, 1 waiting");
     expect(screen.getByRole("region", { name: "Sum" })).toHaveTextContent("Not started");
@@ -65,13 +67,13 @@ describe("WorkflowView", () => {
   });
 
   it("keeps clear of the Environment tray, as the chat does", () => {
-    render(<WorkflowView item={flow()} />);
+    render(<WorkflowView {...place} item={flow()} />);
     const scroller = vi.mocked(useTrayExclusion).mock.lastCall?.[0].current;
     expect(scroller).toContainElement(screen.getByRole("region", { name: "Read" }));
   });
 
   it("says why it failed", () => {
-    render(<WorkflowView item={flow({ status: "failed", error: "script broke" })} />);
+    render(<WorkflowView {...place} item={flow({ status: "failed", error: "script broke" })} />);
     expect(screen.getByRole("alert")).toHaveTextContent("script broke");
     expect(screen.getByRole("region", { name: "Sum" })).toHaveTextContent("Not reached");
   });

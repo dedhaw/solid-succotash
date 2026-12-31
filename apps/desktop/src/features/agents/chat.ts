@@ -234,6 +234,8 @@ export interface WorkflowPhase {
 export interface WorkflowAgent {
   /** Unique in its workflow. */
   index: number;
+  /** The provider's own id. With one, its transcript can be asked for. */
+  id?: string;
   label: string | null;
   /** `index` of its phase. Missing: it belongs to none. */
   phase?: number;
@@ -416,6 +418,14 @@ export interface ContextUsage {
   percent: number;
 }
 
+/** A usage limit that refused a chat's last turn. */
+export interface LimitStop {
+  /** When it starts over, as the provider said; null when it did not say. */
+  resets_at_ms: number | null;
+  /** When the daemon sends the agent a message to go on; null: it does not. */
+  continues_at_ms: number | null;
+}
+
 /** One of the account's usage limits, as the provider last reported it. */
 export interface RateLimit {
   /** The provider's name for the window, e.g. `five_hour`, `seven_day`. */
@@ -546,6 +556,16 @@ export interface ChatSession {
   context?: ContextUsage;
   /** The account's usage limits, one entry a window. Missing until the agent reports them. */
   limits?: RateLimit[];
+  /** A usage limit refused the last turn. Missing: none did, or a message was sent since. */
+  limit_stop?: LimitStop;
+  /**
+   * How often one has stopped the chat since a person last wrote to it, also
+   * when it went on by itself since. Missing: 0. Otherwise nothing that waits
+   * in a queue is sent before the person says so.
+   */
+  limit_stops?: number;
+  /** The chat goes on by itself when such a limit has reset. Missing: it does not. */
+  continue_at_reset?: boolean;
   /**
    * The mode the agent says it is in, in the provider's word, when it is one
    * this app does not offer (`bypassPermissions`). `mode` is then out of date:
@@ -732,6 +752,26 @@ export function runShell(id: string, command: string): Promise<ShellItem> {
   return api<ShellItem>(`${chatPath(id)}/shell`, { method: "POST", body: { command } });
 }
 
+/** What one agent of a workflow said and did, as far as the provider's files tell. */
+export interface WorkflowTranscript {
+  /** With ids of their own, and `at_ms` 0: not known. */
+  items: ChatItem[];
+  /** What came before `items` was left out. */
+  truncated?: boolean;
+  /** Why there is nothing. */
+  missing?: "not_recorded" | "no_file" | "not_understood";
+}
+
+/** Asks for it. Nothing is published when it grows: ask again. */
+export function fetchWorkflowAgent(
+  id: string,
+  itemId: string,
+  index: number,
+): Promise<WorkflowTranscript> {
+  const item = encodeURIComponent(itemId);
+  return api<WorkflowTranscript>(`${chatPath(id)}/workflows/${item}/agents/${index}`);
+}
+
 /** Ends a shell command and all it started. No-op when it is over. */
 export function stopShell(id: string, itemId: string): Promise<void> {
   return api<void>(`${chatPath(id)}/shell/${encodeURIComponent(itemId)}/stop`, { method: "POST" });
@@ -795,6 +835,14 @@ export interface McpServer {
 export function refreshMcp(id: string, reconnect?: string): Promise<ChatSession> {
   const body = reconnect === undefined ? {} : { reconnect };
   return api<ChatSession>(`${chatPath(id)}/mcp`, { method: "POST", body });
+}
+
+/**
+ * Whether the chat goes on by itself when a usage limit that stopped it has
+ * reset. Holds for one that has stopped it now, too.
+ */
+export function continueAtReset(id: string, on: boolean): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/continue-at-reset`, { method: "POST", body: { on } });
 }
 
 /** Gives the chat another title: one line, at most 120 characters, not empty. */

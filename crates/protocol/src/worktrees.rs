@@ -296,6 +296,9 @@ pub struct PullFailures {
     pub url: String,
     /// The commit the checks ran on, which may not be the worktree's.
     pub commit: String,
+    /// Its branch is in another repository: whoever wrote the code the checks
+    /// ran, and so what they printed, need not belong to this one.
+    pub from_fork: bool,
     /// At most 10. Empty when none failed.
     pub checks: Vec<FailedCheck>,
     /// How many more failed.
