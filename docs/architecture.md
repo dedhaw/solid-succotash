@@ -131,6 +131,7 @@ at the files changed and picks:
 | UI source under `apps/desktop/src/` | The UI tests that import the changed files |
 | UI config, dependencies or test setup | Every UI test |
 | CI workflows or `scripts/` | Everything |
+| BDD scenarios and their runner (`tests/bdd/`, `scripts/bdd*.sh`) | Nothing: they are not unit tests and CI cannot run them. Run `make bdd` |
 | Docs, `Makefile`, `justfile` | Nothing |
 
 Lint, format and typecheck still cover the whole of whichever side changed.

@@ -177,23 +177,17 @@ against a literal, so the verb does the judging and returns a boolean.
 `acceptance/drivers/web/terminal.ts` holds the verb:
 
 ```ts
-import type { VerbContext } from "@sageox/attest";
-import { click, press, read, see, typeKeys } from "./page.js";
-import { showMainTab } from "./shell.js";
-
-const PANE = ".terminal-pane:not([hidden])";
-const SCREEN = `${PANE} .xterm-rows`;
-const plain = (text: string) => text.replace(/\u00a0/g, " ");
-
 export const verbs = {
-  async shows(ctx: VerbContext, body: { text: string }): Promise<{ shown: boolean; screen: string }> {
-    const project = `(screen) => ({
-      text: Array.from(screen.children).map((row) => row.textContent ?? "").join("\\n").replace(/\\u00a0/g, " "),
-    })`;
-    const found = await read<{ text: string }>(ctx, SCREEN, project, "Read the terminal", {
-      done: `(value) => value.text.includes(${JSON.stringify(body.text)})`,
-    });
-    const screen = plain(found?.text ?? "").trimEnd();
+  /** Whether the terminal this scenario opened with `run` shows `text`. */
+  async shows(
+    ctx: VerbContext,
+    body: { text: string },
+  ): Promise<{ shown: boolean; screen: string }> {
+    const pane = ctx.state.get(PANE_KEY);
+    if (typeof pane !== "string") {
+      throw new Error("This scenario has not opened a terminal yet.");
+    }
+    const screen = await screenOf(ctx, pane, body.text);
     return { shown: screen.includes(body.text), screen };
   },
 };
@@ -202,6 +196,9 @@ export const verbsMeta = {
   shows: { title: "Look for text in the terminal" },
 };
 ```
+
+`run` left the pane of the terminal it opened in `ctx.state`, which lasts for
+the scenario; `screenOf` reads that pane and waits for the text.
 
 Returning what was read (`screen`) beside the verdict puts it in the report,
 so a failure shows what was there instead.
@@ -225,6 +222,8 @@ report, and throws with its label when the browser could not do it:
 From `drivers/web/shell.ts`: `showMainTab(ctx, "Editor")`,
 `openSettings(ctx, "Machines")`, `closeSettings(ctx)`. From
 `drivers/web/worktrees.ts`: `selectWorktree(ctx, repo, branch)`. From
+`drivers/web/terminal.ts`: `openTerminal(ctx)`, `runIn(ctx, pane, command)`,
+`screenOf(ctx, pane, wanted)`. From
 `drivers/daemon/api.ts`: `daemonCall(ctx, method, path, { query, body })`,
 `repoPath(ctx, repo)`, `daemonFacts(ctx)`.
 
@@ -247,6 +246,15 @@ Things that will cost you an hour if nobody tells you:
   modifiers: no `Cmd+S`, no `.`, no `/`, no `-`. Pick commands and text that
   need none (`cat greeting`), or reach the action another way (the editor
   scenario saves through "Save and close").
+- **Terminals are shared: never type before you have found your own tab.**
+  Every window lists every terminal on the daemon, and until your new one
+  exists the panel shows somebody else's. `.terminal-pane:not([hidden])` is
+  therefore not "my terminal", and keys typed too early land in another
+  scenario's shell. Use `openTerminal(ctx)` from `drivers/web/terminal.ts`: it
+  returns the pane of the terminal this scenario just opened (a tab that is
+  new, selected, and started in the selected worktree). Then `runIn(ctx, pane,
+  command)` and `screenOf(ctx, pane, wanted)`, always with that pane. Select a
+  worktree first; it is part of how the terminal is recognised.
 - **Never sleep.** Wait for the thing: `see`, `gone`, or `read` with `done`.
 - **`read` runs your functions in the page**, as source text. Build them with
   `JSON.stringify` for any value you splice in, and only read.

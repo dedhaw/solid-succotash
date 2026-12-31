@@ -20,6 +20,7 @@
 #                                            module graph decides)
 #   - UI config or dependencies           -> every UI test
 #   - CI workflows or these scripts       -> everything
+#   - BDD scenarios and their runner      -> nothing (run `make bdd`)
 #   - docs and other files                -> nothing
 set -euo pipefail
 
@@ -72,6 +73,11 @@ make_plan() {
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     case "$file" in
+      # The BDD suite and its runner. No unit test covers them and CI cannot
+      # run them (they need a microVM): `make bdd` is their test. Listed
+      # before `scripts/*` so the runner is not taken for a CI script.
+      tests/bdd/* | scripts/bdd.sh | scripts/bdd-publish.sh) ;;
+
       __everything__ | .github/workflows/* | scripts/*)
         RUST=all WEB=all DESKTOP=true ;;
 
