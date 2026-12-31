@@ -5,7 +5,9 @@
  * changes" opens them all in a tab of the stage
  * (`features/editor/ReviewView.tsx`).
  */
+
 import { useEffect, useState } from "react";
+import { leaveTrayMenu } from "../../app/shell/leaveTrayMenu";
 import { Loader } from "../../app/ui/Loader";
 import { openReview } from "../editor/open";
 import { type FileChange, fileDiff, splitPath } from "./changes";
@@ -170,7 +172,14 @@ export function ChangesTab({ active }: { active: boolean }) {
         })}
       </div>
       <Fold className="env-review-fold" open={count > 0}>
-        <button type="button" className="env-review" onClick={() => openReview(worktree)}>
+        <button
+          type="button"
+          className="env-review"
+          onClick={() => {
+            openReview(worktree);
+            leaveTrayMenu();
+          }}
+        >
           Review changes
         </button>
       </Fold>

@@ -1218,7 +1218,9 @@ docs/features/commands.md.
   a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
-  is open; Escape, a press outside it, or the button closes it. It starts
+  is open; Escape, a press outside it, or the button closes it, and so does
+  opening something from it (a file, the review, an agent), which it would
+  cover (`app/shell/leaveTrayMenu.ts`). It starts
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Between the two the tray flies (`app/shell/trayFlight.ts`, run by
   `EnvTray`): an open tray shrinks up into the Environment button, which
