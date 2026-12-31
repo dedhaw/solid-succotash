@@ -255,6 +255,10 @@ export interface TranscriptProps {
   label?: string;
   /** Stays at the top of the transcript while it scrolls. */
   head?: ReactNode;
+  /** After everything else: the messages that wait to be sent. */
+  after?: ReactNode;
+  /** Changes when `after` grows or shrinks, so the end is kept in view. */
+  afterCount?: number;
 }
 
 export function Transcript({
@@ -277,6 +281,8 @@ export function Transcript({
   onRetry,
   label = "Chat",
   head = null,
+  after = null,
+  afterCount = 0,
 }: TranscriptProps) {
   const scroller = useRef<HTMLDivElement>(null);
   /** The reader is at the end, so new content keeps it in view. */
@@ -381,7 +387,7 @@ export function Transcript({
 
   // What makes the transcript taller: more rows, more text in the last one, the dots.
   const last = items[items.length - 1];
-  const count = items.length + (pending === null ? 0 : 1);
+  const count = items.length + (pending === null ? 0 : 1) + afterCount;
   const tail = last?.type === "assistant" ? last.text.length : (last?.id ?? "");
   const counted = useRef(count);
   // biome-ignore lint/correctness/useExhaustiveDependencies: tail, thinking and error are what changes the height
@@ -487,6 +493,7 @@ export function Transcript({
             </>
           )}
         </div>
+        {after}
       </div>
       {away ? (
         // Stays at the bottom of what is on screen while the transcript scrolls under it.
