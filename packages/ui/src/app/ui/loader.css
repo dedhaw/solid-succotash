@@ -4,8 +4,11 @@
    move, inside a box of fixed size, so nothing around it shifts.
 
    Colour. The boxes take currentColor: the colour of the text they sit in, so
-   they read on any button. The frog has the icon's own colours, set below as
-   custom properties for the dark and the light scheme.
+   they read on any button. The frog has the icon's colours, set below as
+   custom properties: bone (--accent) on dark and the text colour on light,
+   with the icon's blush, eye white and ink, which no token holds. At the
+   inline size the frog too is currentColor, since it may sit on a button of
+   any colour.
 
    Reduced motion: the global rule in shell.css ends every animation at once.
    Every animation here fills backwards only, so the mark then rests as it is
@@ -59,7 +62,7 @@
 .ws-loader-mark {
   --ws-loader-size: 14px;
   /* The icon's colours (design/icon/README.md), dark scheme. */
-  --ws-loader-frog: #ecdcbd;
+  --ws-loader-frog: var(--accent);
   --ws-loader-white: #fff4ec;
   --ws-loader-ink: #1b1917;
   --ws-loader-face: #1b1917;
@@ -73,10 +76,15 @@
 
 @media (prefers-color-scheme: light) {
   .ws-loader-mark {
-    --ws-loader-frog: #1b1917;
+    --ws-loader-frog: var(--text);
     --ws-loader-white: #ecdcbd;
     --ws-loader-face: #ecdcbd;
   }
+}
+
+/* After the scheme's rule, so it holds in both. */
+.ws-loader-mark[data-size="inline"] {
+  --ws-loader-frog: currentColor;
 }
 
 .ws-loader-mark[data-size="block"] {

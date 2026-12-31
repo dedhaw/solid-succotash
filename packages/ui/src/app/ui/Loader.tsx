@@ -32,11 +32,25 @@ function Eyes() {
     <>
       <g className="ws-loader-eye">
         <ellipse className="ws-loader-white" cx="53.81" cy="28.95" rx="7.04" ry="8.59" />
-        <rect className="ws-loader-pupil" x="49.45" y="27.47" width="8.73" height="3.94" rx="1.97" />
+        <rect
+          className="ws-loader-pupil"
+          x="49.45"
+          y="27.47"
+          width="8.73"
+          height="3.94"
+          rx="1.97"
+        />
       </g>
       <g className="ws-loader-eye">
         <ellipse className="ws-loader-white" cx="75.98" cy="28.95" rx="7.04" ry="8.59" />
-        <rect className="ws-loader-pupil" x="71.61" y="27.47" width="8.73" height="3.94" rx="1.97" />
+        <rect
+          className="ws-loader-pupil"
+          x="71.61"
+          y="27.47"
+          width="8.73"
+          height="3.94"
+          rx="1.97"
+        />
       </g>
     </>
   );
@@ -107,7 +121,11 @@ export function LoaderMark({
   const drawn = variant ?? VARIANT_BY_SIZE[size];
   return (
     <span className="ws-loader-mark" data-size={size} data-variant={drawn} aria-hidden="true">
-      <svg viewBox={drawn === "froak" ? "40.1 12.3 49.6 49.6" : "0 0 100 100"} focusable="false">
+      <svg
+        viewBox={drawn === "froak" ? "40.1 12.3 49.6 49.6" : "0 0 100 100"}
+        focusable="false"
+        aria-hidden="true"
+      >
         {drawn === "boxes" ? <Boxes /> : drawn === "froak" ? <Face /> : <Behind />}
       </svg>
     </span>
