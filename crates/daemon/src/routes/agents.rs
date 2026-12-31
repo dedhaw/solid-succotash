@@ -15,10 +15,11 @@ use workspace_protocol::agents::{
     ChatCommandsQuery, ChatItem, ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript,
     ForkChat, LoginStarted, OpenChats, PermissionDetail, Provider, ProviderModels, RefreshMcp,
     RenameChat, RunShell, SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel,
-    SpawnedWorktree, StartChat, StartSession, WorkflowTranscript,
+    SpawnedWorktree, StartChat, StartSession,
 };
 
 use workspace_core::agents::now_ms;
+use workspace_protocol::agents::WorkflowTranscript;
 
 use crate::{error::ApiFailure, ApiResult, AppState};
 
