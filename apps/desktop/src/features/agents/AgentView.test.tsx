@@ -1254,9 +1254,9 @@ describe("the mode", () => {
 
     await user.type(box(), "Fix it{Enter}");
     await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
-    const body = (calls("POST", "/api/agents/chats")[0]?.[1] as { body: object }).body;
-    expect(body).toMatchObject({ provider: "codex" });
-    expect(body).not.toHaveProperty("mode");
+    const options = calls("POST", "/api/agents/chats")[0]?.[1];
+    expect(options).toMatchObject({ body: { provider: "codex" } });
+    expect(options).not.toHaveProperty("body.mode");
   });
 
   it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {
