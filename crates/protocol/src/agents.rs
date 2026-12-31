@@ -49,6 +49,11 @@ pub struct Provider {
     /// than this field, where every chat has one.
     #[serde(default)]
     pub modes: bool,
+    /// The modes that a chat with this provider can be in, in the order the
+    /// app goes through them. Empty without `modes`. Missing on a daemon older
+    /// than this field, where a chat with `modes` has every one.
+    #[serde(default)]
+    pub chat_modes: Vec<ChatMode>,
     /// The person's own settings for the CLI have it act without asking, also
     /// in a chat. For a chat that has not begun: a `ChatSession` says it too.
     #[serde(default, skip_serializing_if = "is_false")]

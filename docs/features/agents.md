@@ -60,11 +60,13 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
 | `GET /spawned` | Lists the worktrees agents created that are still there, oldest first | `SpawnedWorktree[]` |
 
-    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat, images }
+    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat, images, modes, chat_modes }
       auth: "signed_in" | "signed_out" | "unknown"
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
+      modes: true when its chats have a mode
+      chat_modes: the modes they can be in, in the order of the switch
       never_asks?: true when the person's own settings have it act without asking
 
     ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
@@ -750,7 +752,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   are asked about), `"accept_edits"` (file edits are made, also with commands
   such as `mv` and `mkdir` in the folder, and the rest is asked about) or
   `"plan"` (it reads and plans and changes nothing). There is no
-  mode that skips every check. `POST /mode` works in the middle of a turn and
+  mode that skips every check. A provider can have fewer (`chat_modes`): a new
+  chat that asks for another starts in the provider's own default, and
+  `POST /mode` answers `400 invalid`. `POST /mode` works in the middle of a turn and
   holds from the agent's next action. In an ended chat that is `resumable` it
   starts nothing: the mode is kept on the session (and `session` published),
   and the agent is started in it by the next message. In an ended chat that
@@ -2106,15 +2110,17 @@ What an Antigravity chat does and does not do (`chat/acp/`,
 1.6.7 through a daemon and with lines it wrote. The model was a stand-in and
 the home empty: nothing was tried with a real model or a Google sign-in.
 
-- **It asks before it runs a command or changes a file.** The chat puts agy in
-  the mode that does (`default`) before the first message, and again at once
-  when agy leaves it.
+- **Its modes are Ask, Accept edits and Plan.** agy has none that acts by
+  itself. It asks before it runs a command in each, and before it changes a file
+  in all but Accept edits. Each new chat starts in Ask: a mode picked for
+  another agent, or in an earlier chat, does not count. The chat puts agy in the
+  mode before the first message, and again at once when agy leaves it.
 - **With "Tool Permission" at `always-proceed` in agy's own settings the chat
   acts without asking**: agy then asks in no mode. "Acts without asking" stays
   beside the status pills, already in an empty chat (`never_asks` of the
-  provider, then of the session), there is no choice of
-  mode, and a notice says what to change (`never_asks` in
-  `agents/antigravity.rs`). agy reads this when it starts. A rule there that allows a
+  provider, then of the session), there is no choice of mode, and a notice says
+  what to change (`never_asks` in `agents/antigravity.rs`). agy reads this when
+  it starts. A rule there that allows a
   single command holds. Nothing in a project's folder had such an effect.
 - **A request can be allowed once or denied.** agy offers no "Always allow".
   The card shows the command, the new file or the change, and says when a file
@@ -2134,7 +2140,7 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   the thinking level (`gemini-3.8-flash-low`), so there is no separate choice.
 - agy gives a file before and after a change; `line_diff.rs` finds the lines.
 - After a restart `session/resume` goes on with the conversation.
-- Pictures and the context meter work. Not there: usage limits, cost, modes,
+- Pictures and the context meter work. Not there: usage limits, cost,
   slash commands, agy's list of steps as a plan, forking and rewinding.
 
 ### Adding a provider
@@ -2452,7 +2458,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`session.mode`), also once it has ended, and a live chat is told
   (`POST /mode`); while that request is on its way the daemon's older word
   does not take a second press back. The mode picked last
-  (`localStorage["agents.mode"]`) is the mode of the next empty chat. While
+  (`localStorage["agents.mode"]`) is the mode of the next empty chat, but for an agent
+  without Auto, whose chats all start in Ask. Before the list of agents has
+  come, it counts only for the agent it was picked for
+  (`localStorage["agents.modeOf"]`), and any other starts in Ask. While
   the agent is in a mode the app does not have (`other_mode`), the pill says
   the agent's own word for it, and a press goes back to the last of the
   app's modes.

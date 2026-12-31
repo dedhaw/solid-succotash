@@ -15,6 +15,7 @@ import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
 import { formatShortcut } from "../commands";
 import { SidebarIcon } from "../icons/ws";
 import { useShell } from "../store";
+import { TryNow } from "../TryNow";
 import { useWorkspace } from "../workspace/store";
 import { ENV_MENU_BUTTON } from "./EnvTray";
 import { useFullscreen } from "./useFullscreen";
@@ -29,10 +30,13 @@ function Status() {
   ];
   const online = status === "online";
   return (
-    <span className={`status status-${status}`} role="status">
-      {online ? null : <span className="status-dot" aria-hidden="true" />}
-      <span className={online ? "sr-only" : undefined}>{label}</span>
-    </span>
+    <>
+      <span className={`status status-${status}`} role="status">
+        {online ? null : <span className="status-dot" aria-hidden="true" />}
+        <span className={online ? "sr-only" : undefined}>{label}</span>
+      </span>
+      {status === "offline" ? <TryNow className="status-try" /> : null}
+    </>
   );
 }
 

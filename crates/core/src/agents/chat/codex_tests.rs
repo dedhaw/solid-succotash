@@ -1419,6 +1419,7 @@ fn a_conversation_is_carried_on_with_its_model_and_effort() {
         session: Some(THREAD.into()),
         model: Some("gpt-5.6-luna".into()),
         effort: Some("low".into()),
+        ..Beginning::default()
     });
     codec.hello();
     codec.user_message("go on");

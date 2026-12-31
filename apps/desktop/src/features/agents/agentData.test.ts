@@ -271,7 +271,7 @@ describe("what was picked last", () => {
   it("starts the next chat in auto when what is remembered is no mode", () => {
     localStorage.setItem("agents.mode", "root");
     expect(lastMode()).toBe("auto");
-    rememberMode("plan");
+    rememberMode("plan", "claude");
     expect(lastMode()).toBe("plan");
   });
 
@@ -286,7 +286,7 @@ describe("what was picked last", () => {
       clear: () => {},
     });
     expect(lastMode()).toBe("auto");
-    expect(() => rememberMode("plan")).not.toThrow();
+    expect(() => rememberMode("plan", "claude")).not.toThrow();
     data().pick("t1", "codex", "gpt");
     expect(harnessFor("t1", { ...data(), providers: [provider("codex")], models: null })).toBe(
       "codex",

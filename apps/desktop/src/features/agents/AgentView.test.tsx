@@ -1294,6 +1294,89 @@ describe("the mode", () => {
     expect(options).not.toHaveProperty("body.mode");
   });
 
+  it("is one that the harness has", async () => {
+    const user = userEvent.setup();
+    const chat_modes = ["ask", "accept_edits", "plan"];
+    const usable = { ...codex, auth: "signed_in", chat: true, modes: true, chat_modes } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [OPUS], "Opus 5.5"), { ...listed(usable, [GPT]), chat: true }];
+    await show();
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    // It has no Auto, so it asks.
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    for (const next of ["Accept edits", "Plan", "Ask"]) {
+      await user.click(mode());
+      expect(mode()).toHaveAccessibleName(`Mode: ${next}`);
+    }
+    await user.type(box(), "/mode auto{Enter}");
+    expect(await screen.findByText(/"auto" is not a mode/)).toBeInTheDocument();
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+  });
+
+  it("starts at Ask for a harness without Auto, whatever was picked before", async () => {
+    const user = userEvent.setup();
+    const chat_modes = ["ask", "accept_edits", "plan"];
+    const usable = { ...codex, auth: "signed_in", chat: true, modes: true, chat_modes } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [OPUS], "Opus 5.5"), { ...listed(usable, [GPT]), chat: true }];
+    await show();
+    // Accept edits, for Claude Code.
+    await user.click(mode());
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    // Picked for this chat, and the next one asks again.
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    cleanup();
+    await show();
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { mode: "ask" } });
+  });
+
+  it.each([
+    ["codex", "claude", "ask"],
+    ["codex", null, "ask"],
+    ["claude", "claude", "accept_edits"],
+  ])("before %s is known, picked for %s: starts in %s", async (harness, pickedFor, expected) => {
+    const user = userEvent.setup();
+    localStorage.setItem("agents.harness", harness);
+    localStorage.setItem("agents.mode", "accept_edits");
+    if (pickedFor) localStorage.setItem("agents.modeOf", pickedFor);
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
+      path === "/api/agents/providers" || path.startsWith("/api/agents/models")
+        ? new Promise(() => {})
+        : route(path, options),
+    );
+    await show();
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: harness, mode: expected },
+    });
+  });
+
+  it("starts at Ask again after a chat without Auto that has ended for good", async () => {
+    const user = userEvent.setup();
+    const chat_modes = ["ask", "accept_edits", "plan"];
+    const usable = { ...codex, auth: "signed_in", chat: true, modes: true, chat_modes } as Provider;
+    daemon.providers = [claude, usable];
+    const ended = { status: "failed", running: false, mode: "accept_edits" } as const;
+    hold({ session: chat({ provider: "codex", ...ended, seq: 8 }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: Ask"));
+    await user.type(box(), "Try again{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { mode: "ask" } });
+  });
+
   it("gives way to a note before the first message when the harness never asks", async () => {
     const user = userEvent.setup();
     const usable = { ...codex, auth: "signed_in", chat: true, never_asks: true } as Provider;

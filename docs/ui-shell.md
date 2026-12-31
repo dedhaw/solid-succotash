@@ -1283,7 +1283,7 @@ docs/features/commands.md.
   a tab kind. "Open … in a new window / as a widget" remain palette commands.
 - The daemon status shows nothing in the top bar while connected (the words
   are there for a screen reader); when not, it is a dot with "Connecting" /
-  "Daemon offline".
+  "Daemon offline", with **Try now** beside it.
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
   menu is open over it. While it is open it has the keyboard, whatever is

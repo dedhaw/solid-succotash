@@ -49,6 +49,7 @@ import {
   freshKey,
   harnessFor,
   lastMode,
+  lastModeIsFor,
   lastShownIn,
   modelFor,
   noteShown,
@@ -71,11 +72,13 @@ import {
   type ChatTranscript,
   chatModeDoes,
   chatModeName,
+  chatModes,
   continueAtReset,
   DEFAULT_CHAT_MODE,
   dismissQuestion,
   interruptChat,
   type McpServer,
+  modeAmong,
   nextChatMode,
   type PermissionDecision,
   type PermissionItem,
@@ -662,17 +665,35 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // The mode switch. A chat's mode is the daemon's, also once the chat has
   // ended; it is kept here too, so a press shows at once and the next chat of
   // this tab starts in it. An empty chat starts in the mode picked last.
-  const [mode, setMode] = useState<ChatMode>(lastMode);
+  const [sharedMode, setSharedMode] = useState<ChatMode>(lastMode);
+  const modes = chatModes(provider);
   const liveMode = alive ? session?.mode : undefined;
   const sessionMode = session?.mode ?? undefined;
+  /**
+   * An agent without the app's usual mode takes none that was picked for
+   * another chat: each starts in the mode that asks. So does one of which
+   * nothing is known yet, unless the mode was picked for it.
+   */
+  const startsAsking = provider ? !modes.includes(DEFAULT_CHAT_MODE) : !lastModeIsFor(providerId);
+  // A chat that has ended for good: what is sent now starts another one.
+  const modeOf = `${providerId} ${chatId ?? ""} ${session && !live ? "next" : ""}`;
+  const [ownMode, setOwnMode] = useState<{ of: string; mode: ChatMode } | null>(null);
+  const setMode = (next: ChatMode) => {
+    if (startsAsking || !provider) setOwnMode({ of: modeOf, mode: next });
+    if (!startsAsking || !provider) setSharedMode(next);
+  };
+  const chatsMode = live ? sessionMode : undefined;
+  const mode = !startsAsking
+    ? sharedMode
+    : modeAmong((ownMode?.of === modeOf ? ownMode.mode : chatsMode) ?? "ask", modes);
   /** Mode changes of this tab the daemon has not answered yet. */
   const modeChanges = useRef(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another chat in the same mode says it again
   useEffect(() => {
     // Not while a change of this tab is on its way: the daemon still says the
     // mode before it, and a second press would start from that one.
-    if (sessionMode && modeChanges.current === 0) setMode(sessionMode);
-  }, [sessionMode, chatId]);
+    if (sessionMode && modeChanges.current === 0 && (live || !startsAsking)) setMode(sessionMode);
+  }, [sessionMode, chatId, startsAsking]);
   /** Said before the first message too: the provider knows it then. */
   const neverAsks = chatMode && (session ? session.never_asks : provider?.never_asks) === true;
   // A running chat without a mode: its provider has none, or the daemon is older.
@@ -692,7 +713,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const pickMode = (next: ChatMode) => {
     if (!hasModes) return;
     setMode(next);
-    rememberMode(next);
+    if (provider && !startsAsking) rememberMode(next, providerId);
     if (!session || !live) return;
     setError(null);
     setLeftMode(reportedMode);
@@ -712,7 +733,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     );
   };
   // From a mode that is not one of the app's, first back to the last that was.
-  const cycleMode = () => pickMode(otherMode ? mode : nextChatMode(mode));
+  const cycleMode = () => pickMode(otherMode ? mode : nextChatMode(mode, modes));
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
@@ -836,12 +857,26 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     // The app's `/mode` starts on the mode in use.
     const marked =
       argued.run === "mode"
-        ? all.map((choice) =>
-            modeNamed(choice.value) === mode ? { ...choice, current: true as const } : choice,
-          )
+        ? all
+            .filter((choice) => modeNamed(choice.value, modes))
+            .map((choice) =>
+              modeNamed(choice.value) === mode ? { ...choice, current: true as const } : choice,
+            )
         : all;
     return matchChoices(marked, argument.arg);
-  }, [argued, argument, ofModel, models, providerId, modelId, mode, levels, effort, effortInUse]);
+  }, [
+    argued,
+    argument,
+    ofModel,
+    models,
+    providerId,
+    modelId,
+    mode,
+    modes,
+    levels,
+    effort,
+    effortInUse,
+  ]);
   // A command that needs its argument starts on a row: the model in use, else
   // the first. One that runs without starts on none, and Enter sends what is typed.
   const choiceStart =
@@ -1600,10 +1635,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       }
       case "plan":
       case "mode": {
-        const wanted = command.run === "plan" ? "plan" : modeNamed(args);
+        const wanted = modeNamed(command.run === "plan" ? "plan" : args, modes);
         if (!hasModes) setError(`${name} has no modes.`);
         else if (wanted) pickMode(wanted);
-        else setError(`"${args}" is not a mode: auto, ask, accept-edits or plan.`);
+        else
+          setError(`"${args}" is not a mode. ${name} has: ${modes.map(chatModeName).join(", ")}.`);
         return true;
       }
       case "model": {

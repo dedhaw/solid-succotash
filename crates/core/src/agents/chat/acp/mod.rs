@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use super::super::antigravity;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
 use workspace_protocol::agents::{
-    ContextUsage, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
+    ChatMode, ContextUsage, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
 };
 
 mod requests;
@@ -37,8 +37,16 @@ const PROTOCOL: u64 = 1;
 const MAX_ERROR_CHARS: usize = 2000;
 /// The error that says nobody is signed in.
 const SIGNED_OUT: i64 = -32000;
-/// The mode in which agy asks before it changes a file or runs a command.
-const ASKS: &str = "default";
+/// agy's name of a mode. It asks before it runs a command in each of them,
+/// and before it changes a file in all but `accept-edits`.
+fn mode_id(mode: ChatMode) -> &'static str {
+    match mode {
+        ChatMode::AcceptEdits => "accept-edits",
+        ChatMode::Plan => "plan",
+        // It has none that acts by itself.
+        ChatMode::Ask | ChatMode::Auto => "default",
+    }
+}
 
 pub struct AntigravityAdapter;
 
@@ -50,6 +58,14 @@ impl ChatAdapter for AntigravityAdapter {
     /// The process is the same: it is told which conversation to open.
     fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
         Some(Vec::new())
+    }
+
+    fn default_mode(&self) -> Option<ChatMode> {
+        Some(ChatMode::Ask)
+    }
+
+    fn modes(&self) -> &'static [ChatMode] {
+        &[ChatMode::Ask, ChatMode::AcceptEdits, ChatMode::Plan]
     }
 
     fn takes_images(&self) -> bool {
@@ -76,8 +92,8 @@ enum Asked {
     Initialize,
     /// To open the conversation.
     Open,
-    /// To ask before it acts.
-    Mode,
+    /// To be in this mode, which was the chat's then.
+    Mode(&'static str),
     /// To use this model (`None`: the default), and whether the first turn
     /// waits for it.
     Model {
@@ -104,8 +120,10 @@ struct AcpCodec {
     /// The person's own settings have it act without asking, whatever its
     /// mode is. The chat says so and goes on.
     never_asks: bool,
-    /// It is known to be in the mode that asks.
-    asks: bool,
+    /// The mode of the chat, by agy's name.
+    mode: &'static str,
+    /// It is known to be in that mode.
+    in_mode: bool,
     /// It has left that mode since it was last told to be in it.
     moved: bool,
     /// The model it uses when it is told nothing.
@@ -148,7 +166,8 @@ impl AcpCodec {
             opening: false,
             session: None,
             never_asks: false,
-            asks: false,
+            mode: mode_id(ChatMode::Ask),
+            in_mode: false,
             moved: false,
             default_model: None,
             waiting: VecDeque::new(),
@@ -204,10 +223,10 @@ impl AcpCodec {
             };
             return Some(self.request(Asked::Open, method, params));
         };
-        if !self.asks {
+        if !self.in_mode {
             self.moved = false;
-            let params = json!({ "sessionId": session, "modeId": ASKS });
-            return Some(self.request(Asked::Mode, "session/set_mode", params));
+            let params = json!({ "sessionId": session, "modeId": self.mode });
+            return Some(self.request(Asked::Mode(self.mode), "session/set_mode", params));
         }
         if let Some(model) = self.beginning.model.take() {
             return self.ask_model(Some(model), true);
@@ -296,7 +315,7 @@ impl AcpCodec {
                     return self.cannot_open(format!("{} opened no conversation.", self.name));
                 };
                 self.session = Some(session.clone());
-                self.asks = result["modes"]["currentModeId"] == ASKS;
+                self.in_mode = result["modes"]["currentModeId"] == self.mode;
                 let model = result["models"]["currentModelId"].as_str();
                 self.default_model = model.map(str::to_string);
                 let mut updates = vec![Update::ProviderSession(session)];
@@ -304,14 +323,15 @@ impl AcpCodec {
                 updates.extend(self.proceed());
                 updates
             }
-            (Asked::Mode, None) => {
-                self.asks = !std::mem::take(&mut self.moved);
+            (Asked::Mode(mode), None) => {
+                // An older one can be answered after the person chose again.
+                self.in_mode = !std::mem::take(&mut self.moved) && mode == self.mode;
                 self.proceed()
             }
-            (Asked::Mode, Some(error)) if self.busy => {
+            (Asked::Mode(_), Some(error)) if self.busy => {
                 let mut updates = vec![Update::Notice {
                     text: format!(
-                        "{} stopped asking first and could not be told to: {error}. The turn was \
+                        "{} could not be put in the mode of this chat: {error}. The turn was \
                          stopped.",
                         self.name
                     ),
@@ -322,7 +342,20 @@ impl AcpCodec {
                 updates.extend(self.interrupt().map(Update::Send));
                 updates
             }
-            (Asked::Initialize | Asked::Mode, Some(error)) => self.cannot_open(error),
+            // No message is there to fail with the reason.
+            (Asked::Mode(_), Some(error)) if self.waiting.is_empty() => {
+                self.opening = false;
+                vec![Update::Notice {
+                    text: format!(
+                        "{} could not be put in the mode of this chat: {error}. It is asked \
+                         again before the next message.",
+                        self.name
+                    ),
+                    level: NoticeLevel::Warning,
+                    once: false,
+                }]
+            }
+            (Asked::Initialize | Asked::Mode(_), Some(error)) => self.cannot_open(error),
             (Asked::Open, Some(error)) => self.cannot_open(match &self.beginning.session {
                 Some(_) => format!(
                     "{} could not go on with this conversation: {error}",
@@ -453,9 +486,9 @@ impl AcpCodec {
             Some("tool_call" | "tool_call_update") => self.called(update),
             // Not only we can change it. It is set back at once.
             Some("current_mode_update") => {
-                self.asks = update["currentModeId"] == ASKS;
-                self.moved = !self.asks;
-                if self.asks || self.opening {
+                self.in_mode = update["currentModeId"] == self.mode;
+                self.moved = !self.in_mode;
+                if self.in_mode || self.opening {
                     return Vec::new();
                 }
                 self.open().map(Update::Send).into_iter().collect()
@@ -536,6 +569,7 @@ fn turn_end(ok: bool, error: Option<String>) -> Update {
 
 impl ChatCodec for AcpCodec {
     fn begin(&mut self, how: Beginning) {
+        self.mode = mode_id(how.mode.unwrap_or(ChatMode::Ask));
         self.beginning = how;
     }
 
@@ -614,6 +648,18 @@ impl ChatCodec for AcpCodec {
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params });
         lines.push(cancel.to_string());
         Some(lines.join("\n"))
+    }
+
+    fn set_mode(&mut self, mode: ChatMode) -> Option<String> {
+        self.mode = mode_id(mode);
+        self.in_mode = false;
+        if self.opening {
+            // Once more, if it is being told the one before.
+            self.moved = true;
+        } else if self.session.is_some() {
+            return self.open();
+        }
+        Some(String::new())
     }
 
     fn set_model(&mut self, model: Option<&str>) -> Option<String> {
