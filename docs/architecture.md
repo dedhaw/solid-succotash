@@ -40,7 +40,8 @@ too.
 
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
-`features/environment/changes.ts`), plus UI/native-only `browser`, `windows`,
+`features/environment/changes.ts`), `statusline` (client:
+`features/statusline/api.ts`), plus UI/native-only `browser`, `windows`,
 `mobile`, `diagrams`.
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,

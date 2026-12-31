@@ -1,0 +1,426 @@
+//! Service tests: temporary git repositories, settings files in a temporary
+//! "home", and small shell commands standing in for a status line. Nothing
+//! here reads or runs what this machine's user has configured.
+
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
+use std::time::Instant;
+
+use serde_json::json;
+use workspace_protocol::statusline::Model;
+
+use super::*;
+use crate::{Error, EventBus};
+
+/// Runs git for test setup, ignoring the user's and the system's git config.
+fn git(dir: &Path, args: &[&str]) {
+    let output = StdCommand::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    /// Canonical, because git reports canonical paths.
+    root: PathBuf,
+    /// A registered, trusted repository with one commit.
+    repo: PathBuf,
+    sources: Sources,
+    service: Service,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with_timeout(Duration::from_secs(10)).await
+    }
+
+    async fn with_timeout(timeout: Duration) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let ctx = Context {
+            events: EventBus::new(),
+            data_dir: root.join("data"),
+        };
+        let sources = Sources {
+            user_dir: Some(root.join("home/.claude")),
+            state_file: Some(root.join("home/.claude.json")),
+            managed_file: Some(root.join("managed/managed-settings.json")),
+        };
+        let worktrees = Arc::new(worktrees::Service::new(ctx.clone()));
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "first"]);
+        worktrees.add_repo(repo.to_str().unwrap()).await.unwrap();
+
+        let fixture = Self {
+            service: Service::with_sources(ctx, worktrees, sources.clone(), timeout),
+            sources,
+            repo,
+            root,
+            _tmp: tmp,
+        };
+        fixture.trust(&fixture.repo);
+        fixture
+    }
+
+    fn write(&self, path: PathBuf, value: serde_json::Value) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value.to_string()).unwrap();
+    }
+
+    /// Records that the user accepted Claude Code's trust dialog for `dir`.
+    fn trust(&self, dir: &Path) {
+        self.write(
+            self.sources.state_file.clone().unwrap(),
+            json!({ "projects": { dir.to_str().unwrap(): { "hasTrustDialogAccepted": true } } }),
+        );
+    }
+
+    /// Sets the user's status line command.
+    fn user_command(&self, command: &str) {
+        self.write(
+            self.sources.user_dir.clone().unwrap().join("settings.json"),
+            json!({ "statusLine": { "type": "command", "command": command } }),
+        );
+    }
+
+    async fn run(&self) -> StatusLine {
+        self.request(self.for_repo()).await
+    }
+
+    fn for_repo(&self) -> StatusLineRequest {
+        StatusLineRequest {
+            worktree: self.repo.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    }
+
+    async fn request(&self, request: StatusLineRequest) -> StatusLine {
+        self.service.run(request).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn no_configured_status_line_is_an_empty_answer_with_a_reason() {
+    let fixture = Fixture::new().await;
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::NotConfigured));
+    assert!(answer.message.is_some());
+    assert_eq!(answer.source, None);
+    assert_eq!((answer.text.as_str(), answer.raw.as_str()), ("", ""));
+    assert!(answer.lines.is_empty());
+    assert!(!answer.truncated);
+}
+
+#[tokio::test]
+async fn the_users_command_runs_and_its_output_is_parsed() {
+    let fixture = Fixture::new().await;
+    fixture.write(
+        fixture
+            .sources
+            .user_dir
+            .clone()
+            .unwrap()
+            .join("settings.json"),
+        json!({ "statusLine": {
+            "type": "command",
+            "command": r"printf '\033[32mmain\033[0m | ci ok\nUsage 18%%\n'",
+            "refreshInterval": 15
+        }}),
+    );
+
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, None, "{:?}", answer.message);
+    assert_eq!(answer.source, Some(Source::User));
+    assert_eq!(answer.refresh_interval, Some(15));
+    assert_eq!(answer.text, "main | ci ok\nUsage 18%");
+    assert_eq!(answer.raw, "\u{1b}[32mmain\u{1b}[0m | ci ok\nUsage 18%\n");
+    assert_eq!(answer.lines.len(), 2);
+    let segments: Vec<&str> = answer.lines[0]
+        .segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .collect();
+    assert_eq!(segments, ["main", "ci ok"]);
+    assert_eq!(answer.lines[0].spans[0].fg.as_deref(), Some("green"));
+}
+
+#[tokio::test]
+async fn the_command_runs_in_the_worktree_and_reads_claude_codes_json_on_stdin() {
+    let fixture = Fixture::new().await;
+    // Echo the input back, then say where we are and how wide.
+    fixture.user_command(r#"cat; printf '\n%s\n%s\n' "$PWD" "$COLUMNS""#);
+
+    let answer = fixture
+        .request(StatusLineRequest {
+            session_id: Some("ses-1".into()),
+            model: Some(Model {
+                id: Some("claude-fable-5-2".into()),
+                display_name: Some("Fable 5.2".into()),
+            }),
+            columns: Some(90),
+            extra: Some(
+                json!({
+                    "cost": { "total_cost_usd": 3.2 },
+                    "context_window": { "used_percentage": 42 },
+                    // Not the client's to choose.
+                    "cwd": "/somewhere/else",
+                    "workspace": { "current_dir": "/somewhere/else", "git_worktree": "wt" },
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+            ..fixture.for_repo()
+        })
+        .await;
+
+    assert_eq!(answer.reason, None, "{:?}", answer.message);
+    let mut lines = answer.raw.lines();
+    let input: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let repo = fixture.repo.to_str().unwrap();
+    assert_eq!(
+        input,
+        json!({
+            "cwd": repo,
+            "session_id": "ses-1",
+            "model": { "id": "claude-fable-5-2", "display_name": "Fable 5.2" },
+            "workspace": {
+                "current_dir": repo,
+                "project_dir": repo,
+                "added_dirs": [],
+                "git_worktree": "wt",
+            },
+            "cost": { "total_cost_usd": 3.2 },
+            "context_window": { "used_percentage": 42 },
+        })
+    );
+    assert_eq!(lines.next(), Some(repo));
+    assert_eq!(lines.next(), Some("90"));
+}
+
+#[tokio::test]
+async fn a_request_with_only_the_worktree_still_gives_the_command_valid_input() {
+    let fixture = Fixture::new().await;
+    fixture.user_command("cat");
+    let answer = fixture.run().await;
+    let input: serde_json::Value = serde_json::from_str(&answer.raw).unwrap();
+    let repo = fixture.repo.to_str().unwrap();
+    assert_eq!(
+        input,
+        json!({
+            "cwd": repo,
+            "workspace": { "current_dir": repo, "project_dir": repo, "added_dirs": [] },
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_linked_worktree_uses_its_own_project_settings_and_the_main_checkouts_trust() {
+    let fixture = Fixture::new().await;
+    fixture.user_command("echo user");
+    let linked = fixture.root.join("linked");
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature",
+            linked.to_str().unwrap(),
+        ],
+    );
+    fixture.write(
+        linked.join(".claude/settings.json"),
+        json!({ "statusLine": { "type": "command", "command": "basename \"$PWD\"" } }),
+    );
+
+    let answer = fixture
+        .request(StatusLineRequest {
+            worktree: linked.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(answer.reason, None, "{:?}", answer.message);
+    assert_eq!(answer.source, Some(Source::Project));
+    assert_eq!(answer.text, "linked");
+
+    // The main checkout has no project settings, so the user's command runs.
+    assert_eq!(fixture.run().await.text, "user");
+}
+
+#[tokio::test]
+async fn nothing_runs_in_a_repository_claude_code_was_not_told_to_trust() {
+    let fixture = Fixture::new().await;
+    let marker = fixture.root.join("ran");
+    fixture.user_command(&format!("touch '{}'; echo hi", marker.display()));
+    // Trust is for some other folder.
+    fixture.trust(&fixture.root.join("elsewhere"));
+
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::Untrusted));
+    assert_eq!(answer.source, Some(Source::User));
+    assert!(answer.lines.is_empty());
+    assert!(!marker.exists(), "the command must not have run");
+
+    fixture.trust(&fixture.repo);
+    assert_eq!(fixture.run().await.text, "hi");
+    assert!(marker.exists());
+}
+
+#[tokio::test]
+async fn settings_can_switch_the_status_line_off() {
+    let fixture = Fixture::new().await;
+    fixture.write(
+        fixture
+            .sources
+            .user_dir
+            .clone()
+            .unwrap()
+            .join("settings.json"),
+        json!({
+            "disableAllHooks": true,
+            "statusLine": { "type": "command", "command": "echo hi" }
+        }),
+    );
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::Disabled));
+    assert!(answer.lines.is_empty());
+}
+
+#[tokio::test]
+async fn only_worktrees_of_registered_repositories_are_accepted() {
+    let fixture = Fixture::new().await;
+    let marker = fixture.root.join("ran");
+    fixture.user_command(&format!("touch '{}'", marker.display()));
+
+    let stranger = fixture.root.join("stranger");
+    std::fs::create_dir_all(&stranger).unwrap();
+    git(&stranger, &["init", "--quiet"]);
+    std::fs::create_dir_all(fixture.repo.join("sub")).unwrap();
+
+    for path in [
+        stranger,
+        fixture.repo.join("sub"),
+        fixture.root.clone(),
+        fixture.root.join("missing"),
+    ] {
+        let error = fixture
+            .service
+            .run(StatusLineRequest {
+                worktree: path.to_string_lossy().into_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::NotFound(_)),
+            "{}: {error:?}",
+            path.display()
+        );
+    }
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn a_command_that_takes_too_long_times_out_with_what_it_printed() {
+    let fixture = Fixture::with_timeout(Duration::from_millis(100)).await;
+    fixture.user_command("echo early; sleep 30");
+    let started = Instant::now();
+    let answer = fixture.run().await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(answer.reason, Some(Reason::TimedOut));
+    assert_eq!(answer.text, "early");
+    assert_eq!(answer.source, Some(Source::User));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_command_that_takes_too_long_is_stopped_with_everything_it_started() {
+    let fixture = Fixture::with_timeout(Duration::from_millis(300)).await;
+    let marker = fixture.root.join("survived");
+    // A child of the command would write the marker after the timeout.
+    fixture.user_command(&format!(
+        "echo early; (sleep 1; touch '{}') & sleep 30",
+        marker.display()
+    ));
+
+    let started = Instant::now();
+    let answer = fixture.run().await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(answer.reason, Some(Reason::TimedOut));
+    assert!(answer.message.unwrap().contains("300 ms"));
+
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(!marker.exists(), "what the command started was not stopped");
+}
+
+#[tokio::test]
+async fn a_failing_command_is_reported_with_what_it_printed() {
+    let fixture = Fixture::new().await;
+    fixture.user_command(r"echo partial; printf '\033[31mboom\033[0m\nmore\n' >&2; exit 3");
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::Failed));
+    assert_eq!(
+        answer.message.as_deref(),
+        Some("the status line command exited with code 3: boom")
+    );
+    assert_eq!(answer.text, "partial");
+
+    fixture.user_command("definitely-not-a-command-xyz");
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::Failed));
+    assert!(answer.lines.is_empty());
+}
+
+#[tokio::test]
+async fn a_command_that_prints_nothing_is_empty_not_an_error() {
+    let fixture = Fixture::new().await;
+    fixture.user_command("true");
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::Empty));
+    assert_eq!(answer.source, Some(Source::User));
+
+    // One that ignores its input and exits at once is fine too.
+    fixture.user_command("exec echo ok <&-");
+    assert_eq!(fixture.run().await.text, "ok");
+}
+
+#[tokio::test]
+async fn endless_output_is_cut_and_the_command_stopped() {
+    let fixture = Fixture::new().await;
+    fixture.user_command("yes 'a line of status'");
+    let started = Instant::now();
+    let answer = fixture.run().await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(answer.truncated);
+    assert_eq!(answer.reason, None);
+    assert!(answer.raw.len() <= MAX_OUTPUT_BYTES);
+    assert!(answer.raw.ends_with('\n'));
+    assert_eq!(answer.lines[0].text, "a line of status");
+}

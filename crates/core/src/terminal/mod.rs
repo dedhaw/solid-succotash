@@ -22,7 +22,7 @@
 
 mod scrollback;
 #[cfg(unix)]
-mod signal;
+pub(crate) mod signal;
 
 #[cfg(test)]
 mod tests;

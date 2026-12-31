@@ -16,6 +16,7 @@ pub mod models;
 pub mod network;
 pub mod notify;
 pub mod relay;
+pub mod statusline;
 pub mod terminal;
 pub mod worktrees;
 
@@ -38,6 +39,7 @@ pub struct Core {
     pub models: Arc<models::Service>,
     pub relay: Arc<relay::Service>,
     pub changes: Arc<changes::Service>,
+    pub statusline: Arc<statusline::Service>,
 }
 
 impl Core {
@@ -57,6 +59,7 @@ impl Core {
         let worktrees = Arc::new(worktrees::Service::new(ctx.clone()));
         Ok(Self {
             changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
+            statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
             worktrees,
             agents: Arc::new(agents::Service::new(ctx.clone(), spawner)),
             fs: Arc::new(fs::Service::new(ctx.clone())),

@@ -24,7 +24,7 @@
 #   - docs and other files                -> nothing
 set -euo pipefail
 
-FEATURES="agents changes fs models network notify relay terminal worktrees"
+FEATURES="agents changes fs models network notify relay statusline terminal worktrees"
 
 is_feature() {
   case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac

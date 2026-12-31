@@ -8,7 +8,7 @@ use std::ffi::c_int;
 
 /// The signals a terminal sends. The numbers are the same on every Unix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Signal {
+pub(crate) enum Signal {
     /// `SIGHUP`: the terminal went away. Programs may handle or ignore it.
     HangUp = 1,
     /// `SIGKILL`: cannot be handled or ignored.
@@ -23,7 +23,7 @@ extern "C" {
 
 /// Sends `signal` to every process in `group`. A group that no longer exists
 /// is not an error worth reporting: there is nothing left to signal.
-pub(super) fn send_to_group(group: i32, signal: Signal) {
+pub(crate) fn send_to_group(group: i32, signal: Signal) {
     // `killpg(0 or 1, ..)` would address our own group or everything we may
     // signal. A real child never has such an id; refuse rather than trust that.
     if group <= 1 {
