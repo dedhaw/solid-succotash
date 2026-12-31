@@ -191,6 +191,9 @@ say "starting workspaced on $HOST:$DAEMON_PORT"
 # To join a relay, a daemon first calls itself by the name the browser used,
 # which this computer does not know. As its own proxy it gets that call.
 serve() { # port, data dir
+  # The daemon writes a skill into Claude Code's folder (ADR-025): the one in
+  # the made-up home, never this person's.
+  unset CLAUDE_CONFIG_DIR
   HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
     WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/bin:$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
     exec ${BOX[@]+"${BOX[@]}"} "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"

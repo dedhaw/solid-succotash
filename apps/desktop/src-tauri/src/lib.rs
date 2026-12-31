@@ -78,6 +78,10 @@ fn start_embedded_daemon(
     // (resuming agents, linking worktrees) is in the file too.
     workspace_daemon::logging::open_file(&data_dir);
 
+    // `/monitor-pr` in a chat runs it (ADR-025). First, so that an agent that
+    // is carried on finds it.
+    workspace_core::agents::skills::install_at_start();
+
     // `Core::new` must run inside a Tokio runtime: services may spawn tasks.
     let core: EmbeddedCore = std::sync::Arc::new(
         tauri::async_runtime::block_on(async { workspace_core::Core::new(data_dir.clone()) })

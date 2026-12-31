@@ -52,9 +52,9 @@ use futures_util::future::join_all;
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
-    AgentKind, AuthStatus, ChatSession, LoginStarted, Provider, ProviderModels, Session,
-    SessionFinished, SessionMoved, SessionReported, SessionStarted, SessionStatus, SpawnedWorktree,
-    SpawningAgent, StartSession, WorktreeSpawned,
+    AgentKind, AuthStatus, ChatSession, LoginStarted, Provider, ProviderModels, PullStepChecks,
+    Session, SessionFinished, SessionMoved, SessionReported, SessionStarted, SessionStatus,
+    SpawnedWorktree, SpawningAgent, StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
@@ -104,6 +104,15 @@ pub trait Worktrees: Send + Sync {
     /// started. Returns the workspace's id; `None` for a path that is no
     /// worktree of a registered repository.
     async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Option<String>;
+    /// The number of a pull request and how its checks stand (`None` when it
+    /// has none), asked for in the directory `dir`: `pull`, a number or the
+    /// address of its page, else the one of the branch checked out there.
+    /// `None` when that cannot be read.
+    async fn pull_checks(
+        &self,
+        dir: &Path,
+        pull: Option<&str>,
+    ) -> Option<(u64, Option<PullStepChecks>)>;
 }
 
 /// A repository as [`Worktrees::repositories`] lists it.
@@ -155,6 +164,20 @@ impl Worktrees for crate::worktrees::Service {
         crate::worktrees::Service::show_joining(self, path, home, agent)
             .await
             .ok()
+    }
+
+    async fn pull_checks(
+        &self,
+        dir: &Path,
+        pull: Option<&str>,
+    ) -> Option<(u64, Option<PullStepChecks>)> {
+        match crate::worktrees::Service::pull_checks(self, dir, pull).await {
+            Ok(read) => Some(read),
+            Err(reason) => {
+                tracing::debug!(%reason, "the checks of a monitored pull request were not read");
+                None
+            }
+        }
     }
 }
 
@@ -314,7 +337,8 @@ impl Service {
     ///
     /// Must be called from inside a Tokio runtime.
     pub fn attach_worktrees(&self, worktrees: Arc<dyn Worktrees>) {
-        if self.shared.worktrees.set(worktrees).is_ok() {
+        if self.shared.worktrees.set(worktrees.clone()).is_ok() {
+            self.chat.count_checks(worktrees);
             let shared = self.shared.clone();
             tokio::spawn(async move { shared.show_homes().await });
         }

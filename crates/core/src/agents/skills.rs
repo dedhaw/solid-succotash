@@ -4,9 +4,10 @@
 //! Claude Code reads skills from `skills/<name>/SKILL.md` in its
 //! configuration folder (<https://code.claude.com/docs/en/skills>), and a
 //! message `/monitor-pr 12` then runs the skill. [`install`] puts the file
-//! there when the app starts (ADR-025). A provider without the skill is sent
-//! what the skill says as the message instead ([`instructions`]), so the
-//! command works in every chat, and nothing rests on the file.
+//! there when the app starts (ADR-025). A chat whose CLI does not list such a
+//! command is sent what the skill says as the message instead
+//! ([`monitor_instructions`]), so the command works in every chat, and nothing
+//! rests on the file.
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +27,8 @@ pub enum Installed {
     Written,
     /// Already there as it should be.
     Current,
-    /// A file is there that the app did not write, or that the person took
-    /// over by removing the marker.
+    /// The person has a skill or a command of that name: a file that the app
+    /// did not write, or that they took over by removing the marker.
     Theirs,
     /// The CLI has no configuration folder here: it is not used on this
     /// machine, and nothing is made for it.
@@ -43,10 +44,15 @@ pub fn claude_dir() -> Option<PathBuf> {
 }
 
 /// Puts the app's skills into Claude Code's configuration folder `dir`.
-/// Called when the app starts, never by a test with the real folder.
 pub fn install(dir: &Path) -> std::io::Result<Installed> {
     if !dir.is_dir() {
         return Ok(Installed::NoCli);
+    }
+    // A command of the person's (`commands/monitor-pr.md`) would lose to a
+    // skill of the same name.
+    let command = dir.join("commands").join(format!("{MONITOR_PR}.md"));
+    if command.symlink_metadata().is_ok() {
+        return Ok(Installed::Theirs);
     }
     let folder = dir.join("skills").join(MONITOR_PR);
     let file = folder.join("SKILL.md");
@@ -69,17 +75,18 @@ pub fn install(dir: &Path) -> std::io::Result<Installed> {
     Ok(Installed::Written)
 }
 
-/// [`install`] into the real folder, in the background. Failing is logged
-/// and nothing more: the command works without the file.
+/// [`install`] into the real folder. Failing is logged and nothing more: the
+/// command works without the file.
+///
+/// Only for the `main` of a program that is the daemon, before it builds
+/// [`crate::Core`], so that the agents it starts find the skill. Not a part of
+/// `Core::new`: tests build that, and must not write into the home of whoever
+/// runs them.
 pub fn install_at_start() {
     let Some(dir) = claude_dir() else { return };
-    let work = move || match install(&dir) {
+    match install(&dir) {
         Ok(done) => tracing::debug!(?done, "skills for Claude Code"),
         Err(error) => tracing::warn!(%error, "could not install the skills for Claude Code"),
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => drop(runtime.spawn_blocking(work)),
-        Err(_) => work(),
     }
 }
 
@@ -146,11 +153,36 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_own_command_of_that_name_is_not_covered_by_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("commands")).unwrap();
+        std::fs::write(tmp.path().join("commands/monitor-pr.md"), "Mine.").unwrap();
+        assert_eq!(install(tmp.path()).unwrap(), Installed::Theirs);
+        assert!(!tmp.path().join("skills").exists());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_an_error_and_no_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("skills"), "a file, not a folder").unwrap();
+        assert!(install(tmp.path()).is_err());
+    }
+
+    #[test]
     fn the_command_is_told_from_other_messages() {
         assert_eq!(monitor_asked("/monitor-pr"), Some(""));
         assert_eq!(monitor_asked("  /monitor-pr  532 \n"), Some("532"));
-        assert_eq!(monitor_asked("/monitor-pr #7 and merge"), Some("#7 and merge"));
-        for other in ["", "monitor-pr", "/monitor-prs", "/monitor", "do /monitor-pr 1"] {
+        assert_eq!(
+            monitor_asked("/monitor-pr #7 and merge"),
+            Some("#7 and merge")
+        );
+        for other in [
+            "",
+            "monitor-pr",
+            "/monitor-prs",
+            "/monitor",
+            "do /monitor-pr 1",
+        ] {
             assert_eq!(monitor_asked(other), None, "{other}");
         }
     }

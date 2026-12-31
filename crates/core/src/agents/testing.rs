@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
-use workspace_protocol::agents::{AgentReport, ChatMode};
+use workspace_protocol::agents::{AgentReport, ChatMode, PullStepChecks};
 
 use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
 use super::runner::Limits;
@@ -242,6 +242,11 @@ pub struct FakeWorktrees {
     repositories: StdMutex<Vec<super::ListedRepo>>,
     shown: StdMutex<Vec<String>>,
     joined: StdMutex<Vec<(String, String, String)>>,
+    /// What `gh` says about any pull request. `None`: it fails.
+    checks: StdMutex<Option<(u64, Option<PullStepChecks>)>>,
+    checks_asked: StdMutex<Vec<(PathBuf, Option<String>)>>,
+    /// Held by a test, `gh` does not answer.
+    pub gh: tokio::sync::Mutex<()>,
 }
 
 impl FakeWorktrees {
@@ -259,6 +264,27 @@ impl FakeWorktrees {
                 })
                 .collect(),
         }];
+    }
+
+    /// From now on every pull request is number `number`, with `checks`
+    /// (total, pending, failed).
+    pub fn has_checks(&self, number: u64, checks: Option<(u32, u32, u32)>) {
+        let checks = checks.map(|(total, pending, failed)| PullStepChecks {
+            total,
+            pending,
+            failed,
+        });
+        *self.checks.lock().unwrap() = Some((number, checks));
+    }
+
+    /// From now on the checks cannot be read, as at the start.
+    pub fn has_no_gh(&self) {
+        *self.checks.lock().unwrap() = None;
+    }
+
+    /// Where the checks were asked for, and of which pull request.
+    pub fn checks_asked(&self) -> Vec<(PathBuf, Option<String>)> {
+        self.checks_asked.lock().unwrap().clone()
     }
 
     /// Every path it was asked to show, in order.
@@ -291,6 +317,17 @@ impl super::Worktrees for FakeWorktrees {
             .unwrap()
             .push((path.to_string(), home.to_string(), agent.to_string()));
         Some(format!("ws:{home}"))
+    }
+
+    async fn pull_checks(
+        &self,
+        dir: &Path,
+        pull: Option<&str>,
+    ) -> Option<(u64, Option<PullStepChecks>)> {
+        let asked = (dir.to_path_buf(), pull.map(str::to_string));
+        self.checks_asked.lock().unwrap().push(asked);
+        let _answers = self.gh.lock().await;
+        *self.checks.lock().unwrap()
     }
 }
 
@@ -460,6 +497,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `choose` | asks the person two questions (`AskUserQuestion`: a colour, one of two; toppings, any of three) and waits. Answered blue with ham and cheese it says "Blue with ham and cheese", answered "teal, please" with olives "Teal with olives", dismissed "No answer then" |
 /// | `ponder` | thinks (a thinking block and 41 counts of its tokens) and waits for a line, then answers "Thought it through" |
 /// | `squeeze` | says it is compacting and waits for a line, then ends the turn as the CLI ends `/compact` |
+/// | `lookout` | runs `gh pr checks 12 --watch`, waits for a line, runs `gh pr merge 12`, waits for a line, then answers "Green and merged" |
 /// | `detach` | starts a command in the background, answers "Left it running", ends the turn and waits for a line. Then the command ends and wakes the agent: a turn nobody asked for that answers "It printed later" |
 /// | `spend` | reports two usage limits, answers "Spent some" and ends a turn that says what it cost, wrote and took |
 /// | `nested` | starts a sub-agent that starts a sub-agent that runs `ls` and says what it is doing; waits for a line, then both report and the turn ends |
@@ -485,6 +523,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
+/// | (what the skill `monitor-pr` says) | answers "Told how to monitor", whatever else the message says |
 /// | `whereami` | answers "in <name>": the last part of the directory it was started in |
 /// | (the note that the work goes on in another worktree, "Keep working there") | answers "Told it works in <name>", <name> as for `whereami`, whatever else the message says |
 ///
@@ -497,7 +536,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// message, the woken turn runs to its end without waiting, and after one
 /// more line the message is answered "Hello" in a turn of its own.
 ///
-/// Asked to `initialize`, it lists two slash commands, `compact` and `usage`.
+/// Asked to `initialize`, it lists two slash commands, `compact` and `usage`,
+/// and in a directory that has a file `.monitor-pr` also that one.
 /// Asked how full its context is (`get_context_usage`), at any time, it says
 /// 22,930 of 400,000 tokens, 6 percent. Where it "waits for a line", such a
 /// request is answered and does not count.
@@ -598,7 +638,9 @@ while IFS= read -r line; do
     *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
-      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"account":{"email":"must never be kept"},"commands":[{"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},{"name":"usage","description":"Show usage","argumentHint":"","aliases":["cost"]}]}}}'
+      skill=''
+      if [ -e "$PWD/.monitor-pr" ]; then skill='{"name":"monitor-pr","description":"Monitor","argumentHint":"[number]"},'; fi
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"account":{"email":"must never be kept"},"commands":['"$skill"'{"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},{"name":"usage","description":"Show usage","argumentHint":"","aliases":["cost"]}]}}}'
       continue ;;
     *'"subtype":"set_permission_mode"'*)
       mode="${line##*\"mode\":\"}"; mode="${mode%%\"*}"
@@ -633,6 +675,8 @@ while IFS= read -r line; do
     *'leave the sandbox'*)
       if [ -n "${rule:-}" ]; then said='I would ask'; else said='I would not ask'; fi
       text_start; text_end "$said"; ok ;;
+    *'# Monitor a pull request'*)
+      text_start; text_end 'Told how to monitor'; ok ;;
     *whereami*)
       text_start; text_end "in ${PWD##*/}"; ok ;;
     *'has no worktree yet'*)
@@ -679,6 +723,14 @@ while IFS= read -r line; do
       say '{"type":"system","subtype":"status","status":null,"compact_result":"success"}'
       say '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":22229,"post_tokens":4139,"duration_ms":3668,"preserved_segment":{"head_uuid":"must never be kept"}}}'
       say '{"type":"result","subtype":"success","is_error":false,"result":"","duration_ms":3700,"total_cost_usd":0.5,"num_turns":0}' ;;
+    *lookout*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"w1","name":"Bash","input":{"command":"gh pr checks 12 --watch --interval 30"}}]}}'
+      gate
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"All checks were successful","is_error":false}]}}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"w2","name":"Bash","input":{"command":"gh pr merge 12 --merge"}}]}}'
+      gate
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"w2","content":"Merged","is_error":false}]}}'
+      text_start; text_end 'Green and merged'; ok ;;
     *greenlight*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"gh pr checks 12 --watch && gh pr merge 12 --merge","description":"Merge when green","run_in_background":true}}]}}'
       say '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bt1","task_type":"local_bash","description":"Merge when green"}]}'

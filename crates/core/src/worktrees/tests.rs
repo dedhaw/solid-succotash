@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use tokio::sync::broadcast::Receiver;
+use workspace_protocol::agents::PullStepChecks;
 use workspace_protocol::worktrees::{
     ChangeRepoSetup, PullChecks, PullRequest, PullReview, PullState, RepoPulls, RunSetup,
     SetupSource, SetupState, WorktreeSetup,
@@ -1153,6 +1154,82 @@ esac
     fn unset(&self, file: &str) {
         std::fs::remove_file(self.dir.join(file)).unwrap();
     }
+}
+
+#[tokio::test]
+async fn the_checks_of_one_pull_request_are_counted() {
+    let mut fx = Fixture::new();
+    let check = |name: &str, status: &str, conclusion: &str, started: &str| {
+        format!(
+            r#"{{"__typename":"CheckRun","name":"{name}","workflowName":"CI","status":"{status}","conclusion":"{conclusion}","startedAt":"{started}"}}"#
+        )
+    };
+    let list = [
+        // Run again since: only the newer one counts.
+        check("Rust", "COMPLETED", "FAILURE", "2026-12-31T06:00:00Z"),
+        check("Rust", "IN_PROGRESS", "", "2026-12-31T07:00:00Z"),
+        check("Web", "COMPLETED", "SUCCESS", "2026-12-31T06:00:00Z"),
+        check("Lint", "COMPLETED", "FAILURE", "2026-12-31T06:00:00Z"),
+        check("Mac", "COMPLETED", "SKIPPED", "2026-12-31T06:00:00Z"),
+        r#"{"__typename":"StatusContext","context":"deploy","state":"PENDING"}"#.into(),
+    ]
+    .join(",");
+    let answer = format!(r#"{{"number":12,"statusCheckRollup":[{list}]}}"#);
+    let gh = FakeGh::install(&mut fx, "", &answer);
+    let dir = fx.root.clone();
+    let counts = PullStepChecks {
+        total: 5,
+        pending: 2,
+        failed: 1,
+    };
+    let read = fx.service.pull_checks(&dir, Some("12")).await;
+    assert_eq!(read, Ok((12, Some(counts))));
+    fx.service.pull_checks(&dir, None).await.unwrap();
+    let asked: Vec<String> = gh
+        .calls()
+        .iter()
+        .map(|call| call.rsplit('|').next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "pr view 12 --json number,statusCheckRollup",
+            "pr view --json number,statusCheckRollup",
+        ]
+    );
+
+    gh.set("past.json", r#"{"number":12,"statusCheckRollup":[]}"#);
+    assert_eq!(fx.service.pull_checks(&dir, None).await, Ok((12, None)));
+    gh.set("past.json", "Welcome to GitHub CLI!");
+    assert!(fx.service.pull_checks(&dir, None).await.is_err());
+    gh.set("fail", "no pull requests found for branch \"main\"");
+    let failed = fx.service.pull_checks(&dir, None).await.unwrap_err();
+    assert!(failed.contains("no pull requests found"), "{failed}");
+}
+
+#[tokio::test]
+async fn checks_that_gh_does_not_answer_for_are_given_up() {
+    let mut fx = Fixture::new();
+    let gh = FakeGh::install_with(&mut fx, "", "", |options| {
+        options.timeout = Duration::from_millis(50);
+    });
+    gh.set("stuck", "");
+    let read = fx.service.pull_checks(&fx.root, Some("12")).await;
+    assert_eq!(read, Err("gh did not answer in time".to_string()));
+}
+
+/// Asks the real `gh` about a real pull request, read-only. By hand:
+/// `WORKSPACE_REAL_PULL=<address> cargo test -p workspace-core --lib real_gh -- --ignored`.
+#[tokio::test]
+#[ignore = "needs gh and the network; does nothing without WORKSPACE_REAL_PULL"]
+async fn the_real_gh_counts_the_checks_of_a_real_pull_request() {
+    let Ok(pull) = std::env::var("WORKSPACE_REAL_PULL") else {
+        return;
+    };
+    let fx = Fixture::new();
+    let (number, checks) = fx.service.pull_checks(&fx.root, Some(&pull)).await.unwrap();
+    println!("#{number}: {checks:?}");
+    assert!(pull.ends_with(&number.to_string()));
 }
 
 fn open_pull(number: u64, branch: &str) -> String {

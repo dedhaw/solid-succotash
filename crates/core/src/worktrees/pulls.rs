@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::join_all;
 use serde_json::Value;
 use tokio::process::Command;
+use workspace_protocol::agents::PullStepChecks;
 use workspace_protocol::worktrees::{
     PullChecks, PullRequest, PullReview, PullState, Repo, RepoPulls, WorktreePull,
 };
@@ -351,6 +352,28 @@ impl Service {
             None => self.repos(),
         };
         Ok(join_all(repos.iter().map(|repo| self.pulls_of(repo, fresh, asked))).await)
+    }
+
+    /// The number of a pull request and how its checks stand, `None` when it
+    /// has none. `pull` is its number or the address of its page; without
+    /// it, it is the one of the branch checked out in `dir`. The error says
+    /// why it could not be read. Nothing is kept: whoever asks decides how
+    /// often.
+    pub async fn pull_checks(
+        &self,
+        dir: &Path,
+        pull: Option<&str>,
+    ) -> std::result::Result<(u64, Option<PullStepChecks>), String> {
+        let mut args = vec!["pr", "view"];
+        args.extend(pull);
+        args.extend(["--json", "number,statusCheckRollup"]);
+        let answer: Value =
+            serde_json::from_str(run(&self.pulls.options, dir, &args).await?.trim())
+                .map_err(|_| "gh printed something other than a pull request".to_string())?;
+        let number = answer["number"]
+            .as_u64()
+            .ok_or("gh printed a pull request without a number")?;
+        Ok((number, count(&answer["statusCheckRollup"])))
     }
 
     pub(super) async fn pulls_of(&self, repo: &Repo, fresh: bool, asked: Instant) -> RepoPulls {
@@ -762,6 +785,18 @@ fn checks(rollup: Option<&Value>) -> PullChecks {
     } else {
         PullChecks::None
     }
+}
+
+/// The checks of a pull request's head commit, counted as `gh pr checks` lists
+/// them: a skipped one is one of them, and done. `None` when there are none.
+fn count(rollup: &Value) -> Option<PullStepChecks> {
+    let items = latest(rollup.as_array()?);
+    let of = |wanted: Outcome| items.iter().filter(|item| outcome(item) == wanted).count() as u32;
+    (!items.is_empty()).then(|| PullStepChecks {
+        total: items.len() as u32,
+        pending: of(Outcome::Running),
+        failed: of(Outcome::Failed),
+    })
 }
 
 /// How one entry of the checks list stands.
