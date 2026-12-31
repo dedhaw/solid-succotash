@@ -15,8 +15,8 @@ vi.mock("../lib/events", async (original) => ({
   },
 }));
 
-/** The daemon: up, refusing connections, or taking them without a word. */
-let daemon: "up" | "gone" | "mute";
+/** The daemon: up, refusing connections, taking them without a word, or answering after 3 seconds. */
+let daemon: "up" | "gone" | "mute" | "slow";
 let asked: number;
 const status = () => useShell.getState().daemonStatus;
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -32,6 +32,12 @@ beforeEach(async () => {
       asked += 1;
       if (daemon === "up") return new Response("{}");
       if (daemon === "gone") throw new TypeError("Load failed");
+      if (daemon === "slow") {
+        return new Promise((resolve, reject) => {
+          setTimeout(() => resolve(new Response("{}")), 3000);
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      }
       return new Promise((_, reject) =>
         init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
       );
@@ -77,6 +83,73 @@ it("does not hammer a daemon that is gone, and less in a hidden window", async (
   asked = 0;
   await pass(30_000);
   expect(asked).toBe(6);
+});
+
+it("uses up the connections that died with a silent daemon, once", async () => {
+  daemon = "mute";
+  await pass(9000);
+  expect(status()).toBe("offline");
+  // The check that hung, and five short ones at once.
+  expect(asked).toBe(1 + 1 + 5);
+  await pass(15_000);
+  expect(asked).toBe(7 + 10);
+});
+
+it("starts the checks 1.5 seconds apart, also when each one hangs", async () => {
+  await lose("mute");
+  for (let n = 1; n <= 8; n++) {
+    await pass(1500);
+    expect(asked).toBe(n);
+  }
+});
+
+it("does the same at the next loss, and for another daemon", async () => {
+  daemon = "mute";
+  await pass(9000);
+  expect(asked).toBe(7);
+  daemon = "up";
+  await pass(1500);
+  expect(status()).toBe("online");
+
+  asked = 0;
+  daemon = "mute";
+  await pass(9000);
+  expect(asked).toBe(6);
+
+  // The short checks of the last daemon are out: they count no longer.
+  asked = 0;
+  daemon = "slow";
+  act(() => setDaemon({ url: "http://127.0.0.1:7434" }));
+  await pass(2900);
+  expect(status()).toBe("connecting");
+  await pass(200);
+  expect(status()).toBe("online");
+});
+
+it("takes the answer to a short check like any other", async () => {
+  daemon = "mute";
+  await pass(8900);
+  // The first check gives up at 9 seconds; the short ones meet a daemon that is back.
+  daemon = "up";
+  await pass(200);
+  expect(status()).toBe("online");
+  expect(stream.dialAgain).toHaveBeenCalled();
+});
+
+it("never calls a daemon offline that takes 3 seconds, and comes back to one", async () => {
+  const seen = new Set<string>();
+  const stop = useShell.subscribe((state) => seen.add(state.daemonStatus));
+  daemon = "slow";
+  await pass(30_000);
+  expect(seen).not.toContain("offline");
+  stop();
+
+  daemon = "up";
+  await pass(5000);
+  await lose("mute");
+  daemon = "slow";
+  await pass(1500 + 3000);
+  expect(status()).toBe("online");
 });
 
 it("asks as seldom as before while the daemon answers", async () => {

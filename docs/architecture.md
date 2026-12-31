@@ -161,6 +161,11 @@ unanswered after 4 seconds.
 | It does not | after 1.5 s, also while the last one still waits; 5 s in a hidden window |
 | Focus, the window shown again, the network back, a tap while offline, **Try now** | at once |
 
+When a check hangs and the daemon counts as offline, five short ones (1.5 s)
+follow at once, one time. A browser keeps idle connections and takes one of them
+for the next request; after a silent loss they are all dead, and this uses them
+up together instead of one with each check.
+
 WebSockets are not dialled meanwhile. WebKit dials one at a time for each
 address, and one that hangs keeps the next waiting for ten seconds even after
 `close()`. So the event stream waits for a check that is answered

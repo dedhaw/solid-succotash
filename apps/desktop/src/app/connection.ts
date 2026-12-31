@@ -7,7 +7,7 @@
  * are dialled again only once the daemon has answered (lib/events.ts).
  */
 import { useEffect } from "react";
-import { daemonReady, dropReads, onDaemonChange, pingDaemon } from "../lib/daemon";
+import { daemonReady, dropReads, onDaemonChange, PING_TIMEOUT_MS, pingDaemon } from "../lib/daemon";
 import { dialAgain, onStreamClosed } from "../lib/events";
 import { useShell } from "./store";
 
@@ -15,6 +15,12 @@ import { useShell } from "./store";
 const CHECK_MS = 5000;
 /** Between tries while it does not. */
 export const TRY_MS = 1500;
+/**
+ * How many short checks follow the first one that hung. A browser keeps idle
+ * connections, six at most to one address, and takes one of them for the next
+ * request. After a silent loss they are all dead, and each would cost a check.
+ */
+const FLUSH = 5;
 /** Coming back to the window and tapping it say the same thing: one try for both. */
 const NUDGE_MS = 300;
 
@@ -39,7 +45,7 @@ export function useDaemonConnection() {
 
     const plan = (ms = online() || document.hidden ? CHECK_MS : TRY_MS) => {
       clearTimeout(timer);
-      timer = setTimeout(check, ms);
+      timer = setTimeout(() => void check(), ms);
     };
     /** Drops the checks under way: their answers are late, or about another daemon. */
     const drop = () => {
@@ -47,12 +53,13 @@ export function useDaemonConnection() {
       waiting.clear();
       for (const one of late) one.abort();
     };
-    const check = async () => {
+    const check = async (limit = PING_TIMEOUT_MS) => {
       started = true;
+      const asked = Date.now();
       const mine = new AbortController();
       waiting.add(mine);
       plan();
-      const answered = await pingDaemon(mine.signal);
+      const answered = await pingDaemon(mine.signal, limit);
       if (!waiting.delete(mine)) return;
       if (answered) {
         drop();
@@ -63,9 +70,16 @@ export function useDaemonConnection() {
       } else if (!online() || waiting.size === 0) {
         // (While online, a newer check still under way decides.) Reads that got
         // no answer either are ended: they would keep the checks from getting out.
-        if (dropReads()) missed = true;
+        // A short check says nothing about them: the daemon may only be slow.
+        if (limit === PING_TIMEOUT_MS && dropReads()) missed = true;
+        if (useShell.getState().daemonStatus === "offline") return;
         setStatus("offline");
+        // From now on more often. (The next check is planned as each one starts:
+        // one that fails must not put it off.)
         plan();
+        if (Date.now() - asked >= limit) {
+          for (let n = 0; n < FLUSH; n++) void check(TRY_MS);
+        }
       }
     };
     const nudge = () => {
@@ -90,7 +104,7 @@ export function useDaemonConnection() {
     window.addEventListener("online", nudge);
     document.addEventListener("visibilitychange", nudge);
     document.addEventListener("pointerdown", tapped, true);
-    tryAgain = check;
+    tryAgain = () => check();
     let stopped = false;
     void daemonReady().then(() => {
       if (!stopped && !started) void check();
