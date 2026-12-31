@@ -5,6 +5,7 @@
  * uncommitted (a folder shows it while closed); a click opens the file in an
  * editor tab, in that worktree.
  */
+
 import { Braces, ChevronRight, Code, File, FileText, Folder, Shapes } from "lucide-react";
 import {
   type ComponentType,
@@ -14,12 +15,14 @@ import {
   useRef,
   useState,
 } from "react";
+import { leaveTrayMenu } from "../../app/shell/leaveTrayMenu";
 import { Loader } from "../../app/ui/Loader";
 import { activeTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import { DIAGRAMS_DIR, isDiagramFile } from "../diagrams/names";
 import { openDiagram } from "../diagrams/ref";
 import { type Entry, listDir } from "../editor/api";
+import { parentOf, useFileDrop } from "../editor/fileDrop";
 import { type ChangeStatus, changeMarks, type FileChange } from "./changes";
 import { useEnv, useTrayWorktree } from "./data";
 import { Fold } from "./motion";
@@ -52,6 +55,10 @@ const LOOKS: Record<string, Look> = {
   yml: DATA,
   css: [Braces, "var(--pop)"],
   excalidraw: [Shapes, "var(--ok)"],
+  mts: CODE,
+  cts: CODE,
+  cjs: CODE,
+  jsonc: DATA,
   md: TEXT,
   txt: TEXT,
 };
@@ -181,10 +188,20 @@ export function FilesTab({ active }: { active: boolean }) {
     setExpanded(next);
   };
 
+  // Shows what was added: its folder is opened, or listed again.
+  const drop = useFileDrop(root, (dir) => {
+    if (dir && !expandedNow.current.has(dir)) {
+      expandedNow.current = new Set(expandedNow.current).add(dir);
+      setExpanded(expandedNow.current);
+    }
+    void load(dir);
+  });
+
   const open = (path: string) => {
     if (!root) return;
     setPicked(path);
     openFile(root, path);
+    leaveTrayMenu();
   };
 
   const dot = (path: string) => {
@@ -223,6 +240,8 @@ export function FilesTab({ active }: { active: boolean }) {
                   className="env-row is-dir"
                   style={pad}
                   aria-expanded={isOpen}
+                  data-dir={entry.path}
+                  data-dropping={drop.over === entry.path || undefined}
                   title={entry.path}
                   onClick={() => toggle(entry.path)}
                 >
@@ -249,6 +268,7 @@ export function FilesTab({ active }: { active: boolean }) {
               className={`env-row${entry.path === selected ? " is-sel" : ""}`}
               style={pad}
               title={entry.path}
+              data-dir={parentOf(entry.path)}
               aria-current={entry.path === selected ? "true" : undefined}
               aria-label={changed ? `${entry.name}, ${changed}` : undefined}
               onClick={() => open(entry.path)}
@@ -277,11 +297,15 @@ export function FilesTab({ active }: { active: boolean }) {
         <Loader size="inline" label="Loading files…" />
       </div>
     );
-  if (top && !top.error && top.entries.length === 0)
-    return <div className="env-none">No files</div>;
+  const empty = top && !top.error && top.entries.length === 0;
   return (
-    <nav className="env-files" aria-label="Files">
-      {level("", 0)}
+    <nav
+      className="env-files"
+      aria-label="Files"
+      data-dropping={drop.over === "" || undefined}
+      {...drop.handlers}
+    >
+      {empty ? <div className="env-none">No files</div> : level("", 0)}
     </nav>
   );
 }

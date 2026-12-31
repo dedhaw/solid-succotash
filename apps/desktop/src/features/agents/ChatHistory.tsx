@@ -10,8 +10,10 @@
  * reached with Tab. The view does the work (`onOpen`, `onRename`,
  * `onRemove`); this draws the list and says what was chosen.
  */
+
 import { Check, GitFork, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { isComposing } from "../../app/commands";
 import { chatsOf, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { ago } from "../attention/store";
 import { AgentLogo } from "./AgentLogo";
@@ -159,7 +161,7 @@ export function ChatHistory({
       role="dialog"
       aria-label="Chat history"
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
+        if (event.key !== "Escape" || isComposing(event)) return;
         // This Escape is the list's: it does not stop the agent's turn too.
         event.preventDefault();
         event.stopPropagation();
@@ -234,7 +236,7 @@ export function ChatHistory({
                   onFocus={(event) => event.currentTarget.select()}
                   onChange={(event) => setNaming({ id: chat.id, title: event.target.value })}
                   onKeyDown={(event) => {
-                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                    if (event.key !== "Enter" || isComposing(event)) return;
                     event.preventDefault();
                     rename(chat);
                   }}

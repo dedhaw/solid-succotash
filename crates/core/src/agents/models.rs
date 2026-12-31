@@ -155,6 +155,7 @@ fn add(models: &mut Vec<AgentModel>, id: &str, name: Option<&str>, description: 
             .unwrap_or_else(|| id.to_string()),
         description: description.and_then(|text| bounded(text, MAX_DESCRIPTION_CHARS)),
         effort_levels: Vec::new(),
+        text_only: false,
     });
 }
 
@@ -163,21 +164,25 @@ fn claude_effort_levels(entry: &Value) -> Vec<String> {
     if entry["supportsEffort"] != true {
         return Vec::new();
     }
+    let levels = entry["supportedEffortLevels"].as_array();
+    effort_levels(levels.into_iter().flatten())
+}
+
+/// The effort levels of one entry of Codex's list, in its order.
+fn codex_effort_levels(entry: &Value) -> Vec<String> {
+    let levels = entry["supported_reasoning_levels"].as_array();
+    effort_levels(levels.into_iter().flatten().map(|level| &level["effort"]))
+}
+
+/// The words among `listed` that name a level, each once.
+fn effort_levels<'a>(listed: impl Iterator<Item = &'a Value>) -> Vec<String> {
     let mut levels: Vec<String> = Vec::new();
-    for level in entry["supportedEffortLevels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        match level.as_str() {
-            Some(level)
-                if levels.len() < MAX_EFFORT_LEVELS
-                    && is_effort_level(level)
-                    && !levels.iter().any(|known| known == level) =>
-            {
-                levels.push(level.to_string());
-            }
-            _ => {}
+    for level in listed.filter_map(Value::as_str) {
+        if levels.len() < MAX_EFFORT_LEVELS
+            && is_effort_level(level)
+            && !levels.iter().any(|known| known == level)
+        {
+            levels.push(level.to_string());
         }
     }
     levels
@@ -221,12 +226,18 @@ pub(super) fn parse_codex(output: &[u8]) -> Option<Vec<AgentModel>> {
         let Some(slug) = entry["slug"].as_str() else {
             continue;
         };
+        let before = models.len();
         add(
             &mut models,
             slug,
             entry["display_name"].as_str(),
             entry["description"].as_str(),
         );
+        if let Some(model) = models.get_mut(before) {
+            model.effort_levels = codex_effort_levels(entry);
+            let takes = entry["input_modalities"].as_array();
+            model.text_only = takes.is_some_and(|takes| !takes.iter().any(|one| one == "image"));
+        }
     }
     Some(models)
 }
@@ -467,6 +478,7 @@ mod tests {
                     name: "Opus 5.5".into(),
                     description: Some("For complex work and everyday tasks".into()),
                     effort_levels: vec!["low".into(), "medium".into(), "max".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "sonnet".into(),
@@ -474,12 +486,14 @@ mod tests {
                     description: Some("Most efficient for simpler tasks".into()),
                     // Only what can be the name of a level, once.
                     effort_levels: vec!["low".into(), "high".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "claude-haiku-4-5-20251001".into(),
                     name: "Haiku 4.5".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
             ]
         );
@@ -567,8 +581,14 @@ mod tests {
                   "description": "Hidden.", "visibility": "hide" },
                 { "slug": "gpt-6-luna", "display_name": "GPT-6-Luna",
                   "description": "Fast and affordable model for easier tasks.",
-                  "visibility": "list", "base_instructions": "a very long text" },
+                  "visibility": "list", "base_instructions": "a very long text",
+                  "default_reasoning_level": "medium",
+                  "supported_reasoning_levels": [
+                      { "effort": "low", "description": "Fast" }, { "effort": "xhigh" },
+                      { "effort": "low" }, { "effort": "not a level" }, {}, "max"] },
                 { "slug": "gpt-plain", "visibility": "list" },
+                { "slug": "gpt-sees", "visibility": "list", "input_modalities": ["text", "image"] },
+                { "slug": "gpt-reads", "visibility": "list", "input_modalities": ["text"] },
                 { "slug": "no-visibility", "display_name": "Nope" },
                 { "display_name": "No slug", "visibility": "list" },
                 "not an object",
@@ -582,13 +602,29 @@ mod tests {
                     id: "gpt-6-luna".into(),
                     name: "GPT-6-Luna".into(),
                     description: Some("Fast and affordable model for easier tasks.".into()),
-                    effort_levels: Vec::new(),
+                    effort_levels: vec!["low".into(), "xhigh".into()],
+                    text_only: false,
                 },
                 AgentModel {
                     id: "gpt-plain".into(),
                     name: "gpt-plain".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
+                },
+                AgentModel {
+                    id: "gpt-sees".into(),
+                    name: "gpt-sees".into(),
+                    description: None,
+                    effort_levels: Vec::new(),
+                    text_only: false,
+                },
+                AgentModel {
+                    id: "gpt-reads".into(),
+                    name: "gpt-reads".into(),
+                    description: None,
+                    effort_levels: Vec::new(),
+                    text_only: true,
                 },
             ]
         );
@@ -611,12 +647,14 @@ mod tests {
                     name: "Gemini Neon (High)".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
                 AgentModel {
                     id: "gemini-4-neon-low".into(),
                     name: "Gemini Neon (Low)".into(),
                     description: None,
                     effort_levels: Vec::new(),
+                    text_only: false,
                 },
             ]
         );

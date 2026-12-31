@@ -32,9 +32,9 @@ url.workspace = true
 uuid.workspace = true
 which.workspace = true
 
-# The terminal service asks the system what runs in a pty (macOS: sysctl,
-# proc_pidinfo), and copying into a new worktree must not follow links
-# (O_NOFOLLOW, clonefile). Already in the tree through portable-pty.
+# The terminal service signals processes, and asks the system what runs in a
+# pty (macOS: sysctl, proc_pidinfo); copying into a new worktree must not follow
+# links (O_NOFOLLOW, clonefile). Already in the tree through portable-pty.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

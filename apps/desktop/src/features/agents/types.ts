@@ -14,8 +14,23 @@ export interface Provider {
   can_logout: boolean;
   /** False for providers the user defined in `agents/providers.toml`. */
   builtin: boolean;
+  /** True when it can run as a chat. Missing: an older daemon, which cannot. */
+  chat?: boolean;
   /** True when a chat message to it can carry pictures. Missing: an older daemon, which cannot. */
   images?: boolean;
+  /** False: its chats have no mode. Missing: an older daemon, where every chat has one. */
+  modes?: boolean;
+}
+
+/** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */
+export interface AgentReport {
+  state: "working" | "needs" | "done" | "idle" | "failed";
+  /** It waits for the answer to a question rather than for a permission. */
+  question: boolean;
+  /** What it waits for, in its own words, when it gives any. */
+  message: string | null;
+  /** Since when, ms since the epoch (the daemon's clock). */
+  at_ms: number;
 }
 
 export type SessionStatus = "running" | "finished" | "failed";
@@ -38,10 +53,23 @@ export interface Session {
   /** Null while running, and when the process was killed. */
   exit_code: number | null;
   started_at_ms: number;
+  /** The effort level it was started with. Missing: the CLI's own default. */
+  effort?: string;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
   /** The model it was started with; null or missing (an older daemon): the CLI's own default. */
   model?: string | null;
+  /** The last thing the agent said about itself. Missing: nothing, or it has ended. */
+  report?: AgentReport;
+}
+
+/**
+ * How a terminal agent is doing: what it says itself while it runs, "working"
+ * when it says nothing (its CLI does not report), and how it ended after that.
+ */
+export function sessionState(session: Pick<Session, "status" | "report">): AgentReport["state"] {
+  if (session.status === "running") return session.report?.state ?? "working";
+  return session.status === "failed" ? "failed" : "done";
 }
 
 /** One model a provider's CLI lists. */
@@ -52,6 +80,8 @@ export interface AgentModel {
   description: string | null;
   /** The effort levels it has, least first. Missing: none, or an older daemon. */
   effort_levels?: string[];
+  /** The CLI says that it takes no pictures. Missing: it does, or nobody knows. */
+  text_only?: boolean;
 }
 
 /**
@@ -88,6 +118,8 @@ export interface StartSession {
   title?: string;
   /** Omit for the CLI's own default. */
   model?: string;
+  /** One of the model's `effort_levels`. Omit for the CLI's own default. */
+  effort?: string;
 }
 
 /** Answer of both sign-in and sign-out: the terminal the provider's command runs in. */

@@ -249,6 +249,16 @@ input:focus-visible {
   }
 }
 
+/* All that a dialog covers, made inert as one (App.tsx). It takes no part in the layout. */
+.shell-behind {
+  display: contents;
+}
+
+/* A cover holds the keyboard until one of its controls has it: no ring around all of it. */
+[data-cover]:focus {
+  outline: none;
+}
+
 .settings {
   position: fixed;
   inset: var(--topbar-h) 0 0;
@@ -308,8 +318,22 @@ input:focus-visible {
 }
 
 .single {
+  /* Holds the panel's hidden labels, which would otherwise make the page scroll too. */
+  position: relative;
   height: 100%;
   overflow: auto;
+}
+
+/* A settings page has no margin of its own: `.settings-body` gives it one in
+   Settings, this in a window of its own. The agents list is such a page too. */
+.single-page,
+.single > .agents {
+  padding: var(--space-5);
+}
+
+.single.widget > .single-page,
+.single.widget > .agents {
+  padding: var(--space-3);
 }
 
 .single.widget {

@@ -616,7 +616,7 @@ pub(super) async fn run(
     args: &[&str],
 ) -> std::result::Result<String, String> {
     let mut command = command(options, dir, args);
-    let child = command.spawn().map_err(|error| not_started(&error, dir))?;
+    let child = crate::process::spawn(&mut command).map_err(|error| not_started(&error, dir))?;
     // Dropping the wait on a timeout stops gh (`kill_on_drop`).
     let finished = tokio::time::timeout(options.timeout, child.wait_with_output())
         .await

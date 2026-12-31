@@ -1,5 +1,6 @@
-import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader } from "../../app/ui/Loader";
+import { Lazy, lazySource } from "../../app/ui/lazyView";
 import type { DiagramCanvasProps } from "./DiagramCanvas";
 
 /**
@@ -7,38 +8,14 @@ import type { DiagramCanvasProps } from "./DiagramCanvas";
  * Its fonts are served by this app (see `vite-excalidraw-assets.ts`); without
  * the asset path it would fetch them from a public CDN.
  */
-const LazyCanvas = lazy(() => {
+const editor = lazySource<DiagramCanvasProps>("The diagram editor", () => {
   (window as { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH =
     `${import.meta.env.BASE_URL}excalidraw-assets/`;
-  return import("./DiagramCanvas");
+  return import("./DiagramCanvas").then((module) => module.default);
 });
 
-class CanvasBoundary extends Component<{ children: ReactNode }, { message: string | null }> {
-  state = { message: null as string | null };
-
-  static getDerivedStateFromError(error: unknown) {
-    return { message: error instanceof Error ? error.message : String(error) };
-  }
-
-  render() {
-    if (this.state.message === null) return this.props.children;
-    return (
-      <p className="dg-message" role="alert">
-        <strong>The diagram editor could not start.</strong>
-        {this.state.message}
-      </p>
-    );
-  }
-}
-
 export function Canvas(props: DiagramCanvasProps) {
-  return (
-    <CanvasBoundary>
-      <Suspense fallback={<Loader label="Loading…" fill />}>
-        <LazyCanvas {...props} />
-      </Suspense>
-    </CanvasBoundary>
-  );
+  return <Lazy source={editor} props={props} fallback={<Loader label="Loading…" fill />} />;
 }
 
 const LIGHT = "(prefers-color-scheme: light)";

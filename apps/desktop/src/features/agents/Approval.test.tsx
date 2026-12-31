@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import { ApprovalRow } from "./Approval";
-import type { PermissionItem } from "./chat";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DaemonError } from "../../lib/daemon";
+import { ApprovalRow, type LoadWhole } from "./Approval";
+import type { PermissionDetail, PermissionItem } from "./chat";
 
 const ask = (more: Partial<PermissionItem> = {}): PermissionItem => ({
   id: "p",
@@ -16,9 +17,16 @@ const ask = (more: Partial<PermissionItem> = {}): PermissionItem => ({
   ...more,
 });
 
-function draw(item: PermissionItem, onAnswer = vi.fn()) {
+function draw(item: PermissionItem, onAnswer = vi.fn(), onWhole?: LoadWhole) {
   const row = (next: PermissionItem) => (
-    <ApprovalRow item={next} fresh={false} harness="Claude" root="/code/app" onAnswer={onAnswer} />
+    <ApprovalRow
+      item={next}
+      fresh={false}
+      harness="Claude"
+      root="/code/app"
+      onAnswer={onAnswer}
+      onWhole={onWhole}
+    />
   );
   const { rerender } = render(row(item));
   return { onAnswer, redraw: (next: PermissionItem) => rerender(row(next)) };
@@ -32,6 +40,26 @@ describe("what a request asks", () => {
     expect(screen.getByRole("group", { name: "Claude wants to run a command" })).toBeVisible();
     expect(document.querySelector(".ag-approval-cmd")).toHaveTextContent("npm i");
     expect(card().querySelector(".ag-approval-wide")).toBeNull();
+  });
+
+  it("does not play down what Codex asks for", () => {
+    const title = (more: Partial<PermissionItem>) => {
+      const { container, unmount } = render(
+        <ApprovalRow item={ask(more)} fresh={false} harness="Codex" root="/w" onAnswer={vi.fn()} />,
+      );
+      const name = container.querySelector(".ag-approval-title")?.textContent;
+      unmount();
+      return name;
+    };
+    expect(title({ tool: "Delete", kind: "edit", target: "a.ts" })).toBe(
+      "Codex wants to delete a file",
+    );
+    expect(title({ tool: "Network", kind: "fetch", target: "https://example.com" })).toBe(
+      "Codex wants to let a command use the network",
+    );
+    expect(title({ tool: "Edit", kind: "edit", target: "3 files", calls: ["1", "2", "3"] })).toBe(
+      "Codex wants to change files",
+    );
   });
 
   it("is the whole of a command too long for the target, with what it is for", () => {
@@ -48,7 +76,38 @@ describe("what a request asks", () => {
     expect(block.textContent).toBe(text);
     // It scrolls, so the keyboard can get to it.
     expect(block).toHaveAttribute("tabindex", "0");
-    expect(screen.getByText("There is more than is shown here.")).toBeInTheDocument();
+    expect(screen.getByText(/There is more than is shown here\./)).toBeInTheDocument();
+  });
+
+  it("says above it what else the call has, a warning as one", () => {
+    const outside = "Runs outside the sandbox: its limits on files and the network do not apply.";
+    const notes = [
+      { text: outside, warning: true },
+      { text: '`cwd`: "\u202e/"', warning: true },
+      { text: "May run for 600 seconds." },
+    ];
+    draw(ask({ detail: { type: "command", text: "npm i", notes } }));
+    const said = within(card()).getAllByRole("listitem");
+    expect(said.map((note) => note.textContent)).toEqual([
+      outside,
+      '`cwd`: "‹U+202E›/"',
+      "May run for 600 seconds.",
+    ]);
+    expect(said.map((note) => note.dataset.warning)).toEqual(["true", "true", undefined]);
+    const command = screen.getByText("npm i");
+    expect(said[0]?.compareDocumentPosition(command)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+  });
+
+  it("says it of an edit and a plan too", () => {
+    const notes = [{ text: "Changes every place in the file that has this text.", warning: true }];
+    const hunks = [{ old_start: 0, new_start: 0, lines: ["-old", "+new"] }];
+    const { redraw } = draw(
+      ask({ kind: "edit", detail: { type: "diff", path: "a.ts", hunks, notes } }),
+    );
+    expect(screen.getByText(/^Changes every place/)).toBeInTheDocument();
+    redraw(ask({ detail: { type: "plan", text: "# Plan", notes: [{ text: "`mode`: 1" }] } }));
+    expect(screen.getByText("`mode`: 1")).toBeInTheDocument();
   });
 
   it("is the change to a file, under its path", () => {
@@ -252,5 +311,115 @@ describe("a plan", () => {
     expect(screen.getByRole("heading", { name: "Steps" })).toBeInTheDocument();
     redraw(plan({ status: "denied" }));
     expect(screen.getByText("Kept planning")).toBeInTheDocument();
+  });
+});
+
+describe("a request the daemon sent only the start of", () => {
+  const cutItem = ask({
+    detail: { type: "command", text: "echo start", truncated: true },
+    suggestions: [{ id: "s0", label: "Always allow `echo *` in this chat" }],
+  });
+  const all: PermissionDetail = { type: "command", text: "echo start\nrm -rf build" };
+  const allowing = () => screen.queryAllByRole("button", { name: /allow/i });
+  /** Gives the box with the command a size, as a browser would. */
+  function sized(scrollHeight: number, clientHeight: number) {
+    const of = (value: number) =>
+      function (this: Element) {
+        return this.classList.contains("ag-approval-cmd") ? value : 0;
+      };
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(of(scrollHeight));
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(of(clientHeight));
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("can only be denied until all of it was loaded and scrolled through", async () => {
+    sized(900, 100);
+    const load = vi.fn().mockResolvedValue(all);
+    const { onAnswer } = draw(cutItem, vi.fn(), load);
+    expect(allowing()).toEqual([]);
+    screen.getByRole("button", { name: "Deny" }).focus();
+    await userEvent.keyboard("a");
+    await userEvent.keyboard("y");
+    expect(onAnswer).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show all of it" }));
+    expect(load).toHaveBeenCalledWith("r1");
+    const box = await screen.findByRole("region", { name: "The command" });
+    await waitFor(() => expect(box.textContent).toBe(all.text));
+    expect(box).toHaveFocus();
+    expect(allowing()).toEqual([]);
+    expect(screen.getByText(/scroll to its end/)).toBeInTheDocument();
+
+    box.scrollTop = 400;
+    fireEvent.scroll(box);
+    expect(allowing()).toEqual([]);
+    box.scrollTop = 800;
+    fireEvent.scroll(box);
+    expect(allowing()).toHaveLength(2);
+    // What was read stays read.
+    box.scrollTop = 0;
+    fireEvent.scroll(box);
+    await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(onAnswer).toHaveBeenCalledWith(cutItem, "allow");
+  });
+
+  it("can be allowed at once when all of it is in sight", async () => {
+    const long = { ...cutItem, detail: { ...cutItem.detail, text: "a\nb\nc" } as PermissionDetail };
+    draw(long, vi.fn(), async () => all);
+    // The number of lines of a part would read as that of the whole.
+    expect(screen.queryByText(/lines\./)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show all of it" }));
+    await waitFor(() => expect(allowing()).toHaveLength(2));
+    expect(screen.getByText("2 lines.")).toBeInTheDocument();
+    expect(screen.queryByText(/There is more than is shown here/)).toBeNull();
+  });
+
+  it("does not count as seen in a tab that is not on screen", async () => {
+    const seen = vi.fn(() => false);
+    Object.assign(Element.prototype, { checkVisibility: seen });
+    try {
+      draw(cutItem, vi.fn(), async () => all);
+      await userEvent.click(screen.getByRole("button", { name: "Show all of it" }));
+      await screen.findByText(/scroll to its end/);
+      expect(allowing()).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "checkVisibility");
+    }
+  });
+
+  it.each([
+    ["the daemon no longer has it", new DaemonError(404, "not_found", "gone"), /no longer has/],
+    ["the daemon is too old to ask", new DaemonError(405, "", "no such method"), /no longer has/],
+    ["it is too long to show", new DaemonError(400, "invalid", "too long"), /too much for the app/],
+  ])("can only be denied, and says why, when %s", async (_, error, why) => {
+    const { onAnswer } = draw(cutItem, vi.fn(), () => Promise.reject(error));
+    await userEvent.click(screen.getByRole("button", { name: "Show all of it" }));
+    expect(await screen.findByText(why)).toBeInTheDocument();
+    expect(allowing()).toEqual([]);
+    expect(screen.queryByRole("button", { name: /Show all|Try again/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await userEvent.keyboard("{Enter}");
+    expect(onAnswer).toHaveBeenCalledWith(cutItem, "deny", undefined);
+  });
+
+  it("can be loaded again after the connection failed", async () => {
+    const load = vi.fn().mockRejectedValueOnce(new TypeError("offline")).mockResolvedValue(all);
+    draw(cutItem, vi.fn(), load);
+    await userEvent.click(screen.getByRole("button", { name: "Show all of it" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(allowing()).toHaveLength(2));
+  });
+
+  it.each<PermissionDetail>([
+    { type: "diff", path: "a.ts", hunks: [], truncated: true },
+    { type: "content", path: "a.ts", text: "a", truncated: true },
+    { type: "plan", text: "a", truncated: true },
+    { type: "json", text: "{", truncated: true },
+  ])("is held back for a $type too", (detail) => {
+    draw(ask({ detail }));
+    expect(screen.queryByRole("button", { name: /allow|approve/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Show all of it" })).toBeInTheDocument();
   });
 });

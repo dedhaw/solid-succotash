@@ -25,6 +25,10 @@ export interface ChatSettings {
   sleep_after_secs: number;
   /** Chats unused for this many days are deleted. 0: never. Missing on an older daemon, which deletes none. */
   delete_unused_days?: number;
+  /** The daemon's Mac does not sleep by itself while an agent works. Missing where that is not possible. */
+  keep_awake?: boolean;
+  /** It is being kept awake right now. Told by the daemon, never sent. */
+  awake_now?: boolean;
 }
 
 /** Chats that could be deleted, by id. */

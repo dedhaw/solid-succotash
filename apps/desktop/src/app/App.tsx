@@ -4,7 +4,8 @@ import { DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { Welcome } from "../features/welcome/Welcome";
 import { daemonReady, onDaemonChange, pingDaemon } from "../lib/daemon";
-import { CommandLayer } from "./commands";
+import { CommandLayer, isComposing } from "./commands";
+import { topCover, useCover, useCovered } from "./covers";
 import { Overlays } from "./overlays/Overlays";
 import { ShellCommands } from "./shell/commands";
 import { EnvTray } from "./shell/EnvTray";
@@ -60,17 +61,16 @@ function SettingsView() {
   const closeSettings = useShell((state) => state.closeSettings);
   const panels = featuresIn("settings");
   const open = settings !== null;
+  const dialog = useRef<HTMLDivElement>(null);
+  useCover("settings", open, dialog);
   // Escape closes the dialog, unless something drawn over it (the palette, a
-  // confirmation, a menu) is open and takes the key itself.
+  // confirmation, a menu or a list inside it) is open and takes the key itself.
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (
-        document.querySelector(
-          ".palette, .ov-scrim.ov-open, [role=menu]:not([inert]), [role=listbox]",
-        )
-      )
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
+      if (topCover() !== "settings") return;
+      if (document.querySelector("[role=menu]:not([inert]), [role=listbox]:not(.palette *)"))
         return;
       closeSettings();
     };
@@ -91,7 +91,7 @@ function SettingsView() {
   const current = findFeature(settings) ?? panels[0];
 
   return (
-    <div className="settings" role="dialog" aria-label="Settings">
+    <div className="settings" role="dialog" aria-label="Settings" ref={dialog}>
       <nav className="settings-nav" ref={nav}>
         <div className="settings-title">Settings</div>
         {panels.map((feature) => (
@@ -127,6 +127,11 @@ function Shell() {
   // Narrow screens only: the sidebar becomes a slide-over drawer (see mobile.css).
   const drawer = useDrawer();
   const opening = useRepoOpening((state) => state.opening);
+  const loading = useRef<HTMLDivElement>(null);
+  useCover("opening", opening !== null, loading);
+  // Out of reach while covered (covers.ts), but still mounted and updating.
+  const behindDialog = useCovered("dialog", "palette");
+  const stageCovered = useCovered("settings", "drawer", "opening");
   const trayShown = tray.open && !welcome;
   // Settings covers it where it is. Out of use meanwhile, so the keys and
   // presses meant for Settings do not close it.
@@ -151,29 +156,31 @@ function Shell() {
       data-tray-place={tray.place ?? "none"}
       data-drawer={drawer}
     >
-      <TopBar />
-      <div className="shell-main">
-        <div className="shell-welcome" inert={!welcome} aria-hidden={!welcome}>
-          <Welcome />
-        </div>
-        {/* Always mounted: terminals and editors keep their state behind the welcome screen. */}
-        <Stage shown={!welcome} />
-        {/* A repository is being opened: over the welcome screen or the stage until it is ready. */}
-        {opening ? (
-          <div className="shell-opening">
-            <Loader size="stage" label={`Opening ${opening.name}…`} immediate />
+      <div className="shell-behind" inert={behindDialog}>
+        <TopBar />
+        <div className="shell-main">
+          <div className="shell-welcome" inert={!welcome || stageCovered} aria-hidden={!welcome}>
+            <Welcome />
           </div>
-        ) : null}
-      </div>
-      <Sidebar open={sidebarShown} drawer={drawer} />
-      <EnvTray
-        shown={trayShown && !inSettings}
-        menu={tray.place === "menu"}
-        onToggle={tray.toggle}
-      />
+          {/* Always mounted: terminals and editors keep their state behind the welcome screen. */}
+          <Stage shown={!welcome} covered={stageCovered} />
+          {/* A repository is being opened: over the welcome screen or the stage until it is ready. */}
+          {opening ? (
+            <div className="shell-opening" ref={loading}>
+              <Loader size="stage" label={`Opening ${opening.name}…`} immediate />
+            </div>
+          ) : null}
+        </div>
+        <Sidebar open={sidebarShown} drawer={drawer} covered={inSettings} />
+        <EnvTray
+          shown={trayShown && !inSettings}
+          menu={tray.place === "menu"}
+          onToggle={tray.toggle}
+        />
 
-      <DrawerScrim />
-      <SettingsView />
+        <DrawerScrim />
+        <SettingsView />
+      </div>
       <ShellCommands />
       <WorktreeCommands />
       <CommandLayer />
@@ -198,7 +205,13 @@ export function App() {
         className={widget ? "single widget" : "single"}
         data-tauri-drag-region={widget || undefined}
       >
-        <single.Panel />
+        {single.area === "settings" ? (
+          <div className="single-page">
+            <single.Panel />
+          </div>
+        ) : (
+          <single.Panel />
+        )}
         {/* A pop-out window runs its own panel's commands; a widget is too small. */}
         {widget ? null : <CommandLayer />}
       </div>

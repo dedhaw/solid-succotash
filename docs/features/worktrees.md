@@ -7,7 +7,8 @@ and remove worktrees, and pick the one you are working in.
 
 The **Worktrees** page of Settings (it was a sidebar section before the
 workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
-its worktrees underneath.
+its worktrees underneath. In a narrow window a worktree's branch has a line of
+its own, with its workspace and the rest below it.
 
 - Type a path into the box at the bottom and press **Add** to register a
   repository. The path is absolute, or starts with `~/` for the home directory
@@ -123,7 +124,8 @@ is not shown has none (the field is absent).
 - A worktree that is removed or hidden leaves its workspace, and a workspace
   left empty is deleted. As with `shown`, membership is about the worktree,
   not the path: another worktree made later at the same path joins nothing by
-  inheritance.
+  inheritance. Listing takes a moment, so a worktree that joined after a
+  listing began is not taken out for being missing from it.
 - A shown worktree in no workspace (shown before there were workspaces, or by
   an older daemon) gets one of its own the next time it is listed.
 - Every change publishes `worktrees`/`changed` `{ repo }`.
@@ -247,8 +249,11 @@ wait for it.
 
 **What the user sees.** While it runs or after it failed, a notice at the top
 of the workspace says so, with **Show output** (its terminal) and, after a
-failure, **Run again**. A workspace that is not on screen gets a toast when
-its setup fails or waits. One that went well says nothing. **Run worktree
+failure, **Run again**. It stays beside the sidebar and within the stage: a
+long command scrolls in its box, and a long name is cut before the exit code is.
+Where the sidebar ends comes from `--stage-left` in `app/shell/stage.css`,
+which `app/mobile.css` sets to 0 where the sidebar is a drawer. A workspace
+that is not on screen gets a toast when its setup fails or waits. One that went well says nothing. **Run worktree
 setup** in the command palette, and the play button on a worktree's row in
 Settings, run it at any time, in the same terminal unless something else runs
 there by now.
@@ -421,6 +426,13 @@ Notes for callers:
   the window does each time something changed: with 160 worktrees the list
   takes tens of milliseconds instead of a second. Only the Worktrees page
   asks for `dirty`.
+- As many `git status` run at once as the machine has cores, whoever asks
+  (`worktrees/uncommitted.rs`). One that takes over a second no longer counts.
+  Requests that come together share the ones that have not begun, so five
+  clients cost little more than one, and `dirty` is never older than the
+  request.
+- The `git worktree list` of each repository is shared in the same way, with
+  turns of its own (`worktrees/looks.rs`), also with `?dirty=false`.
 - `POST /` fails with git's explanation when git reports a failure, also
   when git made the worktree first (a `post-checkout` hook that exits
   non-zero, a checkout that ran out of time). The worktree is then there all

@@ -116,7 +116,12 @@ function WorktreeRow({
           <span className="sr-only">{STATUS_WORDS[worktree.status]}</span>
           {pull ? <PullBadge pull={pull} /> : null}
           <span className="sb-meta">
-            <span className="sb-dot" data-status={worktree.status} aria-hidden="true" />
+            <span
+              className="sb-dot"
+              data-status={worktree.status}
+              data-unseen={worktree.unseen || undefined}
+              aria-hidden="true"
+            />
           </span>
         </button>
         {acts > 0 ? (
@@ -156,8 +161,8 @@ function AddWorktreeRow({
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const errorId = useId();
-  // Not the state: Enter disables the field, which takes its focus, which is
-  // a second request before the state has been drawn.
+  // Not the state: a second Return, or leaving the field, can come before the
+  // state has been drawn.
   const adding = useRef(false);
 
   useEffect(() => field.current?.focus(), []);
@@ -194,7 +199,10 @@ function AddWorktreeRow({
             aria-label={`New worktree in ${workspace.name}`}
             aria-describedby={error ? errorId : undefined}
             aria-invalid={error ? true : undefined}
-            disabled={busy}
+            // Not `disabled`, which would take the focus away: a refused name
+            // is there to be changed, or left with Escape.
+            readOnly={busy}
+            aria-busy={busy}
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
@@ -216,7 +224,8 @@ function AddWorktreeRow({
                 void commit(true);
               } else if (event.key === "Escape") {
                 event.preventDefault();
-                onDone(true);
+                // Under way: it can only be waited for.
+                if (!adding.current) onDone(true);
               }
             }}
           />

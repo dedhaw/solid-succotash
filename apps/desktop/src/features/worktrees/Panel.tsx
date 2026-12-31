@@ -975,6 +975,7 @@ export function WorktreesPanel() {
       title: "Add repository",
       group: "Worktrees",
       shortcut: "Mod+O",
+      over: ["settings"],
       keywords: ["open", "repo", "folder", "project"],
       run: () => request({ kind: "add" }),
     },
