@@ -22,7 +22,7 @@
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
 #                    The four ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
-#   BDD_REPOS        how many fixture repositories to create (default 50).
+#   BDD_REPOS        how many fixture repositories to create (default 65).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
 #                    `dev`: the Vite dev server, exactly as `make dev-web`.
 #   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
@@ -39,7 +39,7 @@ cd "$ROOT"
 
 UI_PORT="${BDD_UI_PORT:-1520}"
 DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
-REPOS="${BDD_REPOS:-50}"
+REPOS="${BDD_REPOS:-65}"
 ATTEST=(npx --no-install attest)
 
 say() { printf 'bdd: %s\n' "$*" >&2; }
@@ -154,6 +154,11 @@ for tool in tailscale zerotier-cli netbird; do
     >"$WORK/vpn/$tool"
   chmod +x "$WORK/vpn/$tool"
 done
+# The agent that scenarios talk to is a stand-in too.
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/claude.mjs" \
+  >"$WORK/bin/claude"
+chmod +x "$WORK/bin/claude"
 printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
 # A message to a real agent CLI is paid for, and may show an account. The daemon
 # looks for one in Homebrew's folder and the like, whatever its PATH says
@@ -185,7 +190,7 @@ say "starting workspaced on $HOST:$DAEMON_PORT"
 # which this computer does not know. As its own proxy it gets that call.
 serve() { # port, data dir
   HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
-    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
+    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/bin:$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
     exec ${BOX[@]+"${BOX[@]}"} "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
 }
 # What must not be in there: this computer's names, its addresses, the home path.
@@ -239,16 +244,10 @@ stand_ins "http://$HOST:$DAEMON_PORT"
 # The spare daemons: one per scenario that restarts its machine's daemon,
 # which the shared one cannot be. Each is stopped (SIGTERM, as a reboot does)
 # and started again on the same data when a file called `restart` appears in
-# its folder; `starts` counts how often it was started. They have a stand-in
-# for the `claude` CLI, so a scenario can talk to an agent.
-mkdir -p "$WORK/bin"
-printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/claude.mjs" \
-  >"$WORK/bin/claude"
-chmod +x "$WORK/bin/claude"
+# its folder; `starts` counts how often it was started.
 keep_spare() { # port, folder
   local pid="" starts=0
   trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait; exit 0' TERM INT
-  PATH="$WORK/bin:$PATH"
   while :; do
     serve "$1" "$2/data" >>"$2/daemon.log" 2>&1 &
     pid=$!
