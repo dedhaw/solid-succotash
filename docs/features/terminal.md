@@ -217,7 +217,9 @@ Client to daemon:
 
 The socket stays open after the process ends, and is closed by the daemon when
 the terminal is removed. A client that reconnects gets the scrollback again, so
-it should clear its screen first.
+it should clear its screen first. The app also dials again when the event
+stream was found dead, for example after sleep (`docs/architecture.md`, Event
+contract): a terminal's own connection says nothing when it is quiet.
 
 Several clients may be attached at once. They all see the same output; input
 from each is delivered in the order it arrives. There is one size per terminal:

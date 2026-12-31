@@ -15,6 +15,7 @@ import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
+import { onConnectionLost } from "../../lib/events";
 import { terminalSocketUrl } from "./api";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
@@ -136,17 +137,27 @@ export function TerminalView({
       };
       current.onerror = () => current.close();
       current.onclose = () => {
-        if (socket.current === current) socket.current = null;
-        if (disposed) return;
+        if (disposed || socket.current !== current) return;
+        socket.current = null;
         setConnected(false);
         disconnected.current?.();
         retry = setTimeout(connect, RECONNECT_MS);
       };
     };
     connect();
+    // Typing into a dead connection goes nowhere, and it can look open for
+    // many minutes. One that is already waiting to be dialled again is not here.
+    const stopWatching = onConnectionLost(() => {
+      const dead = socket.current;
+      if (!dead) return;
+      socket.current = null;
+      dead.close();
+      connect();
+    });
 
     return () => {
       disposed = true;
+      stopWatching();
       if (retry) clearTimeout(retry);
       const current = socket.current;
       socket.current = null;
