@@ -19,6 +19,7 @@
 //! sent to it, for as long as it is [`ChatSession::resumable`].
 
 pub mod claude;
+mod fork;
 mod images;
 mod store;
 
@@ -45,6 +46,7 @@ use super::{
     validate_title, validate_worktree, CommandRunner, ProviderDef,
 };
 use crate::{Context, Error, EventBus, Result};
+use fork::{Lineage, Point};
 pub use images::ImageData;
 use store::{Saved, Store};
 
@@ -244,6 +246,10 @@ pub enum Update {
     /// The agent says it is in a mode the app does not offer, named in the
     /// provider's word. [`Update::Mode`] says it is in a known one again.
     OtherMode(String),
+    /// The conversation now ends with the message the provider calls this:
+    /// what [`ChatAdapter::fork_args`] takes to copy it up to here. Comes
+    /// after the updates of the line it was read from.
+    At(String),
 }
 
 /// What is new about a running sub-agent, in [`Update::SubagentProgress`].
@@ -268,6 +274,15 @@ pub trait ChatAdapter: Send + Sync {
     /// [`Update::ProviderSession`]) in a new process. `None`: this provider
     /// cannot do that, and its chats end with the daemon.
     fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
+        None
+    }
+    /// Arguments added after [`ChatAdapter::args`] to start on a copy of the
+    /// conversation the provider calls `session_id`, under an id of its own,
+    /// which leaves that conversation as it is. The copy ends with the
+    /// message the provider calls `at` (see [`Update::At`]); `None`: with the
+    /// last one. `None` back: this provider cannot do that, and its chats
+    /// cannot be forked or rewound.
+    fn fork_args(&self, _session_id: &str, _at: Option<&str>) -> Option<Vec<String>> {
         None
     }
     /// The mode a chat starts in. `None`: this provider has no modes.
@@ -469,13 +484,15 @@ impl Launcher {
     /// conversation the provider calls `provider_session`, and gathers what
     /// that takes. The error is the reason, as the end of a sentence.
     /// `asked`: something was said in the chat, so there is a conversation
-    /// to pick up.
+    /// to pick up. `start`: the chat is a copy that has no conversation of
+    /// its own yet, and this is where it begins.
     fn prepare(
         &self,
         provider_id: &str,
         worktree: &str,
         provider_session: Option<&str>,
         asked: bool,
+        start: Option<&Point>,
     ) -> std::result::Result<Prepared, String> {
         let provider = find_definition(&self.agents_dir, provider_id)
             .map_err(|_| "its agent provider is no longer set up".to_string())?;
@@ -491,7 +508,13 @@ impl Launcher {
                 "worktree \"{worktree}\" is not a directory on this machine"
             ));
         }
+        let copied = start.and_then(|start| Some((start.session.as_deref()?, start)));
         let resume_args = match provider_session {
+            _ if copied.is_some() => copied
+                .and_then(|(session, start)| adapter.fork_args(session, start.at.as_deref()))
+                .ok_or_else(|| format!("{} cannot copy a conversation", provider.name))?,
+            // A copy from before anything was said: a new conversation.
+            _ if start.is_some() => Vec::new(),
             Some(session) => adapter.resume_args(session).ok_or_else(|| {
                 format!("{} cannot pick up an earlier conversation", provider.name)
             })?,
@@ -550,7 +573,8 @@ impl Launcher {
     /// done. `None` as the reason: there is no conversation to go back to.
     fn revivable(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
         let session = state.provider_session.as_deref();
-        if state.session.running || state.resume_refused || session.is_none() {
+        let start = state.lineage.start.as_ref();
+        if state.session.running || state.resume_refused || (session.is_none() && start.is_none()) {
             return Err(None);
         }
         self.prepare(
@@ -558,6 +582,7 @@ impl Launcher {
             &state.session.worktree,
             session,
             true,
+            start,
         )
         .map_err(Some)
     }
@@ -685,6 +710,11 @@ struct State {
     resume_refused: bool,
     /// When a `session` event last told what the agent is doing.
     activity_told: Option<Instant>,
+    /// What it takes to copy this chat, and to be a copy.
+    lineage: Lineage,
+    /// The first item of the turn that runs, and where the conversation was
+    /// when it began. `None` when no turn runs, or if that is not known.
+    turn_from: Option<(u64, Option<Point>)>,
 }
 
 impl Service {
@@ -904,6 +934,9 @@ impl Service {
                     context: None,
                     limits: Vec::new(),
                     other_mode: None,
+                    can_fork: can_fork(adapter.as_ref()),
+                    rewindable_from: None,
+                    forked_from: None,
                 },
                 published: None,
                 items: Vec::new(),
@@ -931,6 +964,8 @@ impl Service {
                 unproven: false,
                 resume_refused: false,
                 activity_told: None,
+                lineage: Lineage::empty(),
+                turn_from: None,
             }),
         });
 
@@ -998,7 +1033,7 @@ impl Service {
             let ended = {
                 let mut state = entry.state.lock().unwrap();
                 if !state.session.running {
-                    revive(&self.launcher, &entry, &mut state)?;
+                    revive(&self.launcher, &entry, &mut state, true)?;
                     return Ok(state.say_with(&text, kept));
                 }
                 if state.stdin.is_some() {
@@ -1725,6 +1760,7 @@ impl State {
         );
         saved.resume_refused = self.resume_refused;
         saved.note = self.note.clone();
+        saved.lineage = self.lineage.clone();
         saved
     }
 
@@ -1829,10 +1865,13 @@ impl State {
     /// Like [`State::say`], with the message's pictures.
     fn say_with(&mut self, text: &str, kept: images::Kept) -> ChatItem {
         let (images, data) = kept.sent();
+        self.turn_begins();
         let number = self.push(ChatItemBody::User {
             text: text.to_string(),
             images,
         });
+        self.lineage.said(number, self.first_item);
+        self.note_rewindable();
         // The transcript keeps the user's words; the agent also reads the note.
         let text = match self.note.take() {
             Some(note) if text.is_empty() => note,
@@ -1988,14 +2027,13 @@ impl State {
                 }
             }
             Update::ProviderSession(id) => {
-                // It ends up on a command line: only what an id looks like.
-                let plain = !id.is_empty()
-                    && id.chars().count() <= MAX_PROVIDER_SESSION_CHARS
-                    && !id.starts_with('-')
-                    && id
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'));
-                if plain && self.provider_session.as_deref() != Some(id.as_str()) {
+                // It ends up on a command line.
+                if plain_id(&id)
+                    && self.provider_session.as_deref() != Some(id.as_str())
+                    && self
+                        .lineage
+                        .in_session(&id, self.provider_session.is_some())
+                {
                     self.provider_session = Some(id);
                     self.store.mark_now(&self.session.id);
                 }
@@ -2255,8 +2293,8 @@ impl State {
                     },
                     !ok,
                 );
-                if cost_usd.is_some() {
-                    self.session.cost_usd = cost_usd;
+                if let Some(total) = cost_usd {
+                    self.session.cost_usd = Some(self.lineage.own_cost(total, turn_cost_usd));
                 }
                 self.unproven = false;
                 // A turn the agent started by itself answers no message: the
@@ -2265,6 +2303,9 @@ impl State {
                     self.owed = self.owed.saturating_sub(1);
                 }
                 self.turn_active = self.owed > 0;
+                if !self.turn_active {
+                    self.turn_from = None;
+                }
                 self.interrupting = false;
                 self.resting = if interrupted {
                     ChatStatus::Idle
@@ -2296,8 +2337,13 @@ impl State {
             Update::TurnStart => {
                 // Not for an agent that is leaving: its end settles the chat.
                 if self.session.running && !self.stopping {
+                    self.turn_begins();
                     self.turn_active = true;
                 }
+            }
+            Update::At(message) => {
+                self.lineage
+                    .moved_to(self.provider_session.as_deref(), message);
             }
             Update::Malformed => {
                 self.malformed += 1;
@@ -2540,6 +2586,7 @@ impl State {
             self.push(ChatItemBody::Error { message });
         }
         self.turn_active = false;
+        self.turn_from = None;
         self.owed = 0;
         self.interrupting = false;
         self.session.resumable = launcher.can_resume(self);
@@ -2562,6 +2609,7 @@ impl State {
         self.session.resumable = false;
         self.unproven = false;
         self.turn_active = false;
+        self.turn_from = None;
         self.owed = 0;
         self.interrupting = false;
         self.resting = ChatStatus::Failed;
@@ -2606,6 +2654,14 @@ fn restore(
     let id = saved.session.id.clone();
     let asked = next_item > 1;
     let settled_model = saved.session.requested_model.clone();
+    let mut lineage = saved.lineage;
+    if !asked && lineage.start.is_none() {
+        // Nothing was said in it: whatever saved it, this is where it is.
+        lineage.tip = Some(Point::default());
+    }
+    saved.session.can_fork = launcher
+        .adapter(&saved.session.provider, true)
+        .is_some_and(|adapter| can_fork(adapter.as_ref()));
     let mut state = State {
         events: events.clone(),
         provider_name: saved.provider_name,
@@ -2638,7 +2694,10 @@ fn restore(
         unproven: false,
         resume_refused: saved.resume_refused,
         activity_told: None,
+        lineage,
+        turn_from: None,
     };
+    state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
@@ -2711,7 +2770,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         mid_turn,
         asked,
     } = resume;
-    let (provider_id, worktree, provider_session, saved_mode, saved_model) = {
+    let (provider_id, worktree, provider_session, saved_mode, saved_model, start) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
@@ -2719,22 +2778,34 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             state.provider_session.clone(),
             state.session.mode,
             state.session.requested_model.clone(),
+            state.lineage.start.clone(),
         )
     };
+    if mid_turn && start.is_some() {
+        // A copy whose agent had not begun its first turn: there is no turn
+        // to go on with. It is as it was, and starts with the next message.
+        entry.state.lock().unwrap().stopping = true;
+    }
     // Stopped or removed by the user in the meantime: it stays ended.
     if entry.state.lock().unwrap().stopping {
         entry.finish(Some(0), &launcher);
         return;
     }
     let started = launcher
-        .prepare(&provider_id, &worktree, provider_session.as_deref(), asked)
+        .prepare(
+            &provider_id,
+            &worktree,
+            provider_session.as_deref(),
+            asked,
+            start.as_ref(),
+        )
         .and_then(|prepared| {
             launcher.launch(&prepared, &worktree, saved_mode, saved_model.as_deref())
         });
     let agent = match started {
         Ok((agent, mode)) => {
             let mut state = entry.state.lock().unwrap();
-            state.unproven = provider_session.is_some();
+            state.unproven = provider_session.is_some() || start.is_some();
             if state.session.mode != mode {
                 state.session.mode = mode;
                 state.publish_session();
@@ -2751,6 +2822,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
     if mid_turn {
         let mut state = entry.state.lock().unwrap();
         state.turn_active = state.owed > 0;
+        state.turn_from = None;
         // Stopped or interrupted by the user in the meantime: they do not
         // want it to go on.
         if state.stopping || state.interrupting {
@@ -2764,10 +2836,16 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
 }
 
 /// Starts the agent of an ended chat again, on the conversation it had, in
-/// the mode and with the model the session names. The chat is `running` and
-/// `working` from here on: the caller says the message that asked for this.
-/// Called with the chat's state locked, so nothing else sees it half done.
-fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Result<()> {
+/// the mode and with the model the session names. The chat is `running` from
+/// here on, and with `asked` also `working`: the caller says the message that
+/// asked for this. Called with the chat's state locked, so nothing else sees
+/// it half done.
+fn revive(
+    launcher: &Arc<Launcher>,
+    entry: &Arc<Entry>,
+    state: &mut State,
+    asked: bool,
+) -> Result<()> {
     let started = launcher.revivable(state).and_then(|prepared| {
         let model = state.session.requested_model.clone();
         launcher
@@ -2802,7 +2880,10 @@ fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Re
     state.session.resumable = false;
     state.session.mode = mode;
     // Its message is on its way: one `session` event says both.
-    state.turn_active = true;
+    if asked {
+        state.turn_begins();
+    }
+    state.turn_active = asked;
     state.publish_session();
     state.greet();
     let stop = state.stop.clone();
@@ -2852,6 +2933,22 @@ impl ChatCodec for NoCodec {
     ) -> Option<String> {
         None
     }
+}
+
+/// True for an id of the provider's that can be put on a command line: only
+/// what an id looks like.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= MAX_PROVIDER_SESSION_CHARS
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+/// See [`ChatSession::can_fork`].
+fn can_fork(adapter: &dyn ChatAdapter) -> bool {
+    adapter.fork_args("any", None).is_some()
 }
 
 /// How often a change of nothing but the thinking count is published.
@@ -3108,5 +3205,7 @@ fn validate_message(text: &str) -> Result<String> {
 mod claude_lines_tests;
 #[cfg(test)]
 mod failure_tests;
+#[cfg(test)]
+mod fork_tests;
 #[cfg(test)]
 mod tests;

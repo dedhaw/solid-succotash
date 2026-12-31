@@ -12,7 +12,7 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCommand, ChatCommandsQuery, ChatItem,
-    ChatSession, ChatTranscript, LoginStarted, Provider, ProviderModels, RenameChat,
+    ChatSession, ChatTranscript, ForkChat, LoginStarted, Provider, ProviderModels, RenameChat,
     SendChatMessage, Session, SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/worktrees", post(adopt_worktree))
         .route("/chats/{id}/model", post(set_chat_model))
         .route("/chats/{id}/title", post(rename_chat))
+        .route("/chats/{id}/fork", post(fork_chat))
         .route(
             "/chats/{id}/permissions/{request_id}",
             post(answer_permission),
@@ -181,6 +182,16 @@ async fn rename_chat(
     body: Result<Json<RenameChat>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
     Ok(Json(core.agents.chat.rename(&id, &json(body)?.title)?))
+}
+
+async fn fork_chat(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<ForkChat>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<ChatSession>)> {
+    let before = json(body)?.before_item;
+    let copy = core.agents.chat.fork(&id, before.as_deref())?;
+    Ok((StatusCode::CREATED, Json(copy)))
 }
 
 async fn adopt_worktree(

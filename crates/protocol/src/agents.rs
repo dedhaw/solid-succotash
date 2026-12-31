@@ -800,6 +800,39 @@ pub struct ChatSession {
     /// show this instead. Absent while the agent is in a mode the app knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_mode: Option<String>,
+    /// True if the provider can copy a conversation, so that this chat can
+    /// be forked: `POST /api/agents/chats/{id}/fork`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_fork: bool,
+    /// Id of the first `user` item the chat can be rewound to; it can be to
+    /// every later one too. Absent if there is none: nothing was said yet,
+    /// or everything was said before the daemon kept what this takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewindable_from: Option<String>,
+    /// The chat this one is a copy of. Absent if it is not one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ChatForkedFrom>,
+}
+
+/// Where a chat was copied from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatForkedFrom {
+    /// The source's id. The source may have been removed since.
+    pub id: String,
+    /// The source's title when the copy was made.
+    pub title: String,
+    /// The copy ends before one of the source's messages.
+    #[serde(default)]
+    pub rewound: bool,
+}
+
+/// Body of `POST /api/agents/chats/{id}/fork`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkChat {
+    /// Id of a `user` item: the copy ends just before it. Absent: all of the
+    /// chat, or while a turn runs all that came before that turn.
+    #[serde(default)]
+    pub before_item: Option<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use workspace_protocol::agents::{ChatItem, ChatSession, ChatStatus};
 
+use super::fork::Lineage;
 use crate::{Error, Result};
 
 /// Version of the file's shape. A file with another version is skipped.
@@ -52,6 +53,9 @@ pub(super) struct Saved {
     /// make a worktree for the work, or that the work was given one.
     #[serde(default)]
     pub note: Option<String>,
+    /// What it takes to copy the chat, and to be a copy.
+    #[serde(default)]
+    pub lineage: Lineage,
 }
 
 impl Saved {
@@ -75,6 +79,7 @@ impl Saved {
             next_item,
             items,
             note: None,
+            lineage: Lineage::default(),
         }
     }
 }
