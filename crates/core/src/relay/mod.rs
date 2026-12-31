@@ -619,10 +619,7 @@ mod tests {
         let error = service.connect(request, &local).await.unwrap_err();
         assert!(matches!(error, Error::OwnAddress(_)));
         let message = error.to_string();
-        assert!(
-            message.contains("(it answered 404"),
-            "{message}"
-        );
+        assert!(message.contains("(it answered 404"), "{message}");
         assert_eq!(service.status().state, RelayState::Disconnected);
     }
 
