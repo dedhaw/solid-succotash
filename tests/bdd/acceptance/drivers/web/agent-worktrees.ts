@@ -364,11 +364,20 @@ export const verbs = {
     const says = (branch: string) => list.find((row) => row.branch === branch)?.says ?? "";
 
     await selectBranch(ctx, body.repo, "main");
-    const agentsInMain = await trayAgents(
-      ctx,
-      "Read the agents of the main workspace",
-      `(value) => !value.names.some(${NAMES_AGENT})`,
-    );
+    // The tray stands beside an agent tab. When the agent's tab left main
+    // with it and a file is in front, main has no agent tab to bring forward,
+    // so the tray (which lists the agents of open tabs) has nobody of main to
+    // show: then the sidebar, which goes by where each agent lives, says it.
+    let agentsInMain: string[] = [];
+    try {
+      agentsInMain = await trayAgents(
+        ctx,
+        "Read the agents of the main workspace",
+        `(value) => !value.names.some(${NAMES_AGENT})`,
+      );
+    } catch {
+      agentsInMain = [];
+    }
     return {
       there: agentsThere.some(names) && names(says(body.branch)),
       inMain: agentsInMain.some(names) || names(says("main")),
