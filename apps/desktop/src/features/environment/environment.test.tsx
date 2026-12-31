@@ -711,7 +711,7 @@ describe("Agents", () => {
       "working",
     );
     // The terminal agent is a plain row; the other workspace's chat is not here.
-    expect(agents.getByRole("button", { name: "codex, working" })).toBeInTheDocument();
+    expect(agents.getByRole("button", { name: "codex, terminal, working" })).toBeInTheDocument();
     expect(agents.queryByRole("button", { name: /gemini/ })).toBeNull();
     expect(agents.getAllByRole("button", { name: /^(?!Close ).*Claude Code/ })).toHaveLength(2);
     expect(tray().getByRole("tab", { name: "Agents2" })).toBeInTheDocument();

@@ -13,6 +13,7 @@ import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
+import { keepListed, useLeftChats } from "../agents/leftChats";
 import type { Session } from "../agents/types";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { resetEnv, useEnv } from "./data";
@@ -263,9 +264,43 @@ describe("an agent row's X", () => {
     const before = tabs().map((tab) => tab.id);
 
     await userEvent.click(await page().findByRole("button", { name: "Close Claude Code" }));
-    await userEvent.click(await page().findByRole("button", { name: "Close Codex" }));
+    await userEvent.click(await page().findByRole("button", { name: "Close Codex, terminal" }));
     await waitFor(() => expect(posted).toEqual(["chat c1", "terminal t9"]));
     // No tab of either was there to close.
     expect(tabs().map((tab) => tab.id)).toEqual(before);
+  });
+});
+
+describe("a chat left for another harness", () => {
+  it("stays in the list beside a terminal agent of the same harness, until its X", async () => {
+    // Ended, as a chat is when its tab goes on with another harness.
+    routes["/api/agents/chats"] = () => [
+      chat({ id: "left", provider: "codex", title: "hey", status: "done", running: false }),
+      chat({ id: "old", title: "older", status: "done", running: false }),
+    ];
+    routes["/api/agents/sessions"] = () => [terminal()];
+    act(() => keepListed("left"));
+    render(<EnvTray shown />);
+
+    // The two are told apart, and other ended chats are still history.
+    const row = await page().findByRole("button", { name: /^hey, Codex/ });
+    const inTerminal = await page().findByRole("button", { name: /^Codex, terminal/ });
+    expect(inTerminal).toHaveTextContent("Terminal");
+    expect(row).not.toHaveTextContent("Terminal");
+    expect(page().queryByRole("button", { name: /older/ })).toBeNull();
+
+    // A click brings the chat back, not the terminal agent.
+    await userEvent.click(row);
+    const refs = () =>
+      useWorkspace
+        .getState()
+        .panes.flatMap((pane) => pane.tabs)
+        .map((tab) => tab.ref);
+    expect(refs()).toContain("left");
+    expect(refs()).not.toContain("s1");
+
+    await userEvent.click(page().getByRole("button", { name: /^Close hey/ }));
+    expect(useLeftChats.getState().ids).toEqual([]);
+    await waitFor(() => expect(page().queryByRole("button", { name: /^hey/ })).toBeNull());
   });
 });

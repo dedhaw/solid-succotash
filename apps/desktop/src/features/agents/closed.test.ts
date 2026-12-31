@@ -10,6 +10,7 @@ vi.mock("./chat", () => ({
 }));
 
 import { watchClosedAgentTabs } from "./closed";
+import { keepListed, useLeftChats } from "./leftChats";
 
 let stop: () => void;
 
@@ -31,6 +32,16 @@ beforeEach(() => {
 afterEach(() => stop());
 
 describe("closing an agent tab", () => {
+  it("takes a chat that was left for another harness off the list, once it was shown again", () => {
+    chats = [{ id: "c1", running: false, status: "done", pending: [] }];
+    keepListed("c1");
+    keepListed("c2");
+    const { paneId, tabId } = openChat("c1");
+    expect(useLeftChats.getState().ids).toEqual(["c1", "c2"]);
+    useWorkspace.getState().closeTab(paneId, tabId);
+    expect(useLeftChats.getState().ids).toEqual(["c2"]);
+  });
+
   it("stops the chat's idle agent", () => {
     chats = [{ id: "c1", running: true, status: "idle", pending: [] }];
     const { paneId, tabId } = openChat("c1");
