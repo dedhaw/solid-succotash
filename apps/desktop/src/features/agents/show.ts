@@ -8,6 +8,7 @@ import { activeTab, findTab, type Pane, type Tab } from "../../app/workspace/mod
 import {
   agentsOf,
   findTabAnywhere,
+  samePath,
   showTab,
   tabWorkspace,
   useWorkspace,
@@ -95,6 +96,22 @@ export function takeAgentTabsAlong(agentId: string, from: string, to: string): s
     moved.push(tab.id);
   }
   return moved;
+}
+
+/**
+ * The agent's home is another worktree of a workspace now (one it made,
+ * which joined that workspace): every tab of the workspace's stage bound to
+ * it works in that worktree from now on (`tab.wt`), so the trays and the
+ * tab's worktree chip follow the agent. Returns the ids of the tabs changed.
+ */
+export function followAgentHome(agentId: string, workspaceId: string, home: string): string[] {
+  const changed: string[] = [];
+  for (const { tab } of agentTabs(agentId, workspaceId)) {
+    if (tab.wt !== undefined && samePath(tab.wt, home)) continue;
+    useWorkspace.getState().updateTab(tab.id, { wt: home });
+    changed.push(tab.id);
+  }
+  return changed;
 }
 
 /**
