@@ -115,6 +115,12 @@ machine "spare-N"`, and everything after it (`daemonFacts`, `daemonCall`, the
 window) means that daemon. `When <persona>'s machine restarts the daemon` stops
 it and starts it again.
 
+**A made-up machine.** Runs are published with their screenshots, so the
+daemons must show nothing of the computer they run on. They call it
+`danas-laptop` and get their VPN from [fakes/vpn.sh](fakes/vpn.sh);
+`scripts/bdd.sh` stops if a daemon shows anything else. If Workspace learns to
+show something more about its machine, make that up too.
+
 **An agent you can talk to.** The spare daemons, and only they, have a stand-in
 for the `claude` CLI on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the
 head of that file lists what it answers. It asks no model and touches no

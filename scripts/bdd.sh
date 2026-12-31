@@ -140,17 +140,40 @@ TOKEN="$(openssl rand -hex 24)"
 # prompt, so no scenario depends on anyone's dotfiles and no run report or
 # screenshot carries this machine's host or user name.
 mkdir -p "$WORK/home"
+# Settings shows the machine's name and its VPN, and so do the screenshots of
+# a published run. The daemons describe a made-up machine: the name below, and
+# what the stand-ins for the VPN tools say (tests/bdd/fakes).
+MACHINE="danas-laptop"
+mkdir -p "$WORK/vpn"
+for tool in tailscale zerotier-cli netbird; do
+  printf '#!/bin/sh\nexec /bin/sh "%s" %s "$@"\n' "$ROOT/tests/bdd/fakes/vpn.sh" "$tool" \
+    >"$WORK/vpn/$tool"
+  chmod +x "$WORK/vpn/$tool"
+done
 printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
 say "starting workspaced on $HOST:$DAEMON_PORT"
 # The token goes in through the environment, never the command line, so it
 # does not show up in `ps`.
 serve() { # port, data dir
   HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
+    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" \
     exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
 }
+# No text in a run's report names the machine, only its pictures do, so nothing
+# could find a real name afterwards. The token goes in through stdin.
+made_up() { # url
+  local facts what
+  for what in self providers; do
+    facts="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
+      curl -fsS --max-time 20 -H @- "$1/api/network/$what")" || return 1
+    case "$facts" in *"\"$MACHINE\""*) ;; *) return 1 ;; esac
+  done
+}
+real_machine="shows this computer's own name or VPN, which would end up in the screenshots."
 serve "$DAEMON_PORT" "$WORK/data" >"$WORK/daemon.log" 2>&1 &
 DAEMON_PID=$!
 wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
+made_up "http://$HOST:$DAEMON_PORT" || die "the daemon $real_machine"
 
 # The spare daemons: one per scenario that restarts its machine's daemon,
 # which the shared one cannot be. Each is stopped (SIGTERM, as a reboot does)
@@ -184,6 +207,7 @@ for n in "${SPARES[@]}"; do
   SPARE_PIDS+=($!)
   url="http://$HOST:$((DAEMON_PORT + n))"
   wait_for "$url/health" "Spare daemon $n" "$dir/daemon.log"
+  made_up "$url" || die "spare daemon $n $real_machine"
   export "BDD_SPARE_${n}_URL=$url"
   SPARE_FACTS="$SPARE_FACTS${SPARE_FACTS:+,}\"spare-$n\":{\"url\":\"$url\",\"dir\":\"$dir\"}"
 done
