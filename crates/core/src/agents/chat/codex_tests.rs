@@ -1,0 +1,686 @@
+//! The lines are those of Codex 0.179.0 (`codex app-server`), shortened to
+//! what matters, with paths and ids replaced.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::super::{ChatAdapter, Service};
+use super::*;
+use crate::agents::testing::FakeRunner;
+use crate::{Context, EventBus};
+use workspace_protocol::agents::{ChatItemBody, ChatStatus, ChatTranscript, StartChat};
+
+const THREAD: &str = "01a2cc26-448c-76a3-948b-3ef8c7f47572";
+
+fn sent(updates: &[Update]) -> Vec<Value> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Send(line) => Some(serde_json::from_str(line).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn said(method: &str, mut params: Value) -> String {
+    params["threadId"] = json!(THREAD);
+    json!({ "method": method, "params": params }).to_string()
+}
+
+/// A codec with an open conversation in `/w`. The next request has id 3.
+fn opened() -> CodexCodec {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.hello();
+    codec.decode(r#"{"id":1,"result":{"userAgent":"workspace/0.179.0"}}"#);
+    codec.decode(&open_answer(2));
+    codec
+}
+
+fn open_answer(id: u64) -> String {
+    json!({ "id": id, "result": { "thread": { "id": THREAD }, "model": "gpt-5.6-luna",
+            "approvalPolicy": "untrusted" } })
+    .to_string()
+}
+
+/// `opened`, in a turn.
+fn working() -> CodexCodec {
+    let mut codec = opened();
+    codec.user_message("go");
+    codec.decode(&said("turn/started", json!({ "turn": { "id": "turn-1" } })));
+    codec
+}
+
+fn over(status: &str) -> String {
+    said(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": status, "error": null, "durationMs": 3283 } }),
+    )
+}
+
+fn command(state: &str, status: &str, line: &str) -> String {
+    said(
+        &format!("item/{state}"),
+        json!({ "item": { "type": "commandExecution", "id": "exec-1", "command": line,
+            "status": status, "aggregatedOutput": null, "exitCode": null } }),
+    )
+}
+
+#[test]
+fn asks_first_and_says_so_for_this_conversation_only() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    let hello: Value = serde_json::from_str(&codec.hello()[0]).unwrap();
+    assert_eq!(hello["method"], "initialize");
+    // Too early to send.
+    assert_eq!(codec.user_message("hi"), "");
+
+    let lines = sent(&codec.decode(r#"{"id":1,"result":{}}"#));
+    assert_eq!(lines[0]["method"], "initialized");
+    let start = &lines[1];
+    assert_eq!(start["method"], "thread/start");
+    assert_eq!(start["params"]["approvalPolicy"], "untrusted");
+    assert_eq!(start["params"]["approvalsReviewer"], "user");
+    // With any other, Codex writes to the person's settings.
+    assert_eq!(start["params"]["sandbox"], "read-only");
+
+    let updates = codec.decode(&open_answer(2));
+    assert_eq!(updates[0], Update::ProviderSession(THREAD.into()));
+    assert_eq!(updates[1], Update::Model("gpt-5.6-luna".into()));
+    let turn = &sent(&updates)[0];
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["input"][0]["text"], "hi");
+    assert_eq!(turn["params"]["approvalPolicy"], "untrusted");
+    assert_eq!(turn["params"]["sandboxPolicy"]["type"], "workspaceWrite");
+    assert_eq!(turn["params"]["sandboxPolicy"]["networkAccess"], false);
+}
+
+#[test]
+fn a_message_during_a_turn_waits_for_its_own() {
+    let mut codec = working();
+    assert_eq!(codec.user_message("and then this"), "");
+    let updates = codec.decode(&over("completed"));
+    assert!(matches!(updates[0], Update::TurnEnd { ok: true, .. }));
+    let next = &sent(&updates)[0];
+    assert_eq!(next["method"], "turn/start");
+    assert_eq!(next["params"]["input"][0]["text"], "and then this");
+}
+
+#[test]
+fn an_interrupted_turn_takes_its_commands_along() {
+    let mut codec = working();
+    codec.decode(&command(
+        "started",
+        "inProgress",
+        "/bin/zsh -lc 'sleep 877'",
+    ));
+    let stop: Value = serde_json::from_str(&codec.interrupt().unwrap()).unwrap();
+    assert_eq!(stop["method"], "turn/interrupt");
+    assert_eq!(stop["params"]["turnId"], "turn-1");
+    codec.user_message("next");
+
+    let updates = codec.decode(&over("interrupted"));
+    let lines = sent(&updates);
+    assert_eq!(lines[0]["method"], "thread/backgroundTerminals/clean");
+    // Only then something new, which the cleaning must not end.
+    assert_eq!(lines[1]["method"], "turn/start");
+    assert!(updates
+        .iter()
+        .any(|update| matches!(update, Update::TurnEnd { ok: false, .. })));
+    // Its end is news no more: the turn's end settled it.
+    let ended = command("completed", "failed", "/bin/zsh -lc 'sleep 877'");
+    assert_eq!(codec.decode(&ended), []);
+
+    // Codex could not end them: the person is told.
+    let id = &lines[0]["id"];
+    let refused = json!({ "id": id, "error": { "code": -32601, "message": "unknown" } });
+    let told = codec.decode(&refused.to_string());
+    assert!(matches!(
+        &told[0],
+        Update::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    ));
+}
+
+/// What Codex says about the conversation of a sub-agent.
+fn sub_said(thread: &str, method: &str, mut params: Value) -> String {
+    params["threadId"] = json!(thread);
+    json!({ "method": method, "params": params }).to_string()
+}
+
+#[test]
+fn an_interrupted_turn_takes_its_sub_agents_along() {
+    let mut codec = working();
+    let turn = |id: &str, status: &str| json!({ "turn": { "id": id, "status": status } });
+    // One at work, and one that is done but left a command running.
+    codec.decode(&sub_said(
+        "sub-a",
+        "turn/started",
+        turn("t-a", "inProgress"),
+    ));
+    codec.decode(&sub_said(
+        "sub-b",
+        "turn/started",
+        turn("t-b", "inProgress"),
+    ));
+    assert_eq!(
+        codec.decode(&sub_said(
+            "sub-b",
+            "turn/completed",
+            turn("t-b", "completed")
+        )),
+        []
+    );
+    codec.interrupt();
+    let lines = sent(&codec.decode(&over("interrupted")));
+    let about = |thread: &str| {
+        let line = lines
+            .iter()
+            .find(|line| line["params"]["threadId"] == thread);
+        line.unwrap_or_else(|| panic!("nothing for {thread}"))
+    };
+    assert_eq!(about("sub-a")["method"], "turn/interrupt");
+    assert_eq!(about("sub-a")["params"]["turnId"], "t-a");
+    assert_eq!(about("sub-b")["method"], "thread/backgroundTerminals/clean");
+    assert!(codec.has_work());
+
+    // As with the chat's own turn, its commands outlive the interrupt.
+    let ended = sub_said("sub-a", "turn/completed", turn("t-a", "interrupted"));
+    let lines = sent(&codec.decode(&ended));
+    assert_eq!(lines[0]["method"], "thread/backgroundTerminals/clean");
+    assert_eq!(lines[0]["params"]["threadId"], "sub-a");
+    assert!(!codec.has_work());
+
+    // One that was being started comes too late.
+    let late = sub_said("sub-c", "turn/started", turn("t-c", "inProgress"));
+    assert_eq!(sent(&codec.decode(&late))[0]["method"], "turn/interrupt");
+    // Those of the next turn are wanted.
+    codec.user_message("next");
+    let started = |thread: &str, root: &str| {
+        let turn = json!({ "id": "t-d", "status": "inProgress", "rootTurnId": root });
+        sub_said(thread, "turn/started", json!({ "turn": turn }))
+    };
+    assert_eq!(codec.decode(&started("sub-d", "turn-2")), []);
+    // Not one that is even later.
+    let lines = sent(&codec.decode(&started("sub-e", "turn-1")));
+    assert_eq!(lines[0]["method"], "turn/interrupt");
+    assert_eq!(lines[0]["params"]["threadId"], "sub-e");
+}
+
+#[test]
+fn a_sub_agent_that_outlives_its_turn_keeps_the_agent_awake() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "completed" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn.clone()));
+    assert_eq!(sent(&codec.decode(&over("completed"))), Vec::<Value>::new());
+    assert!(codec.has_work());
+    codec.decode(&sub_said("sub-a", "turn/completed", turn));
+    assert!(!codec.has_work());
+}
+
+#[test]
+fn an_interrupt_before_the_turn_has_an_id_is_not_lost() {
+    let mut codec = opened();
+    codec.user_message("go");
+    assert_eq!(codec.interrupt().unwrap(), "");
+    // The answer to `turn/start` names the turn, but Codex refuses to
+    // interrupt it before it has said that it started.
+    let answer = r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#;
+    assert_eq!(codec.decode(answer), []);
+    assert_eq!(codec.interrupt().unwrap(), "");
+    let started = said("turn/started", json!({ "turn": { "id": "turn-1" } }));
+    let lines = sent(&codec.decode(&started));
+    assert_eq!(lines[0]["method"], "turn/interrupt");
+    assert_eq!(lines[0]["params"]["turnId"], "turn-1");
+
+    // Refused all the same, and the turn goes on: not kept from the person.
+    let refused = json!({ "id": lines[0]["id"], "error": { "code": -32600,
+        "message": "no active turn to interrupt" } });
+    assert!(matches!(
+        &codec.decode(&refused.to_string())[..],
+        [Update::Notice { text, .. }] if text.contains("no active turn")
+    ));
+    // Of a turn that is over it is no news.
+    codec.decode(&over("completed"));
+    codec.user_message("go");
+    codec.decode(&said("turn/started", json!({ "turn": { "id": "turn-2" } })));
+    codec.interrupt();
+    let ended = json!({ "turn": { "id": "turn-2", "status": "completed" } });
+    codec.decode(&said("turn/completed", ended));
+    let id = codec.next_id;
+    let refused = json!({ "id": id, "error": { "code": -32600, "message": "no" } });
+    assert_eq!(codec.decode(&refused.to_string()), []);
+
+    // Before the conversation is open: the message is not sent at all.
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.hello();
+    codec.user_message("go");
+    codec.interrupt();
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    let updates = codec.decode(&open_answer(2));
+    assert_eq!(sent(&updates), Vec::<Value>::new());
+    assert!(matches!(
+        updates.last(),
+        Some(Update::TurnEnd { ok: false, .. })
+    ));
+}
+
+#[test]
+fn an_interrupt_with_nothing_to_interrupt_does_not_eat_the_next_message() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.interrupt();
+    codec.hello();
+    codec.user_message("go");
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    let lines = sent(&codec.decode(&open_answer(2)));
+    assert_eq!(lines[0]["method"], "turn/start");
+    assert_eq!(lines[0]["params"]["input"][0]["text"], "go");
+    let started = said("turn/started", json!({ "turn": { "id": "turn-1" } }));
+    assert_eq!(codec.decode(&started), [Update::TurnStart]);
+}
+
+#[test]
+fn what_a_sub_agent_does_is_shown_as_its_own() {
+    let mut codec = working();
+    let turn = |status: &str| json!({ "turn": { "id": "t-a", "status": status } });
+    let item = |state: &str, item: Value| {
+        let method = format!("item/{state}");
+        sub_said("sub-a", &method, json!({ "item": item }))
+    };
+    codec.decode(&sub_said("sub-a", "turn/started", turn("inProgress")));
+    let task = json!({ "type": "userMessage", "id": "u",
+        "content": [{ "type": "text", "text": "run it" }] });
+    let updates = codec.decode(&item("started", task));
+    assert!(matches!(&updates[..],
+        [Update::Subagent { key, prompt: Some(prompt), .. }] if key == "t-a" && prompt == "run it"));
+
+    let run = json!({ "type": "commandExecution", "id": "exec-9", "command": "sleep 9",
+        "status": "inProgress" });
+    let updates = codec.decode(&item("started", run));
+    assert!(matches!(&updates[..],
+        [Update::Tool { parent: Some(parent), .. }] if parent == "t-a"));
+    let says = json!({ "type": "agentMessage", "id": "m", "text": "started" });
+    assert!(matches!(&codec.decode(&item("completed", says))[..],
+        [Update::SubagentText { parent, text }] if parent == "t-a" && text == "started"));
+
+    // The chat's own turn ends first: the sub-agent goes on, in the
+    // background, and so does its command.
+    let updates = codec.decode(&over("completed"));
+    assert!(matches!(&updates[..],
+        [Update::SubagentProgress { key, .. }, Update::TurnEnd { ok: true, .. }] if key == "t-a"));
+    let updates = codec.decode(&sub_said("sub-a", "turn/completed", turn("completed")));
+    assert!(matches!(&updates[..],
+        [Update::ToolBackground { key: command }, Update::ToolEnd { key, status: ToolStatus::Done, .. }]
+            if command == "exec-9" && key == "t-a"));
+    assert!(codec.has_work());
+}
+
+#[test]
+fn input_for_a_running_command_is_shown() {
+    let mut codec = working();
+    let typed = |text: &str| {
+        said(
+            "item/commandExecution/terminalInteraction",
+            json!({ "itemId": "exec-1", "processId": "1", "stdin": text }),
+        )
+    };
+    assert_eq!(codec.decode(&typed("")), []);
+    for (text, target) in [("rm -r x\n", "rm -r x"), ("a\nb\u{3}", "a\\nb\\u{3}")] {
+        let updates = codec.decode(&typed(text));
+        assert!(
+            matches!(&updates[..], [Update::Tool { call, .. }, Update::ToolEnd { .. }]
+                if call.tool == "Input" && call.target.as_deref() == Some(target)),
+            "{updates:?}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_sign_in_is_said_in_words() {
+    for info in [
+        json!("unauthorized"),
+        json!({ "httpConnectionFailed": { "httpStatusCode": 401 } }),
+    ] {
+        let error = json!({ "message": "unexpected status 401", "codexErrorInfo": info });
+        let turn = json!({ "turn": { "id": "turn-1", "status": "failed", "error": error } });
+        let updates = working().decode(&said("turn/completed", turn));
+        assert!(updates.iter().any(|update| matches!(update,
+            Update::TurnEnd { error: Some(error), .. } if error.contains("not signed in"))));
+    }
+}
+
+#[test]
+fn a_command_that_outlives_its_turn_is_in_the_background() {
+    let mut codec = working();
+    codec.decode(&command(
+        "started",
+        "inProgress",
+        "/bin/zsh -lc 'npm run dev'",
+    ));
+    let updates = codec.decode(&over("completed"));
+    assert_eq!(
+        updates[0],
+        Update::ToolBackground {
+            key: "exec-1".into()
+        }
+    );
+    assert!(codec.has_work());
+    let updates = codec.decode(&command(
+        "completed",
+        "completed",
+        "/bin/zsh -lc 'npm run dev'",
+    ));
+    assert!(matches!(
+        &updates[0],
+        Update::ToolEnd {
+            status: ToolStatus::Done,
+            ..
+        }
+    ));
+    assert!(!codec.has_work());
+}
+
+#[test]
+fn a_change_has_a_row_for_each_file() {
+    let mut codec = working();
+    let change = |state: &str, status: &str| {
+        said(
+            &format!("item/{state}"),
+            json!({ "item": { "type": "fileChange", "id": "exec-2", "status": status, "changes": [
+                { "path": "/w/one.txt", "kind": { "type": "update", "move_path": null },
+                  "diff": "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n" },
+                { "path": "/w/two.txt", "kind": { "type": "add" }, "diff": "hi\n" },
+            ] } }),
+        )
+    };
+    let rows: Vec<_> = codec
+        .decode(&change("started", "inProgress"))
+        .into_iter()
+        .map(|update| match update {
+            Update::Tool { call, .. } => (call.kind, call.target.unwrap()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (ToolKind::Edit, "one.txt".into()),
+            (ToolKind::Write, "two.txt".into())
+        ]
+    );
+    let ends = codec.decode(&change("completed", "completed"));
+    let Update::ToolEnd {
+        diff: Some(hunks),
+        added,
+        removed,
+        ..
+    } = &ends[0]
+    else {
+        panic!("{ends:?}")
+    };
+    assert_eq!((*added, *removed), (Some(1), Some(1)));
+    assert_eq!((hunks[0].old_start, hunks[0].new_start), (1, 1));
+    assert_eq!(hunks[0].lines, [" a", "-b", "+B", " c"]);
+    let Update::ToolEnd {
+        diff: Some(hunks), ..
+    } = &ends[1]
+    else {
+        panic!("{ends:?}")
+    };
+    assert_eq!(hunks[0].lines, ["+hi"]);
+
+    // A refused one changed nothing.
+    codec.decode(&change("started", "inProgress"));
+    let ends = codec.decode(&change("completed", "declined"));
+    assert!(matches!(
+        &ends[0],
+        Update::ToolEnd {
+            status: ToolStatus::Denied,
+            diff: None,
+            added: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn nothing_is_allowed_without_a_person() {
+    let mut codec = working();
+    for (method, field, no) in [
+        (
+            "item/commandExecution/requestApproval",
+            "decision",
+            json!("decline"),
+        ),
+        (
+            "item/fileChange/requestApproval",
+            "decision",
+            json!("decline"),
+        ),
+        ("execCommandApproval", "decision", json!("denied")),
+        ("applyPatchApproval", "decision", json!("denied")),
+        ("item/permissions/requestApproval", "permissions", json!({})),
+        ("mcpServer/elicitation/request", "action", json!("decline")),
+    ] {
+        let ask = json!({ "method": method, "id": "a-1", "params": {} }).to_string();
+        let answer = &sent(&codec.decode(&ask))[0];
+        assert_eq!(answer["id"], "a-1");
+        assert_eq!(answer["result"][field], no, "{method}");
+    }
+    let ask = r#"{"method":"something/new","id":0,"params":{}}"#;
+    let answer = &sent(&codec.decode(ask))[0];
+    assert!(answer["error"]["code"].is_i64() && answer.get("result").is_none());
+}
+
+#[test]
+fn the_shell_around_a_command_is_left_out_only_when_that_is_clear() {
+    for (whole, shown) in [
+        ("/bin/zsh -lc 'touch a.txt'", "touch a.txt"),
+        ("/bin/bash -lc \"echo it's\"", "echo it's"),
+        ("/bin/zsh -lc ls", "ls"),
+        ("/bin/zsh -lc 'a'\\''b'", "/bin/zsh -lc 'a'\\''b'"),
+        ("/bin/zsh -lc \"echo $HOME\"", "/bin/zsh -lc \"echo $HOME\""),
+        ("evil -lc 'ls'", "evil -lc 'ls'"),
+    ] {
+        assert_eq!(unwrapped(whole), shown);
+    }
+}
+
+#[test]
+fn a_conversation_that_does_not_open_fails_its_messages_and_is_tried_again() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.hello();
+    codec.user_message("one");
+    codec.user_message("two");
+    let ends = codec.decode(r#"{"id":1,"error":{"code":-32603,"message":"no config"}}"#);
+    assert_eq!(ends, vec![turn_end(false, Some("no config".into())); 2]);
+    let again: Value = serde_json::from_str(&codec.user_message("three")).unwrap();
+    assert_eq!(again["method"], "initialize");
+}
+
+#[test]
+fn odd_lines_do_no_harm() {
+    let mut codec = opened();
+    for line in [
+        "{}",
+        "[1]",
+        "null",
+        "not json",
+        "{\"id\":99,\"result\":{}}",
+        "",
+    ] {
+        assert!(sent(&codec.decode(line)).is_empty(), "{line}");
+    }
+    for method in [
+        "turn/completed",
+        "item/started",
+        "item/completed",
+        "turn/started",
+        "error",
+    ] {
+        codec.decode(&said(method, json!({})));
+        codec.decode(&json!({ "method": method }).to_string());
+    }
+    // Another conversation's, as a sub-agent's is.
+    let mut codec = working();
+    let other = r#"{"method":"turn/completed","params":{"threadId":"other","turn":{}}}"#;
+    assert_eq!(codec.decode(other), []);
+}
+
+/// Plays the part of `codex app-server` in a shell.
+struct Scripted;
+
+const SCRIPT: &str = r#"
+T=01a2cc26-448c-76a3-948b-3ef8c7f47572
+say() { printf '%s\n' "{\"method\":\"$1\",\"params\":{\"threadId\":\"$T\",$2}}"; }
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' "{\"id\":$id,\"result\":{}}" ;;
+    *'"method":"thread/start"'*)
+      printf '%s\n' "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$T\"},\"model\":\"m\"}}" ;;
+    *'"method":"turn/start"'*)
+      say turn/started '"turn":{"id":"t"}'
+      say item/started '"item":{"type":"commandExecution","id":"e","command":"sleep 600"}'
+      case "$line" in
+        *crash*) exit 3 ;;
+        *wait*) ;;
+        *)
+          say item/completed '"item":{"type":"commandExecution","id":"e","status":"completed","aggregatedOutput":"ok\n","exitCode":0}'
+          say item/agentMessage/delta '"itemId":"m1","delta":"Do"'
+          say item/agentMessage/delta '"itemId":"m1","delta":"ne"'
+          say item/completed '"item":{"type":"agentMessage","id":"m1","text":"Done"}'
+          say turn/completed '"turn":{"id":"t","status":"completed","error":null}' ;;
+      esac ;;
+    *'"method":"turn/interrupt"'*)
+      printf '%s\n' "{\"id\":$id,\"result\":{}}"
+      say turn/completed '"turn":{"id":"t","status":"interrupted","error":null}' ;;
+    *backgroundTerminals/clean*)
+      printf '%s\n' "{\"id\":$id,\"result\":{}}"
+      : > cleaned ;;
+  esac
+done
+"#;
+
+impl ChatAdapter for Scripted {
+    fn args(&self) -> Vec<String> {
+        vec!["-c".into(), SCRIPT.into()]
+    }
+
+    fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
+        CodexAdapter.codec(worktree)
+    }
+}
+
+struct Bench {
+    chat: Service,
+    tmp: tempfile::TempDir,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Context {
+            events: EventBus::new(),
+            data_dir: tmp.path().join("data"),
+        };
+        let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
+        adapters.insert("codex".into(), Arc::new(Scripted));
+        let runner = Arc::new(FakeRunner::default().at("codex", "/bin/sh"));
+        Self {
+            chat: Service::new(ctx, runner, adapters),
+            tmp,
+        }
+    }
+
+    async fn start(&self, prompt: &str) -> String {
+        let request = StartChat {
+            provider: "codex".into(),
+            worktree: self.tmp.path().to_str().unwrap().into(),
+            prompt: Some(prompt.into()),
+            ..StartChat::default()
+        };
+        self.chat.start(request).await.unwrap().id
+    }
+
+    async fn until(&self, id: &str, done: impl Fn(&ChatTranscript) -> bool) -> ChatTranscript {
+        for _ in 0..500 {
+            let transcript = self.chat.transcript(id).unwrap();
+            if done(&transcript) {
+                return transcript;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{:?}", self.chat.transcript(id));
+    }
+}
+
+fn first_tool(transcript: &ChatTranscript) -> Option<(ToolStatus, Option<String>)> {
+    transcript.items.iter().find_map(|item| match &item.body {
+        ChatItemBody::Tool { status, output, .. } => Some((*status, output.clone())),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_chat_runs_a_command_answers_and_takes_the_next_message() {
+    let bench = Bench::new();
+    let id = bench.start("hello").await;
+    let done = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Done;
+    bench.until(&id, done).await;
+    bench.chat.send(&id, "again").await.unwrap();
+    let results = |transcript: &ChatTranscript| {
+        let body = |item: &&workspace_protocol::agents::ChatItem| {
+            matches!(item.body, ChatItemBody::Result { ok: true, .. })
+        };
+        transcript.items.iter().filter(body).count()
+    };
+    let transcript = bench
+        .until(&id, |transcript| results(transcript) == 2)
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Done);
+    assert_eq!(
+        first_tool(&transcript),
+        Some((ToolStatus::Done, Some("ok".into())))
+    );
+    assert!(transcript.items.iter().any(|item| matches!(
+        &item.body,
+        ChatItemBody::Assistant { text, streaming: false, .. } if text == "Done"
+    )));
+}
+
+#[tokio::test]
+async fn an_interrupt_stops_the_command_and_the_chat_goes_on() {
+    let bench = Bench::new();
+    let id = bench.start("wait").await;
+    bench
+        .until(&id, |transcript| first_tool(transcript).is_some())
+        .await;
+    bench.chat.interrupt(&id).unwrap();
+    let transcript = bench
+        .until(&id, |transcript| {
+            transcript.session.status == ChatStatus::Idle
+        })
+        .await;
+    assert_eq!(first_tool(&transcript).unwrap().0, ToolStatus::Stopped);
+    let cleaned = bench.tmp.path().join("cleaned");
+    bench.until(&id, |_| cleaned.exists()).await;
+    bench.chat.send(&id, "hello").await.unwrap();
+    bench
+        .until(&id, |transcript| {
+            transcript.session.status == ChatStatus::Done
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_crash_ends_the_chat_as_failed() {
+    let bench = Bench::new();
+    let id = bench.start("crash").await;
+    let transcript = bench
+        .until(&id, |transcript| !transcript.session.running)
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Failed);
+    assert_eq!(first_tool(&transcript).unwrap().0, ToolStatus::Failed);
+}
