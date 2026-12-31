@@ -799,6 +799,64 @@ fn rename_moves_an_entry_and_refuses_to_replace_one() {
 }
 
 #[test]
+fn a_name_can_change_only_its_case() {
+    let fx = fixture();
+    fx.put("a.txt", "a");
+    fx.put("dir/keep", "kept");
+    fx.put("dir/été", "summer");
+    for (from, to, kind) in [
+        ("a.txt", "A.txt", EntryKind::File),
+        ("dir/été", "dir/ÉTÉ", EntryKind::File),
+        ("dir", "Dir", EntryKind::Dir),
+    ] {
+        let moved = rename(&RenameRequest {
+            root: fx.root.clone(),
+            from: from.into(),
+            to: to.into(),
+        })
+        .unwrap();
+        assert_eq!((moved.path.as_str(), moved.kind), (to, kind));
+    }
+    // What the folder lists is the new spelling, not just another way in.
+    assert_eq!(fx.list("", true).unwrap(), vec!["Dir", "A.txt"]);
+    assert_eq!(fs::read_to_string(fx.path("A.txt")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(fx.path("Dir/keep")).unwrap(), "kept");
+    assert_eq!(fs::read_to_string(fx.path("Dir/ÉTÉ")).unwrap(), "summer");
+}
+
+#[test]
+fn a_rename_never_replaces_another_name_of_the_same_file() {
+    let fx = fixture();
+    let refused = |from: &str, to: &str| {
+        let result = rename(&RenameRequest {
+            root: fx.root.clone(),
+            from: from.into(),
+            to: to.into(),
+        });
+        assert!(invalid(result).contains("already exists"), "{from} to {to}");
+    };
+    fx.put("a.txt", "a");
+    fx.put("dir/keep", "");
+    fs::hard_link(fx.path("a.txt"), fx.path("b.txt")).unwrap();
+    fs::hard_link(fx.path("a.txt"), fx.path("dir/A.txt")).unwrap();
+    refused("a.txt", "a.txt");
+    refused("a.txt", "b.txt");
+    refused("a.txt", "dir/A.txt");
+
+    // Two files whose names differ only in case: only where the disk allows.
+    if !fx.path("A.TXT").exists() {
+        fs::hard_link(fx.path("a.txt"), fx.path("A.txt")).unwrap();
+        refused("a.txt", "A.txt");
+        fx.put("other", "one");
+        fx.put("Other", "two");
+        refused("other", "Other");
+        assert_eq!(fs::read_to_string(fx.path("Other")).unwrap(), "two");
+        assert!(fx.path("A.txt").exists());
+    }
+    assert!(fx.path("a.txt").exists() && fx.path("b.txt").exists());
+}
+
+#[test]
 fn renaming_a_folder_moves_what_is_in_it() {
     let fx = fixture();
     fx.put("old/sub/a.txt", "a");
