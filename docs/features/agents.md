@@ -87,6 +87,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       home: the worktree whose workspace the session belongs to: `worktree`
             at the start, then a worktree the agent creates to work in
             (see "Where an agent belongs")
+      effort: the effort level it was started with; absent for the CLI's own default
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
 
@@ -94,7 +95,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       kind: "terminal" | "chat": what the agent that created it was
       (see "Worktrees an agent creates")
 
-    POST /sessions body: { provider, worktree, prompt?, title?, model? }
+    POST /sessions body: { provider, worktree, prompt?, title?, model?, effort? }
 
 Details worth knowing:
 
@@ -167,6 +168,23 @@ A `model` in a request (`POST /sessions`, `POST /chats`,
   refuses what it does not know. What each CLI does when started with a
   model it does not know was not tried; a live Claude Code chat refuses the
   change and goes on (see [Chat sessions](#chat-sessions)).
+
+An `effort` in `POST /sessions` is a level of the model's `effort_levels`:
+
+- **Claude Code**: `--effort <level>`. **Codex**: `-c
+  model_reasoning_effort=<level>`; it has no flag of its own for this, and
+  `codex debug models` gives each model's `supported_reasoning_levels`. The
+  arguments come before all others, also when the session is started again
+  after a restart of the daemon.
+- Codex takes any word there without complaint, so the daemon refuses a level
+  that is not in the model's list (`400 invalid`). With no model asked for
+  Codex does not say which levels its default has: the app offers none, and
+  the API takes any single word.
+- **Antigravity** has `--effort`, but its models say their level themselves
+  (`gemini-4-neon-high`), and the flag beside one starts another model than
+  either names. Its level is picked with the model, and an `effort` is
+  refused. opencode's interactive session has no flag for one, and none is
+  known for Gemini CLI: refused too.
 
 ### After a restart
 
@@ -2347,7 +2365,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   gets one section per installed provider with "Default" only.
 - **A provider without a chat** (`chat: false`): the tab shows a terminal
   agent (`GET /sessions`, `TerminalEmbed`), or "Start <name>"
-  (`POST /sessions`) and, when signed out, "Sign in". There is no text bar.
+  (`POST /sessions`), with the effort picker beside it when the model picked has
+  levels, and, when signed out, "Sign in". There is no text bar.
   A terminal session is bound to its tab like a chat (`tab.ref` holds the
   session's id; `agentForTab`, AgentView.tsx): one session shows in one tab,
   the session a tab starts is that tab's, and a second agent tab can start a
