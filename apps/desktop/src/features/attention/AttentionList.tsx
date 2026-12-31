@@ -6,9 +6,16 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { describeWorktree, useWorkspace } from "../../app/workspace/store";
+import { findTab } from "../../app/workspace/model";
+import {
+  describeWorktree,
+  draftOfChat,
+  tabWorkspace,
+  useWorkspace,
+} from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
+import { showAgentTab } from "../agents/show";
 import { type AttentionItem, ago, harnessName, useAttention, wants } from "./store";
 
 /** How long an answered row takes to collapse (`--med`, plus a frame). */
@@ -22,29 +29,35 @@ function baseName(path: string): string {
   return trimSlash(path).split(/[\\/]/).pop() || path;
 }
 
-/** Shows the workspace an agent runs in, with its agent tab in front. */
-export function goToAgent(worktree: string): void {
+/**
+ * Shows the chat that asked, in its workspace: the workspace of the tab that
+ * already shows it, else the draft it was started in, else its home worktree
+ * (in another repository too). Its tab comes to the front (`showAgentTab`).
+ * False, with a toast, when that worktree is gone: nothing is opened for a
+ * folder the daemon does not list.
+ */
+export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): boolean {
   const store = useWorkspace.getState();
-  const here = store.workspaces.find(
-    (workspace) => trimSlash(workspace.id) === trimSlash(worktree),
-  );
+  const listed = (id: string | undefined) =>
+    id === undefined ? undefined : store.workspaces.find((workspace) => workspace.id === id);
+
+  const open = findTab(store, (tab) => tab.kind === "agent" && tab.ref === item.sessionId);
+  const here =
+    (open ? tabWorkspace(store, open.tab) : undefined) ??
+    listed(draftOfChat(item.sessionId)) ??
+    store.workspaces.find(
+      (workspace) => !workspace.draft && trimSlash(workspace.path) === trimSlash(item.home),
+    );
   if (here) store.selectWorkspace(here.id);
   // Another repository: the shell opens it when the active worktree changes.
-  else useShell.getState().setActiveWorktree(worktree);
-
-  const state = useWorkspace.getState();
-  const selected = state.workspaceId;
-  // An agent tab without a workspace of its own shows the selected one.
-  for (const pane of state.panes) {
-    const tab = pane.tabs.find(
-      (candidate) => candidate.kind === "agent" && (candidate.ws ?? selected) === selected,
-    );
-    if (tab) {
-      state.activateTab(pane.id, tab.id);
-      return;
-    }
+  else if (describeWorktree(item.home)) useShell.getState().setActiveWorktree(item.home);
+  else {
+    toast("That workspace is gone.");
+    return false;
   }
-  state.openTab("agent");
+  const shown = useWorkspace.getState().workspaceId;
+  if (shown !== null) showAgentTab(shown, { id: item.sessionId, kind: "chat" });
+  return true;
 }
 
 /**
@@ -127,8 +140,9 @@ function Row({
     }
   };
 
-  const where = describeWorktree(item.worktree);
-  const place = where ? `${where.repo.name} · ${where.branch}` : baseName(item.worktree);
+  // The workspace the chat belongs in, which is not always where it started.
+  const where = describeWorktree(item.home);
+  const place = where ? `${where.repo.name} · ${where.branch}` : baseName(item.home);
   const harness = harnessName(item.provider, names);
 
   return (
@@ -222,7 +236,7 @@ export function AttentionList({
             leaving={leaving}
             now={now}
             onGo={() => {
-              goToAgent(item.worktree);
+              goToAgent(item);
               onGo();
             }}
             onAnswered={onAnswered}

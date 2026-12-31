@@ -22,8 +22,13 @@ export interface AttentionItem {
   title: string;
   /** Provider id. */
   provider: string;
-  /** Absolute path of the worktree on the daemon's machine. */
+  /** Absolute path of the worktree the agent was started in, on the daemon's machine. */
   worktree: string;
+  /**
+   * The one worktree the chat belongs in: the one made for its work if there
+   * is one, else where it started (and always that on a daemon that does not say).
+   */
+  home: string;
   kind: ToolKind | null;
   /** The command, path, pattern or URL; the tool's name when it has none. */
   target: string | null;
@@ -46,6 +51,11 @@ export const useAttention = create<AttentionState>(() => ({
   loaded: false,
 }));
 
+/** The one worktree a chat belongs in (`ChatSession.home`), else where it started. */
+export function homeOf(chat: { worktree: string; home?: string | null }): string {
+  return typeof chat.home === "string" && chat.home !== "" ? chat.home : chat.worktree;
+}
+
 /** What is waiting, oldest first. Pure. */
 export function attentionItems(chats: ChatSession[]): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -55,6 +65,7 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
       title: chat.title,
       provider: chat.provider,
       worktree: chat.worktree,
+      home: homeOf(chat),
     };
     for (const request of chat.pending) {
       items.push({
