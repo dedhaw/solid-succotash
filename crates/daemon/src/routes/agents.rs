@@ -142,7 +142,12 @@ async fn send_message(
     Path(id): Path<String>,
     body: Result<Json<SendChatMessage>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<ChatItem>)> {
-    let item = core.agents.chat.send(&id, &json(body)?.text).await?;
+    let message = json(body)?;
+    let item = core
+        .agents
+        .chat
+        .send_with(&id, &message.text, &message.images)
+        .await?;
     Ok((StatusCode::CREATED, Json(item)))
 }
 

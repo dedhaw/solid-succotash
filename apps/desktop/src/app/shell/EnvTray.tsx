@@ -1,10 +1,11 @@
 /**
  * The Environment tray on the right: a row of tabs and their pages. It goes
- * over a single pane whose visible tab is an agent or an editor, where the
- * top bar's Environment button (TopBar.tsx) pushes it away and brings it
- * back. In a split layout it is a menu instead: the same button drops it
- * down over the panes, and Escape or a press anywhere else closes it. It
- * stays mounted either way. The tabs are features/environment's.
+ * over a full agent view (one pane, an agent in front), where the top bar's
+ * Environment button (TopBar.tsx) brings it back once pushed away. With
+ * anything else on the stage it is a menu instead: the same button drops it
+ * down over the panes, and Escape or a press anywhere else closes it. From
+ * one to the other it flies up into the button, or out of it (trayFlight.ts).
+ * It stays mounted either way. The tabs are features/environment's.
  *
  * Motion (design/prototype/js/env.js): one indicator travels between the
  * tabs, the panel's height animates to the new page, and the pages slide past
@@ -13,6 +14,7 @@
 import { type CSSProperties, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { trayTabs, useEnvFeed } from "../../features/environment";
 import { useWorkspace } from "../workspace/store";
+import { type Box, boxOf, flyTray, greetTray } from "./trayFlight";
 import "./tray.css";
 
 /** `--med`, plus a frame: when the height animation is over. */
@@ -25,7 +27,7 @@ const reducedMotion = () =>
 interface EnvTrayProps {
   /** The tray is open and on screen. */
   shown: boolean;
-  /** A split layout: the tray is the menu of the top bar's Environment button. */
+  /** No full agent view: the tray is the menu of the top bar's Environment button. */
   menu?: boolean;
   onToggle?: () => void;
 }
@@ -127,6 +129,43 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
     [],
   );
 
+  // Between its place over an agent and the button it flies. Both boxes are
+  // read here, before React draws: afterwards the card is hidden or moved, and
+  // a button that is no longer needed is gone.
+  const region = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+  const flight = useRef<Animation | null>(null);
+  const was = useRef<{ menu: boolean; shown: boolean; from: Box | null }>({
+    menu,
+    shown,
+    from: null,
+  });
+  if (was.current.menu !== menu) {
+    const { shown: before } = was.current;
+    // Turned round on the way: from where it is.
+    const flying = flight.current?.playState === "running";
+    const into = menu && before && !shown;
+    const out = !menu && !before && shown;
+    const start = into || flying ? card.current : document.getElementById(ENV_MENU_BUTTON);
+    was.current = { menu, shown, from: into || out ? boxOf(start) : null };
+  } else {
+    was.current.shown = shown;
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a flight starts when the tray changes place, never because it opened or closed there.
+  useLayoutEffect(() => {
+    const { from: start } = was.current;
+    was.current.from = null;
+    flight.current?.cancel();
+    flight.current = null;
+    if (!start || !region.current || !card.current) return;
+    const button = document.getElementById(ENV_MENU_BUTTON);
+    const target = menu ? boxOf(button) : null;
+    if (menu && !target) return;
+    flight.current = flyTray(region.current, card.current, start, target, menu);
+    if (menu && button) greetTray(button);
+  }, [menu]);
+
   // As a menu: Escape, or a press outside it, closes it. Inside, anything can
   // be clicked and it stays.
   const dropped = menu && shown;
@@ -166,8 +205,9 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
   };
 
   return (
-    <div className="env-region" id="tray">
+    <div ref={region} className="env-region" id="tray">
       <aside
+        ref={card}
         id="env-tray"
         className="env-tray"
         aria-label="Environment"

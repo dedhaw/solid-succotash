@@ -60,10 +60,11 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
 | `GET /spawned` | Lists the worktrees agents created that are still there, oldest first | `SpawnedWorktree[]` |
 
-    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat }
+    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat, images }
       auth: "signed_in" | "signed_out" | "unknown"
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
+      images: true when a chat message to it can carry pictures
 
     ProviderModels { provider, name, chat, default_label, models }
       provider, name, chat: the Provider's id, name and chat
@@ -357,9 +358,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
-| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
+| `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
@@ -378,6 +379,24 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   characters or the model is not acceptable (see [Models](#models)). `title`
   defaults to the first line of the prompt, or the provider's name. It returns as soon as the process has started: with a
   prompt the session is already `working`, without one it is `idle`.
+- **Pictures.** `images` is a list of `{ path, name? }`, in the order the
+  agent is to see them; `text` (or `prompt`) may then be empty. A picture is
+  named, not sent: `path` is a file the daemon kept (`POST /api/fs/drop`, or
+  the copy an earlier message shows) or one in the chat's worktree. Links and
+  `..` are followed before that is checked, and any other file is refused, so
+  the route reads nothing else on the machine. What a file is comes from its
+  bytes: PNG, JPEG, GIF or WebP. `400 invalid`, with a message to show as it
+  is, for another type or a damaged file, more than 20 pictures, one over
+  7.5 MB or 8000 pixels on a side (the API's limits: 10 MB in base64, 8000 x
+  8000), 24 MB together, and a provider with `images: false`; `404 not_found`
+  when the file is gone. All or nothing: a message with one bad picture is
+  not sent, and no chat is started for it. A chat that begins with pictures
+  alone is called after the first one.
+- The daemon copies each picture to `<data dir>/agents/images/` and the
+  `user` item holds the path of the copy, never the picture, so a saved chat
+  stays small. A dropped file is removed after a week and a file of the
+  worktree changes; the copy stays until the last chat that shows it is
+  deleted. A picture sent again by the path of its copy is not copied again.
 - `make_worktree: true` is for a chat started in a workspace that has no
   worktree yet (docs/ui-shell.md, "Workspaces without a worktree"):
   `worktree` is the repository's main worktree, and the agent is asked to
@@ -406,7 +425,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   (this one and the request to make a worktree) are saved with the chat until
   they are delivered, so a daemon restart does not lose them; a chat whose
   agent has ended is told when it is continued.
-- `POST /messages` answers `400 invalid` when the text is empty or over
+- `POST /messages` answers `400 invalid` when the text is empty (and there are no `images`) or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
   interrupt it first), and in a chat that has ended and cannot be continued
   (`running: false` and `resumable: false`; the message starts with "this
@@ -446,7 +465,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   for the change to be saved (`Draft.editing` in `drafts.ts`).
   Control+Enter (or Command+Enter) puts the message first in the queue and
   interrupts the turn, so it goes as soon as the agent lets go. The queue is
-  the view's own, not the daemon's: it is kept with the text being typed, for
+  the view's own, not the daemon's: it is kept with what is being written, for
   each tab in each workspace (see "Drafts" under "The agent tab"). The view
   takes the chat for working from the moment a new `user` item arrives, not
   only from the `session` event after it, so it never sends into the turn
@@ -739,7 +758,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 
 | type | Fields | Notes |
 |---|---|---|
-| `user` | `text` | A message a person sent |
+| `user` | `text`, `images?` | A message a person sent. `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
 | `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
@@ -975,6 +994,15 @@ running (ended in 0.3 s, status `idle`); an `Explore` sub-agent with its tool
 call; stop (0.4 s). `--permission-prompt-tool` is not listed in `claude
 --help` but is accepted, and is what makes the CLI ask instead of refusing.
 
+Pictures, checked with Claude Code 2.1.352 and Haiku through a daemon: a
+`user` line whose `content` is `{ type: "image", source: { type: "base64",
+media_type, data } }` blocks and then the text. The number drawn in a picture
+was read back when it was sent with the first message, with a later one, on
+its own, and after a daemon restart; after the restart the agent also still
+knew the pictures from before it. The CLI makes a picture over the API's
+limits smaller by itself (a 9000 pixel wide one and a 9 MB one were both
+answered); the daemon's limits are there for a provider that does not.
+
 What a Claude Code chat does and does not do:
 
 - It runs with the user's own Claude Code settings in that worktree:
@@ -1175,6 +1203,9 @@ the model of the running agent (the default is `None`: `POST /mode` or
 `POST /model` then answers `400`). A codec that implements `set_model`
 reports the agent's answer as `Update::ModelChange`. The flag that starts
 the CLI with a model is the provider's `model_flag`, not the adapter's.
+A provider that can see pictures says so with `takes_images` on the adapter
+(`Provider.images` follows from it) and implements `message_with_images` on
+the codec, which gets them checked and in base64.
 Register the adapter under the provider's id in `chat::builtin_adapters()`;
 `Provider.chat` follows from that. The transcript, status, events and process
 handling are shared and need no change.
@@ -1387,11 +1418,31 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   until the new one has started, and stays if it cannot start. After Stop,
   the mode switch, a queued row's button and Allow or Deny, the focus is
   back in the text bar. With no repository open the bar says so.
-- **Files**: a file dropped on the text bar, or pasted into it, is kept by
-  the daemon (`POST /api/fs/drop`) and its path is written where the caret
-  was, with the caret after it. While it is on its way the bar says "Adding
-  file…", and Enter or Send waits for it, so a message never goes without
-  the file. A dropped folder is refused with a line that says so.
+- **Files**: a file dropped on the text bar, pasted into it or picked with
+  its paperclip button is kept by the daemon (`POST /api/fs/drop`). A picture
+  goes with the message as a picture (next item); the path of any other file
+  is written where the caret was, with the caret after it. While it is on its
+  way the bar says "Adding file…", and Enter or Send waits for it, so a
+  message never goes without the file. A dropped folder is refused with a
+  line that says so.
+- **Pictures** (`messageImages.ts`, `Pictures.tsx`): a PNG, JPEG, GIF or
+  WebP shows as a small square over the text, with a button that takes it
+  out, and is sent in the message's `images`; at most 20, and a message can
+  be pictures alone. One longer than 2576 pixels on a side, or over 3.75 MB,
+  is drawn smaller before it is sent to the daemon: the models see no more
+  detail than that, and it keeps within the lower limits some services have
+  (5 MB in base64 on Amazon Bedrock) and the API has for a conversation with
+  more than 20 pictures (3000 pixels). A file that says it is a picture and
+  cannot be read as one goes in as a path. The pictures are part of the
+  draft, of a queued message (also while it is changed), of a message put
+  back because it could not be sent, of Retry, and of a message brought back
+  with Up. In the transcript they are over the words of the person's bubble;
+  a press on one shows it large, until Escape or another press. One whose
+  file is gone shows its name in a dashed box. A long transcript loads only
+  the pictures near the screen. A harness without `Provider.images` (or an
+  older daemon) gets the path in the text as any file, and a line over the
+  text bar says so before the message is sent. A picture a tool returned (the
+  agent reading one, say) is not drawn: the transcript does not carry it.
 - **Mode**: the pill on the status line; a press, Shift+Tab in the text bar
   or `agents.cycleMode` goes to the next mode. A chat shows its own mode
   (`session.mode`), also once it has ended, and a live chat is told

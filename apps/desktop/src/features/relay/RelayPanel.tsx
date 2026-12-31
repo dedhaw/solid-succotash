@@ -313,8 +313,8 @@ export function RelayPanel() {
             </div>
           ) : (
             <p className="relay-muted">
-              This app was not given the daemon's token. It is the WORKSPACE_TOKEN the daemon was
-              started with.
+              This app was not given the daemon's token. It is the one the daemon shows when it
+              starts, or the WORKSPACE_TOKEN it was given.
             </p>
           )}
           {daemon.embedded ? (

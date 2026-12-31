@@ -44,9 +44,9 @@
   transition-delay: 0s;
 }
 
-/* Split panes: the tray is the menu of the top bar's Environment button. It
+/* No full agent view: the tray is the menu of the top bar's Environment button. It
    drops down from under the bar, over the panes, instead of sliding in from
-   the window's edge. */
+   the window's edge. Going from one to the other it flies: trayFlight.ts. */
 .shell[data-tray-place="menu"] .env-region {
   top: 42px;
 }
