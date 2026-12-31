@@ -12,14 +12,18 @@
 //!
 //! Chats outlive the daemon: each is written to `data_dir/agents/chats/` (see
 //! [`store`]) and listed again under the same id when the service is built.
-//! One whose agent was alive is carried on: the CLI is started again with the
+//! One that was in a turn is carried on: the CLI is started again with the
 //! adapter's [`ChatAdapter::resume_args`], in the mode and with the model it
-//! had, and a turn that was cut short is picked up with [`CONTINUE_MESSAGE`].
-//! A chat that has ended is started again the same way by the next message
-//! sent to it, for as long as it is [`ChatSession::resumable`].
+//! had, and the turn that was cut short is picked up with
+//! [`CONTINUE_MESSAGE`]. The others are asleep (see [`housekeeping`], which
+//! also shuts idle agents down). A chat that is asleep or has ended is
+//! started again the same way by the next message sent to it, for as long as
+//! it is [`ChatSession::resumable`].
 
 pub mod claude;
+mod commands;
 mod fork;
+mod housekeeping;
 mod images;
 mod mcp;
 mod store;
@@ -47,7 +51,9 @@ use super::{
     validate_title, validate_worktree, CommandRunner, ProviderDef,
 };
 use crate::{Context, Error, EventBus, Result};
+use commands::CommandLists;
 use fork::{Lineage, Point};
+use housekeeping::{keep_house, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
 
@@ -393,6 +399,12 @@ pub trait ChatCodec: Send {
     ) -> Option<String> {
         None
     }
+    /// The agent has something under way, or planned, that ends with its
+    /// process and that the transcript does not show: it is not shut down
+    /// for being idle.
+    fn has_work(&self) -> bool {
+        false
+    }
 }
 
 /// The providers that can chat, by provider id. Only built-in providers are
@@ -412,47 +424,7 @@ pub struct Service {
     commands: Arc<CommandLists>,
     /// Where the pictures of messages are kept.
     images: images::Folder,
-}
-
-/// The slash commands each provider's CLI last listed, per worktree (a
-/// worktree has commands and skills of its own). Kept in memory: a chat tells
-/// them again each time its agent starts.
-#[derive(Default)]
-struct CommandLists(StdMutex<Vec<CommandList>>);
-
-struct CommandList {
-    provider: String,
-    worktree: String,
-    commands: Vec<ChatCommand>,
-}
-
-impl CommandLists {
-    /// Keeps `commands` as the newest list, in place of the one this
-    /// provider gave for this worktree before.
-    fn set(&self, provider: &str, worktree: &str, commands: Vec<ChatCommand>) {
-        let worktree = worktree.trim_end_matches('/');
-        let mut lists = self.0.lock().unwrap();
-        lists.retain(|list| !(list.provider == provider && list.worktree == worktree));
-        lists.push(CommandList {
-            provider: provider.to_string(),
-            worktree: worktree.to_string(),
-            commands,
-        });
-    }
-
-    /// The list for this worktree; else the newest one the provider gave for
-    /// any worktree, which has at least its built-in and personal commands;
-    /// else nothing.
-    fn get(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
-        let worktree = worktree.trim_end_matches('/');
-        let lists = self.0.lock().unwrap();
-        let of_provider = || lists.iter().rev().filter(|list| list.provider == provider);
-        of_provider()
-            .find(|list| list.worktree == worktree)
-            .or_else(|| of_provider().next())
-            .map(|list| list.commands.clone())
-            .unwrap_or_default()
-    }
+    keeper: Arc<Housekeeper>,
 }
 
 /// What it takes to start a provider's CLI. Shared with the tasks that carry
@@ -634,9 +606,21 @@ impl Launcher {
     /// What it takes to start an ended chat again, or why that cannot be
     /// done. `None` as the reason: there is no conversation to go back to.
     fn revivable(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
-        let session = state.provider_session.as_deref();
+        let sleeps = state.session.asleep || state.falling_asleep;
+        let fresh = !state.used && state.lineage.start.is_none();
+        if (state.session.running || fresh) && !sleeps {
+            return Err(None);
+        }
+        self.startable_again(state)
+    }
+
+    /// [`Launcher::revivable`], whether the agent is alive or not. A chat in
+    /// which nothing was said has nothing to go back to: a new conversation
+    /// is the same thing.
+    fn startable_again(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
+        let session = state.provider_session.as_deref().filter(|_| state.used);
         let start = state.lineage.start.as_ref();
-        if state.session.running || state.resume_refused || (session.is_none() && start.is_none()) {
+        if state.resume_refused || (session.is_none() && start.is_none() && state.used) {
             return Err(None);
         }
         self.prepare(
@@ -644,7 +628,7 @@ impl Launcher {
             &state.session.worktree,
             &state.session.home,
             session,
-            true,
+            state.used,
             start,
         )
         .map_err(Some)
@@ -656,14 +640,10 @@ impl Launcher {
     }
 }
 
-/// A restored chat whose agent was alive, until it is running again.
+/// A restored chat that was in a turn, until its agent is running again.
 struct Resume {
     entry: Arc<Entry>,
     pending_lines: mpsc::UnboundedReceiver<String>,
-    /// It was in the middle of a turn.
-    mid_turn: bool,
-    /// Something had been said in it before the daemon stopped.
-    asked: bool,
     /// The note `restore` left to tell the agent it works in its home, if it
     /// did: taken back if it is started elsewhere after all.
     told: Option<String>,
@@ -802,12 +782,23 @@ struct State {
     /// The first item of the turn that runs, and where the conversation was
     /// when it began. `None` when no turn runs, or if that is not known.
     turn_from: Option<(u64, Option<Point>)>,
+    /// When something last happened in the chat, or a person last did
+    /// something with it: what "idle for a while" is counted from.
+    active_ms: u64,
+    /// The agent was asked to leave because it is idle and has not gone yet:
+    /// the chat is then asleep, not ended.
+    falling_asleep: bool,
+    /// A person has said something in this chat.
+    used: bool,
+    /// The chat was removed: nothing starts its agent any more.
+    removed: bool,
 }
 
 impl Service {
     /// Builds the service and lists every saved chat again. The agents of
-    /// those that were alive are started in the background, so this returns
-    /// at once; a chat that cannot be carried on says why in its transcript.
+    /// those that were in a turn are started in the background, so this
+    /// returns at once; one that cannot be carried on says why in its
+    /// transcript. The others that were alive are asleep.
     pub fn new(
         ctx: Context,
         runner: Arc<dyn CommandRunner>,
@@ -820,7 +811,9 @@ impl Service {
             runner,
             adapters,
         });
-        let commands = Arc::new(CommandLists::default());
+        let commands = Arc::new(CommandLists::load(
+            launcher.agents_dir.join("commands.json"),
+        ));
         let mut entries = Vec::new();
         let mut resumes = Vec::new();
         for saved in store.load_all() {
@@ -829,9 +822,15 @@ impl Service {
             resumes.extend(resume);
         }
         let sessions = Arc::new(StdMutex::new(entries));
+        let keeper = Arc::new(Housekeeper::new(
+            sessions.clone(),
+            launcher.clone(),
+            launcher.agents_dir.join("chat-settings.json"),
+        ));
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
+                runtime.spawn(keep_house(Arc::downgrade(&keeper)));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -852,13 +851,14 @@ impl Service {
             sessions,
             store,
             commands,
+            keeper,
         }
     }
 
     /// The slash commands a chat of this provider takes in this worktree, as
-    /// its CLI last listed them: for this worktree if a chat has run there
-    /// since the daemon started, else for the worktree it listed them for
-    /// last. Empty until a chat of the provider has run, and for a provider
+    /// its CLI last listed them, also before the daemon started: for this
+    /// worktree if a chat has run there, else for the worktree it listed them
+    /// for last. Empty until a chat of the provider has run, and for a provider
     /// that lists none. Nothing is started to find out.
     pub fn commands(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
         self.commands.get(provider.trim(), worktree)
@@ -874,6 +874,7 @@ impl Service {
 
     /// Writes every changed chat now instead of a moment later.
     pub fn flush(&self) {
+        self.commands.save();
         save_dirty(&self.store, &self.sessions, Save::All, Instant::now());
     }
 
@@ -883,6 +884,7 @@ impl Service {
     /// is carried on by the next daemon. Does not wait for the agents.
     pub fn shutdown(&self) {
         save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
+        self.commands.save();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
             entry.ask_to_leave();
@@ -924,9 +926,9 @@ impl Service {
         let mut state = entry.state.lock().unwrap();
         if !state.session.running {
             // The worktree or the CLI can have gone, or come back, since.
-            let resumable = self.launcher.can_resume(&state);
-            if state.session.resumable != resumable {
-                state.session.resumable = resumable;
+            let was = (state.session.resumable, state.session.asleep);
+            state.settle_down(was.1, &self.launcher);
+            if (state.session.resumable, state.session.asleep) != was {
                 state.publish_session();
             }
         }
@@ -1037,6 +1039,7 @@ impl Service {
                     rewindable_from: None,
                     forked_from: None,
                     mcp_servers: Vec::new(),
+                    asleep: false,
                 },
                 published: None,
                 items: Vec::new(),
@@ -1068,6 +1071,10 @@ impl Service {
                 activity_told: None,
                 lineage: Lineage::empty(),
                 turn_from: None,
+                active_ms: now,
+                falling_asleep: false,
+                used: false,
+                removed: false,
             }),
         });
 
@@ -1134,6 +1141,9 @@ impl Service {
         loop {
             let ended = {
                 let mut state = entry.state.lock().unwrap();
+                if state.removed {
+                    return Err(Error::NotFound(format!("chat session \"{id}\"")));
+                }
                 if !state.session.running {
                     revive(&self.launcher, &entry, &mut state, true)?;
                     return Ok(state.say_with(&text, kept));
@@ -1146,7 +1156,8 @@ impl Service {
                     }
                     return Ok(state.say_with(&text, kept));
                 }
-                // It is being stopped: once it has gone, it is started again.
+                // It is being stopped, or falls asleep: once it has gone, it
+                // is started again.
                 *entry.ended.borrow()
             };
             let mut gone = entry.ended.subscribe();
@@ -1241,7 +1252,8 @@ impl Service {
     pub fn set_mode(&self, id: &str, mode: ChatMode) -> Result<ChatSession> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.session.running {
+        state.active_ms = now_ms();
+        if !state.session.running || state.falling_asleep {
             // Nothing is started: the mode is kept for when a message is.
             let prepared = self.ended_but_resumable(&mut state)?;
             if prepared.adapter.default_mode().is_none() {
@@ -1295,7 +1307,8 @@ impl Service {
             (Some(effort), Some(levels)) => !levels.contains(effort),
             _ => false,
         };
-        if !state.session.running {
+        state.active_ms = now_ms();
+        if !state.session.running || state.falling_asleep {
             // Nothing is started: the model is kept for when a message is.
             let prepared = self.ended_but_resumable(&mut state)?;
             takes_model(&prepared.provider, model.as_deref())?;
@@ -1335,6 +1348,7 @@ impl Service {
                 "the agent is not running: it has no MCP servers now".into(),
             ));
         }
+        state.active_ms = now_ms();
         if let Some(name) = reconnect {
             let servers = &mut state.session.mcp_servers;
             let Some(server) = servers.iter_mut().find(|server| server.name == name) else {
@@ -1377,7 +1391,8 @@ impl Service {
                 takes_effort(&state.provider_name, adapter.as_ref(), effort, levels)?;
             }
         }
-        if !state.session.running {
+        state.active_ms = now_ms();
+        if !state.session.running || state.falling_asleep {
             let prepared = self.ended_but_resumable(&mut state)?;
             if prepared.adapter.effort_levels().is_empty() {
                 return Err(no_effort(&state.provider_name));
@@ -1539,16 +1554,24 @@ impl Service {
     }
 
     /// Ends the agent's process and waits for it to go. The session stays
-    /// listed with its transcript. Does nothing if it has already ended.
+    /// listed with its transcript. A chat that is asleep has then ended.
+    /// Does nothing if it has already ended.
     pub async fn stop(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         entry.stop().await;
+        let mut state = entry.state.lock().unwrap();
+        if state.session.asleep {
+            state.settle_down(false, &self.launcher);
+            state.publish_session();
+        }
         Ok(())
     }
 
     /// Stops the session if it is running, then forgets it.
     pub async fn remove(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
+        // A message that comes meanwhile does not start the agent again.
+        entry.state.lock().unwrap().removed = true;
         entry.stop().await;
         let removed = {
             let mut sessions = self.sessions.lock().unwrap();
@@ -1937,6 +1960,8 @@ impl Entry {
         if !state.session.running {
             return None;
         }
+        // Stopped by the user after all: the chat ends.
+        state.falling_asleep = false;
         if !state.stopping {
             state.stopping = true;
             if state.turn_active {
@@ -2055,7 +2080,12 @@ impl State {
         if only_activity {
             self.activity_told = Some(Instant::now());
         }
-        self.session.updated_at_ms = now_ms();
+        let now = now_ms();
+        self.active_ms = now;
+        // Falling asleep is nothing that happened in the chat.
+        if !self.session.asleep {
+            self.session.updated_at_ms = now;
+        }
         self.session.seq += 1;
         self.published = Some(self.session.clone());
         // What the session says decides what a restart does with the chat, so
@@ -2133,6 +2163,7 @@ impl State {
 
     /// The number of the next event. Every event is a change worth saving.
     fn next_seq(&mut self) -> u64 {
+        self.active_ms = now_ms();
         self.store.mark(&self.session.id);
         self.session.seq += 1;
         self.session.seq
@@ -2208,6 +2239,7 @@ impl State {
         };
         self.write(line);
         self.turn_active = true;
+        self.used = true;
         self.owed += 1;
         self.interrupting = false;
         self.publish_session();
@@ -2955,7 +2987,8 @@ impl State {
         self.turn_from = None;
         self.owed = 0;
         self.interrupting = false;
-        self.session.resumable = launcher.can_resume(self);
+        let asleep = std::mem::take(&mut self.falling_asleep);
+        self.settle_down(asleep, launcher);
         self.publish_session();
     }
 
@@ -2963,6 +2996,7 @@ impl State {
     fn not_resumable(&mut self) {
         if self.session.resumable {
             self.session.resumable = false;
+            self.session.asleep = false;
             self.publish_session();
         }
     }
@@ -2988,8 +3022,9 @@ impl State {
 
 /// Puts a saved chat back in the list, as it was but with nothing left open:
 /// the process it talked to is gone, so its unanswered requests are cancelled
-/// and its running tools and sub-agents stopped. Announces nothing. Also
-/// returns what [`carry_on`] needs if the agent was alive.
+/// and its running tools and sub-agents stopped. One whose agent was alive and
+/// idle is asleep. Announces nothing. Also returns what [`carry_on`] needs if
+/// it was in a turn.
 fn restore(
     saved: Saved,
     events: &EventBus,
@@ -3001,20 +3036,36 @@ fn restore(
     let as_saved = saved.session.clone();
     tidy_session(&mut saved.session);
     let tidied = saved.session != as_saved;
+    let was = {
+        let session = &saved.session;
+        (
+            session.status,
+            session.resumable,
+            session.running,
+            session.asleep,
+        )
+    };
     let alive = saved.session.running;
     let mid_turn = alive
         && matches!(
             saved.session.status,
             ChatStatus::Working | ChatStatus::Needs
         );
+    // Only a turn that was cut short is worth a process now.
+    let asleep = (alive && !mid_turn) || saved.session.asleep;
+    saved.session.running = mid_turn;
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
-    let was = (saved.session.status, saved.session.resumable);
     // User-defined providers cannot chat, so a saved chat's is built in.
     let adapter = launcher.adapter(&saved.session.provider, true);
-    // Where its agent is started again, if it is: its home, if the work moved
-    // there and the provider can pick the conversation up from there.
+    if let (Some(adapter), true, None) = (&adapter, asleep, saved.session.mode) {
+        // Saved before there were modes: the usual one, as when it is started.
+        saved.session.mode = adapter.default_mode();
+    }
+    // Where its agent is started again now, if it is: its home, if the work
+    // moved there and the provider can pick the conversation up from there.
+    // For one that is asleep that is worked out when it is woken.
     let place = match &adapter {
-        Some(adapter) if alive => resume_place(
+        Some(adapter) if mid_turn => resume_place(
             adapter.as_ref(),
             &saved.session.worktree,
             &saved.session.home,
@@ -3037,13 +3088,17 @@ fn restore(
     let first_item = saved.first_item.max(1);
     let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
     let id = saved.session.id.clone();
-    let asked = next_item > 1;
+    let used = first_item > 1
+        || saved
+            .items
+            .iter()
+            .any(|item| matches!(item.body, ChatItemBody::User { .. }));
     let settled_model = saved.session.requested_model.clone();
     let settled_effort = saved.session.effort.clone();
     // They were of a process that is gone.
     saved.session.mcp_servers.clear();
     let mut lineage = saved.lineage;
-    if !asked && lineage.start.is_none() {
+    if !used && lineage.start.is_none() {
         // Nothing was said in it: whatever saved it, this is where it is.
         lineage.tip = Some(Point::default());
     }
@@ -3071,7 +3126,7 @@ fn restore(
         note: saved.note,
         quiet: true,
         // Messages sent before the agent is up again wait here.
-        stdin: alive.then_some(lines),
+        stdin: mid_turn.then_some(lines),
         turn_active: false,
         owed: 0,
         interrupting: false,
@@ -3086,6 +3141,10 @@ fn restore(
         activity_told: None,
         lineage,
         turn_from: None,
+        active_ms: now_ms(),
+        falling_asleep: false,
+        used,
+        removed: false,
     };
     state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
@@ -3111,12 +3170,19 @@ fn restore(
     state.session.seq += RESTORE_SEQ_GAP;
     state.session.status = state.status();
     // Worked out anew: the worktree or the CLI can have gone since.
-    state.session.resumable = launcher.can_resume(&state);
+    state.settle_down(asleep, launcher);
     state.published = Some(state.session.clone());
     state.quiet = false;
     // Closing what was left open has marked the chat as changed already. A
     // chat that is as it was saved is not written again.
-    if (state.session.status, state.session.resumable) != was || tidied {
+    let session = &state.session;
+    let now = (
+        session.status,
+        session.resumable,
+        session.running,
+        session.asleep,
+    );
+    if now != was || tidied {
         store.mark(&id);
     }
     let entry = Arc::new(Entry {
@@ -3124,11 +3190,9 @@ fn restore(
         state: StdMutex::new(state),
         ended: watch::Sender::new(0),
     });
-    let resume = alive.then(|| Resume {
+    let resume = mid_turn.then(|| Resume {
         entry: entry.clone(),
         pending_lines,
-        mid_turn,
-        asked,
         told,
     });
     (entry, resume)
@@ -3160,13 +3224,11 @@ fn tidy_session(session: &mut ChatSession) {
 }
 
 /// Starts the agent of a restored chat again, in the same worktree and on the
-/// same conversation, and has it go on with a turn that was cut short.
+/// same conversation, and has it go on with the turn that was cut short.
 async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
     let Resume {
         entry,
         pending_lines,
-        mid_turn,
-        asked,
         told,
     } = resume;
     let (
@@ -3191,7 +3253,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             state.lineage.start.clone(),
         )
     };
-    if mid_turn && start.is_some() {
+    if start.is_some() {
         // A copy whose agent had not begun its first turn: there is no turn
         // to go on with. It is as it was, and starts with the next message.
         entry.state.lock().unwrap().stopping = true;
@@ -3207,7 +3269,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             &worktree,
             &home,
             provider_session.as_deref(),
-            asked,
+            true,
             start.as_ref(),
         )
         .and_then(|prepared| {
@@ -3246,7 +3308,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         }
     };
     entry.state.lock().unwrap().greet();
-    if mid_turn {
+    {
         let mut state = entry.state.lock().unwrap();
         state.turn_active = state.owed > 0;
         state.turn_from = None;
@@ -3310,9 +3372,12 @@ fn revive(
     state.interrupting = false;
     state.owed = 0;
     state.stderr_tail.clear();
-    state.unproven = true;
+    // A new conversation has nothing to prove.
+    state.unproven = state.used;
+    state.falling_asleep = false;
     state.session.running = true;
     state.session.resumable = false;
+    state.session.asleep = false;
     state.session.mode = mode;
     // Its message is on its way: one `session` event says both.
     if asked {

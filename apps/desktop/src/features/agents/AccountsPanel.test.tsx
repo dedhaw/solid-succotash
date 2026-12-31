@@ -128,6 +128,7 @@ describe("AccountsPanel", () => {
       ["agents", "main"],
       ["accounts", "settings"],
       ["agent-sessions", "settings"],
+      ["chats", "settings"],
     ]);
     expect(list[1]).toMatchObject({ title: "Agent accounts", Panel: AccountsPanel });
   });

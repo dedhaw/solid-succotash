@@ -174,6 +174,10 @@ const MAX_QUESTION_CHARS: usize = 1000;
 const MAX_QUESTION_HEADER_CHARS: usize = 100;
 const MAX_OPTION_LABEL_CHARS: usize = 200;
 const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
+/// Tools that have the CLI wake the agent at a later time. The timer is in
+/// the CLI's memory only and nothing says when the last one is done, so an
+/// agent that used one is not shut down for being idle.
+const TIMER_TOOLS: [&str; 2] = ["CronCreate", "ScheduleWakeup"];
 /// Commands left running in the background that are remembered until they end.
 const MAX_BACKGROUND_SHELLS: usize = 200;
 /// Usage windows kept from one rate-limit line, and how long a name may be.
@@ -342,6 +346,10 @@ pub struct ClaudeCodec {
     effort_changes: HashMap<String, Option<String>>,
     /// The session's total cost as of the last `result` line.
     last_total_cost: Option<f64>,
+    /// Tasks the CLI says it has in the background, of any kind.
+    background_tasks: usize,
+    /// The agent used a tool that starts it again later, by itself.
+    has_timers: bool,
 }
 
 impl ClaudeCodec {
@@ -381,6 +389,8 @@ impl ClaudeCodec {
             has_mcp: false,
             effort_changes: HashMap::new(),
             last_total_cost: None,
+            background_tasks: 0,
+            has_timers: false,
         }
     }
 
@@ -856,6 +866,7 @@ impl ClaudeCodec {
                         continue;
                     };
                     let input = &block["input"];
+                    self.has_timers |= TIMER_TOOLS.contains(&name);
                     if let Some(names) = makes_worktree(name, input) {
                         updates.push(Update::MakesWorktree {
                             key: id.to_string(),
@@ -1129,6 +1140,9 @@ impl ClaudeCodec {
                 if let Some(commands) = commands(&message["commands"]) {
                     updates.push(Update::Commands(commands));
                 }
+            }
+            Some("background_tasks_changed") => {
+                self.background_tasks = message["tasks"].as_array().map_or(0, Vec::len);
             }
             Some("task_started") => {
                 let Some(id) = message["tool_use_id"].as_str() else {
@@ -1540,6 +1554,10 @@ fn turn_origin(origin: &Value) -> Option<String> {
 }
 
 impl ChatCodec for ClaudeCodec {
+    fn has_work(&self) -> bool {
+        self.background_tasks > 0 || !self.background_shells.is_empty() || self.has_timers
+    }
+
     fn decode(&mut self, line: &str) -> Vec<Update> {
         let mut updates = Vec::new();
         let line = line.trim();

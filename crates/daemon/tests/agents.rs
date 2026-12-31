@@ -849,6 +849,37 @@ async fn a_chat_is_renamed_over_http() {
 }
 
 #[tokio::test]
+async fn how_idle_agents_are_looked_after_is_set_over_http() {
+    let h = Harness::with_scripted_chat();
+    let path = "/api/agents/chat-settings";
+    let (status, settings) = h.send("GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["sleep_after_secs"], 1800);
+    let (status, settings) = h
+        .send("PATCH", path, Some(json!({ "sleep_after_secs": 0 })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert_eq!(settings["sleep_after_secs"], 0);
+    let (status, error) = h
+        .send("PATCH", path, Some(json!({ "sleep_after_secs": -1 })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    let (_, settings) = h.send("GET", path, None).await;
+    assert_eq!(settings["sleep_after_secs"], 0);
+
+    let start = json!({ "provider": "claude", "worktree": h.worktree() });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    assert!(session.get("asleep").is_none(), "said only when it is");
+    let id = session["id"].as_str().unwrap();
+    let typing = format!("/api/agents/chats/{id}/typing");
+    let (status, _) = h.send("POST", &typing, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.send("POST", "/api/agents/chats/nope/typing", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_chat_is_forked_and_rewound_over_http() {
     let h = Harness::with_scripted_chat();
     let start = json!({ "provider": "claude", "worktree": h.worktree(), "title": "First",

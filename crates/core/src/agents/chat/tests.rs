@@ -1399,7 +1399,11 @@ async fn a_chat_comes_back_after_a_restart_under_the_same_id_with_its_transcript
     assert_eq!(after.session.cost_usd, Some(0.5));
     assert_eq!(after.session.started_at_ms, before.session.started_at_ms);
     assert_eq!(after.session.status, ChatStatus::Done);
-    assert!(after.session.running, "its agent was alive, so it still is");
+    assert!(
+        after.session.asleep && after.session.resumable && !after.session.running,
+        "its agent was idle: it is started again when there is something to do"
+    );
+    assert_eq!(after.session.updated_at_ms, before.session.updated_at_ms);
     assert!(
         after.session.seq > before.session.seq,
         "what happens now is newer than anything a client saw before"
@@ -1614,7 +1618,8 @@ async fn a_chat_that_cannot_be_continued_comes_back_ended_and_says_why() {
     let h = Harness::new();
     let no_conversation = h.start(Some("hello")).await;
     let no_worktree = h.start_in("gone", Some("hello")).await;
-    for id in [&no_conversation.id, &no_worktree.id] {
+    let idle = h.start_in("gone", Some("hello")).await;
+    for id in [&no_conversation.id, &no_worktree.id, &idle.id] {
         h.until_status(id, ChatStatus::Done).await;
     }
     h.agents.chat.flush();
@@ -1622,6 +1627,10 @@ async fn a_chat_that_cannot_be_continued_comes_back_ended_and_says_why() {
     h.edit_saved(&no_conversation.id, |saved| {
         saved["provider_session"] = serde_json::Value::Null;
     });
+    // Both were in a turn.
+    for id in [&no_conversation.id, &no_worktree.id] {
+        h.edit_saved(id, |saved| saved["session"]["status"] = "working".into());
+    }
     std::fs::remove_dir(h.dir("gone")).unwrap();
 
     let again = h.restarted();
@@ -1639,6 +1648,22 @@ async fn a_chat_that_cannot_be_continued_comes_back_ended_and_says_why() {
         assert_eq!(texts(&transcript), vec!["Hello"], "the transcript is kept");
         assert!(again.agents.chat.send(id, "hello?").await.is_err());
     }
+
+    // One that was idle has nothing to explain until something is asked of
+    // it: it has ended, and its transcript says no more than it did.
+    let transcript = again.agents.chat.transcript(&idle.id).unwrap();
+    let session = &transcript.session;
+    assert!(!session.running && !session.asleep && !session.resumable);
+    assert_eq!(session.status, ChatStatus::Done);
+    assert!(matches!(
+        transcript.items.last().unwrap().body,
+        ChatItemBody::Result { ok: true, .. }
+    ));
+    let refused = again.agents.chat.send(&idle.id, "hello?").await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(why)) if why.contains("is not a directory")),
+        "{refused:?}"
+    );
 
     // That is how it stays: it is not tried again at the next start.
     again.agents.chat.flush();
@@ -2088,7 +2113,7 @@ async fn a_chat_saved_before_there_were_models_comes_back_without_one() {
     let again = h.restarted();
     let restored = again.only_session();
     assert_eq!(restored.requested_model, None);
-    assert!(restored.running);
+    assert!(restored.asleep);
     again
         .agents
         .chat
@@ -4227,5 +4252,7 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
     assert_eq!(transcript.session.mode, Some(ChatMode::Plan));
 }
 
+#[path = "housekeeping_tests.rs"]
+mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
