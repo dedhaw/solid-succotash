@@ -109,7 +109,7 @@ All scenarios of a run share one daemon and run at the same time, so:
 - give things you create (branches, files, machine names) names of your own.
 
 **A daemon you may restart.** Restarting the shared daemon would break every
-other scenario. `scripts/bdd.sh` also starts `spare-1` .. `spare-5`, each on
+other scenario. `scripts/bdd.sh` also starts `spare-1` .. `spare-7`, each on
 its own data and used by one scenario: begin with `Given <persona> works on the
 machine "spare-N"`, and everything after it (`daemonFacts`, `daemonCall`, the
 window) means that daemon. `When <persona>'s machine restarts the daemon` stops
@@ -161,7 +161,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 60-61, 71-73 | message-queue |
 | 62-66 | questions |
 | 67-70 | edits |
-| 49-50, 78-81 | harnesses |
+| 49-50, 78-84 | harnesses |
 
 ## A worked example
 

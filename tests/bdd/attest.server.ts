@@ -36,8 +36,8 @@ const uiUrl =
 // no session (`attest report`, `attest export`).
 const runFacts = process.env.BDD_RUN_FACTS ? pathToFileURL(process.env.BDD_RUN_FACTS) : undefined;
 
-// The daemons a scenario may restart, `spare-1` to `spare-5`: BDD_SPARE_1_URL ...
-const SPARES = ["1", "2", "3", "4", "5"];
+// The daemons a scenario may restart, `spare-1` to `spare-7`: BDD_SPARE_1_URL ...
+const SPARES = ["1", "2", "3", "4", "5", "6", "7"];
 const spareUrls = Object.fromEntries(
   SPARES.map((n) => [`BDD_SPARE_${n}_URL`, process.env[`BDD_SPARE_${n}_URL`] ?? ""]),
 );
