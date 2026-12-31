@@ -2331,13 +2331,12 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     head, and the next message takes it away.
   - A click on a line shows that sub-agent or workflow; a second click goes back.
   - A narrow pane leaves out the tokens, then the tools.
-- **A short window** (500px or less, such as a phone on its side): what stands
-  over the text bar, the panel and the lines about the queue, is in one box
-  (`.ag-notes`) that takes at most 28% of the height and scrolls. The paused
-  queue's line stays at its bottom. A new line over the text bar goes in that
-  box, so that the chat or the workflow's agents always have room. While the
-  panel is there, the heading with the way back scrolls away with the rest; a
-  click on the panel's line goes back too.
+- **A short window** (500px or less, such as a phone on its side): the panel
+  takes at most 28% of the height, less with a line about the queue under it,
+  and scrolls. Lines in `.ag-foot` with `role="group"` share a row where they
+  fit; give a new one that role, so that the chat or the workflow's agents keep
+  their room. While the panel is there, the heading with the way back scrolls
+  away with the rest; a click on the panel's line goes back too.
 - **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
   phases in order, also those not started or not reached, each with its agents.
   A click on an agent shows its task, its model, and its answer or error, as

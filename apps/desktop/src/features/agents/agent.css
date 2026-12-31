@@ -2854,11 +2854,26 @@ label.ag-choice:hover {
   }
 }
 
-/* A window hardly higher than the text bar, such as a phone on its side: what
-   stands over the text bar takes a part of the height and scrolls in it, so
-   that the chat, or what is on show in its place, always has room. */
+/* A window hardly higher than the text bar, such as a phone on its side: the
+   chat, or what is on show in its place, always has room. The agents' panel
+   scrolls in a small part of the height, and lines about the queue share a row. */
 @media (max-height: 500px) {
-  .ag-notes {
+  .ag-root .ag-foot {
+    display: flex;
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+  }
+
+  .ag-foot > * {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .ag-foot > [role="group"] {
+    flex-basis: 300px;
+  }
+
+  .ag-foot > .sw {
     max-height: 28vh;
     overflow: hidden auto;
     overscroll-behavior: contain;
@@ -2866,21 +2881,19 @@ label.ag-choice:hover {
     scrollbar-color: var(--border-strong) transparent;
   }
 
-  /* One scroller, not one in the other. */
-  .ag-notes .sw-list {
-    max-height: none;
+  /* With such a line under it: its head, and what the height can spare. */
+  .ag-foot:has(> [role="group"]) > .sw {
+    max-height: max(44px, 40vh - 84px);
   }
 
-  /* What waits for the person stays in sight, with its buttons. */
-  .ag-notes .ag-queue-paused {
-    position: sticky;
-    bottom: 0;
-    background: var(--ag-ring);
+  /* One scroller, not one in the other. */
+  .ag-foot > .sw .sw-list {
+    max-height: none;
   }
 
   /* With the agents' panel there is little left, and the way back would cover
      every row: it scrolls with them. A press on the panel's line goes back too. */
-  .ag-body:has(+ .ag-foot .sw) .ag-subhead {
+  .ag-body:has(+ .ag-foot > .sw) .ag-subhead {
     position: static;
   }
 }

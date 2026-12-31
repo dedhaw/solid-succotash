@@ -2691,7 +2691,7 @@ describe("the text bar and its queue", () => {
     await screen.findByText("Fix the redirect.");
   };
 
-  it("keeps the agents' panel and the paused queue in one box over the text bar", async () => {
+  it("has the agents' panel and the paused queue where a short window limits them", async () => {
     const user = userEvent.setup();
     api.mockImplementation(async (path: string, options?: { method?: string }) => {
       if (path === "/api/agents/chats/c1/messages") throw new DaemonError(400, "invalid", "No");
@@ -2716,14 +2716,14 @@ describe("the text bar and its queue", () => {
     ends(7);
     await vi.waitFor(() => expect(paused()).not.toBeNull());
 
-    const notes = document.querySelector(".ag-notes");
-    expect(notes).toContainElement(screen.getByRole("region", { name: "Agents at work" }));
-    expect(notes).toContainElement(paused());
-    expect(notes).not.toContainElement(box());
-    // jsdom has no layout: in a short window that box is limited and scrolls (#407).
+    const foot = document.querySelector(".ag-foot");
+    expect(screen.getByRole("region", { name: "Agents at work" }).parentElement).toBe(foot);
+    expect(paused()?.parentElement).toBe(foot);
+    // jsdom has no layout: these are the rules that leave the chat its room (#407).
     const css = readFileSync("src/features/agents/agent.css", "utf8");
     const short = css.split("@media (max-height: 500px) {")[1];
-    expect(short).toMatch(/\.ag-notes \{\s+max-height: 28vh;\s+overflow: hidden auto;/);
+    expect(short).toMatch(/\.ag-foot > \.sw \{\s+max-height: 28vh;\s+overflow: hidden auto;/);
+    expect(short).toMatch(/\.ag-foot:has\(> \[role="group"\]\) > \.sw \{\s+max-height: max\(/);
   });
 
   it("keeps a queued message that cannot be sent: first in the queue again, which waits", async () => {
