@@ -53,6 +53,8 @@ export interface Workspace {
   status: WorkspaceStatus;
   /** The repository's main worktree: always listed, cannot be closed. */
   main: boolean;
+  /** When the newest agent session still running here started (ms since the epoch). */
+  since?: number | null;
 }
 
 export interface RepoRef {
@@ -202,6 +204,7 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
         harness: newest?.provider ?? null,
         status: statusOverrides[worktree.path] ?? status,
         main: worktree.main,
+        since: here.find((session) => session.status === "running")?.started_at_ms ?? null,
       };
     })
     .sort((a, b) => Number(b.main) - Number(a.main));
@@ -222,6 +225,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.branch === other.branch &&
         workspace.harness === other.harness &&
         workspace.status === other.status &&
+        (workspace.since ?? null) === (other.since ?? null) &&
         workspace.main === other.main
       );
     })
