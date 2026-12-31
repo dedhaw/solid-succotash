@@ -27,12 +27,15 @@ pub struct TerminalInfo {
     /// than this field, which reads as false.
     #[serde(default)]
     pub shell: bool,
-    /// Command line of what runs in the terminal's foreground right now
-    /// (`npm run dev`): the program's name without its folder, then its
-    /// arguments, at most 120 characters. Absent while the terminal's own
-    /// process is in front (a shell waiting at its prompt, or the command the
-    /// terminal was started for), once the process has ended, and where the
-    /// daemon cannot tell (Windows, another user's process, older daemons).
+    /// What runs in the terminal's foreground right now, as a few words
+    /// (`npm run dev`): the program's name without its folder, then the plain
+    /// words after it, three at most. Never the whole command line: the words
+    /// stop at the first option, assignment, URL or address, because this is
+    /// broadcast and shown (`docs/features/terminal.md`). Absent while the
+    /// terminal's own process is in front (a shell waiting at its prompt, or
+    /// the command the terminal was started for), once the process has ended,
+    /// and where the daemon cannot tell (Windows, another user's process,
+    /// older daemons).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// Absolute directory the foreground process is in now, which follows

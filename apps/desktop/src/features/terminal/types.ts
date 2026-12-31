@@ -19,11 +19,13 @@ export interface TerminalInfo {
    */
   shell?: boolean;
   /**
-   * Command line of what runs in the foreground right now ("npm run dev"):
-   * the program's name, then its arguments, at most 120 characters. Missing
-   * while the terminal's own process is in front (a shell at its prompt, or
-   * the command the terminal was started for), once the process has ended,
-   * and where the daemon cannot tell (Windows, older daemons).
+   * What runs in the foreground right now, as a few words ("npm run dev"):
+   * the program's name, then the plain words after it, three at most. Not the
+   * command line: the daemon stops at the first option, assignment, URL or
+   * address, so it is safe to show and to save (docs/features/terminal.md).
+   * Missing while the terminal's own process is in front (a shell at its
+   * prompt, or the command the terminal was started for), once the process
+   * has ended, and where the daemon cannot tell (Windows, older daemons).
    */
   command?: string;
   /**
