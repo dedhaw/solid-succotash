@@ -3183,7 +3183,8 @@ impl State {
                 output_tokens,
                 num_turns,
             } => {
-                self.turn_ended = true;
+                // Not after one that failed: nobody may be signed in.
+                self.turn_ended |= ok;
                 // If a limit stopped this one too, that is said next.
                 self.session.limit_stop = None;
                 let interrupted = self.interrupting;

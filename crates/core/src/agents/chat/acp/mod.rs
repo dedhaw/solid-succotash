@@ -144,7 +144,8 @@ struct AcpCodec {
     /// A turn runs.
     busy: bool,
     interrupted: bool,
-    /// The turn is `/compact`, of which agy says nothing but its end.
+    /// The turn is `/compact` and agy has said nothing in it yet. If it works
+    /// agy says nothing but its end.
     compacting: bool,
     /// The text that is being streamed: the agent's id for it, and ours.
     text: Option<(Option<String>, String)>,
@@ -444,7 +445,15 @@ impl AcpCodec {
             updates.extend(self.next_turn().map(Update::Send));
             return updates;
         }
-        self.turn_ends(match why {
+        // One that failed ends in the same way, but says so in a text.
+        let compacted =
+            std::mem::take(&mut self.compacting) && why == Some("end_turn") && !self.interrupted;
+        let notice = compacted.then(|| Update::Notice {
+            text: "The conversation was compacted, as asked.".into(),
+            level: NoticeLevel::Info,
+            once: false,
+        });
+        let end = self.turn_ends(match why {
             Some("cancelled") if self.interrupted => turn_end(false, None),
             Some("cancelled") => turn_end(false, Some(format!("{} stopped.", self.name))),
             Some("max_tokens") => turn_end(false, Some("The answer became too long.".into())),
@@ -454,7 +463,8 @@ impl AcpCodec {
             ),
             Some("refusal") => turn_end(false, Some(format!("{} refused.", self.name))),
             _ => turn_end(true, None),
-        })
+        });
+        notice.into_iter().chain(end).collect()
     }
 
     fn turn_ends(&mut self, end: Update) -> Vec<Update> {
@@ -475,13 +485,6 @@ impl AcpCodec {
             updates.extend(left.map(|key| Update::ToolBackground { key }));
         } else {
             self.calls.clear();
-        }
-        if std::mem::take(&mut self.compacting) && ok {
-            updates.push(Update::Notice {
-                text: "The conversation was compacted, as asked.".into(),
-                level: NoticeLevel::Info,
-                once: false,
-            });
         }
         updates.push(end);
         self.busy = false;
@@ -506,7 +509,10 @@ impl AcpCodec {
         }
         let update = &params["update"];
         match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") => self.streamed(update),
+            Some("agent_message_chunk") => {
+                self.compacting = false;
+                self.streamed(update)
+            }
             Some("tool_call" | "tool_call_update") => self.called(update),
             // Not only we can change it. It is set back at once.
             Some("current_mode_update") => {

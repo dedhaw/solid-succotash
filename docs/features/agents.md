@@ -2111,16 +2111,18 @@ and nothing with a real model.
 - agy gives a file before and after a change; `line_diff.rs` finds the lines.
 - After a restart `session/resume` goes on with the conversation.
 - **Usage limits** come from `agy usage --json`, since `agy acp` does not tell
-  them. The daemon runs it after a turn, at most every five minutes for all
+  them. The daemon runs it after a turn that did not fail, at most every five minutes for all
   chats together, and shows the limits of the group the chat's model is in
   (Gemini, or Claude and GPT). A warning starts at 80%, which is the app's own
   choice. What the command prints is not stored or logged. Checked once with a
-  Google sign-in: it used no turn and no tokens. That a limit refused a turn is
+  Google sign-in: it used no turn and no tokens. Signed out it ends at once
+  with an error and does not start a sign-in. That a limit refused a turn is
   not told apart, so a chat does not go on by itself at the reset.
 - **Slash commands** are those agy says it has (`available_commands_update`),
   the person's skills among them; agy runs them from the text of a message.
-  Of `/compact` it says nothing but the end of the turn, so the notice that the
-  conversation was compacted is the daemon's.
+  Of a `/compact` that worked it says nothing but the end of the turn, so the
+  notice that the conversation was compacted is the daemon's. One that failed
+  ends the same way, after a text that says so, and has no notice.
 - **Its list of steps** (`update_steps`) is a plan like those of the others,
   with skipped and failed steps marked.
 - Pictures and the context meter work. Not there: cost, forking and rewinding.
