@@ -1683,7 +1683,15 @@ label.ag-choice:hover {
 
 .ag-term-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+/* Over Start and not past the pill: the pane, or the Environment tray, may end there. */
+.ag-term-actions .ag-effort-menu {
+  right: 0;
+  left: auto;
+  transform-origin: bottom right;
 }
 
 .ag-term-note {
