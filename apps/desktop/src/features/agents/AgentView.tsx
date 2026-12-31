@@ -673,10 +673,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     // mode before it, and a second press would start from that one.
     if (sessionMode && modeChanges.current === 0) setMode(sessionMode);
   }, [sessionMode, chatId]);
+  /** Said before the first message too: the provider knows it then. */
+  const neverAsks = chatMode && (session ? session.never_asks : provider?.never_asks) === true;
   // A running chat without a mode: its provider has none, or the daemon is older.
   const hasModes =
     chatMode &&
-    !session?.never_asks &&
+    !neverAsks &&
     worktree !== null &&
     (alive ? liveMode != null : provider?.modes !== false);
   /**
@@ -2421,7 +2423,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             {session && stillWorking ? (
               <StillWorking subagents={session.subagents} onStop={stopTurn} />
             ) : null}
-            {session?.never_asks ? (
+            {neverAsks ? (
               <span
                 className="ag-never-asks"
                 role="note"

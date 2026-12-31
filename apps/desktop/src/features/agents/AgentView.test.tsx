@@ -1294,6 +1294,19 @@ describe("the mode", () => {
     expect(options).not.toHaveProperty("body.mode");
   });
 
+  it("gives way to a note before the first message when the harness never asks", async () => {
+    const user = userEvent.setup();
+    const usable = { ...codex, auth: "signed_in", chat: true, never_asks: true } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [OPUS], "Opus 5.5"), { ...listed(usable, [GPT]), chat: true }];
+    await show();
+    expect(screen.queryByText("Acts without asking")).toBeNull();
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    expect(screen.getByText("Acts without asking")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Mode: / })).toBeNull();
+  });
+
   it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {
     const user = userEvent.setup();
     await show();

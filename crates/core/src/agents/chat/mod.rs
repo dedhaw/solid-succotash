@@ -361,6 +361,11 @@ pub trait ChatAdapter: Send + Sync {
     fn fork_args(&self, _session_id: &str, _at: Option<&str>) -> Option<Vec<String>> {
         None
     }
+    /// Whether the person's own settings for the CLI have it act without
+    /// asking, in every mode, as they are now.
+    fn never_asks(&self) -> bool {
+        false
+    }
     /// The mode a chat starts in. `None`: this provider has no modes.
     fn default_mode(&self) -> Option<ChatMode> {
         None
@@ -1090,6 +1095,12 @@ impl Service {
     pub fn takes_images(&self, provider_id: &str, builtin: bool) -> bool {
         self.adapter(provider_id, builtin)
             .is_some_and(|adapter| adapter.takes_images())
+    }
+
+    /// Whether the person's settings for this provider have it never ask.
+    pub fn never_asks(&self, provider_id: &str, builtin: bool) -> bool {
+        self.adapter(provider_id, builtin)
+            .is_some_and(|adapter| adapter.never_asks())
     }
 
     /// Whether chats with this provider have a mode.

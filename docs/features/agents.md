@@ -65,6 +65,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
+      never_asks?: true when the person's own settings have it act without asking
 
     ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
       provider, name, chat: the Provider's id, name and chat
@@ -2079,7 +2080,8 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   when agy leaves it.
 - **With "Tool Permission" at `always-proceed` in agy's own settings the chat
   acts without asking**: agy then asks in no mode. "Acts without asking" stays
-  beside the status pills (`never_asks` of the session), there is no choice of
+  beside the status pills, already in an empty chat (`never_asks` of the
+  provider, then of the session), there is no choice of
   mode, and a notice says what to change (`never_asks` in
   `agents/antigravity.rs`). agy reads this when it starts. A rule there that allows a
   single command holds. Nothing in a project's folder had such an effect.

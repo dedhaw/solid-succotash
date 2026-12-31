@@ -46,6 +46,10 @@ What agy does differently, and the owner accepted:
   message answers it.
 - The turn, and so "working", goes on while a command runs in the background.
 - No usage limits of the account were seen.
+- With `toolPermission` at `always-proceed` in the person's own agy settings,
+  agy asks in no mode. The owner decided on 2026-12-31 that a chat then runs
+  without asking, as the person set it, with a note that is always visible. The
+  other choice was to send nothing until the setting is changed.
 
 ## Consequences
 
@@ -64,10 +68,8 @@ What agy does differently, and the owner accepted:
 ### Rules
 - The conversation MUST be in the mode that asks (`default`) before a message
   is sent. If agy refuses that, nothing is sent.
-- With `toolPermission` at `always-proceed` in the person's own agy settings,
-  agy asks in no mode, and `agy acp` has no switch against it. The chat then
-  runs as the person set it, and MUST say so for as long as it is shown, before
-  the first message is sent. Settings that cannot be read count as that. Rules
+- A chat that runs without asking MUST say so for as long as it is shown, also
+  while it is still empty. `agy acp` has no switch against that setting. Settings that cannot be read count as that. Rules
   there that allow a single command hold, as Codex's do.
 - A request MUST be shown with all that its call is given. What the codec does
   not know, or where agy says two different things, is shown as it came. What

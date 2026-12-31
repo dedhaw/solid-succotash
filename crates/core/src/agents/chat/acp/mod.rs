@@ -62,9 +62,12 @@ impl ChatAdapter for AntigravityAdapter {
 
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         let mut codec = AcpCodec::new("Antigravity", worktree);
-        let home = dirs::home_dir();
-        codec.never_asks = home.is_some_and(|home| antigravity::never_asks(&home));
+        codec.never_asks = self.never_asks();
         Box::new(codec)
+    }
+
+    fn never_asks(&self) -> bool {
+        dirs::home_dir().is_some_and(|home| antigravity::never_asks(&home))
     }
 }
 

@@ -20,6 +20,8 @@ export interface Provider {
   images?: boolean;
   /** False: its chats have no mode. Missing: an older daemon, where every chat has one. */
   modes?: boolean;
+  /** The person's own settings for the CLI have it act without asking. */
+  never_asks?: boolean;
 }
 
 /** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */
