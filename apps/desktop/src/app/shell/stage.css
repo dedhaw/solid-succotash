@@ -1,18 +1,31 @@
 /* Stage: panes, split layouts, tab strips, pane bodies, split handles. Prefix st-. */
+
+/* What floats over the panel takes from its sides, for the stage and whatever
+   else has to keep clear: the sidebar's column on the left, the Environment tray on the right.
+   app/mobile.css sets both to nothing where the sidebar is a drawer. */
+.shell {
+  --stage-left: 272px;
+  --tray-room: 0px;
+}
+
+.shell[data-sidebar="pill"] {
+  --stage-left: 0px;
+}
+
+.shell[data-tray="shown"] {
+  --tray-room: 256px;
+}
+
 .st-stage {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  left: 272px;
+  left: var(--stage-left);
   overflow: hidden;
   transition:
     left var(--med) var(--ease),
     right var(--med) var(--ease);
-}
-
-.shell[data-sidebar="pill"] .st-stage {
-  left: 0;
 }
 
 /* Opacity as well: a view's parts that set their own visibility (the agent's
@@ -149,7 +162,7 @@
 
 /* Keep tabs clear of the Environment tray, which floats over the stage's right side. */
 .shell[data-tray="shown"] .st-strip {
-  padding-right: 256px;
+  padding-right: var(--tray-room);
 }
 
 /* More tabs than fit: the row scrolls sideways (no scrollbar; TabStrip keeps

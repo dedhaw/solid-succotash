@@ -247,8 +247,11 @@ wait for it.
 
 **What the user sees.** While it runs or after it failed, a notice at the top
 of the workspace says so, with **Show output** (its terminal) and, after a
-failure, **Run again**. A workspace that is not on screen gets a toast when
-its setup fails or waits. One that went well says nothing. **Run worktree
+failure, **Run again**. It stays beside the sidebar and within the stage: a
+long command scrolls in its box, and a long name is cut before the exit code is.
+Where the sidebar ends comes from `--stage-left` in `app/shell/stage.css`,
+which `app/mobile.css` sets to 0 where the sidebar is a drawer. A workspace
+that is not on screen gets a toast when its setup fails or waits. One that went well says nothing. **Run worktree
 setup** in the command palette, and the play button on a worktree's row in
 Settings, run it at any time, in the same terminal unless something else runs
 there by now.

@@ -44,6 +44,13 @@
     --side-w: min(86vw, 340px);
   }
 
+  /* The stage takes the whole width; the Environment tray has no room. */
+  .shell,
+  .shell[data-tray="shown"] {
+    --stage-left: 0px;
+    --tray-room: 0px;
+  }
+
   .tb-bar {
     height: var(--topbar-h);
     padding: env(safe-area-inset-top) max(var(--space-1), env(safe-area-inset-right)) 0
@@ -60,20 +67,13 @@
     border-radius: var(--radius-l) var(--radius-l) 0 0;
   }
 
-  /* The stage takes the whole width; the Environment tray has no room. */
-  .st-stage,
-  .shell[data-sidebar="open"] .st-stage {
-    left: 0;
+  .st-stage {
     padding-bottom: env(safe-area-inset-bottom);
   }
 
   .env-region,
   .tb-env {
     display: none;
-  }
-
-  .shell[data-tray="shown"] .st-strip {
-    padding-right: 0;
   }
 
   /* Touch targets: at least 44px in both directions. */

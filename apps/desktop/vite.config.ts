@@ -28,7 +28,8 @@ export default defineConfig({
     // Generous, so a loaded CI runner does not turn a slow render into a failure.
     testTimeout: 15000,
     setupFiles: ["./src/test/setup.ts"],
-    css: false,
+    // Styles stay out, but a test can read a stylesheet's text (`?raw`).
+    css: { include: [/\.css\?raw$/] },
     restoreMocks: true,
     // Only with `--coverage` (`make coverage`). Lists untested files too, at 0%.
     coverage: {

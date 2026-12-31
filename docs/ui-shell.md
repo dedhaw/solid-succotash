@@ -27,7 +27,7 @@ All paths are under `apps/desktop/src/`.
 │   └─ .tb-right                   daemon status, Environment button (unless the tray is over a full agent view), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
-│   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
+│   └─ main.st-stage               left --stage-left: 272px, 0 when the sidebar is a pill or a drawer   app/shell/Stage.tsx
 │       ├─ .st-panes > section.st-pane (one per pane, keyed by pane id)
 │       │     ├─ .st-strip         tab strip, height 0 when solo     app/shell/TabStrip.tsx
 │       │     └─ .st-body          holds this pane's .st-view hosts
