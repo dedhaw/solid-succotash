@@ -185,6 +185,8 @@ describe("Worktrees panel: workspaces", () => {
       path: "/code/app-swarm",
       workspace: "ws_b",
     });
+    // The menu takes no second choice while the first move is running.
+    await waitFor(() => expect(menu).toBeEnabled());
     await userEvent.selectOptions(
       within(swarm).getByRole("combobox", { name: "Move swarm to a workspace" }),
       "Own workspace",
@@ -1173,7 +1175,8 @@ describe("Worktrees panel", () => {
         ]),
       );
       expect(useShell.getState().activeWorktree).toBe(OURS.path);
-      expect(hide).toBeEnabled();
+      // The message is there a moment before the button is drawn again.
+      await waitFor(() => expect(hide).toBeEnabled());
     });
 
     it("offers nothing on a daemon that does not say which are workspaces", async () => {
@@ -1394,16 +1397,14 @@ describe("Worktrees panel", () => {
     const fake = daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
     const { unmount } = render(<WorktreesPanel />);
     await screen.findByRole("button", { name: "main" });
-    // Two listeners each: the panel's own, and the pull requests its rows read (pulls.ts).
-    expect(handlers.get("worktrees")?.size).toBe(2);
-    expect(handlers.get("agents")?.size).toBe(2);
-    expect(handlers.get("terminal")?.size).toBe(2);
-    expect(handlers.get("connection")?.size).toBe(2);
+    const topics = ["worktrees", "agents", "terminal", "connection"];
+    const listeners = () => topics.map((topic) => handlers.get(topic)?.size);
+    // Two each: the panel's own, and the pull requests its rows read (pulls.ts).
+    // React adds a row's a moment after it has drawn the row.
+    await waitFor(() => expect(listeners()).toEqual([2, 2, 2, 2]));
 
     unmount();
-    for (const topic of ["worktrees", "agents", "terminal", "connection"]) {
-      expect(handlers.get(topic)?.size).toBe(0);
-    }
+    expect(listeners()).toEqual([0, 0, 0, 0]);
     // The window is not listened to any more either.
     const before = fake.calls.length;
     window.dispatchEvent(new Event("focus"));
