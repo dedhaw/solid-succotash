@@ -341,9 +341,23 @@ describe("Relay settings panel", () => {
     await user.click(await screen.findByRole("button", { name: "Reveal token" }));
     expect(screen.getByTestId("relay-token")).toHaveTextContent(TOKEN);
 
+    // Every text that was in the page, also one that was replaced at once.
+    const watch = new MutationObserver(() => {});
+    watch.observe(document.body, {
+      characterData: true,
+      characterDataOldValue: true,
+      subtree: true,
+    });
     act(() => setDaemon({ url: DAEMON_URL, token: "another-token" }));
+    const drawn = watch
+      .takeRecords()
+      .map((record) => record.oldValue)
+      .join("\n");
+    watch.disconnect();
     expect(screen.getByRole("button", { name: "Reveal token" })).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("another-token");
+    expect(drawn).toContain(TOKEN);
+    expect(drawn).not.toContain("another-token");
   });
 
   it("reloads the status when the event stream comes back", async () => {
