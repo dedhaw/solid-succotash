@@ -795,7 +795,8 @@ staggered rise.
   is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
   for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
   not listed here: they are in the Environment tray's Agents tab, with their
-  "New agent" button. Only a narrow screen, which has no tray, has an
+  "New agent" button. Only a narrow screen, where the tray is
+  a menu over the stage, has an
   **Agents** list too, above Terminals (`useNarrow()`; its `+` is
   `newAgentTab()`).
   The row of the tab in front in the focused pane is lit (`.sb-active`,
@@ -1208,7 +1209,9 @@ docs/features/commands.md.
   Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
   when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
-  Environment tray is hidden, panes keep their tab strips.
+  Environment tray is always the menu, as wide as the screen, and its button is
+  an icon; it closes when something chosen in it comes to the front
+  (`useTrayGivesWay`). Panes keep their tab strips.
 - The Environment tray goes over the right side of a full agent view, a single
   pane with an agent in front (`data-tray="shown"`: the view keeps clear of
   it). The top bar's **Environment** button, left of the bell, or
