@@ -437,7 +437,7 @@ export function markdownPreview(openLink: (url: string) => void): Extension {
       const press = (event: MouseEvent) => {
         if (event.button !== 0 || !(isMac() ? event.metaKey : event.ctrlKey)) return;
         const link = event.target instanceof Element && event.target.closest("[data-url]");
-        const url = link && link.getAttribute("data-url");
+        const url = link ? link.getAttribute("data-url") : null;
         if (!url) return;
         event.preventDefault();
         event.stopPropagation();

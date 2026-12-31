@@ -125,7 +125,7 @@ export function toggleInline(mark: InlineMark): StateCommand {
             range: EditorSelection.cursor(from + size),
           };
         }
-        if (!inside) ({ from, to } = word);
+        ({ from, to } = word);
       }
       const parts = segments(state, from, to);
       if (parts.length === 0) return { range };
@@ -537,7 +537,7 @@ const stripMark: StateCommand = ({ state, dispatch }) => {
     return apply(state, dispatch, [{ from: line.from + prefix.quote.length, to: end }]);
   }
   if (prefix.quote) {
-    const inner = /[ \t]{0,3}>[ \t]?$/.exec(prefix.quote)?.[0].length ?? prefix.quote.length;
+    const inner = />[ \t]?$/.exec(prefix.quote)?.[0].length ?? prefix.quote.length;
     return apply(state, dispatch, [{ from: end - prefix.indent.length - inner, to: end }]);
   }
   return false;
