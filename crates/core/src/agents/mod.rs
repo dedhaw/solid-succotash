@@ -752,29 +752,6 @@ impl Shared {
         }
     }
 
-    /// Passes on that an agent says it is doing something else now.
-    async fn on_terminal_status(&self, event: &Event) {
-        let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
-            return;
-        };
-        let changed = {
-            let sessions = self.sessions.lock().await;
-            sessions
-                .iter()
-                .find(|session| {
-                    session.terminal_id == terminal_id && session.status == SessionStatus::Running
-                })
-                .map(|session| SessionReported {
-                    id: session.id.clone(),
-                    provider: session.provider.clone(),
-                    worktree: session.worktree.clone(),
-                })
-        };
-        if let Some(changed) = changed {
-            self.events.publish("agents", "status", changed);
-        }
-    }
-
     async fn on_terminal_exited(&self, event: &Event) {
         let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
             return;
@@ -808,6 +785,29 @@ impl Shared {
             finished
         };
         self.events.publish("agents", "finished", finished);
+    }
+
+    /// Passes on that an agent says it is doing something else now.
+    async fn on_terminal_status(&self, event: &Event) {
+        let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
+            return;
+        };
+        let changed = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .iter()
+                .find(|session| {
+                    session.terminal_id == terminal_id && session.status == SessionStatus::Running
+                })
+                .map(|session| SessionReported {
+                    id: session.id.clone(),
+                    provider: session.provider.clone(),
+                    worktree: session.worktree.clone(),
+                })
+        };
+        if let Some(changed) = changed {
+            self.events.publish("agents", "status", changed);
+        }
     }
 
     /// A worktree appeared that the app did not make. If it is clear which
