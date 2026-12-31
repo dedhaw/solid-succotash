@@ -12,8 +12,8 @@ import type { XtermHandle, XtermProps } from "./Xterm";
 const xterm = vi.hoisted(() => ({
   calls: [] as string[],
   props: null as null | Pick<XtermProps, "onInput" | "onResize" | "onLink">,
-  /** What the terminal says its size is; null while it was never laid out. */
   applicationCursor: false,
+  /** What the terminal says its size is; null while it was never laid out. */
   size: { cols: 100, rows: 30 } as { cols: number; rows: number } | null,
 }));
 
