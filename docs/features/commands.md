@@ -93,10 +93,10 @@ The keymap is assigned here, so features do not collide:
 | `Mod+B` | Show or hide the sidebar | shell |
 | `Mod+1`…`9` | Go to the nth workspace | shell |
 | `Mod+\` | Split side by side, or back to one pane | shell |
-| `Mod+N` | New worktree | worktrees |
+| `Mod+N`, `Ctrl+N` | New agent tab | agents |
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
-| `Mod+Shift+A` | New agent | agents |
+| `Mod+Shift+A` | New agent (a terminal agent, from Settings → Terminal agents) | agents |
 | `Mod+Shift+M` | Change agent mode (while an agent chat is focused; `Shift+Tab` in its text bar does the same) | agents |
 | `Mod+T` | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |

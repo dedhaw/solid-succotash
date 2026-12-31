@@ -6,6 +6,25 @@ import { findTab, type Tab } from "../../app/workspace/model";
 import { tabWorkspace, useWorkspace, worksIn } from "../../app/workspace/store";
 import { useAgentData } from "./agentData";
 
+/** Keys of "New agent tab". The first is the one buttons show. */
+export const NEW_AGENT_SHORTCUT = ["Mod+N", "Ctrl+N"];
+
+/**
+ * Opens a new agent tab for the selected workspace, in `paneId` or else the
+ * focused pane: always another tab, whatever agent tabs are open. The tab is
+ * pinned to the workspace (`ws`), which is what makes it start as an empty
+ * conversation: it never takes up a chat another tab shows or an older one
+ * (`chatForTab`, AgentView.tsx).
+ */
+export function newAgentTab(paneId?: string): void {
+  const state = useWorkspace.getState();
+  state.openTab("agent", {
+    ws: state.workspaceId,
+    fresh: true,
+    ...(paneId ? { paneId } : {}),
+  });
+}
+
 export interface ShownAgent {
   /** The chat's or the agent session's id. */
   id: string;

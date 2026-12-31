@@ -982,10 +982,10 @@ describe("Worktrees commands", () => {
     render(<WorktreesPanel />);
     await screen.findByRole("list", { name: "Worktrees of site" });
 
-    expect(listCommands().find((command) => command.id === "worktrees.new")).toMatchObject({
-      title: "New worktree",
-      shortcut: "Mod+N",
-    });
+    const command = listCommands().find((candidate) => candidate.id === "worktrees.new");
+    expect(command).toMatchObject({ title: "New worktree" });
+    // Mod+N is "New agent tab" (features/agents/Background.tsx).
+    expect(command?.shortcut).toBeUndefined();
     await run("worktrees.new");
     const form = screen.getByRole("form", { name: "New worktree in site" });
     expect(within(form).getByLabelText("Branch")).toHaveFocus();

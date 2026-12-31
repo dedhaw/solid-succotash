@@ -11,8 +11,11 @@ import type { TabKindDef, TabLabelProps } from "../tabs";
 import { AgentView } from "./AgentView";
 import { harnessFor, providerName, useAgentData } from "./agentData";
 
-/** The harness in the tab, with its status dot and, on the tab in front, its menu button. */
-function AgentLabel({ tab, active }: TabLabelProps) {
+/**
+ * The harness a tab talks to, with its status dot. No control inside, so it
+ * can sit in a button: the sidebar's Agents rows show exactly this.
+ */
+export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   const fallback = useWorkspace((state) => tabWorkspace(state, tab)?.harness);
   const chat = useAgentData((state) =>
     tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref) : undefined,
@@ -32,6 +35,15 @@ function AgentLabel({ tab, active }: TabLabelProps) {
         <span className="st-dot" data-status={status} />
       </span>
       <span className="st-tab-title">{providerName(providers, id)}</span>
+    </>
+  );
+}
+
+/** The harness in the tab, with its status dot and, on the tab in front, its menu button. */
+function AgentLabel({ tab, active }: TabLabelProps) {
+  return (
+    <>
+      <AgentName tab={tab} />
       <HarnessButton tab={tab} active={active} />
     </>
   );

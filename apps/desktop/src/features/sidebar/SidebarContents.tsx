@@ -1,6 +1,6 @@
 /**
  * What the sidebar tray lists: Workspaces (one per git worktree, main first),
- * Terminals and Browsers (the open tabs of those kinds). The box around it
+ * Agents, Terminals and Browsers (the open tabs of those kinds). The box around it
  * (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
@@ -9,6 +9,7 @@
  */
 import { GitBranchPlus } from "lucide-react";
 import {
+  type ComponentType,
   type CSSProperties,
   useCallback,
   useEffect,
@@ -25,6 +26,8 @@ import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { canReveal, fileManagerName } from "../../lib/native";
 import { fetchProviders } from "../agents/api";
+import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
+import { AgentName } from "../agents/tab";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { closeWorkspace, revealWorkspace } from "./actions";
@@ -323,12 +326,24 @@ function ToolList({
   kind,
   title,
   add,
+  shortcut,
+  onAdd,
+  RowLabel,
   rows,
   from,
 }: {
   kind: TabKind;
   title: string;
   add: string;
+  /** Keys that do what the "+" does, shown in its tooltip. */
+  shortcut?: string;
+  /** What the "+" does. Default: opens a new tab of the kind. */
+  onAdd?: () => void;
+  /**
+   * What a row shows for a tab without a `title`, in place of the kind's
+   * `Label`. A row is a button: a `Label` that holds a button needs this.
+   */
+  RowLabel?: ComponentType<{ tab: Tab }>;
   rows: Presence<ToolTab>[];
   from: number;
 }) {
@@ -346,8 +361,8 @@ function ToolList({
           type="button"
           className="ws-iconbtn"
           aria-label={add}
-          title={add}
-          onClick={() => (kind === "term" ? newTerminalTab() : openTab(kind, { fresh: true }))}
+          title={shortcut ? `${add} (${formatShortcut(shortcut)})` : add}
+          onClick={() => (onAdd ? onAdd() : openTab(kind, { fresh: true }))}
         >
           <PlusIcon size={14} />
         </button>
@@ -377,6 +392,10 @@ function ToolList({
                     <span className="sb-title">{tab.title}</span>
                     {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
                   </>
+                ) : RowLabel ? (
+                  <span className="sb-tab">
+                    <RowLabel tab={tab} />
+                  </span>
                 ) : Label ? (
                   <span className="sb-tab">
                     <Label tab={tab} active={active} />
@@ -421,9 +440,11 @@ function Lists() {
   const kept = useRef(listed);
   if (hasRepo) kept.current = listed;
   const workspaces = usePresence(kept.current);
+  const agents = useToolTabs("agent");
   const terminals = useToolTabs("term");
   const browsers = useToolTabs("browser");
   const afterWorkspaces = 1 + workspaces.length;
+  const afterAgents = afterWorkspaces + 1 + agents.length;
   return (
     <>
       <section aria-label="Workspaces">
@@ -433,18 +454,29 @@ function Lists() {
         <WorkspaceList rows={workspaces} />
       </section>
       <ToolList
+        kind="agent"
+        title="Agents"
+        add="New agent"
+        shortcut={NEW_AGENT_SHORTCUT[0]}
+        onAdd={newAgentTab}
+        RowLabel={AgentName}
+        rows={agents}
+        from={afterWorkspaces}
+      />
+      <ToolList
         kind="term"
         title="Terminals"
         add="New terminal"
+        onAdd={newTerminalTab}
         rows={terminals}
-        from={afterWorkspaces}
+        from={afterAgents}
       />
       <ToolList
         kind="browser"
         title="Browsers"
         add="New browser tab"
         rows={browsers}
-        from={afterWorkspaces + 1 + terminals.length}
+        from={afterAgents + 1 + terminals.length}
       />
     </>
   );

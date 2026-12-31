@@ -356,7 +356,7 @@ describe("the new-tab menu", () => {
     expect(screen.getByRole("button", { name: "Close localhost:3000 tab" })).toBeInTheDocument();
   });
 
-  it("opens a second agent for a workspace that is not on screen yet", async () => {
+  it("opens another agent tab for the selected workspace, however many are open", async () => {
     const workspace = (id: string, main: boolean) => ({
       id,
       branch: id,
@@ -373,15 +373,22 @@ describe("the new-tab menu", () => {
     act(() => state().openTab("term"));
     await userEvent.click(screen.getByRole("button", { name: "New tab" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Agent" }));
+    // Pinned to the selected workspace, so it starts as an empty conversation.
     expect(state().panes[0]?.tabs.map((tab) => [tab.kind, tab.ws ?? null])).toEqual([
       ["agent", null],
       ["term", null],
-      ["agent", "/repo-feature"],
+      ["agent", "/repo"],
     ]);
-    // Every workspace is on screen now: Agent jumps to the first one.
+    expect(state().panes[0]?.active).toBe(state().panes[0]?.tabs[2]?.id);
+    // Never a jump to an open one: Agent again is a third tab.
     await userEvent.click(screen.getByRole("button", { name: "New tab" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Agent" }));
-    expect(state().panes[0]?.tabs).toHaveLength(3);
+    expect(state().panes[0]?.tabs.map((tab) => tab.kind)).toEqual([
+      "agent",
+      "term",
+      "agent",
+      "agent",
+    ]);
   });
 });
 
