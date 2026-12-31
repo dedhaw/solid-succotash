@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use tokio::sync::broadcast::Receiver;
+use workspace_protocol::worktrees::{PullChecks, PullRequest, PullReview, PullState, RepoPulls};
 use workspace_protocol::Event;
 
 use super::*;
@@ -1045,6 +1046,665 @@ fn a_worktree_git_is_still_creating_is_not_remembered_yet() {
         .map(|worktree| worktree.path)
         .collect();
     assert_eq!(paths, ["/repo", "/kept"]);
+}
+
+/// A script that stands in for `gh`: it prints the canned answers in its
+/// folder and notes every time it is run. While a file named `gate` is
+/// there it waits before answering, and with one named `stuck` it never
+/// answers (as the program the daemon started, so stopping it leaves
+/// nothing behind).
+struct FakeGh {
+    dir: PathBuf,
+}
+
+impl FakeGh {
+    /// Makes the fixture's service ask this instead of `gh`.
+    fn install(fx: &mut Fixture, open: &str, past: &str) -> Self {
+        Self::install_with(fx, open, past, |_| {})
+    }
+
+    fn install_with(
+        fx: &mut Fixture,
+        open: &str,
+        past: &str,
+        adjust: impl FnOnce(&mut pulls::Options),
+    ) -> Self {
+        let dir = fx.root.join("fake-gh");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("gh.sh"),
+            r#"dir=$(dirname "$0")
+echo "$PWD|$GH_PROMPT_DISABLED$GH_NO_UPDATE_NOTIFIER|${GH_REPO-unset}|$*" >> "$dir/calls"
+if [ -f "$dir/stuck" ]; then exec sleep 30; fi
+i=0
+while [ -f "$dir/gate" ] && [ "$i" -lt 3000 ]; do sleep 0.01; i=$((i+1)); done
+if [ -f "$dir/fail" ]; then cat "$dir/fail" >&2; exit 1; fi
+case "$*" in
+  *"--state open"*) cat "$dir/open.json" ;;
+  *) cat "$dir/past.json" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("open.json"), open).unwrap();
+        std::fs::write(dir.join("past.json"), past).unwrap();
+        // Run through the shell rather than made executable: a file that was
+        // just written cannot always be executed straight away when other
+        // tests are starting processes at the same moment.
+        let mut options = pulls::Options {
+            program: "/bin/sh".into(),
+            leading: vec![dir.join("gh.sh").into()],
+            timeout: Duration::from_secs(30),
+            keep: Duration::from_secs(3600),
+            keep_unavailable: Duration::from_secs(3600),
+            keep_good: Duration::from_secs(3600),
+            git_timeout: Duration::from_secs(30),
+        };
+        adjust(&mut options);
+        fx.service.pulls = pulls::Lookup::new(options);
+        Self { dir }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// How many times pull requests were looked up: `gh` runs twice for each.
+    fn lookups(&self) -> usize {
+        let calls = self.calls().len();
+        assert_eq!(calls % 2, 0, "gh is always run in pairs");
+        calls / 2
+    }
+
+    /// Waits until `gh` has been started `calls` times.
+    async fn started(&self, calls: usize) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while self.calls().len() < calls {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("gh is started");
+    }
+
+    fn set(&self, file: &str, text: &str) {
+        std::fs::write(self.dir.join(file), text).unwrap();
+    }
+
+    fn unset(&self, file: &str) {
+        std::fs::remove_file(self.dir.join(file)).unwrap();
+    }
+}
+
+fn open_pull(number: u64, branch: &str) -> String {
+    format!(
+        r#"{{"autoMergeRequest":null,"headRefName":"{branch}","headRefOid":"0000000000000000000000000000000000000000","isCrossRepository":false,"isDraft":false,"mergeable":"MERGEABLE","number":{number},"reviewDecision":"APPROVED","state":"OPEN","statusCheckRollup":[{{"__typename":"CheckRun","conclusion":"","name":"Rust","status":"IN_PROGRESS","workflowName":"CI"}}],"title":"Pull {number}","url":"https://github.com/o/r/pull/{number}"}}"#
+    )
+}
+
+fn past_pull(number: u64, state: &str, branch: &str, head: &str) -> String {
+    format!(
+        r#"{{"headRefName":"{branch}","headRefOid":"{head}","isCrossRepository":false,"isDraft":false,"number":{number},"state":"{state}","title":"Pull {number}","url":"https://github.com/o/r/pull/{number}"}}"#
+    )
+}
+
+async fn pulls_of(fx: &Fixture, repo: &Repo, fresh: bool) -> RepoPulls {
+    let mut all = fx.service.pulls(Some(&repo.id), fresh).await.unwrap();
+    assert_eq!(all.len(), 1);
+    all.remove(0)
+}
+
+#[tokio::test]
+async fn each_worktree_on_a_branch_gets_its_pull_request() {
+    let mut fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let feature = fx.service.create(create(&repo, "feat/x")).await.unwrap();
+    let quiet = fx.service.create(create(&repo, "quiet")).await.unwrap();
+    let detached = fx.root.join("detached");
+    git(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            detached.to_str().unwrap(),
+        ],
+    );
+    let gh = FakeGh::install(
+        &mut fx,
+        &format!("[{}]", open_pull(5, "feat/x")),
+        // The second answer repeats the open one, which is not used twice.
+        &format!(
+            "[{},{},{}]",
+            past_pull(5, "OPEN", "feat/x", &head),
+            past_pull(2, "MERGED", "main", &head),
+            past_pull(1, "CLOSED", "quiet", "an-older-commit"),
+        ),
+    );
+
+    let found = pulls_of(&fx, &repo, false).await;
+    assert_eq!(found.repo, repo.id);
+    assert_eq!(found.unavailable, None);
+    assert_eq!(found.pulls.len(), 2, "{:?}", found.pulls);
+    assert!(!found.pulls.iter().any(|pull| pull.path == quiet.path));
+
+    let main = &found.pulls[0];
+    assert_eq!(
+        (main.path.as_str(), main.branch.as_str()),
+        (dir.to_str().unwrap(), "main")
+    );
+    assert_eq!((main.pull.number, main.pull.state), (2, PullState::Merged));
+    assert_eq!(main.pull.checks, PullChecks::None);
+
+    let feat = &found.pulls[1];
+    assert_eq!(
+        (feat.path.as_str(), feat.branch.as_str()),
+        (feature.path.as_str(), "feat/x")
+    );
+    assert_eq!(
+        feat.pull,
+        PullRequest {
+            number: 5,
+            title: "Pull 5".into(),
+            url: "https://github.com/o/r/pull/5".into(),
+            state: PullState::Open,
+            draft: false,
+            checks: PullChecks::Pending,
+            auto_merge: false,
+            conflicts: false,
+            review: Some(PullReview::Approved),
+        }
+    );
+
+    // Run in the repository, unattended, and never for one fixed repository.
+    let mut calls = gh.calls();
+    calls.sort();
+    let fields = "number,title,url,state,isDraft,headRefName,headRefOid,isCrossRepository";
+    assert_eq!(
+        calls,
+        vec![
+            format!("{}|11|unset|pr list --state all --limit 100 --json {fields}", dir.display()),
+            format!(
+                "{}|11|unset|pr list --state open --limit 100 --json {fields},mergeable,reviewDecision,statusCheckRollup,autoMergeRequest,headRepositoryOwner",
+                dir.display()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn gh_is_asked_once_until_the_answer_is_old_or_a_fresh_one_is_wanted() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install(&mut fx, &format!("[{}]", open_pull(7, "later")), "[]");
+
+    assert!(pulls_of(&fx, &repo, false).await.pulls.is_empty());
+    assert_eq!(gh.lookups(), 1);
+
+    // A worktree made afterwards is matched against the answer already here.
+    let later = fx.service.create(create(&repo, "later")).await.unwrap();
+    let found = pulls_of(&fx, &repo, false).await;
+    assert_eq!(found.pulls.len(), 1);
+    assert_eq!(
+        (found.pulls[0].path.as_str(), found.pulls[0].pull.number),
+        (later.path.as_str(), 7)
+    );
+    assert_eq!(gh.lookups(), 1);
+
+    gh.set("open.json", "[]");
+    assert_eq!(pulls_of(&fx, &repo, false).await.pulls.len(), 1);
+    assert!(pulls_of(&fx, &repo, true).await.pulls.is_empty());
+    assert_eq!(gh.lookups(), 2);
+    assert!(pulls_of(&fx, &repo, false).await.pulls.is_empty());
+    assert_eq!(gh.lookups(), 2, "the fresh answer is the kept one now");
+
+    // Removing the repository drops what was kept about it.
+    assert_eq!(fx.service.pulls.kept(), 1);
+    fx.service.remove_repo(&repo.id).unwrap();
+    assert_eq!(fx.service.pulls.kept(), 0);
+    assert!(matches!(
+        fx.service.pulls(Some(&repo.id), false).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn an_old_answer_is_returned_at_once_and_replaced_in_the_background() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install_with(&mut fx, "[]", "[]", |options| {
+        options.keep = Duration::ZERO;
+    });
+    // Nothing is known the first time: that call waits for gh.
+    assert!(pulls_of(&fx, &repo, false).await.pulls.is_empty());
+    assert_eq!(gh.lookups(), 1);
+
+    // gh now has more to say, and takes its time saying it.
+    gh.set("open.json", &format!("[{}]", open_pull(7, "main")));
+    gh.set("gate", "");
+    assert!(pulls_of(&fx, &repo, false).await.pulls.is_empty());
+    gh.started(4).await;
+    assert!(
+        pulls_of(&fx, &repo, false).await.pulls.is_empty(),
+        "still the old answer, without waiting"
+    );
+    gh.unset("gate");
+    fx.service.pulls.idle().await;
+    assert_eq!(gh.lookups(), 2, "one lookup behind both calls");
+
+    assert_eq!(pulls_of(&fx, &repo, false).await.pulls[0].pull.number, 7);
+    fx.service.pulls.idle().await;
+}
+
+#[tokio::test]
+async fn calls_that_arrive_together_share_one_lookup_even_fresh_ones() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install(&mut fx, &format!("[{}]", open_pull(3, "main")), "[]");
+    // gh answers only once every call has arrived.
+    gh.set("gate", "");
+
+    let (a, b, c, ()) = tokio::join!(
+        pulls_of(&fx, &repo, false),
+        pulls_of(&fx, &repo, true),
+        pulls_of(&fx, &repo, true),
+        async {
+            gh.started(2).await;
+            gh.unset("gate");
+        },
+    );
+    for found in [a, b, c] {
+        assert_eq!(found.pulls.len(), 1);
+        assert_eq!(found.pulls[0].pull.number, 3);
+    }
+    assert_eq!(gh.lookups(), 1);
+}
+
+#[tokio::test]
+async fn a_repository_removed_while_gh_runs_leaves_nothing_kept() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install(&mut fx, &format!("[{}]", open_pull(3, "main")), "[]");
+    gh.set("gate", "");
+
+    let (found, ()) = tokio::join!(pulls_of(&fx, &repo, false), async {
+        gh.started(2).await;
+        fx.service.remove_repo(&repo.id).unwrap();
+        assert_eq!(fx.service.pulls.kept(), 0);
+        gh.unset("gate");
+    });
+    assert_eq!(found.pulls.len(), 1, "the call under way is still answered");
+    assert_eq!(
+        fx.service.pulls.kept(),
+        0,
+        "what that lookup kept is dropped with the repository"
+    );
+}
+
+#[tokio::test]
+async fn a_repository_removed_during_a_lookup_in_the_background_leaves_nothing_kept() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install_with(&mut fx, "[]", "[]", |options| {
+        options.keep = Duration::ZERO;
+    });
+    pulls_of(&fx, &repo, false).await;
+    gh.set("gate", "");
+    pulls_of(&fx, &repo, false).await;
+    gh.started(4).await;
+    fx.service.remove_repo(&repo.id).unwrap();
+    // The lookup in the background is the only one holding it now.
+    gh.unset("gate");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while gh.lookups() < 2 || fx.service.pulls.kept() > 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("nothing is kept once the lookup ends");
+}
+
+#[tokio::test]
+async fn a_failing_gh_makes_the_repository_unavailable_with_its_reason() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install(&mut fx, &format!("[{}]", open_pull(3, "main")), "[]");
+    gh.set(
+        "fail",
+        "\nHTTP 502: Bad Gateway (https://api.github.com/graphql)\nmore detail\n",
+    );
+
+    let found = pulls_of(&fx, &repo, false).await;
+    assert!(found.pulls.is_empty());
+    assert_eq!(
+        found.unavailable.as_deref(),
+        Some("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+    );
+
+    // The failure is kept too, so a panel that asks often does not run gh
+    // each time; asking for a fresh answer tries again.
+    gh.unset("fail");
+    assert!(pulls_of(&fx, &repo, false).await.unavailable.is_some());
+    assert_eq!(gh.lookups(), 1);
+    let found = pulls_of(&fx, &repo, true).await;
+    assert_eq!(found.unavailable, None);
+    assert_eq!(found.pulls.len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_a_list_is_a_reason_too() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let _gh = FakeGh::install(&mut fx, "Welcome to GitHub CLI!", "[]");
+    assert_eq!(
+        pulls_of(&fx, &repo, false).await.unavailable.as_deref(),
+        Some("gh printed something other than a list of pull requests")
+    );
+}
+
+#[tokio::test]
+async fn a_failure_after_a_good_answer_keeps_the_pull_requests_on_show() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install(&mut fx, &format!("[{}]", open_pull(3, "main")), "[]");
+    assert_eq!(pulls_of(&fx, &repo, false).await.pulls.len(), 1);
+
+    gh.set(
+        "fail",
+        "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n",
+    );
+    // Even when a fresh answer was asked for and gh could not give one.
+    let found = pulls_of(&fx, &repo, true).await;
+    assert_eq!(found.unavailable, None);
+    assert_eq!(found.pulls[0].pull.number, 3);
+    assert_eq!(gh.lookups(), 2);
+
+    // And gh is left alone for a while after failing.
+    let found = pulls_of(&fx, &repo, false).await;
+    assert_eq!((found.pulls.len(), found.unavailable), (1, None));
+    fx.service.pulls.idle().await;
+    assert_eq!(gh.lookups(), 2);
+
+    // Once gh answers again, its answer replaces the kept one.
+    gh.unset("fail");
+    gh.set("open.json", "[]");
+    assert!(pulls_of(&fx, &repo, true).await.pulls.is_empty());
+}
+
+#[tokio::test]
+async fn a_good_answer_stands_in_for_failures_only_so_long() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install_with(
+        &mut fx,
+        &format!("[{}]", open_pull(3, "main")),
+        "[]",
+        |options| options.keep_good = Duration::ZERO,
+    );
+    assert_eq!(pulls_of(&fx, &repo, false).await.pulls.len(), 1);
+
+    gh.set("fail", "HTTP 502: Bad Gateway\n");
+    let found = pulls_of(&fx, &repo, true).await;
+    assert!(found.pulls.is_empty());
+    assert_eq!(found.unavailable.as_deref(), Some("HTTP 502: Bad Gateway"));
+}
+
+#[tokio::test]
+async fn a_missing_gh_is_a_reason_not_an_error() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+
+    let missing = fx.root.join("no-such-program");
+    fx.service.pulls = pulls::Lookup::new(pulls::Options {
+        program: missing.into(),
+        ..pulls::Options::default()
+    });
+    let found = pulls_of(&fx, &repo, false).await;
+    assert!(found.pulls.is_empty());
+    assert_eq!(found.unavailable.as_deref(), Some("gh is not installed"));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_stuck_gh_is_stopped_and_is_a_reason_not_an_error() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let gh = FakeGh::install_with(&mut fx, "[]", "[]", |options| {
+        options.timeout = Duration::from_millis(50);
+    });
+    gh.set("stuck", "");
+    assert_eq!(
+        pulls_of(&fx, &repo, false).await.unavailable.as_deref(),
+        Some("gh did not answer in time")
+    );
+}
+
+#[tokio::test]
+async fn a_repository_git_is_stuck_in_is_unavailable_without_asking_gh() {
+    let mut fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    // No time at all stands in for a `git worktree list` that hangs.
+    let gh = FakeGh::install_with(&mut fx, "[]", "[]", |options| {
+        options.git_timeout = Duration::ZERO;
+    });
+    let found = pulls_of(&fx, &repo, false).await;
+    assert!(found.pulls.is_empty());
+    assert_eq!(
+        found.unavailable.as_deref(),
+        Some("git did not finish in time")
+    );
+    assert!(gh.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_forks_pull_request_is_found_through_the_branchs_config() {
+    let mut fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    // As `gh pr checkout` leaves a fork's pull request from its `main`.
+    let theirs = fx.service.create(create(&repo, "them/main")).await.unwrap();
+    let fork = "https://github.com/Them/alpha.git";
+    for (name, value) in [
+        ("remote", fork),
+        ("pushRemote", fork),
+        ("merge", "refs/heads/main"),
+    ] {
+        git(
+            &dir,
+            &["config", &format!("branch.them/main.{name}"), value],
+        );
+    }
+    // Its head on GitHub is not the commit here: something was added locally.
+    let pull = open_pull(9, "main").replace(
+        r#""isCrossRepository":false"#,
+        r#""isCrossRepository":true,"headRepositoryOwner":{"id":"x","login":"them"}"#,
+    );
+    let _gh = FakeGh::install(&mut fx, &format!("[{pull}]"), "[]");
+
+    let found = pulls_of(&fx, &repo, false).await;
+    assert_eq!(found.unavailable, None);
+    assert_eq!(found.pulls.len(), 1, "{:?}", found.pulls);
+    assert_eq!(
+        (found.pulls[0].path.as_str(), found.pulls[0].pull.number),
+        (theirs.path.as_str(), 9),
+        "not the main worktree, whose branch is only called the same"
+    );
+}
+
+#[tokio::test]
+async fn gh_is_not_run_without_a_branch_and_one_broken_repository_hides_no_other() {
+    let mut fx = Fixture::new();
+    let (detached, first) = fx.registered("detached").await;
+    git(&detached, &["checkout", "--quiet", "--detach"]);
+    let gh = FakeGh::install(&mut fx, &format!("[{}]", open_pull(3, "main")), "[]");
+
+    let found = pulls_of(&fx, &first, true).await;
+    assert_eq!((found.pulls.len(), found.unavailable), (0, None));
+    assert!(gh.calls().is_empty(), "nothing to ask gh about");
+
+    let (gone, second) = fx.registered("gone").await;
+    let (_dir, third) = fx.registered("fine").await;
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let all = fx.service.pulls(None, false).await.unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|pulls| pulls.repo.as_str())
+            .collect::<Vec<_>>(),
+        vec![first.id.as_str(), second.id.as_str(), third.id.as_str()]
+    );
+    assert!(all[1].pulls.is_empty());
+    assert!(all[1].unavailable.is_some());
+    assert_eq!(all[2].unavailable, None);
+    assert_eq!(all[2].pulls[0].pull.number, 3);
+    assert_eq!(gh.lookups(), 1, "only the repository that could be read");
+}
+
+#[tokio::test]
+async fn forgetting_removed_repositories_keeps_what_the_others_had() {
+    let fx = Fixture::new();
+    let (_kept_dir, kept) = fx.registered("kept").await;
+    let (_gone_dir, gone) = fx.registered("gone").await;
+    fx.service.remove_repo(&gone.id).unwrap();
+    // A look that was under way when it was removed remembers it again.
+    fx.service.inner.seen(&gone.id);
+
+    // Judged by the list of repositories as it is, not by an earlier copy:
+    // a repository added in between would lose what `add_repo` remembered.
+    fx.service.inner.forget_removed();
+    {
+        let seen = fx.service.inner.lock_seen();
+        assert!(seen.contains_key(&kept.id));
+        assert!(!seen.contains_key(&gone.id));
+    }
+    assert!(fx.service.inner.seen(&kept.id).lock().await.is_some());
+}
+
+#[tokio::test]
+async fn a_worktree_git_made_before_failing_is_announced_as_the_apps() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    // A hook that fails once the worktree is there: git exits with its code.
+    // Written by a shell, not by this process: see `FakeGh::install_with`.
+    let hooks = fx.root.join("hooks");
+    let wrote = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"mkdir -p "$1" && printf '#!/bin/sh\nexit 3\n' > "$1/post-checkout" && chmod +x "$1/post-checkout""#,
+            "sh",
+        ])
+        .arg(&hooks)
+        .status()
+        .unwrap();
+    assert!(wrote.success());
+    git(&dir, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    let mut events = fx.ctx.events.subscribe();
+
+    // The caller is told what git said, and the worktree that is there all
+    // the same is announced as the app's, and is one of its workspaces.
+    let failure = fx.service.create(create(&repo, "hooked")).await;
+    assert!(matches!(failure, Err(Error::Invalid(_))), "{failure:?}");
+    let made = fx
+        .service
+        .worktrees(&repo.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|worktree| worktree.branch.as_deref() == Some("hooked"))
+        .expect("git made the worktree before failing");
+    assert!(Path::new(&made.path).join("README.md").is_file());
+    assert!(made.shown);
+
+    let created = events.try_recv().unwrap();
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["path"], json!(made.path));
+    assert_eq!(created.payload["origin"], "app");
+    assert_eq!(events.try_recv().unwrap().kind, "changed");
+
+    // A failure that made nothing is still a failure: the path is taken,
+    // and the worktree there is not a new one.
+    let message = invalid(
+        fx.service
+            .create(CreateWorktree {
+                path: Some(made.path.clone()),
+                ..create(&repo, "second")
+            })
+            .await
+            .unwrap_err(),
+    );
+    assert!(message.contains("already exists"), "{message}");
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+}
+
+#[test]
+fn a_created_worktree_is_returned_even_when_it_cannot_be_listed_afterwards() {
+    let repo = Repo {
+        id: "id".into(),
+        name: "alpha".into(),
+        path: "/code/alpha".into(),
+    };
+    let path = Path::new("/code/alpha-feature");
+    let listed = |path: &str| Worktree {
+        repo: repo.id.clone(),
+        path: path.into(),
+        branch: Some("feature".into()),
+        head: Some("1111111111111111111111111111111111111111".into()),
+        detached: false,
+        bare: false,
+        locked: false,
+        prunable: false,
+        main: false,
+        dirty: true,
+        shown: true,
+    };
+
+    // From the list when there is one.
+    let found = created(
+        Ok(vec![listed("/code/alpha"), listed("/code/alpha-feature")]),
+        &repo,
+        path,
+        "feature",
+    )
+    .unwrap();
+    assert_eq!(found, listed("/code/alpha-feature"));
+
+    // From the request when the list could not be read: it was created.
+    let found = created(
+        Err(Error::other("git did not finish in time")),
+        &repo,
+        path,
+        "feature",
+    )
+    .unwrap();
+    // Not yet marked as shown: `create` does that for what it returns.
+    assert_eq!(
+        found,
+        Worktree {
+            head: None,
+            dirty: false,
+            shown: false,
+            ..listed("/code/alpha-feature")
+        }
+    );
+
+    // Listed without it.
+    let missing = created(Ok(vec![listed("/code/alpha")]), &repo, path, "x");
+    assert!(matches!(missing, Err(Error::Other(_))));
+}
+
+#[tokio::test]
+async fn a_worktree_whose_changes_cannot_be_read_in_time_counts_as_clean() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    std::fs::write(dir.join("untracked.txt"), "new\n").unwrap();
+    assert!(is_dirty(&dir, DIRTY_LIMIT).await);
+    // No time at all stands in for a `git status` that hangs.
+    assert!(!is_dirty(&dir, Duration::ZERO).await);
 }
 
 // ---------------------------------------------------------------------------

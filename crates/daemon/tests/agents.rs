@@ -101,9 +101,12 @@ impl Harness {
         }
     }
 
+    /// As the file system names it, which is how the daemon answers.
     fn worktree(&self) -> String {
         self.tmp
             .path()
+            .canonicalize()
+            .unwrap()
             .join("worktree")
             .to_str()
             .unwrap()
@@ -230,6 +233,7 @@ async fn session_lifecycle_over_http() {
             "started_at_ms": started_at_ms,
             "spawned": [],
             "model": null,
+            "home": h.worktree(),
         }])
     );
     {
@@ -443,6 +447,11 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "kind": "command",
             "target": "npm install",
             "at_ms": at_ms,
+            "description": "Install the packages",
+            "suggestions": [
+                { "id": "s0", "label": "Always allow `npm install *` in this chat" },
+                { "id": "s2", "label": "Always allow edits in this chat" },
+            ],
         })
     );
     // Exactly the shapes the UI builds against.
@@ -452,6 +461,8 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "id": id,
             "provider": "claude",
             "worktree": h.worktree(),
+            "home": h.worktree(),
+            "awaiting_worktree": false,
             "title": "Install",
             "status": "needs",
             "running": true,
@@ -484,7 +495,9 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
         items[2],
         json!({ "id": "i3", "at_ms": items[2]["at_ms"], "type": "permission",
                 "request_id": "req-1", "tool": "Bash", "kind": "command",
-                "target": "npm install", "status": "pending" })
+                "target": "npm install", "status": "pending",
+                "description": "Install the packages",
+                "suggestions": pending["suggestions"] })
     );
     // The list route says the same without the transcript.
     let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
@@ -576,6 +589,100 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(done["items"][6]["text"], "Hello");
     // Chat sessions never go through a terminal.
     assert!(h.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_chats_request_is_allowed_for_good_over_http() {
+    let h = Harness::with_scripted_chat();
+    let (_, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree(),
+                         "prompt": "permission to install" })),
+        )
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    h.wait_for_chat(&id, "needs").await;
+    let answer = format!("/api/agents/chats/{id}/permissions/req-1");
+
+    // Not one of the request's suggestions, or with a refusal: invalid, and
+    // the request still waits.
+    for body in [
+        json!({ "decision": "allow", "suggestion": "s9" }),
+        json!({ "decision": "deny", "suggestion": "s0" }),
+        json!({ "decision": "allow", "suggestion": 7 }),
+    ] {
+        let (status, error) = h.send("POST", &answer, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["code"], "invalid");
+    }
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats[0]["status"], "needs");
+
+    let (status, _) = h
+        .send(
+            "POST",
+            &answer,
+            Some(json!({ "decision": "allow", "suggestion": "s0" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The scripted CLI answers this way only when the rule came back to it
+    // for the session, not for a settings file.
+    let done = h.wait_for_chat(&id, "done").await;
+    assert_eq!(done["items"][2]["status"], "allowed");
+    assert_eq!(done["items"][3]["text"], "Installed, always");
+}
+
+#[tokio::test]
+async fn a_chats_tool_rows_say_what_was_printed_and_changed() {
+    let h = Harness::with_scripted_chat();
+    let start =
+        |prompt: &str| json!({ "provider": "claude", "worktree": h.worktree(), "prompt": prompt });
+    let (_, session) = h
+        .send("POST", "/api/agents/chats", Some(start("it prints")))
+        .await;
+    let done = h
+        .wait_for_chat(session["id"].as_str().unwrap(), "done")
+        .await;
+    let items = done["items"].as_array().unwrap();
+    assert_eq!(
+        items[1],
+        json!({ "id": "i2", "at_ms": items[1]["at_ms"], "type": "tool", "tool": "Bash",
+                "kind": "command", "target": "echo hi", "description": "Say hi",
+                "status": "done", "added": null, "removed": null, "subagent": null,
+                "output": "hi" })
+    );
+    assert_eq!(items[2]["status"], "failed");
+    assert_eq!(
+        items[2]["output"],
+        "Exit code 1\ncat: nope.txt: No such file or directory"
+    );
+    assert_eq!(
+        items[3],
+        json!({ "id": "i4", "at_ms": items[3]["at_ms"], "type": "tool", "tool": "Skill",
+                "kind": "other", "target": null, "description": null,
+                "status": "done", "added": null, "removed": null, "subagent": null,
+                "summary": "review", "output": "Launching skill: review" })
+    );
+
+    let (_, session) = h
+        .send("POST", "/api/agents/chats", Some(start("edit the file")))
+        .await;
+    let done = h
+        .wait_for_chat(session["id"].as_str().unwrap(), "done")
+        .await;
+    let edit = &done["items"][2];
+    assert_eq!((&edit["added"], &edit["removed"]), (&json!(2), &json!(1)));
+    assert_eq!(
+        edit["diff"],
+        json!([{ "old_start": 7, "new_start": 7,
+                 "lines": [" one", "-two", "+three", "+four"] }])
+    );
+    // Nothing was cut, so nothing says so.
+    assert!(edit.get("diff_truncated").is_none());
+    assert!(edit.get("output").is_none());
 }
 
 #[tokio::test]
@@ -825,7 +932,7 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
     // Its terminal printed something just now.
     h.spawner
         .active_now(session["terminal_id"].as_str().unwrap());
-    let new = h.tmp.path().join("made-by-agent");
+    let new = h.tmp.path().canonicalize().unwrap().join("made-by-agent");
     let mut events = h.core.ctx.events.subscribe();
 
     // What the worktrees feature says when it notices a worktree it did not make.
@@ -1124,8 +1231,13 @@ async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_
     let (status, session) = h.send("POST", &uri, Some(json!({ "path": made }))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(session["spawned"], json!([made]));
+    // It was waiting for a worktree: this one is where it belongs now.
+    assert_eq!(session["worktree"], h.worktree());
+    assert_eq!(session["home"], made);
+    assert_eq!(session["awaiting_worktree"], false);
     let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
     assert_eq!(chats[0]["spawned"], json!([made]));
+    assert_eq!(chats[0]["home"], made);
 
     for (uri, body, wanted) in [
         (

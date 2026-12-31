@@ -74,8 +74,14 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       id: what follows the CLI's model flag, verbatim
       name: the id again when the CLI gives no name; description: null when it gives none
 
-    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model }
+    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home }
       status: "running" | "finished" | "failed"
+      worktree: where the agent was started, as the file system names the
+                directory (the path `GET /api/worktrees` lists), however the
+                request spelled it
+      home: the worktree whose workspace the session belongs to: `worktree`,
+            or the repository's main worktree once `worktree` was removed
+            (see "Where an agent belongs")
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
 
@@ -201,6 +207,7 @@ saved as failed and not started again.
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
 | `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree } }` |
+| `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
 success, null means killed). `started` always comes before `finished`.
@@ -218,21 +225,34 @@ The worktrees feature notices and publishes `worktrees`/`created` with
 1. The candidates are the running terminal sessions and the chats whose agent
    is alive, whose `worktree` is another worktree of the same repository.
    Running there is not enough: a candidate needs evidence.
-2. If exactly one chat ran a tool call in the last five minutes that names the
-   new worktree (its path, its directory name or its branch), that chat made
-   it. If several did, nobody did.
-3. Otherwise, if exactly one chat started a tool call in the last minute that
-   creates worktrees, that chat made it. If several did, nobody did. Such a
-   call is a shell command that runs `git worktree add`, Claude Code's
-   `EnterWorktree` tool, or a sub-agent started with `isolation: "worktree"`
-   (the harness picks that worktree's name, so no call names it).
-4. Otherwise, if there is exactly one candidate, it is a terminal session, and
-   its terminal printed something or was typed into in the last 15 seconds,
-   that session made it. (A terminal's agent cannot be asked what it ran;
-   15 seconds is longer than the worktrees feature takes to notice a worktree
-   when it has to poll.)
-5. Otherwise nobody did. The service never guesses: a worktree a person makes
-   by hand while an agent sits idle in the repository is nobody's.
+2. A chat's evidence is a **call that creates worktrees**: a shell command
+   that runs `git worktree add`, Claude Code's `EnterWorktree` tool, or a
+   sub-agent started with `isolation: "worktree"`. No other call counts: a
+   search for the worktree's name, or reading a file under it, says nothing.
+   A call counts while it is under way (however long it waits for the
+   person's permission) and for a while after it ended. **One call is
+   credited with one worktree**: once a worktree is put down to it, it says
+   nothing about the next one, unless it names that one.
+3. If exactly one chat has such a call that names the new worktree (its path,
+   its directory name or its branch, in the command or in the name given to
+   `EnterWorktree`) and ended at most five minutes ago, that chat made it. A
+   call with no worktree to its name yet beats one that already has one (the
+   worktree was removed and made again by someone else). If several chats are
+   left, nobody did.
+4. Otherwise, if exactly one chat has such a call with no worktree to its
+   name yet, that does not name this worktree and ended at most a minute ago,
+   that chat made it (a sub-agent's worktree: the harness picks its name). If
+   several do, nobody did.
+5. Otherwise, if exactly one terminal session's terminal printed something or
+   was typed into in the last 15 seconds, and no chat in the repository is in
+   the middle of a turn, that session made it. Agents that sit idle, in a
+   terminal or as an open chat, are no rivals. (A terminal's agent cannot be
+   asked what it ran; 15 seconds is longer than the worktrees feature takes
+   to notice a worktree when it has to poll.) What a terminal prints in the
+   first 20 seconds after the daemon started its agent again does not count:
+   that is the agent coming back.
+6. Otherwise nobody did. The service never guesses: a worktree a person makes
+   by hand while the agents sit idle in the repository is nobody's.
 
 The winner's `spawned` gains the path, and `agents`/`worktree_spawned` says so:
 `agent.kind` is `terminal` (a `Session`) or `chat` (a `ChatSession`),
@@ -247,11 +267,79 @@ the worktrees whose directory is gone.
 
 A worktree is linked once, however often it is announced; one that is in the
 record is never linked to another agent. On `worktrees`/`removed` its path
-leaves every `spawned` and the record.
+leaves every `spawned` and the record. A worktree removed while the daemon
+was not running is never announced, so when the daemon starts every saved
+session and chat drops the `spawned` paths that are no longer directories.
+
+The service also consumes `worktrees`/`listed` (what git lists for a
+repository at the daemon's first look at it). For the agents of that
+repository (the worktree they started in, their home or one they created is
+listed) every `spawned` path that is not listed is dropped, from the record
+too, whether or not its directory is still there.
+
+When the service falls behind the event bus (it keeps 1024 events) it looks
+at the worktrees instead of the events it missed: it asks the worktrees
+feature for every repository's list, drops what is gone as above, and links a
+worktree that is new since the last news of that repository, and that the
+app did not make, as if its `created` had arrived. A repository it never
+heard of gives it nothing to compare with: nothing is linked there.
 
 What can still go wrong: a person who makes a worktree by hand within a minute
-of a chat's own worktree call, or while the only agent's terminal is printing,
-has it credited to that agent.
+of a chat's worktree call that made none (it failed, say), or while the only
+active agent's terminal is printing, has it credited to that agent. Two chats
+whose harness each makes a worktree at the same moment both go without.
+`git worktree move` is a removal and a creation: the moved worktree is
+nobody's unless its agent has evidence at that moment.
+
+### Where an agent belongs
+
+Every agent belongs to exactly one workspace, named by `home` (a worktree's
+path). `worktree` (where it was started) and `spawned` (what it made or was
+handed) keep their meaning and say who opened a workspace; `home` says where
+the agent is listed.
+
+- A terminal `Session`: `home` is `worktree`.
+- A `ChatSession`: `home` is `worktree` at the start. A chat started with
+  `make_worktree: true` has `awaiting_worktree: true` until the **first**
+  worktree it creates or is handed (`POST /chats/{id}/worktrees`): that one
+  becomes its `home`, once, and `awaiting_worktree` is false from then on.
+  Later worktrees only join `spawned`. The `home` of any other chat never
+  moves to a worktree it made.
+- When the home worktree is removed (`worktrees`/`removed`), a chat is at
+  home in its `worktree` again; if that is what was removed, or is gone too,
+  the chat or terminal session is at home in the repository's main worktree
+  (`repo` of the event), so it is still in a workspace. `awaiting_worktree`
+  stays false.
+- A change of `home` is published: `agent_chat`/`session` for a chat,
+  `agents`/`moved` for a terminal session.
+- `home` is saved. A session or chat saved before there was one is at home in
+  its `worktree`. At the start of the daemon a chat whose home is no longer a
+  directory goes back to its `worktree` if that is one; where neither is, it
+  stays as it is (the repository is not known then).
+
+An agent whose home is not in a repository's `worktrees`/`listed` (or in the
+list asked for after falling behind the bus) moves the same way: a chat to
+its `worktree` if that is listed, else to the main worktree; a terminal
+session to the main worktree. One that cannot be tied to the repository (its
+own worktree is gone and it made none) stays as it is.
+
+**Where an agent is, is a workspace.** The worktrees feature shows a worktree
+made outside the app only once it is a workspace (`Worktree.shown`,
+docs/features/worktrees.md). This service asks it to show
+(`worktrees::Service::show`) the `worktree` and `home` of every running
+terminal session and of every chat, ended or not: when the daemon starts,
+on `worktrees`/`listed`, when a session or a chat starts, when a worktree is
+linked to its maker and when one is handed to a chat. A path that is no
+worktree of a registered repository is skipped. `Core::new` connects the two
+(`agents::Service::attach_worktrees`); without that nothing is shown and
+falling behind the bus only drops the `spawned` paths that are no longer
+directories.
+
+Paths are kept as the file system names the directory, which is how git lists
+worktrees: `POST /sessions`, `POST /chats` and `POST /chats/{id}/worktrees`
+resolve symlinks, `.` and trailing slashes, and saved sessions and chats are
+brought to that form when the daemon starts (where the directory exists). A
+path inside a worktree is kept as it is, not mapped to the worktree's root.
 
 ## Chat sessions
 
@@ -273,7 +361,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
-| `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
+| `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
@@ -298,18 +386,25 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   (the `prompt`, else the first `POST /messages`); the `user` item of the
   transcript holds the user's words only. It is said once. The worktree the
   agent then makes is linked to the chat the usual way (see "Worktrees an
-  agent creates").
+  agent creates") and becomes the chat's `home`; until then the chat has
+  `awaiting_worktree: true` (see "Where an agent belongs").
 - `POST /worktrees` is for a worktree the app made for the chat's work, when
   the user names such a workspace after its agent began. `path` joins the
-  chat's `spawned` (so the chat belongs in that workspace too, and the
-  workspace counts as opened by that agent) and `agent_chat`/`session` says
-  so; `agents`/`worktree_spawned` is not published, because no agent made it.
-  An agent that is alive is told, with its next message and outside the
-  transcript, that the work has that worktree and to do the rest there. The
-  worktree the chat started in, or one it already has, changes nothing.
-  `400 invalid` when `path` is not an absolute path to an existing directory.
-  Neither note is kept across a daemon restart: one that had not been
-  delivered is lost.
+  chat's `spawned` (the workspace counts as opened by that agent) and, for a
+  chat that was `awaiting_worktree`, becomes its `home`: the chat belongs to
+  that workspace and no longer to the one it started in. `agent_chat`/`session`
+  says so; `agents`/`worktree_spawned` is not published, because no agent
+  made it. The worktree is written to the record like one the agent made, so
+  `GET /spawned` still lists it once the chat is removed. The agent is told, with
+  its next message and outside the transcript, that the work has that
+  worktree and to do the rest there. The worktree the chat
+  started in, or one it already has, changes nothing, however the path is
+  spelled. `400 invalid` when `path` is not an absolute path to an existing
+  directory, and when another agent (a chat or a terminal session) already
+  has that worktree in its `spawned`: a worktree has one agent. Both notes
+  (this one and the request to make a worktree) are saved with the chat until
+  they are delivered, so a daemon restart does not lose them; a chat whose
+  agent has ended is told when it is continued.
 - `POST /messages` answers `400 invalid` when the text is empty or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
   interrupt it first), and in a chat that has ended and cannot be continued
@@ -377,7 +472,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   `message` (optional, with `deny`) is told to the agent as the reason.
   Answers `404 not_found` when the request is not pending: already answered
   (in another window, say), withdrawn by the agent, or unknown. Allow means
-  "this one call": there is no "always allow" here.
+  "this one call". To also not be asked the same again, send `suggestion`
+  with `allow`: the `id` of one of the request's `suggestions` ("Always allow
+  `npm test *` in this chat"). It holds for this chat only, until its agent's
+  process ends: nothing is written to a settings file (see
+  [Providers](#providers) for how). `400 invalid` for an id the request does
+  not list, and for a `suggestion` with `deny`; the request stays pending.
 - `mode` says how much the agent does without asking: `"auto"` (the default:
   it acts by itself, and the provider's own safety check stops what looks
   risky, so routine commands are not asked about), `"ask"` (edits and commands
@@ -466,7 +566,8 @@ and no credential is in them. `DELETE /chats/{id}` deletes the file.
 
 When the daemon starts, before it serves anything, every saved chat is listed
 again **under the same id** with its transcript, title, model, cost,
-`started_at_ms` and `spawned`. A client that remembers a chat's id finds it
+`started_at_ms`, `home`, `awaiting_worktree` and `spawned` (without the
+worktrees that are gone). A client that remembers a chat's id finds it
 again. Nothing is published for this. What happens next depends on how the
 chat was last saved:
 
@@ -513,7 +614,11 @@ chat was last saved:
 ### Types
 
     ChatSession {
-      id, provider, worktree, title,
+      id, provider,
+      worktree,        // where the agent was started: the listed path of that worktree
+      home,            // the one worktree whose workspace the chat belongs to
+      awaiting_worktree, // started with make_worktree and has no worktree of its own yet
+      title,
       status,          // "idle" | "working" | "needs" | "done" | "failed"
       running,         // the agent's process is alive and can take a message
       model,           // e.g. "claude-fable-5-2"; null until the agent says
@@ -522,12 +627,13 @@ chat was last saved:
       mode,            // "auto" | "ask" | "accept_edits" | "plan"; null if the provider has no modes
       pending,         // PendingPermission[]: unanswered requests, oldest first
       subagents,       // SubagentSummary[]: every sub-agent started, oldest first
-      spawned,         // string[]: paths of the worktrees this agent created
+      spawned,         // string[]: paths of the worktrees this agent created or was handed
       started_at_ms, updated_at_ms,
       seq,             // number of this session's last event (see Events)
       resumable        // an ended chat that the next message starts again
     }
-    PendingPermission { request_id, item_id, tool, kind, target, at_ms }
+    PendingPermission { request_id, item_id, tool, kind, target, at_ms,
+                        description?, detail?, suggestions? }  // as on the permission item
     SubagentSummary   { item_id, name, description, status }
     ChatCommand       { name, description, argument_hint, aliases }
       name, aliases: without the slash; argument_hint: e.g. "<model>", or null
@@ -566,15 +672,17 @@ gives the last answer. A daemon older than this field never sends it: read a
 missing `resumable` as false.
 
 Every item has `id` (unique within the session, never changes; an item is
-updated in place), `at_ms`, and `type` with these fields:
+updated in place), `at_ms`, and `type` with these fields. A field marked `?`
+is left out of the JSON when it has nothing to say (read a missing one as
+null, an empty list or false); a daemon from before the field never sends it:
 
 | type | Fields | Notes |
 |---|---|---|
 | `user` | `text` | A message a person sent |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
-| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent` | One tool call |
+| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`? | One tool call |
 | `subagent` | `name`, `description`, `prompt`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
-| `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
+| `permission` | `request_id`, `tool`, `kind`, `target`, `status`, `description`?, `detail`?, `suggestions`? | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
 | `notice` | `text`, `level` | Something the harness or one of its hooks says to the person |
@@ -607,7 +715,44 @@ updated in place), `at_ms`, and `type` with these fields:
   the interrupt or the stop is `stopped` too. A daemon older than `stopped`
   says `failed` for all of these, and a transcript it saved keeps saying so.
 - `added` and `removed` are line counts, set when an `edit` or `write` is
-  `done` (a new file counts every line as added). Null otherwise.
+  `done` (a new file counts every line as added). Null otherwise. For a
+  sub-agent's own edit the provider may not say what changed; the counts are
+  then worked out from what the call asked for (the text it replaces and
+  what it puts there), and `removed` is null for a file written whole.
+- `summary` is one line more about the call than `target` says, at most 200
+  characters: the lines a read asked for (`lines 10-59`, `from line 7`,
+  `pages 1-5`), where a search looks (`in src, *.ts`), and for a tool of
+  kind `other`, whose `target` is null, the gist of its input: a skill's
+  name, a query, the first question asked, else the field that most often
+  says it (`description`, `title`, `name`, `query`, `prompt`, …), else the
+  input's first text field, else the input as compact JSON. Show it beside
+  the target, or beside the tool's name when there is no target.
+- `output` is what the call printed or answered, set when it ends: a
+  command's output (and its error output after it), a search's hits, a
+  fetched page's summary, and for any call that `failed` or was `denied`
+  what it said about that. At most about 8 KiB: of a longer one the start
+  and the end are kept, on whole lines where that costs little, with one
+  line between them, `[… 120 lines not shown …]` (or `[… 9000 bytes not
+  shown …]`). Not kept: a read's text (the file itself), an edit's or a
+  write's "updated" (the `diff` says more), and a command that printed
+  nothing.
+- `diff` is what an `edit` or a `write` changed, as `DiffHunk[]`, set when it
+  is `done`:
+
+      DiffHunk { old_start, new_start, lines }
+        old_start, new_start: line the hunk starts at, before and after,
+                              from 1; 0 when not known
+        lines: each with its sign first: " " unchanged, "-" removed, "+" added
+
+  A new file is one hunk of `+` lines (`old_start` 0, `new_start` 1). A diff
+  is cut to 20 hunks, 200 lines and 16 KiB, and each line to 400 characters;
+  `diff_truncated: true` says it was. `added` and `removed` still count the
+  whole change. For a sub-agent's own edit the hunks are worked out from
+  what the call asked for, with 0 for both line numbers.
+- A chat keeps at most 4 MiB of such detail (`output`, `diff`, a request's
+  `detail`). Past that the oldest items lose theirs: the rows stay, what was
+  behind them is gone the next time the transcript is fetched. No event says
+  so.
 - `subagent` on a `tool` item is the `id` of the `subagent` item that made the
   call; null when the agent itself made it.
 - `subagent` on an `assistant` item is the `id` of the `subagent` item that
@@ -622,6 +767,28 @@ updated in place), `at_ms`, and `type` with these fields:
   A permission item follows the `tool` item it is about, with the same
   `tool`, `kind` and `target`. "Codex wants to run a command" is
   `kind: "command"`; the command is `target`.
+- `description` on a `permission` item is the provider's own line on the
+  request, at most 500 characters. Claude Code gives a command's
+  description ("Create file x1") and, for an edit, only the file's name.
+- `detail` is what exactly is asked, where `target` does not say it all:
+
+  | `detail.type` | Fields | For |
+  |---|---|---|
+  | `diff` | `path`, `hunks` (`DiffHunk[]`), `truncated`? | An edit: the text it replaces and what it puts there, with up to 3 unchanged lines around. The line numbers are 0: the agent does not say where in the file |
+  | `content` | `path`, `text`, `truncated`? | A file written whole. At most 8 KiB of it |
+  | `plan` | `text`, `truncated`? | The plan the agent wants to carry out (Claude Code's `ExitPlanMode`), Markdown. At most 24 KiB |
+  | `command` | `text`, `truncated`? | A command longer than `target` holds, whole. At most 16 KiB |
+  | `json` | `text`, `truncated`? | Any other tool: its input as indented JSON. At most 4 KiB |
+
+  Absent for a command that fits in `target`, for a read, and for a call
+  with no input. A client that does not know a `type` shows the target only.
+- `suggestions` are the ways to allow the request and not be asked again in
+  this chat: `{ id, label }[]`, at most 8. `label` is the daemon's wording
+  for a button ("Always allow `npm test *` in this chat", "Always allow
+  edits in this chat", "Always allow access to `/path` in this chat"). Send
+  the `id` as `suggestion` with `allow`. They are only of use while the
+  request is `pending`. Which are offered is the provider's choice; see
+  [Providers](#providers).
 - `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
   null); `ok` false otherwise carries the reason in `error`, for example that
   the CLI is not signed in. `duration_ms` is the provider's own figure.
@@ -640,7 +807,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 
 | kind | payload | Means |
 |---|---|---|
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `spawned`, `model`, `requested_model`, `mode`, `cost_usd` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `cost_usd` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -672,7 +839,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
-| `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
+| `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
 | `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. A fetch that fails with anything but `not_found` is tried again after 0.5s, 1s, 2s … up to every 15s, and at most 2000 events are kept while it waits. Returns a stop function |
 | `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. A request that fails leaves the list as it was, with events still applied, and is made again after 1 s, 2 s, 4 s… (at most 30 s; not after a `404`). Returns a stop function |
@@ -739,6 +906,34 @@ What a Claude Code chat does and does not do:
 
   A tool call a hook refused is a `denied` tool item, as before. What a hook
   adds for the agent (`additionalContext`, plain output) is never shown.
+- **Tool output and diffs** (checked with Claude Code 2.1.352, from recorded
+  runs): a tool's result is a `user` line with a `tool_result` block and,
+  for the agent's own calls, a `tool_use_result` beside it. `Bash` gives
+  `stdout` and `stderr` there (a failed one gives only a string, and the
+  block's text has the output); `Edit` gives `structuredPatch`
+  (`oldStart`, `newStart`, `lines`); a `Write` that created a file gives
+  `type: "create"`, its `content` and an empty patch. A sub-agent's own
+  calls come with the block only, no `tool_use_result`: their output is the
+  block's text, and their diff is worked out from the call's input. Only the
+  fields named here are read.
+- **What a permission request asks** (same check): the `can_use_tool`
+  request carries the tool's `input`, a `description`, and
+  `permission_suggestions`, the CLI's own "don't ask again" offers. Seen:
+  `addRules` (a rule such as `Bash` / `touch x1 *`, with `destination:
+  "localSettings"`), `addDirectories` and `setMode` (`acceptEdits`), the last
+  two with `destination: "session"`. The daemon offers these three kinds and
+  nothing else, and always sends the chosen one back, in `updatedPermissions`
+  of the `allow` answer, with `destination: "session"`: a rule the CLI would
+  have written to `.claude/settings.local.json` holds for the conversation
+  only. Checked with the real CLI: after allowing `touch x1` with its
+  `addRules` entry rewritten to `session`, a second `touch x1` ran without a
+  request; after a `setMode` entry, the CLI said `permissionMode:
+  "acceptEdits"` (the session's `mode` follows) and an `Edit` and a `Write`
+  ran without a request. `addDirectories` was not sent back in any run. A
+  `setMode` to a mode the app does not have (`bypassPermissions`, `dontAsk`),
+  to `default` or to `plan`, a rule that denies, and any kind not named here
+  are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
+  suggestions.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty.
 - **Usage**: `cost_usd` (dollars, cumulative) and `model` are all that is
@@ -786,7 +981,9 @@ default is `None`: that provider's chats end with the daemon; the id is what
 the codec reported as `Update::ProviderSession`). `ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
-`user_message`, `interrupt` and `answer` produce the lines to write back;
+`user_message`, `interrupt` and `answer` produce the lines to write back
+(`answer` also takes the id of a suggestion the codec offered with the
+request, and keeps what that id stands for);
 `hello` gives lines to write once when the process starts (Claude Code's asks
 for the slash commands, reported as `Update::Commands`).
 `set_mode` and `set_model` are optional: the lines that change the mode or
@@ -1159,7 +1356,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   takes the keyboard, so a click on its text followed by typing cannot
   answer. The pending card is `[data-approval="pending"]`. Once answered,
   anywhere, it collapses to "Allowed" / "Denied" / "Not answered" and the
-  target. There is no "always allow": the API has none.
+  target. The card does not yet show what the API now carries for it: the
+  request's `description` and `detail` (the diff, the file, the plan), and
+  its `suggestions`, the "always allow … in this chat" choices (see
+  [Types](#types)).
 - **Model**: with no tab strip it is a selector on the text bar's top-left;
   with one, the tab's label names the provider and a menu button sits beside
   it. The menu lists `GET /models` (asked again each time it opens): one

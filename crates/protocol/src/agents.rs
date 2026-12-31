@@ -99,6 +99,23 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// The worktree whose workspace the session belongs to: `worktree`, or
+    /// the repository's main worktree once `worktree` has been removed.
+    /// Empty only in a file saved before there was one; the daemon always
+    /// answers with it set.
+    #[serde(default)]
+    pub home: String,
+}
+
+/// Payload of the `agents`/`moved` event: a terminal session's `home`
+/// changed, because the worktree it was in is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMoved {
+    /// Id of the `Session`.
+    pub id: String,
+    pub provider: String,
+    /// Its `home` from now on.
+    pub home: String,
 }
 
 /// Body of `POST /api/agents/sessions`.
@@ -316,6 +333,27 @@ pub enum ChatItemBody {
         removed: Option<u32>,
         /// Id of the `subagent` item that made this call. Null: the agent itself.
         subagent: Option<String>,
+        /// One line more about the call than `target` says: the lines a read
+        /// asked for ("lines 10-59"), where a search looks ("in src, *.ts"),
+        /// or, for a tool with no target, the gist of its input (a skill's
+        /// name, a query). At most 200 characters. Absent when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        /// What the call printed or answered, once it has ended: a command's
+        /// output, a search's hits, or why a call failed. At most about
+        /// 8 KiB: of a longer one the start and the end are kept, with a line
+        /// between them that says how much was left out. Absent when there is
+        /// nothing to show (a read's text and an edit's "updated" are not
+        /// kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        /// What an `edit` or `write` changed, once it is done. Absent for
+        /// other calls and when the provider did not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<Vec<DiffHunk>>,
+        /// True when `diff` is not the whole change (see [`DiffHunk`]).
+        #[serde(default, skip_serializing_if = "is_false")]
+        diff_truncated: bool,
     },
     /// A sub-agent the agent started.
     Subagent {
@@ -337,6 +375,17 @@ pub enum ChatItemBody {
         kind: ToolKind,
         target: Option<String>,
         status: PermissionStatus,
+        /// What the request is for, in the provider's own words. Absent when
+        /// it gave none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// What exactly is asked: the change, the file, the plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<PermissionDetail>,
+        /// Ways to allow this and not be asked again in this chat. Send one's
+        /// `id` as `suggestion` with `allow`. Empty when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        suggestions: Vec<PermissionSuggestion>,
     },
     /// The end of a turn.
     Result {
@@ -354,6 +403,77 @@ pub enum ChatItemBody {
     /// hook's message, a blocked prompt, a compacted conversation. Plain
     /// text, never the context a hook adds for the agent.
     Notice { text: String, level: NoticeLevel },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// One changed stretch of a file, as in a unified diff.
+///
+/// A diff is cut to fit: at most 20 hunks, 200 lines and 16 KiB in all, and
+/// 400 characters a line. Whatever carries the hunks says so with a
+/// `truncated` flag beside them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffHunk {
+    /// Line the hunk starts at in the file before the change, from 1. 0 when
+    /// it is not known (a change that has not been made yet) or the file is
+    /// new.
+    pub old_start: u32,
+    /// Line it starts at after the change. 0 when it is not known.
+    pub new_start: u32,
+    /// Each line with its sign first: ` ` unchanged, `-` removed, `+` added.
+    pub lines: Vec<String>,
+}
+
+/// What a permission request asks for, in full. Text is cut to fit and says
+/// so with `truncated`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PermissionDetail {
+    /// A change to a file. The agent names the text it replaces, not where
+    /// it is, so the hunks' line numbers are 0.
+    Diff {
+        path: String,
+        hunks: Vec<DiffHunk>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// A file to be written whole. `text` is at most 8 KiB.
+    Content {
+        path: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// A plan the agent wants to carry out, in Markdown. At most 24 KiB.
+    Plan {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// A command too long for `target`, whole (at most 16 KiB).
+    Command {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Anything else: the call's input as indented JSON. At most 4 KiB.
+    Json {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+}
+
+/// A way to allow a permission request and not be asked again. It only ever
+/// covers this chat: nothing in the user's settings files changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionSuggestion {
+    /// Sent back as [`AnswerPermission::suggestion`].
+    pub id: String,
+    /// What it does, for a button: "Always allow `npm test *` in this chat".
+    pub label: String,
 }
 
 /// How loud a [`ChatItemBody::Notice`] is.
@@ -375,6 +495,13 @@ pub struct PendingPermission {
     pub kind: ToolKind,
     pub target: Option<String>,
     pub at_ms: u64,
+    /// As in the `permission` item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<PermissionDetail>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<PermissionSuggestion>,
 }
 
 /// A sub-agent of a chat session, as listed in [`ChatSession::subagents`].
@@ -410,8 +537,21 @@ pub struct ChatSession {
     pub id: String,
     /// Provider id.
     pub provider: String,
-    /// Absolute path of the worktree the agent runs in, on the daemon's machine.
+    /// Absolute path of the worktree the agent was started in, on the
+    /// daemon's machine.
     pub worktree: String,
+    /// The one worktree whose workspace the chat belongs to. It is `worktree`
+    /// at the start. A chat started with `make_worktree` moves, once, to the
+    /// first worktree it creates or is handed. If the home worktree is
+    /// removed it falls back to `worktree`, or to the repository's main
+    /// worktree when that is gone too. Empty only in a file saved before
+    /// there was one; the daemon always answers with it set.
+    #[serde(default)]
+    pub home: String,
+    /// True for a chat started with `make_worktree` that has not created or
+    /// been handed a worktree yet.
+    #[serde(default)]
+    pub awaiting_worktree: bool,
     pub title: String,
     pub status: ChatStatus,
     /// True while the agent's process is alive and can take a message.
@@ -554,6 +694,10 @@ pub struct AnswerPermission {
     /// With `deny`: told to the agent as the reason. Optional.
     #[serde(default)]
     pub message: Option<String>,
+    /// With `allow`: the `id` of one of the request's `suggestions`, to also
+    /// not be asked the same again in this chat. Optional.
+    #[serde(default)]
+    pub suggestion: Option<String>,
 }
 
 /// Payload of the `agent_chat`/`item` event: an item was added, or replaced
@@ -598,6 +742,7 @@ mod tests {
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
             model: Some("sonnet".into()),
+            home: "/repo/wt".into(),
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
@@ -612,6 +757,7 @@ mod tests {
                 "started_at_ms": 7,
                 "spawned": ["/repo/wt-2"],
                 "model": "sonnet",
+                "home": "/repo/wt",
             })
         );
     }
@@ -625,6 +771,7 @@ mod tests {
         .unwrap();
         assert!(session.spawned.is_empty());
         assert_eq!(session.model, None);
+        assert_eq!(session.home, "");
 
         let chat: ChatSession = serde_json::from_str(
             r#"{ "id": "c1", "provider": "claude", "worktree": "/w", "title": "x",
@@ -635,6 +782,7 @@ mod tests {
         .unwrap();
         assert!(chat.spawned.is_empty());
         assert_eq!(chat.requested_model, None);
+        assert_eq!((chat.home.as_str(), chat.awaiting_worktree), ("", false));
     }
 
     #[test]
@@ -759,6 +907,10 @@ mod tests {
                 added: Some(9),
                 removed: Some(4),
                 subagent: None,
+                summary: None,
+                output: None,
+                diff: None,
+                diff_truncated: false,
             },
         };
         let json = serde_json::json!({
@@ -818,16 +970,141 @@ mod tests {
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
                 status: PermissionStatus::Pending,
+                description: None,
+                detail: None,
+                suggestions: vec![],
             },
         };
         let json = serde_json::to_value(&item).unwrap();
         assert_eq!(json["type"], "permission");
         assert_eq!(json["kind"], "command");
         assert_eq!(json["status"], "pending");
+        // What is not there is left out, as a daemon before it would.
+        for key in ["description", "detail", "suggestions"] {
+            assert!(json.get(key).is_none(), "{key}");
+        }
 
         let answer: AnswerPermission = serde_json::from_str(r#"{ "decision": "deny" }"#).unwrap();
         assert_eq!(answer.decision, PermissionDecision::Deny);
         assert_eq!(answer.message, None);
+        assert_eq!(answer.suggestion, None);
+        let answer: AnswerPermission =
+            serde_json::from_str(r#"{ "decision": "allow", "suggestion": "s0" }"#).unwrap();
+        assert_eq!(answer.suggestion.as_deref(), Some("s0"));
+    }
+
+    #[test]
+    fn what_a_tool_did_and_what_a_request_asks_travel_in_the_documented_shape() {
+        let hunk = DiffHunk {
+            old_start: 7,
+            new_start: 7,
+            lines: vec![" one".into(), "-two".into(), "+three".into()],
+        };
+        let tool = ChatItem {
+            id: "i3".into(),
+            at_ms: 9,
+            body: ChatItemBody::Tool {
+                tool: "Edit".into(),
+                kind: ToolKind::Edit,
+                target: Some("lib/auth.ts".into()),
+                description: None,
+                status: ToolStatus::Failed,
+                added: Some(1),
+                removed: Some(1),
+                subagent: None,
+                summary: Some("lines 1-20".into()),
+                output: Some("it broke".into()),
+                diff: Some(vec![hunk.clone()]),
+                diff_truncated: true,
+            },
+        };
+        let json = serde_json::to_value(&tool).unwrap();
+        assert_eq!(json["summary"], "lines 1-20");
+        assert_eq!(json["output"], "it broke");
+        assert_eq!(
+            json["diff"],
+            serde_json::json!([{ "old_start": 7, "new_start": 7,
+                "lines": [" one", "-two", "+three"] }])
+        );
+        assert_eq!(json["diff_truncated"], true);
+        assert_eq!(serde_json::from_value::<ChatItem>(json).unwrap(), tool);
+
+        let details = [
+            (
+                PermissionDetail::Diff {
+                    path: "a.txt".into(),
+                    hunks: vec![hunk],
+                    truncated: false,
+                },
+                serde_json::json!({ "type": "diff", "path": "a.txt", "hunks": [
+                    { "old_start": 7, "new_start": 7, "lines": [" one", "-two", "+three"] }] }),
+            ),
+            (
+                PermissionDetail::Content {
+                    path: "new.txt".into(),
+                    text: "one\n".into(),
+                    truncated: true,
+                },
+                serde_json::json!({ "type": "content", "path": "new.txt", "text": "one\n",
+                    "truncated": true }),
+            ),
+            (
+                PermissionDetail::Plan {
+                    text: "# Plan".into(),
+                    truncated: false,
+                },
+                serde_json::json!({ "type": "plan", "text": "# Plan" }),
+            ),
+            (
+                PermissionDetail::Command {
+                    text: "make".into(),
+                    truncated: false,
+                },
+                serde_json::json!({ "type": "command", "text": "make" }),
+            ),
+            (
+                PermissionDetail::Json {
+                    text: "{}".into(),
+                    truncated: false,
+                },
+                serde_json::json!({ "type": "json", "text": "{}" }),
+            ),
+        ];
+        for (detail, json) in details {
+            assert_eq!(serde_json::to_value(&detail).unwrap(), json);
+            assert_eq!(
+                serde_json::from_value::<PermissionDetail>(json).unwrap(),
+                detail
+            );
+        }
+
+        let pending = PendingPermission {
+            request_id: "r1".into(),
+            item_id: "i4".into(),
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            target: Some("touch x1".into()),
+            at_ms: 1,
+            description: Some("Create file x1".into()),
+            detail: None,
+            suggestions: vec![PermissionSuggestion {
+                id: "s0".into(),
+                label: "Always allow `touch x1 *` in this chat".into(),
+            }],
+        };
+        let json = serde_json::to_value(&pending).unwrap();
+        assert_eq!(json["description"], "Create file x1");
+        assert_eq!(
+            json["suggestions"],
+            serde_json::json!([{ "id": "s0",
+                "label": "Always allow `touch x1 *` in this chat" }])
+        );
+        // One listed by a daemon from before these fields still reads.
+        let old = serde_json::json!({ "request_id": "r1", "item_id": "i4", "tool": "Bash",
+            "kind": "command", "target": "touch x1", "at_ms": 1 });
+        let old: PendingPermission = serde_json::from_value(old).unwrap();
+        assert_eq!((old.description, old.detail), (None, None));
+        assert!(old.suggestions.is_empty());
     }
 
     #[test]

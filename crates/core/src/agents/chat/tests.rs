@@ -7,18 +7,22 @@ use std::time::Duration;
 use tokio::sync::broadcast::Receiver;
 use workspace_protocol::agents::{
     AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatSession,
-    ChatStatus, ChatTranscript, NoticeLevel, PermissionDecision, PermissionStatus, StartChat,
-    ToolKind, ToolStatus,
+    ChatStatus, ChatTranscript, DiffHunk, NoticeLevel, PermissionDecision, PermissionStatus,
+    PermissionSuggestion, StartChat, ToolKind, ToolStatus,
 };
 use workspace_protocol::Event;
 
-use super::{mentions, recently_named, CONTINUE_MESSAGE, SPAWN_WINDOW_MS, TOPIC};
+use super::{
+    detail_size, make_room, mentions, worktree_evidence, WorktreeCall, WorktreeEvidence,
+    CONTINUE_MESSAGE, SPAWN_WINDOW_MS, TOPIC, WORKTREE_CALL_WINDOW_MS,
+};
 use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::Service;
 use crate::{Context, Error, EventBus};
 
 struct Harness {
     agents: Service,
+    spawner: Arc<FakeSpawner>,
     bus: EventBus,
     events: Receiver<Event>,
     tmp: Arc<tempfile::TempDir>,
@@ -46,22 +50,26 @@ impl Harness {
         } else {
             FakeRunner::default()
         };
-        let agents = Service::with_chat_adapters(
-            ctx,
-            Arc::new(FakeSpawner::default()),
-            Arc::new(runner),
-            scripted_claude(),
-        );
+        let spawner = Arc::new(FakeSpawner::default());
+        let agents =
+            Service::with_chat_adapters(ctx, spawner.clone(), Arc::new(runner), scripted_claude());
         Self {
             agents,
+            spawner,
             bus,
             events,
             tmp,
         }
     }
 
+    /// The temporary directory as the file system names it, which is how
+    /// the service names worktrees.
+    fn root(&self) -> std::path::PathBuf {
+        self.tmp.path().canonicalize().unwrap()
+    }
+
     fn worktree(&self) -> String {
-        self.tmp.path().to_str().unwrap().to_string()
+        self.root().to_str().unwrap().to_string()
     }
 
     async fn start(&self, prompt: Option<&str>) -> ChatSession {
@@ -145,6 +153,7 @@ fn allow() -> AnswerPermission {
     AnswerPermission {
         decision: PermissionDecision::Allow,
         message: None,
+        suggestion: None,
     }
 }
 
@@ -318,6 +327,10 @@ async fn tool_rows_carry_a_kind_a_relative_path_and_line_counts() {
                 removed: None,
                 description: None,
                 subagent: None,
+                summary: None,
+                output: None,
+                diff: None,
+                diff_truncated: false,
             },
             &ChatItemBody::Tool {
                 tool: "Edit".into(),
@@ -328,9 +341,213 @@ async fn tool_rows_carry_a_kind_a_relative_path_and_line_counts() {
                 removed: Some(1),
                 description: None,
                 subagent: None,
+                summary: None,
+                output: None,
+                diff: Some(vec![DiffHunk {
+                    old_start: 7,
+                    new_start: 7,
+                    lines: vec![
+                        " one".into(),
+                        "-two".into(),
+                        "+three".into(),
+                        "+four".into()
+                    ],
+                }]),
+                diff_truncated: false,
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn tool_rows_carry_what_the_call_printed_or_why_it_failed() {
+    let mut h = Harness::new();
+    let session = h.start(Some("it prints")).await;
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    let rows: Vec<_> = bodies(&transcript)
+        .into_iter()
+        .filter_map(|body| match body {
+            ChatItemBody::Tool {
+                tool,
+                target,
+                status,
+                summary,
+                output,
+                ..
+            } => Some((
+                tool.as_str(),
+                target.as_deref(),
+                *status,
+                summary.as_deref(),
+                output.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Bash", Some("echo hi"), ToolStatus::Done, None, Some("hi")),
+            (
+                "Bash",
+                Some("cat nope.txt"),
+                ToolStatus::Failed,
+                None,
+                Some("Exit code 1\ncat: nope.txt: No such file or directory")
+            ),
+            // A tool with no target says what it was used for.
+            (
+                "Skill",
+                None,
+                ToolStatus::Done,
+                Some("review"),
+                Some("Launching skill: review")
+            ),
+        ]
+    );
+    // The output reaches a window with the row it belongs to.
+    let events = h.drain();
+    assert!(events.iter().any(|event| event.kind == "item"
+        && event.payload["item"]["status"] == "done"
+        && event.payload["item"]["output"] == "hi"));
+    assert!(!serde_json::to_string(&events)
+        .unwrap()
+        .contains("must never be kept"));
+}
+
+#[tokio::test]
+async fn a_request_allowed_for_good_is_not_asked_again_in_this_chat_only() {
+    let mut h = Harness::new();
+    let session = h.start(Some("permission please")).await;
+    let waiting = h.until_status(&session.id, ChatStatus::Needs).await;
+    let [pending] = waiting.session.pending.as_slice() else {
+        panic!("expected one pending request");
+    };
+    // What is asked and how to always allow it, for every window. The mode
+    // this app does not have is not among the offers.
+    assert_eq!(pending.description.as_deref(), Some("Install the packages"));
+    let offers: Vec<(&str, &str)> = pending
+        .suggestions
+        .iter()
+        .map(|one| (one.id.as_str(), one.label.as_str()))
+        .collect();
+    assert_eq!(
+        offers,
+        vec![
+            ("s0", "Always allow `npm install *` in this chat"),
+            ("s2", "Always allow edits in this chat"),
+        ]
+    );
+    assert!(h.drain().iter().any(|event| event.kind == "session"
+        && event.payload["pending"][0]["suggestions"][0]["id"] == "s0"
+        && event.payload["pending"][0]["description"] == "Install the packages"));
+
+    // Not an offer, or not with a refusal: said so, and the request waits on.
+    let answer = |decision, suggestion: &str| AnswerPermission {
+        decision,
+        message: None,
+        suggestion: Some(suggestion.into()),
+    };
+    for bad in [
+        answer(PermissionDecision::Allow, "s1"),
+        answer(PermissionDecision::Allow, "nope"),
+        answer(PermissionDecision::Deny, "s0"),
+    ] {
+        let refused = h.agents.chat.answer(&session.id, "req-1", bad);
+        assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    }
+    let still = h.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(still.session.status, ChatStatus::Needs);
+
+    // The fake checks that the rule came back scoped to the session.
+    h.agents
+        .chat
+        .answer(
+            &session.id,
+            "req-1",
+            answer(PermissionDecision::Allow, "s0"),
+        )
+        .unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Installed, always"]);
+    assert!(bodies(&transcript).iter().any(|body| matches!(
+        body,
+        ChatItemBody::Permission {
+            status: PermissionStatus::Allowed,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn old_items_lose_their_detail_when_a_chat_holds_too_much() {
+    let row = |output: Option<&str>| ChatItem {
+        id: "i1".into(),
+        at_ms: 0,
+        body: ChatItemBody::Tool {
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            target: Some("make".into()),
+            description: None,
+            status: ToolStatus::Done,
+            added: None,
+            removed: None,
+            subagent: None,
+            summary: None,
+            output: output.map(str::to_string),
+            diff: Some(vec![DiffHunk {
+                old_start: 1,
+                new_start: 1,
+                lines: vec!["+12345678".into()],
+            }]),
+            diff_truncated: true,
+        },
+    };
+    let said = ChatItem {
+        id: "i0".into(),
+        at_ms: 0,
+        body: ChatItemBody::User {
+            text: "long ".repeat(100),
+        },
+    };
+    // Ten bytes of output and nine of diff a row; what is said is not detail.
+    assert_eq!(detail_size(&row(Some("0123456789")).body), 19);
+    assert_eq!(detail_size(&said.body), 0);
+
+    let mut items = vec![said.clone()];
+    items.extend((0..10).map(|_| row(Some("0123456789"))));
+    let mut total: usize = items.iter().map(|item| detail_size(&item.body)).sum();
+    assert_eq!(total, 190);
+    // Within the limit: nothing happens.
+    make_room(&mut items, &mut total, 190);
+    assert_eq!(total, 190);
+    // Over it: the oldest go, down to three quarters of the limit.
+    make_room(&mut items, &mut total, 100);
+    assert_eq!(total, 57);
+    assert_eq!(
+        total,
+        items
+            .iter()
+            .map(|item| detail_size(&item.body))
+            .sum::<usize>()
+    );
+    assert_eq!(items[0], said);
+    for (index, item) in items.iter().enumerate().skip(1) {
+        let ChatItemBody::Tool {
+            target,
+            output,
+            diff,
+            diff_truncated,
+            ..
+        } = &item.body
+        else {
+            panic!("a row stays a row");
+        };
+        assert_eq!(target.as_deref(), Some("make"));
+        let kept = index > 7;
+        assert_eq!(output.is_some(), kept, "{index}");
+        assert_eq!((diff.is_some(), *diff_truncated), (kept, kept), "{index}");
+    }
 }
 
 #[tokio::test]
@@ -403,6 +620,7 @@ async fn a_denied_permission_request_stops_the_tool_not_the_turn() {
             AnswerPermission {
                 decision: PermissionDecision::Deny,
                 message: Some("not on this branch".into()),
+                suggestion: None,
             },
         )
         .unwrap();
@@ -521,6 +739,10 @@ async fn a_crash_mid_stream_fails_the_session_and_closes_what_was_open() {
                 removed: None,
                 description: Some("Wait a while".into()),
                 subagent: None,
+                summary: None,
+                output: None,
+                diff: None,
+                diff_truncated: false,
             },
         ]
     );
@@ -612,6 +834,10 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
         removed: None,
         description: None,
         subagent: Some(summary.item_id.clone()),
+        summary: None,
+        output: Some("a.txt".into()),
+        diff: None,
+        diff_truncated: false,
     }));
 }
 
@@ -854,7 +1080,7 @@ async fn nothing_from_the_agent_but_the_named_fields_is_kept() {
 impl Harness {
     /// A directory `name` to use as a worktree.
     fn dir(&self, name: &str) -> String {
-        let path = self.tmp.path().join(name);
+        let path = self.root().join(name);
         std::fs::create_dir_all(&path).unwrap();
         path.to_str().unwrap().to_string()
     }
@@ -882,16 +1108,16 @@ impl Harness {
             serde_json::json!({
                 "repo": self.dir("a"),
                 "repo_id": "r1",
-                "path": self.tmp.path().join("wt-new"),
+                "path": self.root().join("wt-new"),
                 "branch": "feat/new",
                 "origin": "external",
-                "worktrees": [self.dir("a"), self.dir("b"), self.tmp.path().join("wt-new")],
+                "worktrees": [self.dir("a"), self.dir("b"), self.root().join("wt-new")],
             }),
         );
     }
 
     fn new_worktree(&self) -> String {
-        self.tmp.path().join("wt-new").to_str().unwrap().to_string()
+        self.root().join("wt-new").to_str().unwrap().to_string()
     }
 
     /// Waits until the agents service has handled everything published so far.
@@ -1012,55 +1238,6 @@ async fn the_only_chat_in_the_repository_did_not_make_a_worktree_it_never_touche
 
     assert!(h.spawned().iter().all(Vec::is_empty));
     assert!(h.agents.spawned().is_empty());
-}
-
-fn tool(at_ms: u64, target: &str) -> ChatItem {
-    ChatItem {
-        id: "i1".into(),
-        at_ms,
-        body: ChatItemBody::Tool {
-            tool: "Bash".into(),
-            kind: ToolKind::Command,
-            target: Some(target.into()),
-            status: ToolStatus::Done,
-            added: None,
-            removed: None,
-            description: None,
-            subagent: None,
-        },
-    }
-}
-
-#[test]
-fn only_a_recent_tool_call_counts_as_naming_a_worktree() {
-    let now = 10 * SPAWN_WINDOW_MS;
-    let named =
-        |items: &[ChatItem]| recently_named(items, now, "/repos/app-fix/", Some("feat/fix"));
-
-    assert!(named(&[tool(now - 1000, "git worktree add ../app-fix")]));
-    assert!(named(&[tool(
-        now - 1000,
-        "git worktree add /repos/app-fix"
-    )]));
-    assert!(named(&[tool(
-        now - 1000,
-        "git branch feat/fix && ./make-worktree.sh"
-    )]));
-    assert!(!named(&[tool(now - 1000, "git status")]));
-    assert!(!named(&[tool(
-        now - SPAWN_WINDOW_MS - 1,
-        "git worktree add ../app-fix"
-    )]));
-
-    // What the agent or the person said does not count, only what it ran.
-    let said = ChatItem {
-        id: "i2".into(),
-        at_ms: now,
-        body: ChatItemBody::User {
-            text: "make a worktree called app-fix".into(),
-        },
-    };
-    assert!(!named(&[said]));
 }
 
 #[test]
@@ -1245,6 +1422,10 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 removed: None,
                 description: None,
                 subagent: None,
+                summary: None,
+                output: None,
+                diff: None,
+                diff_truncated: false,
             },
             &ChatItemBody::Permission {
                 request_id: "req-1".into(),
@@ -1252,6 +1433,18 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
                 status: PermissionStatus::Cancelled,
+                description: Some("Install the packages".into()),
+                detail: None,
+                suggestions: vec![
+                    PermissionSuggestion {
+                        id: "s0".into(),
+                        label: "Always allow `npm install *` in this chat".into(),
+                    },
+                    PermissionSuggestion {
+                        id: "s2".into(),
+                        label: "Always allow edits in this chat".into(),
+                    },
+                ],
             },
             // The turn that was cut short, the message that picks it up, and
             // the agent going on.
@@ -1901,16 +2094,16 @@ async fn a_chat_is_given_a_worktree_and_told_to_work_there() {
     let h = Harness::new();
     let session = h.start(Some("hello")).await;
     h.until_status(&session.id, ChatStatus::Done).await;
-    let made = h.tmp.path().join("wt-named");
+    let made = h.root().join("wt-named");
     std::fs::create_dir_all(&made).unwrap();
     let made = made.to_str().unwrap().to_string();
 
-    let adopted = h.agents.chat.adopt(&session.id, &made).await.unwrap();
+    let adopted = h.agents.adopt_worktree(&session.id, &made).await.unwrap();
     assert_eq!(adopted.spawned, vec![made.clone()]);
     // Again changes nothing, and neither does the worktree it started in.
-    let again = h.agents.chat.adopt(&session.id, &made).await.unwrap();
+    let again = h.agents.adopt_worktree(&session.id, &made).await.unwrap();
     assert_eq!(again.spawned, vec![made.clone()]);
-    let own = h.agents.chat.adopt(&session.id, &h.worktree()).await;
+    let own = h.agents.adopt_worktree(&session.id, &h.worktree()).await;
     assert_eq!(own.unwrap().spawned, vec![made.clone()]);
 
     h.agents.chat.send(&session.id, "hello").await.unwrap();
@@ -1920,11 +2113,14 @@ async fn a_chat_is_given_a_worktree_and_told_to_work_there() {
     assert_eq!(texts(&transcript), vec!["Hello", "Told where to work"]);
     assert_eq!(said(&transcript), vec!["hello", "hello"]);
 
-    let unknown = h.agents.chat.adopt("nope", &made).await;
+    let unknown = h.agents.adopt_worktree("nope", &made).await;
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
-    let missing = h.agents.chat.adopt(&session.id, "/no/such/worktree").await;
+    let missing = h
+        .agents
+        .adopt_worktree(&session.id, "/no/such/worktree")
+        .await;
     assert!(matches!(missing, Err(Error::Invalid(_))), "{missing:?}");
-    let relative = h.agents.chat.adopt(&session.id, "wt-named").await;
+    let relative = h.agents.adopt_worktree(&session.id, "wt-named").await;
     assert!(matches!(relative, Err(Error::Invalid(_))), "{relative:?}");
 }
 
@@ -2522,4 +2718,559 @@ async fn a_call_the_user_cut_short_is_stopped_not_failed() {
     let transcript = h.agents.chat.transcript(&session.id).unwrap();
     assert_eq!(call(&transcript), Some(ToolStatus::Stopped));
     assert!(!anything_open(&transcript));
+}
+
+// ---------------------------------------------------------------------------
+// Which chat a worktree belongs to, and which workspace a chat belongs to.
+// ---------------------------------------------------------------------------
+
+impl Harness {
+    /// Like `worktree_created`, for a worktree `name` on `branch`.
+    fn other_worktree_created(&self, name: &str, branch: &str) {
+        self.bus.publish(
+            "worktrees",
+            "created",
+            serde_json::json!({
+                "repo": self.dir("a"),
+                "repo_id": "r1",
+                "path": self.root().join(name),
+                "branch": branch,
+                "origin": "external",
+                "worktrees": [self.dir("a"), self.dir("b"), self.root().join(name)],
+            }),
+        );
+    }
+
+    fn session_of(&self, id: &str) -> ChatSession {
+        self.agents.chat.transcript(id).unwrap().session
+    }
+
+    fn spawned_of(&self, id: &str) -> Vec<String> {
+        self.session_of(id).spawned
+    }
+
+    /// Says that the worktree at `path` of the repository `a` was removed.
+    fn removed(&self, path: &str) {
+        self.bus.publish(
+            "worktrees",
+            "removed",
+            serde_json::json!({ "repo": self.dir("a"), "repo_id": "r1", "path": path }),
+        );
+    }
+
+    async fn start_for_a_draft(&self, name: &str, prompt: Option<&str>) -> ChatSession {
+        let request = StartChat {
+            provider: "claude".into(),
+            worktree: self.dir(name),
+            prompt: prompt.map(str::to_string),
+            title: None,
+            mode: None,
+            model: None,
+            make_worktree: true,
+        };
+        self.agents.chat.start(request).await.unwrap()
+    }
+}
+
+/// A worktree removed while the daemon was not running is never announced as
+/// removed, so a restored chat drops what is no longer there.
+#[tokio::test]
+async fn a_restored_chat_does_not_keep_a_worktree_that_went_while_the_daemon_was_down() {
+    let h = Harness::new();
+    let maker = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&maker.id, ChatStatus::Done).await;
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
+    h.worktree_created();
+    h.until(&maker.id, |t| !t.session.spawned.is_empty()).await;
+    h.agents.chat.stop(&maker.id).await.unwrap();
+    h.agents.chat.shutdown();
+
+    std::fs::remove_dir(h.new_worktree()).unwrap();
+    let again = h.restarted();
+    assert!(again.agents.spawned().is_empty());
+    assert_eq!(again.spawned_of(&maker.id), Vec::<String>::new());
+}
+
+/// And so it does not stand in the way of whoever makes one there next.
+#[tokio::test]
+async fn a_worktree_remade_after_a_restart_goes_to_the_chat_that_remade_it() {
+    let h = Harness::new();
+    let old = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&old.id, ChatStatus::Done).await;
+    h.worktree_created();
+    h.until(&old.id, |t| !t.session.spawned.is_empty()).await;
+    h.agents.chat.stop(&old.id).await.unwrap();
+    h.agents.chat.shutdown();
+
+    // `wt-new` never existed on disk here: it is gone when the daemon starts.
+    let again = h.restarted();
+    let new = again.start_in("a", Some("add a worktree")).await;
+    again.until_status(&new.id, ChatStatus::Done).await;
+    again.worktree_created();
+    again.settle().await;
+
+    assert_eq!(again.spawned_of(&new.id), [again.new_worktree()]);
+    assert_eq!(again.spawned_of(&old.id), Vec::<String>::new());
+}
+
+/// A chat that is merely open is no rival of the agent whose terminal is
+/// active: chats stay alive for as long as they are listed.
+#[tokio::test]
+async fn an_idle_chat_in_the_repository_does_not_stop_a_terminal_agent_being_credited() {
+    let h = Harness::new();
+    let idle = h.start_in("b", None).await;
+    let terminal = crate::agents::StartSession {
+        provider: "codex".into(),
+        worktree: h.dir("a"),
+        prompt: None,
+        title: None,
+        model: None,
+    };
+    let session = h.agents.start(terminal).await.unwrap();
+    h.spawner.active_now(&session.terminal_id);
+
+    h.worktree_created();
+    h.settle().await;
+
+    assert!(h.spawned_of(&idle.id).is_empty());
+    assert_eq!(h.agents.sessions().await[0].spawned, [h.new_worktree()]);
+}
+
+/// A chat in the middle of a turn is one: nobody is guessed then.
+#[tokio::test]
+async fn a_chat_in_a_turn_in_the_repository_leaves_a_terminal_agents_worktree_to_nobody() {
+    let h = Harness::new();
+    let busy = h.start_in("b", Some("hang")).await;
+    h.until_status(&busy.id, ChatStatus::Working).await;
+    let terminal = crate::agents::StartSession {
+        provider: "codex".into(),
+        worktree: h.dir("a"),
+        prompt: None,
+        title: None,
+        model: None,
+    };
+    let session = h.agents.start(terminal).await.unwrap();
+    h.spawner.active_now(&session.terminal_id);
+
+    h.worktree_created();
+    h.settle().await;
+
+    assert!(h.spawned_of(&busy.id).is_empty());
+    assert!(h.agents.sessions().await[0].spawned.is_empty());
+}
+
+/// Only a call that creates worktrees can name one: a search for the word
+/// does not take the worktree from the chat whose harness made it.
+#[tokio::test]
+async fn a_chat_that_only_searched_for_the_name_did_not_make_the_worktree() {
+    let h = Harness::new();
+    let searcher = h.start_in("b", Some("lookfor it")).await;
+    h.until_status(&searcher.id, ChatStatus::Done).await;
+    let maker = h.start_in("a", Some("start a swarm")).await;
+    h.until_status(&maker.id, ChatStatus::Done).await;
+
+    h.worktree_created();
+    h.settle().await;
+
+    assert_eq!(h.spawned_of(&searcher.id), Vec::<String>::new());
+    assert_eq!(h.spawned_of(&maker.id), [h.new_worktree()]);
+}
+
+/// One call is credited with one worktree: the next one in the repository,
+/// made by somebody else a few seconds later, is not the chat's too.
+#[tokio::test]
+async fn one_worktree_call_is_credited_with_one_worktree() {
+    let h = Harness::new();
+    let chat = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.worktree_created();
+    h.until(&chat.id, |t| !t.session.spawned.is_empty()).await;
+
+    h.other_worktree_created("by-hand", "by-hand");
+    h.settle().await;
+
+    assert_eq!(h.spawned_of(&chat.id), [h.new_worktree()]);
+}
+
+/// Two chats whose harness each makes a worktree, one after the other within
+/// a minute: each gets its own, because the first call is used up.
+#[tokio::test]
+async fn two_chats_that_each_made_a_worktree_in_the_same_minute_each_get_one() {
+    let h = Harness::new();
+    let one = h.start_in("a", Some("start a swarm")).await;
+    h.until_status(&one.id, ChatStatus::Done).await;
+    h.other_worktree_created("agent-1", "worktree-agent-1");
+    h.settle().await;
+    let two = h.start_in("b", Some("start a swarm")).await;
+    h.until_status(&two.id, ChatStatus::Done).await;
+    h.other_worktree_created("agent-2", "worktree-agent-2");
+    h.settle().await;
+
+    let path = |name: &str| h.root().join(name).to_str().unwrap().to_string();
+    assert_eq!(h.spawned_of(&one.id), [path("agent-1")]);
+    assert_eq!(h.spawned_of(&two.id), [path("agent-2")]);
+}
+
+/// `EnterWorktree` is given the worktree's name: that names it, whoever else
+/// is making worktrees at the time.
+#[tokio::test]
+async fn enter_worktree_names_the_worktree_it_makes() {
+    let h = Harness::new();
+    let maker = h.start_in("a", Some("enterwt")).await;
+    h.until_status(&maker.id, ChatStatus::Done).await;
+    let other = h.start_in("b", Some("start a swarm")).await;
+    h.until_status(&other.id, ChatStatus::Done).await;
+
+    h.worktree_created();
+    h.settle().await;
+
+    assert_eq!(
+        (h.spawned_of(&maker.id), h.spawned_of(&other.id)),
+        (vec![h.new_worktree()], Vec::<String>::new())
+    );
+}
+
+/// The evidence is timed from when the call ended, and a call under way
+/// counts however long it has waited for the person's permission.
+#[tokio::test]
+async fn a_worktree_call_that_waited_long_for_permission_is_still_the_chats() {
+    let h = Harness::new();
+    let chat = h.start_in("a", Some("askwt")).await;
+    h.until_status(&chat.id, ChatStatus::Needs).await;
+    {
+        // As if it had asked six minutes ago.
+        let entry = h.agents.chat.entry(&chat.id).unwrap();
+        let mut state = entry.state.lock().unwrap();
+        assert_eq!(state.worktree_calls.len(), 1);
+        state.worktree_calls[0].at_ms -= 6 * 60 * 1000;
+    }
+    h.agents.chat.answer(&chat.id, "req-1", allow()).unwrap();
+    h.until_status(&chat.id, ChatStatus::Done).await;
+
+    h.worktree_created();
+    h.settle().await;
+
+    assert_eq!(h.spawned_of(&chat.id), [h.new_worktree()]);
+}
+
+fn call(names: Option<&str>, running: bool, at_ms: u64, used: bool) -> WorktreeCall {
+    WorktreeCall {
+        key: "t1".into(),
+        names: names.map(str::to_string),
+        running,
+        at_ms,
+        used,
+    }
+}
+
+#[test]
+fn only_a_call_that_creates_worktrees_and_is_recent_or_under_way_is_evidence() {
+    let now = 10 * SPAWN_WINDOW_MS;
+    let evidence = |calls: &[WorktreeCall]| {
+        worktree_evidence(calls, now, "/repos/app-fix/", Some("feat/fix"))
+            .map(|(evidence, _)| evidence)
+    };
+    let ended = |names: &str, ago: u64| call(Some(names), false, now - ago, false);
+
+    // Named by its directory, its path or its branch.
+    for command in [
+        "git worktree add ../app-fix",
+        "git worktree add /repos/app-fix",
+        "git worktree add ../x -b feat/fix",
+    ] {
+        assert_eq!(
+            evidence(&[ended(command, 1000)]),
+            Some(WorktreeEvidence::Named)
+        );
+    }
+    // Another name: it made some worktree a moment ago, no more.
+    let other = "git worktree add ../other";
+    assert_eq!(
+        evidence(&[ended(other, 1000)]),
+        Some(WorktreeEvidence::Made)
+    );
+    assert_eq!(evidence(&[ended(other, WORKTREE_CALL_WINDOW_MS + 1)]), None);
+    assert_eq!(
+        evidence(&[call(None, false, now - 1000, false)]),
+        Some(WorktreeEvidence::Made)
+    );
+    // Too long ago, unless it is still under way.
+    let named = "git worktree add ../app-fix";
+    assert_eq!(evidence(&[ended(named, SPAWN_WINDOW_MS + 1)]), None);
+    let waiting = call(Some(named), true, now - 2 * SPAWN_WINDOW_MS, false);
+    assert_eq!(evidence(&[waiting]), Some(WorktreeEvidence::Named));
+    let waiting = call(None, true, now - 2 * SPAWN_WINDOW_MS, false);
+    assert_eq!(evidence(&[waiting]), Some(WorktreeEvidence::Made));
+    // A call that already has a worktree to its name stands for no other,
+    // unless it names it.
+    assert_eq!(evidence(&[call(Some(other), false, now, true)]), None);
+    assert_eq!(evidence(&[call(None, false, now, true)]), None);
+    assert_eq!(
+        evidence(&[call(Some(named), false, now, true)]),
+        Some(WorktreeEvidence::NamedEarlier)
+    );
+    // The strongest of several.
+    assert_eq!(
+        evidence(&[
+            ended(other, 1000),
+            call(Some(named), false, now, true),
+            ended(named, 1000)
+        ]),
+        Some(WorktreeEvidence::Named)
+    );
+    assert_eq!(evidence(&[]), None);
+}
+
+/// A worktree is handed over by its directory, however the path is spelled.
+#[tokio::test]
+async fn adopting_another_spelling_of_a_path_adds_nothing() {
+    let h = Harness::new();
+    let chat = h.start_in("a", None).await;
+    let slashed = format!("{}/", h.dir("a"));
+    let own = h.agents.adopt_worktree(&chat.id, &slashed).await;
+    assert_eq!(own.unwrap().spawned, Vec::<String>::new());
+
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
+    let through_tmp = h.tmp.path().join("wt-new/");
+    let through_tmp = through_tmp.to_str().unwrap();
+    let once = h.agents.adopt_worktree(&chat.id, through_tmp).await;
+    assert_eq!(once.unwrap().spawned, [h.new_worktree()]);
+    let twice = h.agents.adopt_worktree(&chat.id, &h.new_worktree()).await;
+    assert_eq!(twice.unwrap().spawned, [h.new_worktree()]);
+
+    h.removed(&h.new_worktree());
+    h.settle().await;
+    assert_eq!(h.spawned_of(&chat.id), Vec::<String>::new());
+}
+
+/// A worktree has one agent: one that a chat made is not handed to another.
+#[tokio::test]
+async fn a_worktree_one_agent_made_cannot_be_handed_to_another() {
+    let h = Harness::new();
+    let maker = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&maker.id, ChatStatus::Done).await;
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
+    h.worktree_created();
+    h.until(&maker.id, |t| !t.session.spawned.is_empty()).await;
+    let other = h.start_in("a", None).await;
+
+    let refused = h.agents.adopt_worktree(&other.id, &h.new_worktree()).await;
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    assert!(h.spawned_of(&other.id).is_empty());
+    // Its own again changes nothing.
+    let own = h.agents.adopt_worktree(&maker.id, &h.new_worktree()).await;
+    assert_eq!(own.unwrap().spawned, [h.new_worktree()]);
+
+    // Nor one a terminal agent made.
+    let terminal = crate::agents::StartSession {
+        provider: "codex".into(),
+        worktree: h.dir("a"),
+        prompt: None,
+        title: None,
+        model: None,
+    };
+    let session = h.agents.start(terminal).await.unwrap();
+    h.agents.chat.stop(&maker.id).await.unwrap();
+    h.spawner.active_now(&session.terminal_id);
+    std::fs::create_dir_all(h.root().join("by-terminal")).unwrap();
+    h.other_worktree_created("by-terminal", "t");
+    h.settle().await;
+    let made = h.root().join("by-terminal").to_str().unwrap().to_string();
+    assert_eq!(
+        h.agents.sessions().await[0].spawned,
+        std::slice::from_ref(&made)
+    );
+    let refused = h.agents.adopt_worktree(&other.id, &made).await;
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+}
+
+/// A worktree handed to a chat is remembered as that agent's, like one the
+/// agent made, also once the chat is removed.
+#[tokio::test]
+async fn an_adopted_worktree_is_remembered_after_the_chat_is_removed() {
+    let h = Harness::new();
+    let chat = h.start_in("a", None).await;
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
+    h.agents
+        .adopt_worktree(&chat.id, &h.new_worktree())
+        .await
+        .unwrap();
+    h.agents.chat.remove(&chat.id).await.unwrap();
+
+    let remembered: Vec<String> = h.agents.spawned().into_iter().map(|w| w.path).collect();
+    assert_eq!(remembered, [h.new_worktree()]);
+}
+
+/// What the app still has to tell the agent is saved with the chat.
+#[tokio::test]
+async fn the_request_to_make_a_worktree_survives_a_restart() {
+    let h = Harness::new();
+    let session = h.start_for_a_draft("a", None).await;
+    h.until_status(&session.id, ChatStatus::Idle).await;
+    h.agents.chat.shutdown();
+
+    let again = h.restarted();
+    assert!(again.session_of(&session.id).awaiting_worktree);
+    again.agents.chat.send(&session.id, "hello").await.unwrap();
+    let transcript = again.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Asked to make a worktree"]);
+
+    // Said once, also across another restart.
+    again.agents.chat.shutdown();
+    let third = h.restarted();
+    third.agents.chat.send(&session.id, "hello").await.unwrap();
+    let transcript = third
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(
+        texts(&transcript),
+        vec!["Asked to make a worktree", "Hello"]
+    );
+}
+
+/// A chat belongs to one workspace: the worktree it started in.
+#[tokio::test]
+async fn a_chat_is_at_home_where_it_started_whatever_it_makes() {
+    let h = Harness::new();
+    let chat = h.start_in("a", Some("add a worktree")).await;
+    assert_eq!(
+        (chat.home.as_str(), chat.awaiting_worktree),
+        (h.dir("a").as_str(), false)
+    );
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.worktree_created();
+    h.until(&chat.id, |t| !t.session.spawned.is_empty()).await;
+
+    let session = h.session_of(&chat.id);
+    assert_eq!(session.spawned, [h.new_worktree()]);
+    assert_eq!(session.home, h.dir("a"));
+    assert_eq!(session.worktree, h.dir("a"));
+}
+
+/// Except one started in a workspace without a worktree: the first worktree
+/// it makes is its home, once.
+#[tokio::test]
+async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_first_worktree_it_makes() {
+    let mut h = Harness::new();
+    let chat = h.start_for_a_draft("a", Some("hello")).await;
+    assert_eq!(
+        (chat.home.as_str(), chat.awaiting_worktree),
+        (h.dir("a").as_str(), true)
+    );
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.agents
+        .chat
+        .send(&chat.id, "add a worktree")
+        .await
+        .unwrap();
+    h.until(&chat.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    h.drain();
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
+    h.worktree_created();
+    h.until(&chat.id, |t| !t.session.spawned.is_empty()).await;
+
+    let session = h.session_of(&chat.id);
+    assert_eq!(session.home, h.new_worktree());
+    assert!(!session.awaiting_worktree);
+    assert_eq!(session.worktree, h.dir("a"));
+    // The session event says so.
+    h.settle().await;
+    let events = h.drain();
+    let said = events
+        .iter()
+        .rfind(|event| event.kind == "session")
+        .unwrap();
+    assert_eq!(said.payload["home"], h.new_worktree().as_str());
+    assert_eq!(said.payload["awaiting_worktree"], false);
+
+    // A later worktree is only one more it made.
+    h.agents.chat.send(&chat.id, "start a swarm").await.unwrap();
+    h.until(&chat.id, |transcript| texts(transcript).len() == 3)
+        .await;
+    std::fs::create_dir_all(h.root().join("agent-1")).unwrap();
+    h.other_worktree_created("agent-1", "worktree-agent-1");
+    h.until(&chat.id, |t| t.session.spawned.len() == 2).await;
+    assert_eq!(h.session_of(&chat.id).home, h.new_worktree());
+
+    // It survives a restart.
+    h.agents.chat.shutdown();
+    let again = h.restarted();
+    let session = again.session_of(&chat.id);
+    assert_eq!(session.home, h.new_worktree());
+    assert_eq!(session.spawned.len(), 2);
+
+    // When its home is removed it is back where it started, for good.
+    again.removed(&h.new_worktree());
+    again.settle().await;
+    let session = again.session_of(&chat.id);
+    assert_eq!(session.home, h.dir("a"));
+    assert!(!session.awaiting_worktree);
+    let made = again.root().join("agent-1").to_str().unwrap().to_string();
+    assert_eq!(session.spawned, [made]);
+}
+
+/// The same for a worktree it is handed.
+#[tokio::test]
+async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_worktree_it_is_handed() {
+    let h = Harness::new();
+    let chat = h.start_for_a_draft("a", None).await;
+    let other = h.start_in("a", None).await;
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
+    std::fs::create_dir_all(h.root().join("second")).unwrap();
+    let second = h.root().join("second").to_str().unwrap().to_string();
+
+    let adopted = h.agents.adopt_worktree(&chat.id, &h.new_worktree()).await;
+    let adopted = adopted.unwrap();
+    assert_eq!(adopted.home, h.new_worktree());
+    assert!(!adopted.awaiting_worktree);
+    let again = h.agents.adopt_worktree(&chat.id, &second).await.unwrap();
+    assert_eq!(again.home, h.new_worktree());
+    assert_eq!(again.spawned, [h.new_worktree(), second.clone()]);
+
+    // A chat that was not waiting for one stays where it is.
+    h.removed(&second);
+    h.settle().await;
+    let handed = h.agents.adopt_worktree(&other.id, &second).await.unwrap();
+    assert_eq!(handed.home, h.dir("a"));
+    assert_eq!(handed.spawned, [second]);
+}
+
+/// A chat whose own worktree is removed belongs to the repository's main
+/// worktree from then on, so it is still in a workspace.
+#[tokio::test]
+async fn a_chat_whose_worktree_is_removed_moves_to_the_main_worktree() {
+    let h = Harness::new();
+    let chat = h.start_in("b", None).await;
+
+    h.removed(&h.dir("b"));
+    h.settle().await;
+
+    let session = h.session_of(&chat.id);
+    assert_eq!(session.home, h.dir("a"));
+    assert_eq!(session.worktree, h.dir("b"));
+}
+
+/// A chat saved before there was a home is at home where it started, and a
+/// path saved in another spelling is the one git lists.
+#[tokio::test]
+async fn a_chat_saved_before_there_were_homes_is_at_home_where_it_started() {
+    let h = Harness::new();
+    let chat = h.start(Some("hello")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.agents.chat.shutdown();
+    let spelled = format!("{}/", h.tmp.path().display());
+    h.edit_saved(&chat.id, |saved| {
+        let session = saved["session"].as_object_mut().unwrap();
+        session.remove("home");
+        session.remove("awaiting_worktree");
+        session.insert("worktree".into(), spelled.clone().into());
+        saved.as_object_mut().unwrap().remove("note");
+    });
+
+    let again = h.restarted();
+    let session = again.only_session();
+    assert_eq!(session.worktree, h.worktree());
+    assert_eq!(session.home, h.worktree());
+    assert!(!session.awaiting_worktree);
 }

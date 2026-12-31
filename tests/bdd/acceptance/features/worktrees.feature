@@ -15,9 +15,10 @@ Feature: Worktrees
     When Dana creates a worktree of "repo-02" for the new branch "feature/login"
     Then Dana sees the "feature/login" worktree of "repo-02" in the sidebar
 
-  # Git is the source of truth and the daemon does not watch it: what happens
-  # to worktrees outside Workspace reaches the sidebar when the list is read
-  # again, which Dana can always ask for (Settings, Worktrees, Refresh).
+  # Git is the source of truth. The daemon announces a worktree that was added
+  # or removed outside Workspace, so the sidebar follows; what it may have
+  # missed shows when the list is read again, which Dana can always ask for
+  # (Settings, Worktrees, Refresh).
 
   Scenario: Dana finds a worktree she added with git in a terminal
     Given Dana has the repository "repo-21" in Workspace
