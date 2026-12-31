@@ -60,7 +60,7 @@ describe("WorkflowView", () => {
   });
 
   it("keeps clear of the Environment tray, as the chat does", () => {
-    render(<WorkflowView item={flow()} />);
+    render(<WorkflowView {...place} item={flow()} />);
     const scroller = vi.mocked(useTrayExclusion).mock.lastCall?.[0].current;
     expect(scroller).toContainElement(screen.getByRole("region", { name: "Read" }));
   });
