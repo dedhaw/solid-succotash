@@ -94,6 +94,18 @@ expect "a CI workflow runs everything" \
 expect "these scripts run everything" \
   "all||all|true" scripts/affected.sh
 
+expect "BDD scenarios and their runner run nothing" \
+  "none||none|false" \
+  tests/bdd/acceptance/features/terminal.feature tests/bdd/acceptance/drivers/web/terminal.ts \
+  tests/bdd/attest.server.ts scripts/bdd.sh scripts/bdd-publish.sh
+
+expect "a BDD change beside a UI change still runs the UI tests" \
+  "none||related|false" \
+  tests/bdd/acceptance/features/editor.feature apps/desktop/src/features/editor/EditorPanel.tsx
+
+expect "another script named like the BDD runner still runs everything" \
+  "all||all|true" scripts/bdd-other.sh
+
 expect "an empty change runs nothing" \
   "none||none|false" ""
 
