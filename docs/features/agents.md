@@ -2419,7 +2419,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
-  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  pane (one agent pane, `data-tray="shown"`) the transcript, and a
+  workflow's view, wraps around it:
   what is level with the tray ends 24px to its left, what is under its
   bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval** (`Approval.tsx`): a `permission` item that is `pending` is a
