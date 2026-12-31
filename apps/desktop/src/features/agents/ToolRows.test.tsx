@@ -88,6 +88,13 @@ describe("a command's row", () => {
     show([tool("a", { description: "Delete the build", status: "denied" })]);
     expect(rows()).toEqual(["Denied...Delete the build"]);
   });
+
+  it("says that a command was cut short, which is not a failure", () => {
+    show([tool("a", { target: "npm test", status: "stopped" })]);
+    expect(rows()).toEqual(["Stopped...npm test"]);
+    expect(document.querySelector(".ag-tool")).toHaveAttribute("data-status", "stopped");
+    expect(document.querySelector(".ag-tool")).not.toHaveClass("ag-live");
+  });
 });
 
 describe("a run of tool calls", () => {

@@ -67,6 +67,8 @@ const MAX_COMMANDS: usize = 1000;
 const MAX_COMMAND_NAME_CHARS: usize = 120;
 const MAX_COMMAND_DESCRIPTION_CHARS: usize = 400;
 const MAX_COMMAND_HINT_CHARS: usize = 200;
+/// Longest name kept for what started a turn.
+const MAX_ORIGIN_CHARS: usize = 64;
 /// Id of the request [`ChatCodec::hello`] sends.
 const HELLO_REQUEST: &str = "hello-1";
 
@@ -462,7 +464,15 @@ impl ClaudeCodec {
                 }
                 self.note_mode(message, updates);
             }
-            Some("status") => self.note_mode(message, updates),
+            Some("status") => {
+                self.note_mode(message, updates);
+                // Said before each request to the model, so at least once in
+                // every turn, also one the CLI starts by itself. (`init` is
+                // not the sign: a CLI may print it before any turn.)
+                if message["status"] == "requesting" {
+                    updates.push(Update::TurnStart);
+                }
+            }
             Some("informational") => {
                 let level = match message["level"].as_str() {
                     Some("warning" | "error") => NoticeLevel::Warning,
@@ -582,8 +592,19 @@ impl ClaudeCodec {
             error,
             duration_ms: message["duration_ms"].as_u64(),
             cost_usd: message["total_cost_usd"].as_f64(),
+            origin: turn_origin(&message["origin"]),
         });
     }
+}
+
+/// What a `result` line says started its turn. Absent or null: a user
+/// message. Else the CLI's word for it, `task-notification` so far.
+fn turn_origin(origin: &Value) -> Option<String> {
+    if origin.is_null() {
+        return None;
+    }
+    let kind = origin["kind"].as_str().unwrap_or("other");
+    Some(kind.chars().take(MAX_ORIGIN_CHARS).collect())
 }
 
 impl ChatCodec for ClaudeCodec {
@@ -1246,6 +1267,7 @@ mod tests {
                 error: None,
                 duration_ms: Some(1200),
                 cost_usd: Some(0.25),
+                origin: None,
             }]
         );
         assert_eq!(
@@ -1259,8 +1281,54 @@ mod tests {
                 error: Some("error_during_execution".into()),
                 duration_ms: None,
                 cost_usd: None,
+                origin: None,
             }]
         );
+        // A turn the CLI started by itself says what woke it.
+        let woken = decode(
+            &mut codec,
+            json!({ "type": "result", "subtype": "success", "is_error": false,
+                    "origin": { "kind": "task-notification", "producer": "session-task",
+                                "runId": "r1" } }),
+        );
+        assert!(
+            matches!(&woken[..], [Update::TurnEnd { origin: Some(origin), .. }]
+                if origin == "task-notification"),
+            "{woken:?}"
+        );
+        let user = decode(
+            &mut codec,
+            json!({ "type": "result", "subtype": "success", "is_error": false, "origin": null }),
+        );
+        assert!(
+            matches!(&user[..], [Update::TurnEnd { origin: None, .. }]),
+            "{user:?}"
+        );
+    }
+
+    #[test]
+    fn a_request_to_the_model_says_a_turn_is_running() {
+        let mut codec = codec();
+        assert_eq!(
+            decode(
+                &mut codec,
+                json!({ "type": "system", "subtype": "status", "status": "requesting",
+                        "session_id": "s1" }),
+            ),
+            vec![Update::TurnStart]
+        );
+        // Not the other status lines, and not `init`: it can come with no turn.
+        let quiet = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "status", "status": null,
+                    "permissionMode": "plan" }),
+        );
+        assert_eq!(quiet, vec![Update::Mode(ChatMode::Plan)]);
+        let init = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }),
+        );
+        assert!(!init.contains(&Update::TurnStart), "{init:?}");
     }
 
     #[test]

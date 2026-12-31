@@ -26,6 +26,8 @@ const VERBS: Record<ToolKind, [running: string, done: string]> = {
 /** "Read lib/auth.ts", "Running npm test": the verb says what the call does and how far it is. */
 export function toolVerb(kind: ToolKind, status: ToolStatus): string {
   if (status === "denied") return "Denied";
+  // Cut short by the user or a restart: no failure, so the dot stays plain.
+  if (status === "stopped") return "Stopped";
   const [running, done] = VERBS[kind] ?? VERBS.other;
   // A failed call keeps its verb; its dot says how it went.
   return status === "running" ? running : done;

@@ -37,8 +37,12 @@ export type ChatStatus = "idle" | "working" | "needs" | "done" | "failed";
  */
 export type ToolKind = "read" | "edit" | "write" | "command" | "search" | "fetch" | "other";
 
-/** `denied`: a person or a rule refused it and it did not run. */
-export type ToolStatus = "running" | "done" | "failed" | "denied";
+/**
+ * `denied`: a person or a rule refused it and it did not run. `stopped`: it
+ * was cut short while it ran (the turn was interrupted, the chat stopped or
+ * the app restarted); not a failure. An older daemon says `failed` for those.
+ */
+export type ToolStatus = "running" | "done" | "failed" | "denied" | "stopped";
 
 /** `cancelled`: the agent withdrew the request before anyone answered. */
 export type PermissionStatus = "pending" | "allowed" | "denied" | "cancelled";
