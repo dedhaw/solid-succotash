@@ -389,7 +389,7 @@ mod tests {
         net::TcpListener,
     };
 
-    use super::*;
+    use super::{super::tests::NOTHING_LISTENS_HERE, *};
 
     #[test]
     fn jitter_adds_at_most_a_quarter() {
@@ -417,8 +417,6 @@ mod tests {
         let answer = replay(&client, "http://127.0.0.1:9", request, 1024).await;
         assert!(matches!(answer, DaemonToRelay::Error { id, .. } if id == "r1"));
     }
-
-    const NOTHING_LISTENS_HERE: &str = "127.0.0.1:1";
 
     fn params(relay_url: String) -> Params {
         Params {

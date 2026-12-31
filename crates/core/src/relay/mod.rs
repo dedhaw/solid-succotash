@@ -418,6 +418,15 @@ mod tests {
     use super::*;
     use crate::EventBus;
 
+    /// Refuses connections: a low port, so the system never gives it to
+    /// anything that asks for a free one.
+    ///
+    /// Not a port that was bound and let go: a program that another test
+    /// starts at that moment can inherit the listening socket and keep it
+    /// open. Nor one that is bound without listening: macOS leaves a
+    /// connection to that waiting instead of refusing it.
+    pub(super) const NOTHING_LISTENS_HERE: &str = "127.0.0.1:1";
+
     fn service() -> (Service, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = Context {
@@ -564,10 +573,7 @@ mod tests {
     #[tokio::test]
     async fn connect_fails_when_the_local_daemon_is_unreachable() {
         let (service, _tmp) = service();
-        // Bind then drop, to get a port nothing is listening on.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let local = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let local = format!("http://{NOTHING_LISTENS_HERE}");
 
         let request = ConnectRequest {
             relay_url: Some("http://127.0.0.1:9".into()),
