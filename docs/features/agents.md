@@ -2109,7 +2109,8 @@ What a Codex chat does and does not do (`chat/codex.rs`,
 What an Antigravity chat does and does not do (`chat/acp/`,
 [ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`
 1.6.7 through a daemon and with lines it wrote. The model was a stand-in and
-the home empty: nothing was tried with a real model or a Google sign-in.
+the home empty: nothing but the usage limits was tried with a Google sign-in,
+and nothing with a real model.
 
 - **Its modes are Ask, Accept edits and Plan.** agy has none that acts by
   itself. It asks before it runs a command in each, and before it changes a file
