@@ -550,3 +550,48 @@ async fn a_dropped_file_that_arrives_in_part_is_refused() {
     assert_eq!(error["code"], "invalid");
     assert_eq!(error["message"], "the file could not be read");
 }
+
+#[tokio::test]
+async fn a_file_is_added_to_the_worktree_and_replaced_only_when_asked() {
+    let h = harness();
+    let add = |path: &'static str, replace: bool, bytes: Vec<u8>| {
+        let uri = format!(
+            "/api/fs/add?root={}&path={}&replace={replace}",
+            encode(h.root()),
+            encode(path)
+        );
+        let app = h.app.clone();
+        async move {
+            let request = Request::post(uri).body(Body::from(bytes)).unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            (status, body)
+        }
+    };
+
+    let image = vec![0x89, b'P', b'N', b'G', 0, 0xff];
+    let (status, body) = add("src/my logo.png", false, image.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["path"], "src/my logo.png");
+    let on_disk = h.root.join("src/my logo.png");
+    assert_eq!(std::fs::read(&on_disk).unwrap(), image);
+
+    let (status, body) = add("src/my logo.png", false, vec![1]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "exists");
+    assert_eq!(std::fs::read(&on_disk).unwrap(), image);
+
+    let (status, _) = add("src/my logo.png", true, vec![1]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(std::fs::read(&on_disk).unwrap(), [1]);
+
+    // Past the editor's 5 MB, up to the limit for a dropped file.
+    let (status, _) = add("big.bin", false, vec![7; 20 * 1024 * 1024]).await;
+    assert_eq!(status, StatusCode::OK);
+    let over = vec![0; workspace_core::fs::MAX_DROP_BYTES + 1];
+    let (status, body) = add("over.bin", false, over).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "too_large");
+}

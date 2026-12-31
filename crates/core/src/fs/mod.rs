@@ -21,8 +21,8 @@ use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 use workspace_protocol::fs::{
-    CreateRequest, Dropped, Entry, EntryKind, FileContent, FileList, FileStat, ListQuery, Listing,
-    RenameRequest, WriteRequest,
+    AddQuery, CreateRequest, Dropped, Entry, EntryKind, FileContent, FileList, FileStat, ListQuery,
+    Listing, RenameRequest, WriteRequest,
 };
 
 use crate::{Context, Error, Result};
@@ -48,6 +48,16 @@ pub enum WriteOutcome {
     Conflict {
         modified_ms: Option<u64>,
     },
+}
+
+/// Result of adding a file to a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum AddOutcome {
+    Added(FileStat),
+    /// Something has that name already and replacing it was not asked for, so
+    /// nothing was written.
+    Exists,
 }
 
 /// An image file as it is on disk.
@@ -98,6 +108,12 @@ impl Service {
     /// Writes a file atomically, creating it if needed.
     pub async fn write(&self, request: WriteRequest) -> Result<WriteOutcome> {
         blocking(move || write(&request)).await
+    }
+
+    /// Adds a file of any kind to a folder of the worktree. It takes the place
+    /// of a file with the same name only if the query says so.
+    pub async fn add(&self, query: AddQuery, bytes: Vec<u8>) -> Result<AddOutcome> {
+        blocking(move || add(&query, &bytes)).await
     }
 
     /// Creates an empty file or a directory, with any missing parents.
@@ -375,6 +391,63 @@ fn write(request: &WriteRequest) -> Result<WriteOutcome> {
 
     let meta = fs::metadata(&target)?;
     Ok(WriteOutcome::Saved(FileStat {
+        path: paths::to_slash(&rel),
+        size: meta.len(),
+        modified_ms: modified_ms(&meta),
+    }))
+}
+
+fn add(query: &AddQuery, bytes: &[u8]) -> Result<AddOutcome> {
+    let root = paths::canonical_root(&query.root)?;
+    let rel = paths::clean_relative(&query.path)?;
+    refuse_git_dir(&rel)?;
+    let shown = paths::display(&rel);
+    if bytes.len() > MAX_DROP_BYTES {
+        return Err(Error::Invalid(format!(
+            "{shown} is too large: the limit is {} MB",
+            MAX_DROP_BYTES / (1024 * 1024)
+        )));
+    }
+
+    let mut target = paths::resolve_entry(&root, &rel)?;
+    if fs::symlink_metadata(&target).is_ok() {
+        // Said before anyone is asked about replacing it: a folder never is.
+        if fs::metadata(&target).is_ok_and(|meta| meta.is_dir()) {
+            return Err(Error::Invalid(format!("{shown} is a folder")));
+        }
+        if !query.replace {
+            return Ok(AddOutcome::Exists);
+        }
+        // As with a write, a link inside the root stays a link.
+        target = paths::resolve_new(&root, &rel)?;
+        let meta = fs::metadata(&target)?;
+        require_regular_file(&meta, &shown)?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::Invalid(format!("{shown} has no folder")))?;
+        write_atomically(parent, &target, bytes, Some(&meta))?;
+    } else {
+        // `create_new` refuses a file that appeared since the check above.
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Ok(AddOutcome::Exists);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return Err(error.into());
+        }
+    }
+
+    let meta = fs::metadata(&target)?;
+    Ok(AddOutcome::Added(FileStat {
         path: paths::to_slash(&rel),
         size: meta.len(),
         modified_ms: modified_ms(&meta),
