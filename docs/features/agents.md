@@ -1330,11 +1330,19 @@ null, an empty list or false); a daemon from before the field never sends it:
   | `diff` | `path`, `hunks` (`DiffHunk[]`), `truncated`? | An edit: the text it replaces and what it puts there, with up to 3 unchanged lines around. The line numbers are 0: the agent does not say where in the file |
   | `content` | `path`, `text`, `truncated`? | A file written whole. At most 8 KiB of it |
   | `plan` | `text`, `truncated`? | The plan the agent wants to carry out (Claude Code's `ExitPlanMode`), Markdown. At most 24 KiB |
-  | `command` | `text`, `truncated`? | A command longer than `target` holds, whole. At most 16 KiB |
+  | `command` | `text`, `truncated`? | A command longer than `target` holds, or one with `notes`, whole. At most 16 KiB |
   | `json` | `text`, `truncated`? | Any other tool: its input as indented JSON. At most 4 KiB |
 
-  Absent for a command that fits in `target`, for a read, and for a call
-  with no input. A client that does not know a `type` shows the target only.
+  Each also has `notes`? (`{ text, warning? }[]`): what else the call has that
+  is not shown otherwise. Above all that a command runs outside the sandbox;
+  also that it runs in the background or how long it may, that an edit changes
+  every place with its text, and any field the daemon does not know, as
+  "`name`: value". `warning`: the request allows more than it seems to. Show
+  them wherever the request can be allowed. At most 2 KiB; more of them sets
+  `truncated`.
+
+  Absent for a command that fits in `target` and has no `notes`, for a read,
+  and for a call with no input. A client that does not know a `type` shows the target only.
 - `suggestions` are the ways to allow the request and not be asked again in
   this chat: `{ id, label }[]`, at most 8. `label` is the daemon's wording
   for a button ("Always allow `npm test *` in this chat", "Always allow
@@ -1560,7 +1568,14 @@ What a Claude Code chat does and does not do:
   `addRules` entry rewritten to `session`, a second `touch x1` ran without a
   request; after a `setMode` entry, the CLI said `permissionMode:
   "acceptEdits"` (the session's `mode` follows) and an `Edit` and a `Write`
-  ran without a request. `addDirectories` was not sent back in any run. A
+  ran without a request. A rule that allows also covers a command with
+  `dangerouslyDisableSandbox: true`, without a request (documented, and seen
+  with 2.1.352). So with any suggestion chosen, but for
+  auto mode, the daemon sends a second rule
+  for the session, to ask about `Bash(dangerouslyDisableSandbox:true)`; it wins
+  over those that allow (checked: the same command then asked). For a request
+  that is itself outside the sandbox, or has a field the daemon does not know,
+  no suggestion is offered. `addDirectories` was not sent back in any run. A
   `setMode` to a mode the app does not have (`bypassPermissions`, `dontAsk`),
   to `default` or to `plan`, a rule that denies, and any kind not named here
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
@@ -2267,7 +2282,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `detail.type`: `diff` as a diff (`DiffView`) under the file's path,
   `content` as the path and the file's text, `command` as the whole command,
   `json` as the tool's name and its input. Without a `detail`, or with a
-  type the app does not know, it shows the target. Nothing is shortened in
+  type the app does not know, it shows the target. Above it are the `notes`,
+  the warnings among them in the warning colour ("Runs outside the
+  sandbox: …"). Nothing is shortened in
   silence: each block scrolls in a box of its own (with the arrow keys too),
   and a `truncated` one says "There is more than is shown here." Such a
   request has no Allow, no "Always allow" and no A or Y key, only Deny and

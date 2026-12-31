@@ -59,6 +59,37 @@ describe("what a request asks", () => {
     expect(screen.getByText(/There is more than is shown here\./)).toBeInTheDocument();
   });
 
+  it("says above it what else the call has, a warning as one", () => {
+    const outside = "Runs outside the sandbox: its limits on files and the network do not apply.";
+    const notes = [
+      { text: outside, warning: true },
+      { text: '`cwd`: "\u202e/"', warning: true },
+      { text: "May run for 600 seconds." },
+    ];
+    draw(ask({ detail: { type: "command", text: "npm i", notes } }));
+    const said = within(card()).getAllByRole("listitem");
+    expect(said.map((note) => note.textContent)).toEqual([
+      outside,
+      '`cwd`: "‹U+202E›/"',
+      "May run for 600 seconds.",
+    ]);
+    expect(said.map((note) => note.dataset.warning)).toEqual(["true", "true", undefined]);
+    const command = screen.getByText("npm i");
+    expect(said[0]?.compareDocumentPosition(command)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+  });
+
+  it("says it of an edit and a plan too", () => {
+    const notes = [{ text: "Changes every place in the file that has this text.", warning: true }];
+    const hunks = [{ old_start: 0, new_start: 0, lines: ["-old", "+new"] }];
+    const { redraw } = draw(
+      ask({ kind: "edit", detail: { type: "diff", path: "a.ts", hunks, notes } }),
+    );
+    expect(screen.getByText(/^Changes every place/)).toBeInTheDocument();
+    redraw(ask({ detail: { type: "plan", text: "# Plan", notes: [{ text: "`mode`: 1" }] } }));
+    expect(screen.getByText("`mode`: 1")).toBeInTheDocument();
+  });
+
   it("is the change to a file, under its path", () => {
     draw(
       ask({

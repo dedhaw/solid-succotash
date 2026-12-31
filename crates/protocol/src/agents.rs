@@ -674,7 +674,7 @@ pub struct DiffHunk {
 }
 
 /// What a permission request asks for, in full. Text is cut to fit and says
-/// so with `truncated`.
+/// so with `truncated`. `notes` say what else the call has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PermissionDetail {
@@ -685,6 +685,8 @@ pub enum PermissionDetail {
         hunks: Vec<DiffHunk>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// A file to be written whole. `text` is at most 8 KiB.
     Content {
@@ -692,24 +694,33 @@ pub enum PermissionDetail {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// A plan the agent wants to carry out, in Markdown. At most 24 KiB.
     Plan {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
-    /// A command too long for `target`, whole (at most 16 KiB).
+    /// A command `target` does not say all of: it is too long for it, or it
+    /// has `notes`. Whole (at most 16 KiB).
     Command {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// Anything else: the call's input as indented JSON. At most 4 KiB.
     Json {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
 }
 
@@ -724,6 +735,27 @@ impl PermissionDetail {
             | Self::Json { truncated, .. } => *truncated,
         }
     }
+
+    pub fn notes(&self) -> &[PermissionNote] {
+        match self {
+            Self::Diff { notes, .. }
+            | Self::Content { notes, .. }
+            | Self::Plan { notes, .. }
+            | Self::Command { notes, .. }
+            | Self::Json { notes, .. } => notes,
+        }
+    }
+}
+
+/// Something a request asks for that the rest of its [`PermissionDetail`]
+/// does not show. It must be shown wherever the request can be allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionNote {
+    /// A sentence, or a field of the call as "`name`: value".
+    pub text: String,
+    /// It makes the request allow more than it seems to.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub warning: bool,
 }
 
 /// A way to allow a permission request and not be asked again. It only ever
@@ -1525,6 +1557,7 @@ mod tests {
                     path: "a.txt".into(),
                     hunks: vec![hunk],
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "diff", "path": "a.txt", "hunks": [
                     { "old_start": 7, "new_start": 7, "lines": [" one", "-two", "+three"] }] }),
@@ -1534,6 +1567,7 @@ mod tests {
                     path: "new.txt".into(),
                     text: "one\n".into(),
                     truncated: true,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "content", "path": "new.txt", "text": "one\n",
                     "truncated": true }),
@@ -1542,6 +1576,7 @@ mod tests {
                 PermissionDetail::Plan {
                     text: "# Plan".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "plan", "text": "# Plan" }),
             ),
@@ -1549,6 +1584,7 @@ mod tests {
                 PermissionDetail::Command {
                     text: "make".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "command", "text": "make" }),
             ),
@@ -1556,6 +1592,7 @@ mod tests {
                 PermissionDetail::Json {
                     text: "{}".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "json", "text": "{}" }),
             ),

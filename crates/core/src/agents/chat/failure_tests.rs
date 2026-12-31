@@ -895,23 +895,28 @@ fn every_kind_of_detail_counts_and_can_be_dropped() {
             path: path(),
             hunks: vec![hunk],
             truncated,
+            notes: vec![],
         },
         PermissionDetail::Content {
             path: path(),
             text: text(),
             truncated,
+            notes: vec![],
         },
         PermissionDetail::Plan {
             text: text(),
             truncated,
+            notes: vec![],
         },
         PermissionDetail::Command {
             text: text(),
             truncated,
+            notes: vec![],
         },
         PermissionDetail::Json {
             text: text(),
             truncated,
+            notes: vec![],
         },
     ];
     let asked = |detail| ChatItemBody::Permission {
@@ -963,6 +968,7 @@ fn every_kind_of_detail_counts_and_can_be_dropped() {
     let mut waits = asked(Some(PermissionDetail::Command {
         text: text(),
         truncated: false,
+        notes: vec![],
     }));
     if let ChatItemBody::Permission { status, .. } = &mut waits {
         *status = PermissionStatus::Pending;
