@@ -16,6 +16,12 @@
 //   "... outside the sandbox" the same, for a command that leaves the sandbox
 //   "please run the long      the same, for a command too long for the app to
 //   script"                   show at once; its last line is `echo the very end`
+//   "please ask which kettle" asks one question, then says "You chose: <the
+//                             answer>" or "You chose nothing"
+//   "please ask what to       asks two, the second with any number of answers:
+//   order"                    "You chose: <the first>; <the second>, <...>"
+//   "please plan the move"    asks to carry out a plan, then says "Carrying out
+//                             the plan" or "Planning again: <the reason>"
 //   anything else             "Noted: <the message>"
 //
 // It keeps the rules it is given (the app's settings, "always allow") as the
@@ -97,27 +103,78 @@ function ruled(input) {
 }
 
 /** Asks the person, and returns their answer. Null: the turn was stopped. */
-function ask(input, toolUseId) {
+function ask(tool, input, toolUseId, suggestions = []) {
   const requestId = randomUUID();
   out({
     type: "control_request",
     request_id: requestId,
     request: {
       subtype: "can_use_tool",
-      tool_name: "Bash",
+      tool_name: tool,
       input,
       tool_use_id: toolUseId,
-      permission_suggestions: [
-        {
-          type: "addRules",
-          rules: [{ toolName: "Bash", ruleContent: input.command }],
-          behavior: "allow",
-          destination: "localSettings",
-        },
-      ],
+      permission_suggestions: suggestions,
     },
   });
   return new Promise((answer) => waiting.set(requestId, answer));
+}
+
+/** Ends a tool call with what came of it. */
+function result(toolUseId, content, isError) {
+  out({
+    type: "user",
+    uuid: randomUUID(),
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: toolUseId, content, is_error: isError }],
+    },
+  });
+}
+
+const KETTLE = {
+  question: "Which kettle should I order?",
+  header: "Kettle",
+  options: [{ label: "the blue one" }, { label: "the red one" }],
+  multiSelect: false,
+};
+const WITH_IT = {
+  question: "What goes with it?",
+  header: "Extras",
+  options: [{ label: "cups" }, { label: "spoons" }, { label: "a tray" }],
+  multiSelect: true,
+};
+
+/** Puts questions to the person. Returns what to say of the answer; null when stopped. */
+async function question(questions) {
+  const id = `toolu_${randomUUID()}`;
+  const input = { questions };
+  assistant({ type: "tool_use", id, name: "AskUserQuestion", input });
+  const answer = await ask("AskUserQuestion", input, id);
+  const answered = answer?.behavior === "allow";
+  result(id, answered ? "Answered." : (answer?.message ?? "Stopped."), !answered);
+  if (answer === null) return null;
+  if (!answered) return "You chose nothing";
+  // By the text of the question: a label, or a list where there may be several.
+  const given = questions.map(({ question, multiSelect }) => {
+    const one = answer.updatedInput.answers[question];
+    if (Array.isArray(one) !== multiSelect) return "an answer of the wrong kind";
+    return multiSelect ? one.join(", ") : one;
+  });
+  return `You chose: ${given.join("; ")}`;
+}
+
+const PLAN = "# Move the kettle\n\n1. Empty the kettle\n2. Carry it to the top shelf";
+
+/** Asks to carry out a plan. Returns what to say of the answer; null when stopped. */
+async function plan() {
+  const id = `toolu_${randomUUID()}`;
+  const input = { plan: PLAN };
+  assistant({ type: "tool_use", id, name: "ExitPlanMode", input });
+  const answer = await ask("ExitPlanMode", input, id);
+  const approved = answer?.behavior === "allow";
+  result(id, approved ? "Approved." : (answer?.message ?? "Stopped."), !approved);
+  if (answer === null) return null;
+  return approved ? "Carrying out the plan" : `Planning again: ${answer.message}`;
 }
 
 /** Runs a command, as far as the chat can tell. Returns what to say of it; null when stopped. */
@@ -125,28 +182,23 @@ async function run(input) {
   const id = `toolu_${randomUUID()}`;
   assistant({ type: "tool_use", id, name: "Bash", input });
   const unasked = ruled(input) === "allow";
-  const answer = unasked ? { behavior: "allow", updatedInput: input } : await ask(input, id);
+  const answer = unasked
+    ? { behavior: "allow", updatedInput: input }
+    : await ask("Bash", input, id, [
+        {
+          type: "addRules",
+          rules: [{ toolName: "Bash", ruleContent: input.command }],
+          behavior: "allow",
+          destination: "localSettings",
+        },
+      ]);
   const allowed = answer?.behavior === "allow";
   for (const update of answer?.updatedPermissions ?? []) {
     // For this conversation only, or it would be written to the person's settings.
     if (update.type !== "addRules" || update.destination !== "session") continue;
     for (const rule of update.rules) rules.push({ ...rule, behavior: update.behavior });
   }
-  out({
-    type: "user",
-    uuid: randomUUID(),
-    message: {
-      role: "user",
-      content: [
-        {
-          type: "tool_result",
-          tool_use_id: id,
-          content: allowed ? "ok" : (answer?.message ?? "Stopped."),
-          is_error: !allowed,
-        },
-      ],
-    },
-  });
+  result(id, allowed ? "ok" : (answer?.message ?? "Stopped."), !allowed);
   if (answer === null) return null;
   if (!allowed) return `Did not run it: ${answer.message}`;
   const what = answer.updatedInput.command.split("\n").at(-1);
@@ -164,6 +216,9 @@ async function answerTo(text) {
     return new Promise((stop) => waiting.set("me", stop));
   }
   if (text === "what did i say first") return `You first said: ${said[0]}`;
+  if (text === "please ask which kettle") return question([KETTLE]);
+  if (text === "please ask what to order") return question([KETTLE, WITH_IT]);
+  if (text === "please plan the move") return plan();
   const input = commandIn(text);
   return input ? run(input) : `Noted: ${text}`;
 }
