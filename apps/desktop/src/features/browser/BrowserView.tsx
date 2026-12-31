@@ -166,8 +166,16 @@ export function BrowserView({
       opened.current = false;
       shown.current = false;
       const text = errorText(error);
-      if (text.includes("not available on this platform")) setMode("iframe");
-      else patch({ loading: false, error: text });
+      // Noted at once as well: the check on the next frame can come before the
+      // render, and would open the page again.
+      if (text.includes("not available on this platform")) {
+        state.current = { ...state.current, mode: "iframe" };
+        setMode("iframe");
+      } else {
+        const { page: failed } = state.current;
+        state.current = { ...state.current, page: { ...failed, loading: false, error: text } };
+        patch({ loading: false, error: text });
+      }
     },
     [patch],
   );
