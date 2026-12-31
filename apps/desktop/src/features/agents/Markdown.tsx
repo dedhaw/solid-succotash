@@ -1,6 +1,6 @@
 /**
  * The agent's text, drawn as modest markdown: paragraphs, headings, lists,
- * fenced and inline code, bold, italic and links. Everything becomes React
+ * tables, fenced and inline code, bold, italic and links. Everything becomes React
  * elements, so nothing the agent writes is ever parsed as HTML. Text that is
  * still streaming may end mid-construct (an open fence, an open `**`): what
  * is not closed yet is shown as it stands.
@@ -12,12 +12,25 @@ export type Block =
   | { type: "p"; text: string }
   | { type: "h"; level: number; text: string }
   | { type: "code"; lang: string; text: string }
-  | { type: "list"; ordered: boolean; start: number; items: string[] };
+  | { type: "list"; ordered: boolean; start: number; items: string[] }
+  | { type: "table"; head: string[]; rows: string[][] };
 
 const FENCE = /^\s{0,3}(```+|~~~+)\s*([^\s`]*)\s*$/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBER = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+
+/** The line under a table's head: `|---|:--:|`. */
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/** The cells of one table row. A `\|` is a bar inside a cell. */
+function tableCells(line: string): string[] {
+  const inner = line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/(?<!\\)\|$/, "");
+  return inner.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
 
 /** Splits text into blocks. Pure, and total: any string gives some blocks. */
 export function parseBlocks(source: string): Block[] {
@@ -54,6 +67,21 @@ export function parseBlocks(source: string): Block[] {
     if (heading) {
       flush();
       blocks.push({ type: "h", level: (heading[1] ?? "#").length, text: heading[2] ?? "" });
+      continue;
+    }
+    const rule = lines[index + 1] ?? "";
+    if (line.includes("|") && rule.includes("|") && TABLE_RULE.test(rule)) {
+      flush();
+      const head = tableCells(line);
+      const rows: string[][] = [];
+      index += 2;
+      for (; index < lines.length; index += 1) {
+        const current = lines[index] ?? "";
+        if (current.trim() === "" || !current.includes("|")) break;
+        rows.push(tableCells(current));
+      }
+      index -= 1;
+      blocks.push({ type: "table", head, rows });
       continue;
     }
     const bullet = BULLET.exec(line);
@@ -184,6 +212,35 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
           </ul>
         );
       }
+      case "table":
+        return (
+          // Wider than the pane: it scrolls sideways by itself.
+          <div key={key} className="ag-table-wrap">
+            <table className="ag-table">
+              <thead>
+                <tr>
+                  {block.head.map((cell, column) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: columns keep their place
+                    <th key={column}>{inline(cell, `${key}.h${column}`)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rowIndex) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: rows only grow at the end
+                  <tr key={rowIndex}>
+                    {block.head.map((_, column) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: columns keep their place
+                      <td key={column}>
+                        {inline(row[column] ?? "", `${key}.${rowIndex}.${column}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
       default:
         return (
           <p key={key} className="ag-p">

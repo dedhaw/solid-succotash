@@ -403,6 +403,31 @@ pub struct StartChat {
     pub mode: Option<ChatMode>,
 }
 
+/// One entry of `GET /api/agents/commands`: a slash command the provider's
+/// CLI takes as a message (`/name arguments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommand {
+    /// Without the slash, e.g. `compact`.
+    pub name: String,
+    /// One line on what it does. Empty when the CLI gives none.
+    pub description: String,
+    /// What to type after the name, e.g. `<model>` or `[on|off]`. Null when
+    /// it takes nothing.
+    pub argument_hint: Option<String>,
+    /// Other names it answers to, without the slash.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Query of `GET /api/agents/commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommandsQuery {
+    /// Provider id.
+    pub provider: String,
+    /// Absolute path of the worktree the chat is (or will be) in.
+    pub worktree: String,
+}
+
 /// Body of `POST /api/agents/chats/{id}/mode`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetChatMode {
