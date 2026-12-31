@@ -240,17 +240,18 @@
   white-space: nowrap;
 }
 
+/* Never cut short: Allow is right under it. */
 .at-what {
-  overflow: hidden;
   color: var(--text-soft);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .at-target {
   color: var(--accent);
   font-size: 11.5px;
+  white-space: pre-wrap;
 }
 
 .at-where {
