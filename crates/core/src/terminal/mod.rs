@@ -74,6 +74,7 @@ use workspace_protocol::terminal::{
     CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo,
 };
 
+use crate::blocking::blocking;
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 use modes::Modes;
 use scrollback::Scrollback;
@@ -246,7 +247,10 @@ struct Terminal {
 /// waiter thread kill the process, so no process outlives the daemon's
 /// interest in it.
 struct Process {
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Shared so that it can be used without holding the lock on the list of
+    /// terminals: every client needs that one, and asking a pty anything can
+    /// wait for the process in it.
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     /// The process the terminal started, when the system gave it an id.
     pid: Option<i32>,
     input: Mutex<mpsc::Sender<Vec<u8>>>,
@@ -511,15 +515,13 @@ impl Service {
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
         let size = pty_size(Some(cols), Some(rows))?;
-        self.with(id, |terminal| {
-            let Some(process) = &terminal.process else {
-                // Restored as ended: there is no pty to resize.
-                return Ok(());
-            };
-            lock(&process.master)
-                .resize(size)
-                .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
-        })
+        let process = |terminal: &Terminal| terminal.process.as_ref().map(|it| it.master.clone());
+        let Some(master) = self.with(id, |terminal| Ok(process(terminal)))? else {
+            // Restored as ended: there is no pty to resize.
+            return Ok(());
+        };
+        blocking("resize a terminal", || lock(&master).resize(size))
+            .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
     }
 
     /// Forgets the terminal's output but for the line being written, for every
@@ -563,6 +565,8 @@ impl Service {
         // Whatever the sampler is looking at, it says nothing more about it.
         *lock(&terminal.shared.removed) = true;
         terminal.kill();
+        // Closes the pty.
+        blocking("close a terminal", || drop(terminal));
         self.store.forget(id);
         Ok(())
     }
@@ -617,7 +621,7 @@ impl Service {
             )));
         }
 
-        let (pair, child) = {
+        let (pair, child) = blocking("open a terminal", || {
             let _one_at_a_time = lock(&PTY_SETUP);
             let pair = native_pty_system()
                 .openpty(size)
@@ -626,8 +630,8 @@ impl Service {
                 let what = spec.program.as_deref().unwrap_or("the default shell");
                 Error::Invalid(format!("could not start {what}: {error}"))
             })?;
-            (pair, child)
-        };
+            Ok::<_, Error>((pair, child))
+        })?;
         // The process has its own copy. Holding ours open would keep the
         // reader from ever seeing end-of-file.
         drop(pair.slave);
@@ -681,7 +685,7 @@ impl Service {
             Terminal {
                 shared: shared.clone(),
                 process: Some(Process {
-                    master: Mutex::new(pair.master),
+                    master: Arc::new(Mutex::new(pair.master)),
                     pid,
                     input: Mutex::new(input_tx),
                     kill: Mutex::new(kill_tx),
@@ -899,19 +903,25 @@ fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Dura
             let Some(terminals) = terminals.upgrade() else {
                 return;
             };
-            // Only the cheap part under the lock: which process each pty has
-            // in front. Asking about those processes comes after.
-            let running: Vec<(Arc<Shared>, Option<i32>, Option<i32>)> = lock(&terminals)
+            // Only what to ask about under the lock. Asking comes after.
+            let running: Vec<_> = lock(&terminals)
                 .values()
                 .filter_map(|terminal| {
                     let process = terminal.process.as_ref()?;
-                    Some((terminal.shared.clone(), foreground_of(process), process.pid))
+                    let master = Arc::downgrade(&process.master);
+                    Some((terminal.shared.clone(), master, process.pid))
                 })
                 .collect();
             // Not held while sampling: the service may be dropped meanwhile,
             // and its terminals must go with it, not with this thread.
             drop(terminals);
-            for (shared, foreground, own) in running {
+            for (shared, master, own) in running {
+                // Closed meanwhile: there is nothing left to say about it.
+                let Some(master) = master.upgrade() else {
+                    continue;
+                };
+                let foreground = foreground_of(&master);
+                drop(master);
                 shared.sample(foreground, own);
             }
         });
@@ -921,16 +931,16 @@ fn watch_activity(terminals: Weak<Mutex<HashMap<String, Terminal>>>, every: Dura
 }
 
 /// The process group in the pty's foreground, where the system can tell.
-fn foreground_of(process: &Process) -> Option<i32> {
+fn foreground_of(master: &Mutex<Box<dyn MasterPty + Send>>) -> Option<i32> {
     #[cfg(unix)]
     {
-        lock(&process.master)
+        lock(master)
             .process_group_leader()
             .filter(|group| *group > 0)
     }
     #[cfg(not(unix))]
     {
-        let _ = process;
+        let _ = master;
         None
     }
 }
