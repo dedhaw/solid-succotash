@@ -1,0 +1,514 @@
+//! Antigravity as a chat: `agy acp`, a server for the Agent Client Protocol
+//! (<https://agentclientprotocol.com>), JSON-RPC over standard input and
+//! output with one message a line.
+//!
+//! Recorded from agy 1.6.7. What shapes this file:
+//!
+//! - A message can only be sent once the conversation (a "session") is open
+//!   and set up. Until then messages wait here.
+//! - The answer to `session/prompt` is the end of the turn. It comes when all
+//!   is done: sub-agents, and commands in the background.
+//!
+//! What agy does and asks comes with a later change: until then every request
+//! is refused, and the chat is not offered.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
+use workspace_protocol::agents::{ContextUsage, PermissionDecision};
+
+const PROTOCOL: u64 = 1;
+const MAX_ERROR_CHARS: usize = 2000;
+/// The error for a request that is not known.
+const METHOD_NOT_FOUND: i64 = -32601;
+/// The error that says nobody is signed in.
+const SIGNED_OUT: i64 = -32000;
+/// The mode in which agy asks before it changes a file or runs a command.
+const ASKS: &str = "default";
+
+pub struct AntigravityAdapter;
+
+impl ChatAdapter for AntigravityAdapter {
+    fn args(&self) -> Vec<String> {
+        vec!["acp".into()]
+    }
+
+    /// The process is the same: it is told which conversation to open.
+    fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
+    fn takes_images(&self) -> bool {
+        true
+    }
+
+    fn told_in_conversation(&self) -> bool {
+        true
+    }
+
+    fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
+        Box::new(AcpCodec::new("Antigravity", worktree))
+    }
+}
+
+/// A request of ours that the agent has not answered yet.
+enum Asked {
+    Initialize,
+    /// To open the conversation.
+    Open,
+    /// To ask before it acts.
+    Mode,
+    /// To use this model (`None`: the default), and whether the first turn
+    /// waits for it.
+    Model {
+        model: Option<String>,
+        first: bool,
+    },
+    Prompt,
+}
+
+struct AcpCodec {
+    /// What the person knows the agent by.
+    name: &'static str,
+    /// The worktree.
+    cwd: String,
+    beginning: Beginning,
+    next_id: u64,
+    asked: HashMap<u64, Asked>,
+    /// The agent has answered `initialize`.
+    initialized: bool,
+    /// The conversation is being opened or set up.
+    opening: bool,
+    session: Option<String>,
+    /// It is known to be in the mode that asks.
+    asks: bool,
+    /// The model it uses when it is told nothing.
+    default_model: Option<String>,
+    /// Messages that wait for the conversation, or for the turn to end.
+    waiting: VecDeque<Vec<Value>>,
+    /// A turn runs.
+    busy: bool,
+    interrupted: bool,
+    /// The text that is being streamed: the agent's id for it, and ours.
+    text: Option<(Option<String>, String)>,
+    /// The text has had something to show.
+    said: bool,
+}
+
+impl AcpCodec {
+    fn new(name: &'static str, worktree: &Path) -> Self {
+        Self {
+            name,
+            cwd: worktree.to_string_lossy().into_owned(),
+            beginning: Beginning::default(),
+            next_id: 0,
+            asked: HashMap::new(),
+            initialized: false,
+            opening: false,
+            session: None,
+            asks: false,
+            default_model: None,
+            waiting: VecDeque::new(),
+            busy: false,
+            interrupted: false,
+            text: None,
+            said: false,
+        }
+    }
+
+    fn request(&mut self, asked: Asked, method: &str, params: Value) -> String {
+        self.next_id += 1;
+        self.asked.insert(self.next_id, asked);
+        json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params })
+            .to_string()
+    }
+
+    /// The next line towards a conversation that can take a message. `None`:
+    /// it can.
+    fn open(&mut self) -> Option<String> {
+        self.opening = true;
+        if !self.initialized {
+            let params = json!({
+                "protocolVersion": PROTOCOL,
+                // Files and commands are the agent's own business.
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false,
+                },
+                "clientInfo": {
+                    "name": "workspace",
+                    "title": "Workspace",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            });
+            return Some(self.request(Asked::Initialize, "initialize", params));
+        }
+        let Some(session) = self.session.clone() else {
+            let mut params = json!({ "cwd": self.cwd, "mcpServers": [] });
+            let method = match &self.beginning.session {
+                Some(session) => {
+                    params["sessionId"] = json!(session);
+                    // Not `session/load`: that one tells all that was said.
+                    "session/resume"
+                }
+                None => "session/new",
+            };
+            return Some(self.request(Asked::Open, method, params));
+        };
+        if !self.asks {
+            let params = json!({ "sessionId": session, "modeId": ASKS });
+            return Some(self.request(Asked::Mode, "session/set_mode", params));
+        }
+        if let Some(model) = self.beginning.model.take() {
+            return self.ask_model(Some(model), true);
+        }
+        self.opening = false;
+        None
+    }
+
+    fn ask_model(&mut self, model: Option<String>, first: bool) -> Option<String> {
+        let named = model.clone().or_else(|| self.default_model.clone())?;
+        let params = json!({ "sessionId": self.session, "modelId": named });
+        let asked = Asked::Model { model, first };
+        Some(self.request(asked, "session/set_model", params))
+    }
+
+    /// Goes on towards the conversation, and then with what waits.
+    fn proceed(&mut self) -> Vec<Update> {
+        if let Some(line) = self.open() {
+            return vec![Update::Send(line)];
+        }
+        let mut updates = Vec::new();
+        // Interrupted before it could begin.
+        if std::mem::take(&mut self.interrupted) && self.waiting.pop_front().is_some() {
+            updates.push(turn_end(false, None));
+        }
+        updates.extend(self.next_turn().map(Update::Send));
+        updates
+    }
+
+    fn next_turn(&mut self) -> Option<String> {
+        if self.busy || self.opening {
+            return None;
+        }
+        let prompt = self.waiting.pop_front()?;
+        self.interrupted = false;
+        Some(self.prompt(prompt))
+    }
+
+    fn prompt(&mut self, prompt: Vec<Value>) -> String {
+        self.busy = true;
+        let params = json!({ "sessionId": self.session, "prompt": prompt });
+        self.request(Asked::Prompt, "session/prompt", params)
+    }
+
+    fn answered(&mut self, asked: Asked, message: &Value) -> Vec<Update> {
+        let error = message
+            .get("error")
+            .filter(|error| !error.is_null())
+            .map(|error| self.error_text(error));
+        let result = &message["result"];
+        match (asked, error) {
+            (Asked::Initialize, None) => {
+                if result["protocolVersion"].as_u64() != Some(PROTOCOL) {
+                    return self.cannot_open(format!(
+                        "This version of {} speaks another version of the protocol the chat \
+                         uses. Run it in a terminal, or update it.",
+                        self.name
+                    ));
+                }
+                self.initialized = true;
+                self.proceed()
+            }
+            (Asked::Open, None) => {
+                let session = result["sessionId"].as_str().map(str::to_string);
+                let Some(session) = session.or_else(|| self.beginning.session.clone()) else {
+                    return self.cannot_open(format!("{} opened no conversation.", self.name));
+                };
+                self.session = Some(session.clone());
+                self.asks = result["modes"]["currentModeId"] == ASKS;
+                let model = result["models"]["currentModelId"].as_str();
+                self.default_model = model.map(str::to_string);
+                let mut updates = vec![Update::ProviderSession(session)];
+                updates.extend(self.default_model.clone().map(Update::Model));
+                updates.extend(self.proceed());
+                updates
+            }
+            (Asked::Mode, None) => {
+                self.asks = true;
+                self.proceed()
+            }
+            (Asked::Initialize | Asked::Mode, Some(error)) => self.cannot_open(error),
+            (Asked::Open, Some(error)) => self.cannot_open(match &self.beginning.session {
+                Some(_) => format!(
+                    "{} could not go on with this conversation: {error}",
+                    self.name
+                ),
+                None => error,
+            }),
+            (Asked::Model { model, first }, error) => {
+                let accepted = error.is_none();
+                let mut updates = Vec::new();
+                if accepted {
+                    let used = model.clone().or_else(|| self.default_model.clone());
+                    updates.extend(used.map(Update::Model));
+                }
+                if let (Some(error), true) = (error, first) {
+                    // Not with another one in its place. Asked for again with
+                    // the next message.
+                    self.beginning.model = model;
+                    updates.extend(self.cannot_open(error));
+                    return updates;
+                }
+                updates.push(Update::ModelChange { model, accepted });
+                if first {
+                    updates.extend(self.proceed());
+                }
+                updates
+            }
+            (Asked::Prompt, None) => self.turn_over(result["stopReason"].as_str()),
+            (Asked::Prompt, Some(error)) => self.turn_ends(turn_end(false, Some(error))),
+        }
+    }
+
+    /// Every message that waits fails with the reason. The next one tries
+    /// again.
+    fn cannot_open(&mut self, error: String) -> Vec<Update> {
+        self.opening = false;
+        self.interrupted = false;
+        self.waiting
+            .drain(..)
+            .map(|_| turn_end(false, Some(error.clone())))
+            .collect()
+    }
+
+    fn error_text(&self, error: &Value) -> String {
+        if error["code"].as_i64() == Some(SIGNED_OUT) {
+            return format!(
+                "{} is not signed in, or its sign-in has run out. Sign in under Settings, \
+                 Agent accounts, and send the message again.",
+                self.name
+            );
+        }
+        let text = error["message"].as_str().unwrap_or_default().trim();
+        if text.is_empty() {
+            return format!("{} did not say what went wrong.", self.name);
+        }
+        text.chars().take(MAX_ERROR_CHARS).collect()
+    }
+
+    fn turn_over(&mut self, why: Option<&str>) -> Vec<Update> {
+        self.turn_ends(match why {
+            Some("cancelled") if self.interrupted => turn_end(false, None),
+            Some("cancelled") => turn_end(false, Some(format!("{} stopped.", self.name))),
+            Some("max_tokens") => turn_end(false, Some("The answer became too long.".into())),
+            Some("max_turn_requests") => turn_end(
+                false,
+                Some(format!("{} took as many steps as it may.", self.name)),
+            ),
+            Some("refusal") => turn_end(false, Some(format!("{} refused.", self.name))),
+            _ => turn_end(true, None),
+        })
+    }
+
+    fn turn_ends(&mut self, end: Update) -> Vec<Update> {
+        let mut updates = self.end_text();
+        updates.push(end);
+        self.busy = false;
+        self.interrupted = false;
+        updates.extend(self.next_turn().map(Update::Send));
+        updates
+    }
+
+    /// Something the agent says without asking for an answer.
+    fn told(&mut self, method: &str, params: &Value) -> Vec<Update> {
+        // Without a session: what was said before, while it is opened again.
+        if method != "session/update"
+            || self.session.is_none()
+            || params["sessionId"].as_str() != self.session.as_deref()
+        {
+            return Vec::new();
+        }
+        let update = &params["update"];
+        match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => self.streamed(update),
+            // Not only we can change it. The next message sets it back.
+            Some("current_mode_update") => {
+                self.asks = update["currentModeId"] == ASKS;
+                Vec::new()
+            }
+            Some("usage_update") => context(update).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn streamed(&mut self, update: &Value) -> Vec<Update> {
+        let Some(text) = update["content"]["text"].as_str() else {
+            return Vec::new();
+        };
+        let id = update["messageId"].as_str().map(str::to_string);
+        let mut updates = Vec::new();
+        if self.text.as_ref().is_some_and(|(open, _)| *open != id) {
+            updates = self.end_text();
+        }
+        if self.text.is_none() {
+            self.next_id += 1;
+            self.text = Some((id, format!("text-{}", self.next_id)));
+            self.said = false;
+        }
+        // An answer after a call begins with empty lines.
+        let text = if self.said { text } else { text.trim_start() };
+        let key = self.text.as_ref().map(|(_, key)| key.clone());
+        if let (Some(key), false) = (key, text.is_empty()) {
+            self.said = true;
+            let text = text.to_string();
+            updates.push(Update::TextDelta { key, text });
+        }
+        updates
+    }
+
+    fn end_text(&mut self) -> Vec<Update> {
+        let ended = self.text.take().filter(|_| self.said);
+        let end = |(_, key)| Update::TextEnd { key, text: None };
+        ended.map(end).into_iter().collect()
+    }
+}
+
+/// The answer that allows nothing, to anything that can be asked.
+fn refusal(id: &Value, method: &str) -> String {
+    if method == "session/request_permission" {
+        let result = json!({ "outcome": { "outcome": "cancelled" } });
+        return json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+    }
+    let error = json!({ "code": METHOD_NOT_FOUND, "message": "not supported" });
+    json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()
+}
+
+/// How full the context window is.
+fn context(update: &Value) -> Option<Update> {
+    let used = update["used"].as_u64().filter(|used| *used > 0)?;
+    let max = update["size"].as_u64().filter(|max| *max > 0)?;
+    let percent = (used as f64 * 100.0 / max as f64).min(100.0).round();
+    Some(Update::Context(ContextUsage {
+        used_tokens: used,
+        max_tokens: max,
+        percent: percent as u32,
+    }))
+}
+
+fn turn_end(ok: bool, error: Option<String>) -> Update {
+    Update::TurnEnd {
+        ok,
+        error,
+        duration_ms: None,
+        cost_usd: None,
+        origin: None,
+        turn_cost_usd: None,
+        output_tokens: None,
+        num_turns: None,
+    }
+}
+
+impl ChatCodec for AcpCodec {
+    fn begin(&mut self, how: Beginning) {
+        self.beginning = how;
+    }
+
+    fn hello(&mut self) -> Vec<String> {
+        self.open().into_iter().collect()
+    }
+
+    fn decode(&mut self, line: &str) -> Vec<Update> {
+        if line.trim().is_empty() {
+            return Vec::new();
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return vec![Update::Malformed];
+        };
+        match (message["method"].as_str(), message.get("id")) {
+            (Some(method), Some(id)) => vec![Update::Send(refusal(id, method))],
+            (Some(method), None) => self.told(method, &message["params"]),
+            (None, Some(id)) => match id.as_u64().and_then(|id| self.asked.remove(&id)) {
+                Some(asked) => self.answered(asked, &message),
+                None => Vec::new(),
+            },
+            (None, None) => vec![Update::Malformed],
+        }
+    }
+
+    /// agy writes the id of a request last, so one that is too long cannot be
+    /// answered: the turn is ended, or it would wait for ever.
+    fn decode_cut(&mut self, start: &str) -> Vec<Update> {
+        let head: String = start.chars().take(200).collect();
+        if !head.contains("\"session/request_permission\"") || !self.busy {
+            return Vec::new();
+        }
+        let mut updates = vec![Update::Notice {
+            text: format!(
+                "{} asked for something that is too long to show. The turn was stopped.",
+                self.name
+            ),
+            level: NoticeLevel::Warning,
+            once: false,
+        }];
+        updates.extend(self.interrupt().map(Update::Send));
+        updates
+    }
+
+    fn user_message(&mut self, text: &str) -> String {
+        self.message_with_images(text, &[])
+    }
+
+    fn message_with_images(&mut self, text: &str, images: &[ImageData]) -> String {
+        let picture = |image: &ImageData| json!({ "type": "image", "mimeType": image.media_type, "data": image.base64 });
+        let mut prompt: Vec<Value> = images.iter().map(picture).collect();
+        if prompt.is_empty() || !text.is_empty() {
+            prompt.push(json!({ "type": "text", "text": text }));
+        }
+        self.waiting.push_back(prompt);
+        if self.opening {
+            return String::new();
+        }
+        // Once more, if it could not be opened before.
+        self.open().or_else(|| self.next_turn()).unwrap_or_default()
+    }
+
+    fn interrupt(&mut self) -> Option<String> {
+        // Kept for a turn that is on its way, not for a later one.
+        self.interrupted = self.busy || !self.waiting.is_empty();
+        if !self.busy {
+            return Some(String::new());
+        }
+        let params = json!({ "sessionId": self.session });
+        let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params });
+        Some(cancel.to_string())
+    }
+
+    fn set_model(&mut self, model: Option<&str>) -> Option<String> {
+        let model = model.map(str::to_string);
+        if self.session.is_none() || self.opening {
+            self.beginning.model = model;
+            return Some(String::new());
+        }
+        // One that was refused before is not asked for again.
+        self.beginning.model = None;
+        self.ask_model(model, false)
+    }
+
+    /// Nothing is put to the person yet: see `refusal`.
+    fn answer(
+        &mut self,
+        _request_id: &str,
+        _decision: PermissionDecision,
+        _message: Option<&str>,
+        _suggestion: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

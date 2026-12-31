@@ -20,6 +20,7 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+pub mod acp;
 pub mod claude;
 pub mod codex;
 mod commands;
