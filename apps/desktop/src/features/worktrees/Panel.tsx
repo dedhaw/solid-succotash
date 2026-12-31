@@ -685,7 +685,6 @@ export function WorktreesPanel() {
       id: "worktrees.new",
       title: "New worktree",
       group: "Worktrees",
-      shortcut: "Mod+N",
       keywords: ["branch", "create", "checkout"],
       enabled: newIn !== undefined,
       run: () => newIn && request({ kind: "new", target: newIn.repo.id }),

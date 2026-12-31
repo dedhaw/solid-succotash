@@ -1,13 +1,14 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runCommand } from "../../app/commands";
+import { formatShortcut, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { Overlays } from "../../app/overlays/Overlays";
 import { useShell } from "../../app/store";
 import { resetWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
+import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { ROW_MS } from "./rows";
@@ -82,6 +83,7 @@ beforeEach(() => {
   daemon();
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
+  resetAgentData();
   vi.mocked(native.canReveal).mockReturnValue(false);
 });
 
@@ -401,6 +403,77 @@ describe("New workspace", () => {
   it("is not offered without a repository", () => {
     render(<SidebarContents />);
     expect(runCommand("workspace.new")).toBe(false);
+  });
+});
+
+describe("Agents", () => {
+  const rowButtons = () =>
+    rows("Agents").map((row) => within(row as HTMLElement).getByRole("button"));
+
+  it("lists the open agent tabs by harness, and shows one on click", async () => {
+    open();
+    render(<SidebarContents />);
+    // A window starts with one agent tab.
+    expect(rows("Agents")).toHaveLength(1);
+
+    act(() => store().openTab("agent", { ws: "/code/app-login", fresh: true }));
+    act(() => store().openTab("term"));
+    // The harness picked for the first tab.
+    const firstTab = store().panes[0]?.tabs[0];
+    act(() => useAgentData.setState({ picked: { [firstTab?.id ?? ""]: "claude" } }));
+    const [first, second] = rowButtons();
+    if (!first || !second || rowButtons().length !== 2) throw new Error("two agent rows expected");
+    expect(first).toHaveTextContent("Claude Code");
+    // The harness and its status dot only: the tab's menu button is not in a row.
+    expect(first.querySelector(".st-dot")).not.toBeNull();
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(second);
+    const pane = store().panes[0];
+    expect(pane?.active).toBe(pane?.tabs[1]?.id);
+    expect(second).toHaveAttribute("aria-current", "true");
+    expect(second).toHaveClass("sb-active");
+    // In front, the tab itself has a harness menu button; its row still has none.
+    expect(within(second).queryByRole("button")).toBeNull();
+
+    await userEvent.click(first);
+    expect(store().panes[0]?.active).toBe(store().panes[0]?.tabs[0]?.id);
+    expect(first).toHaveAttribute("aria-current", "true");
+  });
+
+  it("open another agent tab for the selected workspace with +, every time", async () => {
+    open();
+    render(<SidebarContents />);
+    store().selectWorkspace("/code/app-login");
+    const add = screen.getByRole("button", { name: "New agent" });
+    expect(add).toHaveAttribute("title", `New agent (${formatShortcut("Mod+N")})`);
+
+    await userEvent.click(add);
+    expect(rows("Agents")).toHaveLength(2);
+    const tabs = () => store().panes.flatMap((pane) => pane.tabs);
+    expect(tabs().map((tab) => [tab.kind, tab.ws ?? null])).toEqual([
+      ["agent", null],
+      ["agent", "/code/app-login"],
+    ]);
+    // The new one is in front, and its row is lit.
+    expect(store().panes[0]?.active).toBe(tabs()[1]?.id);
+    expect(within(rows("Agents")[1] as HTMLElement).getByRole("button")).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+
+    await userEvent.click(add);
+    expect(rows("Agents")).toHaveLength(3);
+    expect(new Set(tabs().map((tab) => tab.id)).size).toBe(3);
+  });
+
+  it("comes after Workspaces and before Terminals", () => {
+    open();
+    render(<SidebarContents />);
+    expect(
+      screen.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
+    ).toEqual(["Workspaces", "Agents", "Terminals", "Browsers"]);
   });
 });
 

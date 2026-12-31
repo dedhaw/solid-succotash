@@ -574,6 +574,12 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 
 - **Which workspace**: the tab's `ws`, else the selected workspace. A tab
   that follows the selection shows each workspace's own chat.
+- **Another agent tab**: `newAgentTab(paneId?)` (`show.ts`) opens a new tab
+  pinned to the selected workspace (`ws`) in the focused pane, which starts as
+  an empty chat. It is the sidebar's Agents `+`, the tab strip's `+` → Agent,
+  and the command `agents.newTab` ("New agent tab", `Mod+N` and `Ctrl+N`;
+  registered in `Background.tsx`, so it works with the sidebar hidden; a
+  focused terminal keeps `Ctrl+N`). It is off with no repository open.
 - **An agent belongs in every workspace it created**, as well as the one it
   started in (`worksIn`: the session's `worktree`, or a path in its
   `spawned`). Wherever "of that worktree" is said below, such a chat or

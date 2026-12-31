@@ -1,6 +1,7 @@
 import type { FeatureModule } from "../types";
 import { AccountsPanel } from "./AccountsPanel";
 import { AgentsPanel } from "./AgentsPanel";
+import { Background } from "./Background";
 
 /** The Settings page: the list under the same heading and width as its neighbours. */
 function TerminalAgentsPage() {
@@ -19,6 +20,7 @@ const features: FeatureModule = [
     area: "main",
     order: 5,
     Panel: AgentsPanel,
+    Background,
   },
   {
     // Settings: sign in to, and out of, each agent CLI's own account.

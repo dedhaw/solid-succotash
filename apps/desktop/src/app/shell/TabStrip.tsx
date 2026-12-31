@@ -12,10 +12,11 @@ import {
   useRef,
   useState,
 } from "react";
+import { newAgentTab } from "../../features/agents/show";
 import { tabKind, tabKinds } from "../../features/tabKinds";
 import { PlusIcon, XIcon } from "../icons/ws";
 import type { Pane, Tab, TabKind } from "../workspace/model";
-import { useWorkspace, type WorkspaceState } from "../workspace/store";
+import { useWorkspace } from "../workspace/store";
 import { type Kept, keepLeaving, menuPlace } from "./stageGeometry";
 import { armTabDrag, growTab, motionOk, registerStrip, startTrack } from "./tabDrag";
 
@@ -167,23 +168,10 @@ function menuKinds() {
 }
 
 /**
- * The workspace a new agent tab is pinned to: with an agent that follows the
- * selected workspace already open, one that is not on screen yet; else none
- * (and `openTab` then jumps to the open agent).
- */
-export function newAgentWorkspace(
-  state: Pick<WorkspaceState, "panes" | "workspaces" | "workspaceId">,
-): string | null {
-  const agents = state.panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "agent");
-  if (!agents.some((tab) => !tab.ws)) return null;
-  const shown = (id: string) => agents.some((tab) => (tab.ws ?? state.workspaceId) === id);
-  return state.workspaces.find((workspace) => !shown(workspace.id))?.id ?? null;
-}
-
-/**
  * Kinds whose every tab is a thing of its own (one terminal, one file): the menu
  * always opens a new one. For the others it jumps to the tab already open,
- * because their panel is still one shared panel.
+ * because their panel is still one shared panel. An agent tab is a conversation
+ * of its own too, opened by `newAgentTab`.
  */
 const PER_TAB: TabKind[] = ["term", "editor", "browser"];
 
@@ -191,7 +179,7 @@ const PER_TAB: TabKind[] = ["term", "editor", "browser"];
 export function openNewTab(paneId: string, kind: TabKind): void {
   const state = useWorkspace.getState();
   state.focusPane(paneId);
-  if (kind === "agent") state.openTab(kind, { paneId, ws: newAgentWorkspace(state) });
+  if (kind === "agent") newAgentTab(paneId);
   else state.openTab(kind, { paneId, fresh: PER_TAB.includes(kind) });
 }
 

@@ -390,9 +390,13 @@ staggered rise.
   (`removeWorktree`), asks once more before forcing when git refuses
   (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
   refreshes the list.
-- **Terminals**, **Browsers**: one row per open pane tab of that kind (click:
-  `activateTab`; `+`: `newTerminalTab()` for a terminal, `openTab("browser",
-  { fresh: true })` for a browser). The row of the tab in front in the focused
+- **Agents**, **Terminals**, **Browsers**: one row per open pane tab of that
+  kind (click: `activateTab`; `+`: `newAgentTab()` for an agent,
+  `newTerminalTab()` for a terminal, `openTab("browser", { fresh: true })` for
+  a browser). The Agents `+` is "New agent" and says its key (`Mod+N`). An
+  agent row shows the harness name and its status dot (`AgentName`,
+  features/agents/tab.tsx), not the tab's whole `Label`: that one holds the
+  harness menu button, and a row is a button. The row of the tab in front in the focused
   pane is lit (`.sb-active`, `aria-current`). A row shows the tab's `title`
   and, quieter on the right, its `sub` (both kept by the tab's feature with
   `updateTab`); a tab with no `title` yet shows the kind's `Label` (in
@@ -531,8 +535,9 @@ tab's `ref`, else the kind's `label`. `tab.dirty` (set with
 close x. Enter/Space show a tab, Left/Right move between tabs.
 
 The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
-keys, Escape): the kinds of `tabKinds`, Agent first. Agent opens an agent for
-a workspace that is not on screen yet; Terminal and Editor always open a new
+keys, Escape): the kinds of `tabKinds`, Agent first. Agent always opens a new
+agent tab for the selected workspace (`newAgentTab(paneId)`, as the sidebar's
+"New agent" and `Mod+N` do); Terminal and Editor always open a new
 tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
 because their panels are still shared. **A kind that becomes one-thing-per-tab
 adds itself to `PER_TAB` in `TabStrip.tsx`.**

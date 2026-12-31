@@ -3,9 +3,10 @@ import { useShell } from "../../app/store";
 import { focusedTab } from "../../app/workspace/model";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
+import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
-import { showAgentTab } from "./show";
+import { newAgentTab, showAgentTab } from "./show";
 
 const worktree = (path: string, branch: string, main = false): Worktree => ({
   repo: "r1",
@@ -103,5 +104,52 @@ describe("showing an agent's tab in a workspace", () => {
     expect(tabs()).toHaveLength(1);
     expect(tab?.kind).toBe("agent");
     expect(useAgentData.getState().picked[tab?.id ?? ""]).toBe("codex");
+  });
+});
+
+describe("a new agent tab", () => {
+  it("is another tab for the selected workspace, in front in the focused pane", () => {
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+
+    newAgentTab();
+
+    expect(tabs()).toHaveLength(2);
+    const opened = focusedTab(store());
+    expect(opened).toMatchObject({ kind: "agent", ws: "/code/app-cart" });
+    expect(opened?.id).not.toBe(first?.id);
+    expect(opened?.ref).toBeUndefined();
+
+    // Again, with two agent tabs of the workspace open: a third.
+    newAgentTab();
+    expect(tabs().map((tab) => tab.kind)).toEqual(["agent", "agent", "agent"]);
+  });
+
+  it("starts empty: it takes neither the open chat nor an older one of the workspace", () => {
+    const chats = [chat("c1", "/code/app", ["/code/app-cart"]), chat("old", "/code/app-cart")];
+    useAgentData.setState({ chats });
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+
+    newAgentTab();
+
+    const opened = focusedTab(store());
+    if (!opened) throw new Error("no tab was opened");
+    expect(chatForTab(opened, "/code/app-cart", chats, new Set(["c1"]), false)).toBeUndefined();
+  });
+
+  it("opens in the pane it is given", () => {
+    store().openTab("term");
+    const [first] = tabs();
+    const term = tabs()[1];
+    store().splitPane(store().panes[0]?.id ?? "", "right", term?.id ?? "");
+    const left = store().panes.find((pane) => pane.tabs.some((tab) => tab.id === first?.id));
+    expect(store().focusedPane).not.toBe(left?.id);
+
+    newAgentTab(left?.id);
+
+    const now = store().panes.find((pane) => pane.id === left?.id);
+    expect(now?.tabs.map((tab) => tab.kind)).toEqual(["agent", "agent"]);
+    expect(store().focusedPane).toBe(left?.id);
   });
 });
