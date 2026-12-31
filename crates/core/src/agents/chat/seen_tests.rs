@@ -70,3 +70,28 @@ async fn it_stays_unseen_through_a_restart() {
     assert!(again.unseen(&unseen.id));
     assert!(!again.unseen(&seen.id));
 }
+
+#[tokio::test]
+async fn a_chat_has_not_finished_while_a_sub_agent_goes_on() {
+    let h = Harness::new();
+    let session = h.with_background_agent().await;
+    let now = h.agents.chat.transcript(&session.id).unwrap().session;
+    assert_eq!(now.status, ChatStatus::Done);
+    assert!(!now.unseen, "its sub-agent still works");
+    // The person looks at the answer meanwhile. Its end is news all the same.
+    h.agents.chat.seen(&session.id).unwrap();
+    // It wakes the agent, which reports.
+    h.nudge(&session.id);
+    h.until_status(&session.id, ChatStatus::Working).await;
+    assert!(!h.unseen(&session.id));
+    h.nudge(&session.id);
+    h.until(&session.id, |now| now.session.unseen).await;
+}
+
+#[tokio::test]
+async fn a_sub_agent_that_a_restart_ended_leaves_a_finished_chat() {
+    let h = Harness::new();
+    let session = h.with_background_agent().await;
+    h.agents.chat.shutdown();
+    assert!(h.restarted().unseen(&session.id));
+}
