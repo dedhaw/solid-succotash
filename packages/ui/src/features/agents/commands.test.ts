@@ -8,6 +8,7 @@ import {
   modeNamed,
   needsArguments,
   parseSlash,
+  SENT_COMMANDS,
   type SlashCommand,
   slashCommands,
   slashQuery,
@@ -66,7 +67,7 @@ describe("the app's own commands", () => {
   it("come first and stand in for a provider's of the same name", () => {
     const listed = [command("compact"), command("clear", { description: "The agent's" })];
     const merged = slashCommands(listed);
-    expect(names(merged)).toEqual([...names([...APP_COMMANDS]), "compact"]);
+    expect(names(merged)).toEqual([...names([...APP_COMMANDS]), "monitor-pr", "compact"]);
     expect(merged.find((each) => each.name === "clear")?.app).toBe(true);
   });
 
@@ -84,6 +85,23 @@ describe("the app's own commands", () => {
     expect(appCommand("/clearly")).toBeNull();
     expect(appCommand("/compact")).toBeNull();
     expect(appCommand("clear")).toBeNull();
+  });
+});
+
+describe("/monitor-pr", () => {
+  const own = SENT_COMMANDS.find((each) => each.name === "monitor-pr");
+
+  it("is there before the agent has listed its commands, and once when its list has it too", () => {
+    expect(slashCommands([]).filter((each) => each.name === "monitor-pr")).toEqual([own]);
+    const skill = command("monitor-pr", { description: "The skill's own words" });
+    const merged = slashCommands([command("compact"), skill]);
+    expect(merged.filter((each) => each.name === "monitor-pr")).toEqual([own]);
+  });
+
+  it("is sent, not run by the app, and does without its number", () => {
+    expect(appCommand("/monitor-pr 532")).toBeNull();
+    expect(own?.app).toBeUndefined();
+    expect(needsArguments(own as SlashCommand)).toBe(false);
   });
 });
 

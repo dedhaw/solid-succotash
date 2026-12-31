@@ -2835,6 +2835,20 @@ label.ag-choice:hover {
   text-underline-offset: 2px;
 }
 
+/* What the agent does about a pull request. In a narrow pane it takes a line
+   of its own, and a second one, before any of it is cut. */
+.ag-pull-step {
+  position: relative;
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+}
+
+.ag-pull-step[data-failed] {
+  color: var(--warn);
+}
+
 /* ---------- model menu ---------- */
 .ag-menu {
   z-index: 6;

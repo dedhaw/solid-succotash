@@ -634,6 +634,25 @@ describe("chat sessions", () => {
     expect(login()?.waits).toBeUndefined();
   });
 
+  it("wait for checks while a monitored pull request has some left, and otherwise work", () => {
+    const monitors = (checks?: { total: number; pending: number; failed: number }) => {
+      const pull_step = { kind: "monitoring" as const, number: 7, ...(checks ? { checks } : {}) };
+      workspace().syncChats([chat("/code/app-login", "done", { pull_step })]);
+    };
+    monitors();
+    expect(login()).toMatchObject({ status: "working", waits: "checks" });
+    monitors({ total: 7, pending: 3, failed: 0 });
+    expect(login()).toMatchObject({ status: "working", waits: "checks" });
+    monitors({ total: 7, pending: 0, failed: 1 });
+    expect(login()?.status).toBe("working");
+    expect(login()?.waits).toBeUndefined();
+    // A kind of a newer daemon's.
+    const pull_step = { kind: "reviewing" } as unknown as NonNullable<ChatSession["pull_step"]>;
+    workspace().syncChats([chat("/code/app-login", "done", { pull_step })]);
+    expect(login()?.status).toBe("working");
+    expect(login()?.waits).toBeUndefined();
+  });
+
   it("count together with agents started in a terminal", () => {
     // A finished terminal agent, then a chat that waits: the chat wins.
     workspace().syncDaemon(null, [session("/code/app-login", "finished", 1)]);
