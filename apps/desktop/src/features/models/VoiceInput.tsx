@@ -1,8 +1,9 @@
-import { Loader2, Mic, Square } from "lucide-react";
+import { Mic, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DaemonError } from "../../lib/daemon";
 import { transcribe } from "./api";
 import "./models.css";
+import { LoaderMark } from "../../app/ui/Loader";
 
 export interface VoiceInputProps {
   /** Receives the transcript once the recording has been turned into text. */
@@ -179,7 +180,7 @@ export function VoiceInput({
         {recording ? (
           <Square size={13} aria-hidden="true" />
         ) : busy ? (
-          <Loader2 size={13} aria-hidden="true" className="models-spin" />
+          <LoaderMark />
         ) : (
           <Mic size={13} aria-hidden="true" />
         )}

@@ -567,11 +567,6 @@
   font-weight: 500;
 }
 
-.dg-message.dg-loading {
-  color: var(--text-faint);
-  font-size: 12px;
-}
-
 .dg-zoom {
   position: absolute;
   z-index: 3;

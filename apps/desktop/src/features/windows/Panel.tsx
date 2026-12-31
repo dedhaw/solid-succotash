@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Loader } from "../../app/ui/Loader";
 import { isTauri } from "../../lib/daemon";
 import type { FeatureDef } from "../types";
 import {
@@ -100,7 +101,9 @@ export function WindowsPanel() {
         {!desktop ? (
           <p>Open windows can only be listed in the desktop app.</p>
         ) : windows === null ? (
-          <p>Loading…</p>
+          <p>
+            <Loader size="inline" label="Loading…" />
+          </p>
         ) : extra.length === 0 ? (
           <p>No extra windows are open. Open one below.</p>
         ) : (

@@ -67,6 +67,20 @@ input:focus-visible {
   background: var(--bg);
 }
 
+/* A repository is being opened (app/workspace/sync.ts `useRepoOpening`): the
+   loader covers the welcome screen or the stage, under the sidebar and the
+   tray. Like every loader it waits a moment, so a quick open shows nothing. */
+.shell-opening {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+  background: var(--bg);
+  animation: ws-fade var(--med) var(--ease) 150ms backwards;
+}
+
 /* ---------- shared small pieces ---------- */
 .icon-button,
 .ws-iconbtn {

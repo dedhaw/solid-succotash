@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Loader } from "../../app/ui/Loader";
 import { activeTab } from "../../app/workspace/model";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DIAGRAMS_DIR, isDiagramFile } from "../diagrams/names";
@@ -265,6 +266,12 @@ export function FilesTab({ active }: { active: boolean }) {
 
   const top = dirs[""];
   if (!root) return <div className="env-none">No workspace</div>;
+  if (!top && wanted)
+    return (
+      <div className="env-none">
+        <Loader size="inline" label="Loading files…" />
+      </div>
+    );
   if (top && !top.error && top.entries.length === 0)
     return <div className="env-none">No files</div>;
   return (

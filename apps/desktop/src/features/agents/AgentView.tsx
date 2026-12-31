@@ -277,6 +277,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             key={worktree ?? ""}
             items={items}
             loaded={transcript !== null}
+            loading={loading}
             pending={pendingShown && pending ? pending.text : null}
             thinking={thinking}
             error={error}

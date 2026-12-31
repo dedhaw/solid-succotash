@@ -9,6 +9,7 @@ import { CodeEditor } from "./CodeEditor";
 import { FileTree } from "./FileTree";
 import { isDirty, rootName, sameRoot, type Tab, useEditor } from "./store";
 import "./editor.css";
+import { Loader } from "../../app/ui/Loader";
 
 /** Detail of the `workspace:open-file` window event. */
 interface OpenFileDetail {
@@ -177,9 +178,9 @@ function Document({ tab }: { tab: Tab }) {
   const { edit, reload } = useEditor.getState();
   if (tab.status === "loading") {
     return (
-      <p className="editor-message" role="status">
-        Opening {tab.name}…
-      </p>
+      <div className="editor-message">
+        <Loader size="inline" label={`Opening ${tab.name}…`} />
+      </div>
     );
   }
   if (tab.status === "error") {
