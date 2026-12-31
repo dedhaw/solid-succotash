@@ -180,6 +180,8 @@ function Row({
           <span className="at-title">{item.title || `${harness} needs you`}</span>
           <span className="at-what">
             {harness} {wants(item)}
+            {/* What follows are the agent's own words. */}
+            {item.terminal && item.target && !item.question ? ":" : null}
             {item.target ? (
               <>
                 {" "}
