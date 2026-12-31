@@ -25,7 +25,13 @@ beforeEach(() => {
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response("{}", { status: 200 })),
+    // The editor lists the worktree's files as soon as it has a worktree, and
+    // a reply can land after a test has finished: it must be a real listing.
+    vi.fn(async (input: RequestInfo | URL) => {
+      const { pathname } = new URL(String(input instanceof Request ? input.url : input));
+      const body = pathname === "/api/fs/tree" ? { path: "", entries: [], truncated: false } : {};
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
   );
 });
 
