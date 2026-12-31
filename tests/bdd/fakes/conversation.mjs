@@ -14,6 +14,10 @@
 //   "please run <command>"    asks to be allowed to run it, then says "<CLI> ran:
 //                             <command>" or "<CLI> did not run it: <the reason>".
 //                             Nothing is run
+//   "please change the        asks to change the file `greeting` ("greetings"
+//   greeting"                 becomes "good morning"), changes it, then says
+//                             "<CLI> changed greeting" or "<CLI> left it: <the
+//                             reason>"
 //   anything else             "<CLI> noted: <the message>"
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -40,11 +44,12 @@ export function conversation(cli, id) {
   return {
     id: own,
     /**
-     * Answers a message. `run` asks for a command and gives null when it is
-     * allowed, else the reason; `say` says something at once; `stopped` ends
+     * Answers a message. `run` asks for a command, and `change` to replace a
+     * file's text with another: both give null when it is allowed, else the
+     * reason. `say` says something at once; `stopped` ends
      * when the turn is stopped. Null: there is nothing more to say.
      */
-    async answer(text, { run, say, stopped }) {
+    async answer(text, { run, change, say, stopped }) {
       if (text.startsWith("The app was closed during this turn")) {
         return `${cli} carries on with: ${said.at(-1)}`;
       }
@@ -56,6 +61,15 @@ export function conversation(cli, id) {
         return null;
       }
       if (text === "what did i say first") return `${cli} first heard: ${said[0]}`;
+      if (text === "please change the greeting") {
+        const file = join(process.cwd(), "greeting");
+        const old = readFileSync(file, "utf8");
+        const now = old.replace("greetings", "good morning");
+        const refused = await change(file, old, now);
+        if (refused !== null) return `${cli} left it: ${refused}`;
+        writeFileSync(file, now);
+        return `${cli} changed greeting`;
+      }
       const command = /^please run (.+)$/s.exec(text)?.[1];
       if (!command) return `${cli} noted: ${text}`;
       const refused = await run(command);

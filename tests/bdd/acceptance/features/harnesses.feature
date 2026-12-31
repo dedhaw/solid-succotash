@@ -89,3 +89,46 @@ Feature: Codex and Antigravity
     When Dana's machine restarts the daemon
     Then Dana sees the agent say "Antigravity carries on with: wait for me to boil the kettle"
     And Dana sees her message "wait for me to boil the kettle" once in the conversation
+
+  Scenario: Dana allows Codex to change a file
+    Given Dana has the repository "repo-85" in Workspace
+    And Dana has Workspace open and connected to the machine
+    And Dana has selected the "main" worktree of "repo-85"
+    And Dana has told the agent "Codex" "please change the greeting" and it shows her that "greetings from repo-85" in "greeting" becomes "good morning from repo-85"
+    When Dana allows the agent's change
+    Then Dana sees the agent say "Codex changed greeting"
+    And Dana finds that the file "greeting" of "repo-85" now says "good morning from repo-85" and no more
+
+  Scenario: Dana denies a change of Codex to a file
+    Given Dana has the repository "repo-86" in Workspace
+    And Dana has Workspace open and connected to the machine
+    And Dana has selected the "main" worktree of "repo-86"
+    And Dana has told the agent "Codex" "please change the greeting" and it shows her that "greetings from repo-86" in "greeting" becomes "good morning from repo-86"
+    When Dana denies the agent's change and tells it "i like it as it is"
+    Then Dana sees the agent say "Codex left it: i like it as it is"
+    And Dana finds that the file "greeting" of "repo-86" now says "greetings from repo-86" and no more
+
+  Scenario: Dana allows Antigravity to change a file
+    Given Dana has the repository "repo-87" in Workspace
+    And Dana has Workspace open and connected to the machine
+    And Dana has selected the "main" worktree of "repo-87"
+    And Dana has told the agent "Antigravity" "please change the greeting" and it shows her that "greetings from repo-87" in "greeting" becomes "good morning from repo-87"
+    When Dana allows the agent's change
+    Then Dana sees the agent say "Antigravity changed greeting"
+    And Dana finds that the file "greeting" of "repo-87" now says "good morning from repo-87" and no more
+
+  Scenario: Dana stops Codex and goes on with the conversation
+    Given Dana has the repository "repo-88" in Workspace
+    And Dana has Workspace open and connected to the machine
+    And Dana has selected the "main" worktree of "repo-88"
+    And Dana has told the agent "Codex" "wait for me to boil the kettle" and it is at work
+    When Dana stops the turn of the agent
+    Then Dana can go on with the "Codex" conversation that began with "wait for me to boil the kettle"
+
+  Scenario: Dana stops Antigravity and goes on with the conversation
+    Given Dana has the repository "repo-89" in Workspace
+    And Dana has Workspace open and connected to the machine
+    And Dana has selected the "main" worktree of "repo-89"
+    And Dana has told the agent "Antigravity" "wait for me to boil the kettle" and it is at work
+    When Dana stops the turn of the agent
+    Then Dana can go on with the "Antigravity" conversation that began with "wait for me to boil the kettle"
