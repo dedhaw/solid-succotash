@@ -11,9 +11,11 @@ describe("Loader", () => {
     expect(status).toHaveAttribute("data-size", "block");
     const mark = status.querySelector(".ws-loader-mark");
     expect(mark).toHaveAttribute("aria-hidden", "true");
-    // A trunk and three branches.
-    expect(mark?.querySelectorAll(".ws-loader-trunk")).toHaveLength(1);
-    expect(mark?.querySelectorAll(".ws-loader-branch")).toHaveLength(3);
+    // The block size draws the frog's face: two eyes, a mouth and a nose.
+    expect(mark).toHaveAttribute("data-variant", "froak");
+    expect(mark?.querySelectorAll(".ws-loader-eye")).toHaveLength(2);
+    expect(mark?.querySelectorAll(".ws-loader-mouth")).toHaveLength(1);
+    expect(mark?.querySelectorAll(".ws-loader-nose")).toHaveLength(2);
   });
 
   it("keeps a hidden label readable by screen readers", () => {
@@ -30,6 +32,41 @@ describe("Loader", () => {
     expect(status.querySelector(".ws-loader-mark")).toHaveAttribute("data-size", size);
     // Inline sits in a line of text, so it must not be a block element.
     expect(status.tagName).toBe(size === "inline" ? "SPAN" : "DIV");
+  });
+
+  it.each([
+    ["inline", "boxes"],
+    ["block", "froak"],
+    ["stage", "peek"],
+  ] as const)("draws %s as %s unless told otherwise", (size, variant) => {
+    const { rerender } = render(<Loader size={size} label="Waiting…" />);
+    const mark = () => screen.getByRole("status").querySelector(".ws-loader-mark");
+    expect(mark()).toHaveAttribute("data-variant", variant);
+    rerender(<Loader size={size} variant="blink" label="Waiting…" />);
+    expect(mark()).toHaveAttribute("data-variant", "blink");
+  });
+
+  it("draws four boxes, and the frog behind the big box for blink and peek", () => {
+    const { container, rerender } = render(<LoaderMark />);
+    expect(container.querySelectorAll(".ws-loader-box")).toHaveLength(4);
+    for (const variant of ["blink", "peek"] as const) {
+      rerender(<LoaderMark size="block" variant={variant} />);
+      expect(container.querySelectorAll(".ws-loader-box")).toHaveLength(0);
+      expect(container.querySelectorAll(".ws-loader-rise .ws-loader-eye")).toHaveLength(2);
+      expect(container.querySelectorAll(".ws-loader-big")).toHaveLength(1);
+    }
+  });
+
+  it("has no ids, so many can be on a page", () => {
+    const { container } = render(
+      <>
+        <LoaderMark variant="boxes" />
+        <LoaderMark variant="froak" />
+        <LoaderMark variant="blink" />
+        <LoaderMark variant="peek" />
+      </>,
+    );
+    expect(container.querySelectorAll("[id]")).toHaveLength(0);
   });
 
   it("waits before showing unless told the wait is long", () => {

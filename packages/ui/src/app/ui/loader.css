@@ -1,14 +1,18 @@
 /* The loader (app/ui/Loader.tsx). Prefix ws-loader.
-   The mark is a trunk with three branches of different lengths. In a loop of
-   1.3s each branch grows out of the trunk and lights up, top to bottom, holds,
-   and draws back in. Only transforms and opacity move, inside a box of fixed
-   size, so nothing around it shifts.
+   The mark is one of four drawings from the app icon (design/loaders), named
+   by data-variant: boxes, froak, blink, peek. Only transforms and opacity
+   move, inside a box of fixed size, so nothing around it shifts.
 
-   Colour is currentColor: the mark takes the colour of the text it sits in.
-   Only the stage size lights its trunk with the pop.
+   Colour. The boxes take currentColor: the colour of the text they sit in, so
+   they read on any button. The frog has the icon's colours, set below as
+   custom properties: bone (--accent) on dark and the text colour on light,
+   with the icon's blush, eye white and ink, which no token holds. At the
+   inline size the frog too is currentColor, since it may sit on a button of
+   any colour.
 
-   Reduced motion: the global rule in shell.css ends every animation at once,
-   which leaves the mark at rest, fully drawn and still.
+   Reduced motion: the global rule in shell.css ends every animation at once.
+   Every animation here fills backwards only, so the mark then rests as it is
+   drawn: all boxes lit, the frog up, its eyes open and looking ahead.
 
    The defaults are wrapped in :where(), so a class the caller adds
    (`className`) always wins, whatever order the stylesheets load in. */
@@ -57,8 +61,12 @@
 /* ---------- the mark ---------- */
 .ws-loader-mark {
   --ws-loader-size: 14px;
-  --ws-loader-stroke: 2px;
-  position: relative;
+  /* The icon's colours (design/icon/README.md), dark scheme. */
+  --ws-loader-frog: var(--accent);
+  --ws-loader-white: #fff4ec;
+  --ws-loader-ink: #1b1917;
+  --ws-loader-face: #1b1917;
+  --ws-loader-big: #ffb3c1;
   display: inline-block;
   flex: none;
   width: var(--ws-loader-size);
@@ -66,72 +74,171 @@
   vertical-align: -2px;
 }
 
+@media (prefers-color-scheme: light) {
+  .ws-loader-mark {
+    --ws-loader-frog: var(--text);
+    --ws-loader-white: #ecdcbd;
+    --ws-loader-face: #ecdcbd;
+  }
+}
+
+/* After the scheme's rule, so it holds in both. */
+.ws-loader-mark[data-size="inline"] {
+  --ws-loader-frog: currentColor;
+}
+
 .ws-loader-mark[data-size="block"] {
   --ws-loader-size: 24px;
-  --ws-loader-stroke: 2.5px;
 }
 
 .ws-loader-mark[data-size="stage"] {
   --ws-loader-size: 40px;
-  --ws-loader-stroke: 3px;
 }
 
-.ws-loader-trunk,
-.ws-loader-branch {
-  position: absolute;
-  border-radius: var(--radius-pill);
-  background: currentColor;
+.ws-loader-mark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-.ws-loader-trunk {
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: var(--ws-loader-stroke);
-  opacity: 0.45;
+.ws-loader-box {
+  fill: currentColor;
 }
 
-.ws-loader-mark[data-size="stage"] .ws-loader-trunk {
-  background: var(--pop);
-  opacity: 1;
+/* The smallest box is the blush one, except in a line of text or a button,
+   where one colour reads better at 14px. */
+.ws-loader-mark:not([data-size="inline"]) .ws-loader-box:nth-child(4),
+.ws-loader-big {
+  fill: var(--ws-loader-big);
 }
 
-.ws-loader-branch {
-  left: calc(var(--ws-loader-stroke) * 2.2);
-  height: var(--ws-loader-stroke);
-  transform-origin: left center;
-  animation: ws-loader-grow 1300ms var(--ease-in-out) infinite backwards;
+.ws-loader-frog {
+  fill: var(--ws-loader-frog);
 }
 
-/* Three lengths, so the mark is not a list of equal bars even when still. */
-.ws-loader-branch:nth-child(2) {
-  top: 12%;
-  right: 0;
-  animation-delay: var(--ws-loader-delay, 0ms);
+.ws-loader-white {
+  fill: var(--ws-loader-white);
 }
 
-.ws-loader-branch:nth-child(3) {
-  top: calc(50% - var(--ws-loader-stroke) / 2);
-  right: 34%;
-  animation-delay: calc(var(--ws-loader-delay, 0ms) + 140ms);
+.ws-loader-pupil {
+  fill: var(--ws-loader-ink);
 }
 
-.ws-loader-branch:nth-child(4) {
-  bottom: 12%;
-  right: 16%;
-  animation-delay: calc(var(--ws-loader-delay, 0ms) + 280ms);
+.ws-loader-nose {
+  fill: var(--ws-loader-face);
 }
 
-@keyframes ws-loader-grow {
+.ws-loader-mouth {
+  fill: none;
+  stroke: var(--ws-loader-face);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+/* Lengths in these transforms are in the drawing's own units (a 100 grid). */
+.ws-loader-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* boxes: largest first, 1.6s. */
+[data-variant="boxes"] .ws-loader-box {
+  animation: ws-loader-box 1600ms ease-in-out var(--ws-loader-delay, 0ms) infinite backwards;
+}
+
+[data-variant="boxes"] .ws-loader-box:nth-child(2) {
+  animation-delay: calc(var(--ws-loader-delay, 0ms) + 200ms);
+}
+
+[data-variant="boxes"] .ws-loader-box:nth-child(3) {
+  animation-delay: calc(var(--ws-loader-delay, 0ms) + 400ms);
+}
+
+[data-variant="boxes"] .ws-loader-box:nth-child(4) {
+  animation-delay: calc(var(--ws-loader-delay, 0ms) + 600ms);
+}
+
+/* froak and blink: the eyes close once in 3.2s; the pupils glance (froak) or
+   look left and then right around the blink (blink). */
+:is([data-variant="froak"], [data-variant="blink"]) .ws-loader-eye {
+  animation: ws-loader-blink 3200ms ease-in-out var(--ws-loader-delay, 0ms) infinite backwards;
+}
+
+[data-variant="froak"] .ws-loader-pupil {
+  animation: ws-loader-glance 1800ms ease-in-out var(--ws-loader-delay, 0ms) infinite backwards;
+}
+
+[data-variant="blink"] .ws-loader-pupil {
+  animation: ws-loader-look 3200ms ease-in-out var(--ws-loader-delay, 0ms) infinite backwards;
+}
+
+/* peek: up from behind the big box, a wait, and down again, 2.6s. */
+[data-variant="peek"] .ws-loader-rise {
+  animation: ws-loader-rise 2600ms cubic-bezier(0.3, 0, 0.2, 1) var(--ws-loader-delay, 0ms) infinite
+    backwards;
+}
+
+@keyframes ws-loader-box {
   0%,
+  60%,
   100% {
     opacity: 0.25;
-    transform: scaleX(0.3);
   }
-  38%,
-  62% {
+  20%,
+  40% {
     opacity: 1;
-    transform: scaleX(1);
+  }
+}
+
+@keyframes ws-loader-blink {
+  0%,
+  44%,
+  52%,
+  100% {
+    transform: scaleY(1);
+  }
+  48% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes ws-loader-glance {
+  0%,
+  100% {
+    transform: translateX(-2px);
+  }
+  50% {
+    transform: translateX(2px);
+  }
+}
+
+@keyframes ws-loader-look {
+  0%,
+  12%,
+  88%,
+  100% {
+    transform: translateX(0);
+  }
+  22%,
+  40% {
+    transform: translateX(-1.8px);
+  }
+  58%,
+  78% {
+    transform: translateX(1.8px);
+  }
+}
+
+@keyframes ws-loader-rise {
+  0%,
+  8%,
+  92%,
+  100% {
+    transform: translateY(34px);
+  }
+  30%,
+  70% {
+    transform: translateY(0);
   }
 }
 

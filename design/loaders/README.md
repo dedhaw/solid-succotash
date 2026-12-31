@@ -1,6 +1,6 @@
 # Loaders
 
-Four loader designs drawn from the app icon (the frog and its golden-cut boxes), made on the design canvas on 31 Dec 2026. These are proposals: the app still uses the trunk-and-branches loader in `packages/ui/src/app/ui/Loader.tsx`, and nothing under `apps/` or `packages/` uses these files.
+Four loader designs drawn from the app icon (the frog and its golden-cut boxes), made on the design canvas on 31 Dec 2026. The app's loader, `packages/ui/src/app/ui/Loader.tsx`, draws all four (see "Loading states" in `docs/ui-shell.md`): Boxes at 14 px, Froak at 24 px, Peek at 40 px, and Blink when asked for by name. The component has its own copy of the drawings; these files are the design of record.
 
 | | Dark | Light | What moves | Loop |
 |---|---|---|---|---|
@@ -25,5 +25,4 @@ The frog's working name is Froak. Its face is the icon's eyes plus a flat, sligh
 
 ## Not done yet
 
-- Picking one (or one per size) and building it into `Loader.tsx`.
 - The motion was checked as paused frames in headless Chrome, not watched live.

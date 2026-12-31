@@ -1174,20 +1174,29 @@ one the view's code imports, and no request for it is made again.
 ### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
 
 The app has one loader. Anything that makes a person wait shows it, never a
-line of grey text on its own and never a stock spinner. The mark is a trunk
-with three branches that grow out of it one after another and draw back in
-(1.3s loop, CSS only, so it keeps moving while the JS thread is busy).
+line of grey text on its own and never a stock spinner. The mark is drawn from
+the app icon (`design/loaders/`): the frog and its golden-cut boxes, as inline
+SVG that CSS alone animates, so it keeps moving while the JS thread is busy.
 
 ```tsx
-<Loader size="inline|block|stage" label="Loading agents…" hideLabel? immediate? fill? className? />
-<LoaderMark />   // the mark alone, aria-hidden
+<Loader size="inline|block|stage" variant? label="Loading agents…" hideLabel? immediate? fill? className? />
+<LoaderMark size? variant? />   // the mark alone, aria-hidden
 ```
 
 | Size | Mark | Use it for |
 |---|---|---|
-| `inline` | 14px, label beside it | A line in a list, a row or a settings panel that has not loaded ("Loading…", "Checking installed agents…"). It takes the text colour and size of where it sits. |
-| `block` | 24px, label under it | A pane or tab whose content has not come: a file opening, a terminal starting, a chat's transcript. Add `fill` to centre it in the nearest positioned ancestor. |
-| `stage` | 40px, label under it, trunk in `--pop` | A wait that takes over the main stage. Only opening a repository does today ("Opening solid-succotash…", `useRepoOpening`). |
+| `inline` | 14px, **boxes**, label beside it | A line in a list, a row or a settings panel that has not loaded ("Loading…", "Checking installed agents…"). It takes the text colour and size of where it sits. |
+| `block` | 24px, **froak**, label under it | A pane or tab whose content has not come: a file opening, a terminal starting, a chat's transcript. Add `fill` to centre it in the nearest positioned ancestor. |
+| `stage` | 40px, **peek**, label under it | A wait that takes over the main stage. Only opening a repository does today ("Opening solid-succotash…", `useRepoOpening`). |
+
+There are four drawings. Each size has its own; `variant` names another.
+
+| Variant | What moves | Loop | Smallest size |
+|---|---|---|---|
+| `boxes` | The four boxes light up one after another, largest first | 1.6s | 14px |
+| `froak` | The frog's face: the pupils glance from side to side and the eyes blink | 3.2s | 14px |
+| `peek` | The frog rises from behind the big box, waits, and sinks | 2.6s | 24px |
+| `blink` | The frog behind the big box looks left, blinks, and looks right | 3.2s | 24px |
 
 Rules:
 
@@ -1203,8 +1212,14 @@ Rules:
   and put `<LoaderMark />` in front of it. A button is not a status region, so
   it gets the mark, not a `Loader`.
 - **No layout shift**: the mark's box has a fixed size and only transforms and
-  opacity move. Reduced motion leaves the mark drawn and still.
-- **Colour**: `currentColor`. Style the text around it, not the mark.
+  opacity move. Reduced motion leaves the mark drawn and still: all boxes
+  lit, the frog up with its eyes open.
+- **Colour**: the boxes are `currentColor`, so style the text around them, not
+  the mark; at `block` and `stage` the smallest box is blush. The frog has the
+  icon's colours, for the dark and the light scheme (`--ws-loader-frog`,
+  `-white`, `-ink`, `-face`, `-big` in `loader.css`): bone (`--accent`) on
+  dark, `--text` on light, behind a blush box. At `inline` the frog is
+  `currentColor` too.
 - The browser tab keeps its own loading bar (`tl-load`): a page load is
   progress along the address row, as in the prototype.
 
