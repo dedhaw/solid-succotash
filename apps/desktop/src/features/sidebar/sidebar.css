@@ -578,14 +578,14 @@
 }
 
 /* Four hover actions (pull request, reveal, add worktree, close). */
-.sb-acts-4:hover .sb-text,
-.sb-acts-4:focus-within .sb-text {
+.sb-ws-main.sb-acts-4:hover .sb-row .sb-text,
+.sb-ws-main.sb-acts-4:focus-within .sb-row .sb-text {
   -webkit-mask-image: linear-gradient(to left, transparent 62px, #000 82px);
   mask-image: linear-gradient(to left, transparent 62px, #000 82px);
 }
 
-.sb-acts-4:hover .sb-row:not(:has(.sb-hint)) .sb-text,
-.sb-acts-4:focus-within .sb-row:not(:has(.sb-hint)) .sb-text {
+.sb-ws-main.sb-acts-4:hover .sb-row:not(:has(.sb-hint)) .sb-text,
+.sb-ws-main.sb-acts-4:focus-within .sb-row:not(:has(.sb-hint)) .sb-text {
   -webkit-mask-image: linear-gradient(to left, transparent 84px, #000 104px);
   mask-image: linear-gradient(to left, transparent 84px, #000 104px);
 }
@@ -611,7 +611,7 @@
   font-size: 12px;
 }
 
-.sb-row-wt .sb-meta {
+.sb-row.sb-row-wt .sb-meta {
   padding-top: 0;
 }
 
@@ -635,8 +635,8 @@
   right: 4px;
 }
 
-.sb-wt-main.sb-acted:hover .sb-text,
-.sb-wt-main.sb-acted:focus-within .sb-text {
+.sb-wt-main.sb-acted:hover > .sb-row.sb-row-wt .sb-text,
+.sb-wt-main.sb-acted:focus-within > .sb-row.sb-row-wt .sb-text {
   -webkit-mask-image: linear-gradient(to left, transparent 4px, #000 20px);
   mask-image: linear-gradient(to left, transparent 4px, #000 20px);
 }
@@ -646,8 +646,8 @@
   opacity: 0;
 }
 
-.sb-wt-main.sb-acts-2:hover .sb-text,
-.sb-wt-main.sb-acts-2:focus-within .sb-text {
+.sb-wt-main.sb-acts-2:hover > .sb-row.sb-row-wt .sb-text,
+.sb-wt-main.sb-acts-2:focus-within > .sb-row.sb-row-wt .sb-text {
   -webkit-mask-image: linear-gradient(to left, transparent 30px, #000 46px);
   mask-image: linear-gradient(to left, transparent 30px, #000 46px);
 }

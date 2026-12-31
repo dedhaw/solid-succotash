@@ -196,7 +196,7 @@ function WorkspaceRow({
       <div
         className={
           actions > 3
-            ? "sb-ws-main sb-acted sb-acts-3 sb-acts-4"
+            ? "sb-ws-main sb-acted sb-acts-4"
             : actions > 2
               ? "sb-ws-main sb-acted sb-acts-3"
               : acted
@@ -294,7 +294,11 @@ function WorkspaceRow({
                 type="button"
                 className="ws-iconbtn sb-act sb-act-close"
                 aria-label={`Close workspace ${workspace.name}`}
-                title={nested ? `Close workspace (deletes its ${workspace.worktrees.length} worktrees)` : "Close workspace"}
+                title={
+                  nested
+                    ? `Close workspace (deletes its ${workspace.worktrees.length} worktrees)`
+                    : "Close workspace"
+                }
                 onClick={() => void closeWorkspace(workspace)}
               >
                 <XIcon size={13} />
@@ -374,82 +378,82 @@ function DraftRow({
       rowRef={rowRef}
     >
       <div className="sb-ws-main sb-acted">
-      {/* A press anywhere on the row selects it; the keyboard gets there through the name field, which selects on focus. */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the row holds a field, so it cannot be a button */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: as above */}
-      <div
-        className={selected ? "sb-row sb-row-ws sb-draft sb-sel" : "sb-row sb-row-ws sb-draft"}
-        aria-current={selected ? "true" : undefined}
-        title="This workspace has no worktree yet. Name it to create one, or ask an agent here: it creates one and names it."
-        onClick={() => selectWorkspace(workspace.id)}
-      >
-        <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
-        <span className="sb-text">
-          <input
-            className="sb-branch sb-name"
-            value={name}
-            placeholder="Name this workspace"
-            aria-label="Workspace name"
-            aria-describedby={error ? errorId : undefined}
-            aria-invalid={error ? true : undefined}
-            disabled={busy || row.leaving}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            onChange={(event) => {
-              setName(event.target.value);
-              setError(null);
-            }}
-            onFocus={() => selectWorkspace(workspace.id)}
-            onBlur={() => {
-              // Leaving for another app is not done naming.
-              if (document.hasFocus()) void commit();
-            }}
-            onKeyDown={(event) => {
-              // The Return that picks a word while typing Japanese or Chinese.
-              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void commit();
-              } else if (event.key === "Escape" && (name !== "" || error !== null)) {
-                event.stopPropagation();
-                setName("");
-                setError(null);
-              }
-            }}
-          />
-          {error ? (
-            <span className="sb-sub sb-name-error" id={errorId} role="alert">
-              {error}
-            </span>
-          ) : (
-            <span className="sb-sub">
-              {busy ? "Creating the worktree…" : subtitle(workspace, harness, now)}
-            </span>
-          )}
-        </span>
-        <span className="sb-meta">
-          <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
-          {index >= 0 && index < 9 ? (
-            <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
-          ) : null}
-        </span>
-      </div>
-      <div className="sb-acts">
-        <button
-          type="button"
-          className="ws-iconbtn sb-act sb-act-close"
-          aria-label="Discard the new workspace"
-          title="Discard this workspace (its open tabs move to the main workspace)"
-          disabled={busy}
-          // The press must not take the focus from the name field first: leaving it names the draft.
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => discardDraft(workspace.id)}
+        {/* A press anywhere on the row selects it; the keyboard gets there through the name field, which selects on focus. */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the row holds a field, so it cannot be a button */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: as above */}
+        <div
+          className={selected ? "sb-row sb-row-ws sb-draft sb-sel" : "sb-row sb-row-ws sb-draft"}
+          aria-current={selected ? "true" : undefined}
+          title="This workspace has no worktree yet. Name it to create one, or ask an agent here: it creates one and names it."
+          onClick={() => selectWorkspace(workspace.id)}
         >
-          <XIcon size={13} />
-        </button>
-      </div>
+          <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
+          <span className="sb-text">
+            <input
+              className="sb-branch sb-name"
+              value={name}
+              placeholder="Name this workspace"
+              aria-label="Workspace name"
+              aria-describedby={error ? errorId : undefined}
+              aria-invalid={error ? true : undefined}
+              disabled={busy || row.leaving}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              onChange={(event) => {
+                setName(event.target.value);
+                setError(null);
+              }}
+              onFocus={() => selectWorkspace(workspace.id)}
+              onBlur={() => {
+                // Leaving for another app is not done naming.
+                if (document.hasFocus()) void commit();
+              }}
+              onKeyDown={(event) => {
+                // The Return that picks a word while typing Japanese or Chinese.
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commit();
+                } else if (event.key === "Escape" && (name !== "" || error !== null)) {
+                  event.stopPropagation();
+                  setName("");
+                  setError(null);
+                }
+              }}
+            />
+            {error ? (
+              <span className="sb-sub sb-name-error" id={errorId} role="alert">
+                {error}
+              </span>
+            ) : (
+              <span className="sb-sub">
+                {busy ? "Creating the worktree…" : subtitle(workspace, harness, now)}
+              </span>
+            )}
+          </span>
+          <span className="sb-meta">
+            <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+            {index >= 0 && index < 9 ? (
+              <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
+            ) : null}
+          </span>
+        </div>
+        <div className="sb-acts">
+          <button
+            type="button"
+            className="ws-iconbtn sb-act sb-act-close"
+            aria-label="Discard the new workspace"
+            title="Discard this workspace (its open tabs move to the main workspace)"
+            disabled={busy}
+            // The press must not take the focus from the name field first: leaving it names the draft.
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => discardDraft(workspace.id)}
+          >
+            <XIcon size={13} />
+          </button>
+        </div>
       </div>
     </Row>
   );

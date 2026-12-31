@@ -70,7 +70,8 @@ function MoveMenu({ worktree, from }: { worktree: WorkspaceWorktree; from: Works
   useLayoutEffect(() => {
     if (!open) return;
     const rect = button.current?.getBoundingClientRect();
-    if (rect) setPlace({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
+    if (rect)
+      setPlace({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
     menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
   }, [open]);
 
@@ -182,15 +183,17 @@ function WorktreeRow({
   const acts = Number(movable) + Number(removable);
   return (
     <Row entering={row.entering} leaving={row.leaving} order={at} className="sb-wt">
-      <div className={acts > 1 ? "sb-wt-main sb-acted sb-acts-2" : acts ? "sb-wt-main sb-acted" : "sb-wt-main"}>
+      <div
+        className={
+          acts > 1 ? "sb-wt-main sb-acted sb-acts-2" : acts ? "sb-wt-main sb-acted" : "sb-wt-main"
+        }
+      >
         <button
           type="button"
           className={current ? "sb-row sb-row-wt sb-cur" : "sb-row sb-row-wt"}
           aria-current={current ? "true" : undefined}
           title={
-            pull
-              ? `${worktree.path}\nPull request ${describePull(pull).words}`
-              : worktree.path
+            pull ? `${worktree.path}\nPull request ${describePull(pull).words}` : worktree.path
           }
           onClick={() => selectWorktree(worktree.path)}
         >

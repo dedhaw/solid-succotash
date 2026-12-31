@@ -69,7 +69,9 @@ function closingWorktrees(workspace: Workspace): { path: string; branch: string 
 /** "a (/x), b (/y) and c (/z)". */
 function listOf(worktrees: { path: string; branch: string }[]): string {
   const parts = worktrees.map((worktree) => `${worktree.branch} (${worktree.path})`);
-  return parts.length < 2 ? (parts[0] ?? "") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+  return parts.length < 2
+    ? (parts[0] ?? "")
+    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
 /**
@@ -118,8 +120,7 @@ async function removeAll(
     }
   }
   if (failed.length > 0) {
-    const reason =
-      worktrees.length === 1 ? failed[0]?.replace(/^[^:]*: /, "") : failed.join("; ");
+    const reason = worktrees.length === 1 ? failed[0]?.replace(/^[^:]*: /, "") : failed.join("; ");
     toast(`Could not ${verb} ${what}: ${reason}`);
   } else if (removed.length === 1) toast(`Deleted ${removed[0]}`);
   else if (removed.length > 1) toast(`Deleted ${removed.length} worktrees of ${what}`);
@@ -248,7 +249,9 @@ export async function addWorktree(workspace: Workspace, typed: string): Promise<
   if (!repo || repo.provisional || branch === "" || !isGroup(workspace)) return;
   const created = await createWorktree({ repo: repo.id, branch, workspace: workspace.id });
   if (!(await worktreeListed(created.path))) {
-    throw new Error(`${branch} was created at ${created.path}, but the daemon does not list it yet.`);
+    throw new Error(
+      `${branch} was created at ${created.path}, but the daemon does not list it yet.`,
+    );
   }
   selectWorktree(created.path);
 }

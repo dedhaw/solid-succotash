@@ -7,6 +7,7 @@ import { Overlays } from "../../app/overlays/Overlays";
 import { useShell } from "../../app/store";
 import {
   resetWorkspace,
+  selectWorktree,
   setCloseGuard,
   useWorkspace,
   type Workspace,
@@ -1365,8 +1366,8 @@ describe("Pull requests", () => {
     expect(login).toHaveTextContent("#8");
     expect(screen.queryByRole("button", { name: /^Open pull request/ })).toBeNull();
     // Main has no other action: nothing slides over its row.
-    expect(main.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
-    expect(login.querySelector(".sb-ws-main")).not.toHaveClass("sb-acts-3");
+    expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
+    expect(login?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acts-3");
 
     expect(runCommand("workspace.openPull")).toBe(false);
     act(() => store().selectWorkspace("/code/app-login"));
@@ -1413,9 +1414,9 @@ describe("Pull requests", () => {
     render(<SidebarContents />);
     const [main, login] = rows("Workspaces") as HTMLElement[];
     // Main has no Close and, here, no Reveal: the pull request alone brings the actions.
-    expect(main.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
+    expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
     const action = await screen.findByRole("button", { name: "Open pull request #7 of main" });
-    expect(main.querySelector(".sb-ws-main")).toHaveClass("sb-acted");
+    expect(main?.querySelector(".sb-ws-main")).toHaveClass("sb-acted");
     expect(main).toContainElement(action);
     expect(action).toHaveAttribute("title", "Open pull request #7 (checks passing)");
     expect(within(login as HTMLElement).queryByRole("button", { name: /pull request/ })).toBeNull();
@@ -1495,5 +1496,392 @@ describe("Pull requests", () => {
     expect(screen.queryByRole("button", { name: /pull request/ })).toBeNull();
     expect(useOverlays.getState().toasts).toHaveLength(0);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("A workspace that holds several worktrees", () => {
+  const MAIN_G: Worktree = { ...MAIN, workspace: "main:r1" };
+  const AUTH: Worktree = { ...worktree("/code/app-auth", "auth-rework"), workspace: "ws_a" };
+  const SWARM: Worktree = { ...worktree("/code/app-swarm", "swarm-1"), workspace: "ws_a" };
+  const SOLO: Worktree = { ...worktree("/code/app-solo", "solo"), workspace: "ws_b" };
+
+  /** The repository as a daemon that keeps groups lists it. */
+  const grouped = (
+    a: Worktree[] = [AUTH, SWARM],
+    b: Worktree[] = [SOLO],
+    name: string | null = null,
+  ): RepoWorktrees[] => [
+    {
+      repo: { id: "r1", path: "/code/app", name: "app" },
+      worktrees: [MAIN_G, ...a, ...b].map((each) => ({
+        ...each,
+        workspace: a.includes(each) ? "ws_a" : b.includes(each) ? "ws_b" : "main:r1",
+      })),
+      error: null,
+      workspaces: [
+        { id: "main:r1", name: null, worktrees: ["/code/app"], created_ms: 1 },
+        ...(a.length ? [{ id: "ws_a", name, worktrees: a.map((w) => w.path), created_ms: 2 }] : []),
+        ...(b.length
+          ? [{ id: "ws_b", name: null, worktrees: b.map((w) => w.path), created_ms: 3 }]
+          : []),
+      ],
+    },
+  ];
+
+  function openGrouped(list = grouped()) {
+    store().syncDaemon(list, []);
+    store().openRepo("r1");
+  }
+
+  const nested = (workspace: string) =>
+    within(screen.getByRole("list", { name: `Worktrees of ${workspace}` })).getAllByRole(
+      "listitem",
+    );
+
+  const withOverlays = () =>
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+
+  /** The workspace's own row, not the nested row of the worktree it shares its branch with. */
+  const workspaceButton = (name: string) => {
+    const found = screen
+      .getAllByRole("button", { name: new RegExp(`^${name}`) })
+      .find((button) => button.classList.contains("sb-row-ws"));
+    if (!found) throw new Error(`no workspace row ${name}`);
+    return found;
+  };
+
+  const bodyOf = (init?: RequestInit) => JSON.parse(String(init?.body ?? "null"));
+
+  it("lists its worktrees under its row; a press makes one current and selects the workspace", async () => {
+    openGrouped();
+    render(<SidebarContents />);
+    // Main, the two-worktree workspace, and the one-worktree one, which nests nothing.
+    expect(workspaceButton("auth-rework")).toBeInTheDocument();
+    expect(nested("auth-rework")).toHaveLength(2);
+    expect(screen.queryByRole("list", { name: "Worktrees of solo" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Worktrees of main" })).toBeNull();
+
+    const [auth, swarm] = nested("auth-rework") as HTMLElement[];
+    expect(
+      within(auth as HTMLElement).getByRole("button", { name: /^auth-rework/ }),
+    ).toHaveAttribute("aria-current", "true");
+    await userEvent.click(within(swarm as HTMLElement).getByRole("button", { name: /^swarm-1/ }));
+    expect(store().workspaceId).toBe("ws_a");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-swarm");
+    expect(within(swarm as HTMLElement).getByRole("button", { name: /^swarm-1/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(
+      within(auth as HTMLElement).getByRole("button", { name: /^auth-rework/ }),
+    ).not.toHaveAttribute("aria-current");
+  });
+
+  it("draws each nested worktree's pull request on its own row", async () => {
+    daemon((url) =>
+      url.pathname === "/api/worktrees/pulls"
+        ? json([
+            {
+              repo: "r1",
+              pulls: [
+                {
+                  path: "/code/app-swarm",
+                  branch: "swarm-1",
+                  pull: {
+                    number: 41,
+                    title: "Swarm",
+                    url: "https://github.com/acme/app/pull/41",
+                    state: "open",
+                    draft: false,
+                    checks: "passing",
+                    auto_merge: false,
+                    conflicts: false,
+                    review: null,
+                  },
+                },
+              ],
+              unavailable: null,
+            },
+          ] satisfies RepoPulls[])
+        : undefined,
+    );
+    openGrouped();
+    render(<SidebarContents />);
+    const swarm = nested("auth-rework")[1] as HTMLElement;
+    expect(await within(swarm).findByText("#41")).toBeInTheDocument();
+    expect(within(swarm).getByRole("button", { name: /^swarm-1/ })).toHaveAttribute(
+      "title",
+      expect.stringContaining("Pull request #41"),
+    );
+  });
+
+  it("adds a worktree to a workspace from its row, and makes it the current one", async () => {
+    const NEW: Worktree = worktree("/code/app-solo-2", "solo-2");
+    let created = false;
+    let asked: unknown = null;
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "POST") {
+        created = true;
+        asked = bodyOf(init);
+        return json({ ...NEW, workspace: "ws_b" }, 201);
+      }
+      return json(grouped([AUTH, SWARM], created ? [SOLO, NEW] : [SOLO]));
+    });
+    openGrouped();
+    render(<SidebarContents />);
+    // Not on main: nothing joins main's workspace.
+    expect(screen.queryByRole("button", { name: "Add a worktree to main" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add a worktree to solo" }));
+    const field = screen.getByRole("textbox", { name: "New worktree in solo" });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "solo 2{Enter}");
+
+    await waitFor(() => expect(store().workspaceId).toBe("ws_b"));
+    expect(asked).toEqual({ repo: "r1", branch: "solo-2", workspace: "ws_b" });
+    expect(calls).toContain("POST /api/worktrees");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-solo-2");
+    expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull();
+    expect(nested("solo")).toHaveLength(2);
+  });
+
+  it("says why a worktree could not be added and keeps the field; Escape leaves it", async () => {
+    daemon((url, init) =>
+      url.pathname === "/api/worktrees" && init?.method === "POST"
+        ? json({ code: "invalid", message: "branch solo is checked out already" }, 400)
+        : undefined,
+    );
+    openGrouped();
+    render(<SidebarContents />);
+    await userEvent.click(screen.getByRole("button", { name: "Add a worktree to solo" }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "New worktree in solo" }),
+      "solo{Enter}",
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "branch solo is checked out already",
+    );
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^solo/ })).toHaveFocus();
+  });
+
+  it("moves a nested worktree to another workspace, or to one of its own", async () => {
+    const moves: unknown[] = [];
+    daemon((url, init) => {
+      // The list stays as it was: the row is there for the second move.
+      if (url.pathname === "/api/worktrees") return json(grouped());
+      if (url.pathname !== "/api/workspaces/move") return undefined;
+      moves.push(bodyOf(init));
+      return json({ id: "ws_b", name: null, worktrees: [], created_ms: 3 });
+    });
+    openGrouped();
+    withOverlays();
+
+    const swarm = nested("auth-rework")[1] as HTMLElement;
+    await userEvent.click(
+      within(swarm).getByRole("button", { name: "Move swarm-1 to another workspace" }),
+    );
+    const menu = screen.getByRole("menu", { name: "Move swarm-1 to" });
+    // The other workspaces and one of its own; never main, never its own.
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["solo", "Own workspace"]);
+    expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "solo" }));
+    await waitFor(() =>
+      expect(moves).toEqual([{ repo: "r1", path: "/code/app-swarm", workspace: "ws_b" }]),
+    );
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    await userEvent.click(
+      within(swarm).getByRole("button", { name: "Move swarm-1 to another workspace" }),
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "Own workspace" }));
+    await waitFor(() => expect(moves).toHaveLength(2));
+    expect(moves[1]).toEqual({ repo: "r1", path: "/code/app-swarm", workspace: null });
+  });
+
+  it("closes the Move menu on Escape and on a press outside, moving nothing", async () => {
+    const calls = daemon();
+    openGrouped();
+    render(<SidebarContents />);
+    const button = screen.getByRole("button", { name: "Move swarm-1 to another workspace" });
+    await userEvent.click(button);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    await userEvent.click(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(calls.some((call) => call.includes("/api/workspaces"))).toBe(false);
+  });
+
+  it("says why a move failed", async () => {
+    daemon((url) =>
+      url.pathname === "/api/workspaces/move"
+        ? json({ code: "not_found", message: "no such workspace" }, 404)
+        : undefined,
+    );
+    openGrouped();
+    withOverlays();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Move swarm-1 to another workspace" }),
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "solo" }));
+    expect(
+      await screen.findByText(/^Could not move swarm-1: no such workspace/),
+    ).toBeInTheDocument();
+  });
+
+  it("removes one nested worktree after a confirm, leaving the rest of the workspace", async () => {
+    let removed = false;
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "DELETE") {
+        removed = true;
+        return new Response(null, { status: 204 });
+      }
+      return json(grouped(removed ? [AUTH] : [AUTH, SWARM]));
+    });
+    openGrouped();
+    selectWorktree("/code/app-swarm");
+    withOverlays();
+    await userEvent.click(screen.getByRole("button", { name: "Remove worktree swarm-1" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Remove swarm-1?" });
+    expect(dialog).toHaveTextContent("/code/app-swarm");
+    await userEvent.click(screen.getByRole("button", { name: "Remove and delete folder" }));
+    await waitFor(() =>
+      expect(store().workspaces.find((each) => each.id === "ws_a")?.worktrees).toHaveLength(1),
+    );
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toEqual([
+      "DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-swarm&force=false",
+    ]);
+    // Still in the workspace, now on the worktree that is left.
+    expect(store().workspaceId).toBe("ws_a");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-auth");
+    expect(screen.getByText("Deleted /code/app-swarm")).toBeInTheDocument();
+  });
+
+  it("closing it deletes every worktree after one confirm that lists them, with one ask to force", async () => {
+    let gone = false;
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "DELETE") {
+        if (
+          url.searchParams.get("path") === "/code/app-swarm" &&
+          url.searchParams.get("force") !== "true"
+        ) {
+          return json({ code: "invalid", message: "swarm-1 has uncommitted changes" }, 400);
+        }
+        gone = true;
+        return new Response(null, { status: 204 });
+      }
+      return json(gone ? grouped([]) : grouped());
+    });
+    openGrouped();
+    store().selectWorkspace("ws_a");
+    withOverlays();
+
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace auth-rework" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Close auth-rework?" });
+    expect(dialog).toHaveTextContent("/code/app-auth");
+    expect(dialog).toHaveTextContent("/code/app-swarm");
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folders" }));
+
+    const again = await screen.findByRole("alertdialog", { name: "Delete swarm-1 anyway?" });
+    expect(again).toHaveTextContent("swarm-1 has uncommitted changes");
+    await userEvent.click(screen.getByRole("button", { name: "Delete anyway" }));
+
+    await waitFor(() => expect(store().workspaces.some((each) => each.id === "ws_a")).toBe(false));
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toEqual([
+      "DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-auth&force=false",
+      "DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-swarm&force=false",
+      "DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-swarm&force=true",
+    ]);
+    expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+      "Deleted 2 worktrees of auth-rework",
+    ]);
+    expect(store().workspaceId).toBe("main:r1");
+  });
+
+  it("closing it keeps what git refused when forcing is declined, and says what was deleted", async () => {
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees" || init?.method !== "DELETE") return undefined;
+      return url.searchParams.get("path") === "/code/app-swarm"
+        ? json({ code: "invalid", message: "swarm-1 has uncommitted changes" }, 400)
+        : new Response(null, { status: 204 });
+    });
+    openGrouped();
+    withOverlays();
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace auth-rework" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folders" }));
+    await screen.findByRole("alertdialog", { name: "Delete swarm-1 anyway?" });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+        "Deleted /code/app-auth",
+      ]),
+    );
+    expect(calls.filter((call) => call.includes("force=true"))).toHaveLength(0);
+  });
+
+  it("renames on double-click: Enter keeps the name; F2 and an empty name go back to the branch", async () => {
+    const names: unknown[] = [];
+    let named: string | null = null;
+    const calls = daemon((url, init) => {
+      if (url.pathname === "/api/workspaces/ws_a" && init?.method === "PATCH") {
+        const body = bodyOf(init) as { name: string | null };
+        names.push(body);
+        named = body.name;
+        return json({ id: "ws_a", name: named, worktrees: [], created_ms: 2 });
+      }
+      if (url.pathname === "/api/worktrees") return json(grouped(undefined, undefined, named));
+      return undefined;
+    });
+    openGrouped();
+    render(<SidebarContents />);
+
+    await userEvent.dblClick(workspaceButton("auth-rework"));
+    const field = screen.getByRole("textbox", { name: "Name for workspace auth-rework" });
+    expect(field).toHaveValue("auth-rework");
+    await userEvent.clear(field);
+    await userEvent.type(field, "Auth rework{Enter}");
+    await waitFor(() => expect(workspaceButton("Auth rework")).toHaveFocus());
+    expect(names).toEqual([{ name: "Auth rework" }]);
+    expect(store().workspaces.find((each) => each.id === "ws_a")?.name).toBe("Auth rework");
+
+    fireEvent.keyDown(workspaceButton("Auth rework"), { key: "F2" });
+    await userEvent.clear(screen.getByRole("textbox", { name: "Name for workspace Auth rework" }));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(names).toHaveLength(2));
+    expect(names[1]).toEqual({ name: null });
+
+    // Escape: nothing is asked of the daemon.
+    const before = calls.length;
+    await waitFor(() => expect(workspaceButton("auth-rework")).toBeInTheDocument());
+    await userEvent.dblClick(workspaceButton("auth-rework"));
+    await userEvent.type(screen.getByRole("textbox", { name: /^Name for workspace/ }), "x{Escape}");
+    expect(screen.queryByRole("textbox", { name: /^Name for workspace/ })).toBeNull();
+    expect(calls.slice(before).some((call) => call.startsWith("PATCH"))).toBe(false);
+  });
+
+  it("an older daemon keeps no groups: no Add, Move or rename, and Close deletes the one worktree", async () => {
+    open([MAIN, LOGIN, CART]);
+    render(<SidebarContents />);
+    expect(screen.queryByRole("button", { name: /^Add a worktree/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Move / })).toBeNull();
+    await userEvent.dblClick(screen.getByRole("button", { name: /^feat\/login/ }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("button", { name: /^feat\/login/ }), { key: "F2" });
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });

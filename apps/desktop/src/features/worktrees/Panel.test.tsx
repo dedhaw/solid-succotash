@@ -123,6 +123,102 @@ async function run(id: string) {
   });
 }
 
+describe("Worktrees panel: workspaces", () => {
+  const OTHER = worktree({ path: "/code/app-other", branch: "other" });
+  const SWARM = worktree({ path: "/code/app-swarm", branch: "swarm" });
+  /** As a daemon that keeps workspaces lists it: feature and swarm share one. */
+  const grouped = (): RepoWorktrees => ({
+    ...repo([
+      { ...MAIN, workspace: "main:r1" },
+      { ...FEATURE, workspace: "ws_a" },
+      { ...SWARM, workspace: "ws_a" },
+      { ...OTHER, workspace: "ws_b" },
+    ]),
+    workspaces: [
+      { id: "main:r1", name: null, worktrees: ["/code/app"], created_ms: 1 },
+      {
+        id: "ws_a",
+        name: "Auth",
+        worktrees: ["/code/app-feature", "/code/app-swarm"],
+        created_ms: 2,
+      },
+      { id: "ws_b", name: null, worktrees: ["/code/app-other"], created_ms: 3 },
+    ],
+  });
+
+  it("says which workspace each worktree is in, and moves one to another or to its own", async () => {
+    const fake = daemon({
+      "GET /api/worktrees": { body: [grouped()] },
+      "POST /api/workspaces/move": {
+        body: { id: "ws_b", name: null, worktrees: [], created_ms: 3 },
+      },
+    });
+    render(<WorktreesPanel />);
+    const swarm = (await screen.findByRole("button", { name: "swarm" })).closest(
+      "li",
+    ) as HTMLElement;
+    expect(swarm).toHaveTextContent("In the workspace Auth");
+    const other = screen.getByRole("button", { name: "other" }).closest("li") as HTMLElement;
+    // Unnamed: called by its first worktree's branch.
+    expect(other).toHaveTextContent("In the workspace other");
+
+    // Main cannot move, and is not somewhere to move to.
+    const main = screen.getByRole("button", { name: "main" }).closest("li") as HTMLElement;
+    expect(within(main).queryByRole("combobox")).toBeNull();
+    const menu = within(swarm).getByRole("combobox", { name: "Move swarm to a workspace" });
+    expect(
+      within(menu)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Move to…", "other", "Own workspace"]);
+    // Alone in its workspace: there is no "own" one to move to.
+    expect(
+      within(within(other).getByRole("combobox"))
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Move to…", "Auth"]);
+
+    await userEvent.selectOptions(menu, "ws_b");
+    await waitFor(() => expect(fake.to("POST", "/api/workspaces/move")).toHaveLength(1));
+    expect(fake.to("POST", "/api/workspaces/move")[0]?.body).toEqual({
+      repo: "r1",
+      path: "/code/app-swarm",
+      workspace: "ws_b",
+    });
+    await userEvent.selectOptions(
+      within(swarm).getByRole("combobox", { name: "Move swarm to a workspace" }),
+      "Own workspace",
+    );
+    await waitFor(() => expect(fake.to("POST", "/api/workspaces/move")).toHaveLength(2));
+    expect(fake.to("POST", "/api/workspaces/move")[1]?.body).toMatchObject({ workspace: null });
+  });
+
+  it("says why a move failed", async () => {
+    daemon({
+      "GET /api/worktrees": { body: [grouped()] },
+      "POST /api/workspaces/move": invalid("invalid request: cannot move into main"),
+    });
+    render(<WorktreesPanel />);
+    const swarm = (await screen.findByRole("button", { name: "swarm" })).closest(
+      "li",
+    ) as HTMLElement;
+    await userEvent.selectOptions(within(swarm).getByRole("combobox"), "ws_b");
+    await waitFor(() =>
+      expect(useOverlays.getState().toasts.map((toast) => toast.text)).toContain(
+        "Could not move swarm: cannot move into main",
+      ),
+    );
+  });
+
+  it("shows no workspace and no Move on an older daemon", async () => {
+    daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] } });
+    render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "feature" });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText(/In the workspace/)).toBeNull();
+  });
+});
+
 describe("Worktrees panel", () => {
   it("is registered as a settings page", async () => {
     daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });

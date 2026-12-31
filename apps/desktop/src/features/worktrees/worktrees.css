@@ -325,3 +325,32 @@
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
+
+/* The workspace a worktree is in, and the menu that moves it to another. */
+.wt-ws {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-move {
+  flex: none;
+  max-width: 120px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+}
+
+.wt-move:hover {
+  color: var(--text-soft);
+}
