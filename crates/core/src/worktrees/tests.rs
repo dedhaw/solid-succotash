@@ -140,6 +140,15 @@ async fn adding_a_repo_registers_it_once_and_persists_it() {
     assert_eq!(repo.path, dir.to_str().unwrap());
     assert_eq!(repo.name, "alpha");
 
+    let listed = events.try_recv().unwrap();
+    assert_eq!(
+        (listed.topic.as_str(), listed.kind.as_str()),
+        ("worktrees", "listed")
+    );
+    assert_eq!(
+        listed.payload,
+        json!({ "repo": repo.path, "repo_id": repo.id, "worktrees": [dir] })
+    );
     let event = events.try_recv().unwrap();
     assert_eq!(
         (event.topic.as_str(), event.kind.as_str()),
@@ -830,6 +839,7 @@ async fn a_worktree_made_outside_the_service_is_announced() {
             "path": path,
             "branch": "feature",
             "origin": "external",
+            "shown": false,
             "worktrees": [dir, path],
         })
     );
@@ -893,6 +903,7 @@ async fn a_worktree_made_through_the_service_is_announced_once_as_the_apps() {
             "path": made.path,
             "branch": "feature",
             "origin": "app",
+            "shown": true,
             "worktrees": [dir, made.path],
         })
     );
@@ -972,6 +983,13 @@ async fn repositories_registered_earlier_are_watched_from_the_start() {
     })
     .await
     .expect("a first look within 5s");
+    // Only the list itself is published, for whoever remembers paths.
+    let listed = events.try_recv().unwrap();
+    assert_eq!(listed.kind, "listed");
+    assert_eq!(
+        listed.payload,
+        json!({ "repo": repo.path, "repo_id": repo.id, "worktrees": [dir, before] })
+    );
     assert_eq!(kinds(&mut events), Vec::<String>::new());
 
     let after = fx.root.join("after");
@@ -1027,4 +1045,564 @@ fn a_worktree_git_is_still_creating_is_not_remembered_yet() {
         .map(|worktree| worktree.path)
         .collect();
     assert_eq!(paths, ["/repo", "/kept"]);
+}
+
+// ---------------------------------------------------------------------------
+// One repository is one entry, a worktree is told from a later one at the
+// same path, and the watcher sees more than worktrees coming and going.
+
+/// Neither watches nor polls: the test decides when a repository is looked at.
+fn manual() -> Fixture {
+    Fixture::with(watch::Options {
+        quiet: Duration::from_millis(20),
+        poll: Duration::from_secs(3600),
+        watch: false,
+    })
+}
+
+async fn look_now(fx: &Fixture, repo: &Repo) {
+    let seen = fx.service.inner.seen(&repo.id);
+    let mut seen = seen.lock().await;
+    fx.service
+        .inner
+        .look(repo, &mut seen, None)
+        .await
+        .expect("git lists the worktrees");
+}
+
+/// `git worktree remove X && git worktree add X` between two looks (inside
+/// one quiet period, or one poll when nothing is watched) is a different
+/// worktree at the same path. Whoever is linked to the old one must be told
+/// it went away.
+#[tokio::test]
+async fn a_worktree_replaced_at_the_same_path_between_looks_is_removed_and_created() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    let path_text = path.to_str().unwrap();
+    git(&dir, &["worktree", "add", "-b", "one", path_text]);
+    let mut events = fx.ctx.events.subscribe();
+    look_now(&fx, &repo).await;
+    assert_eq!(kinds(&mut events), ["created", "changed"]);
+
+    git(&dir, &["worktree", "remove", path_text]);
+    git(&dir, &["worktree", "add", "-b", "two", path_text]);
+    look_now(&fx, &repo).await;
+
+    assert_eq!(
+        kinds(&mut events),
+        ["removed", "created", "changed"],
+        "the worktree at {path_text} was removed and another made in its place"
+    );
+}
+
+/// Git names a submodule's main worktree after its git folder
+/// (`<super>/.git/modules/<name>`), not after its checkout.
+#[tokio::test]
+async fn a_submodule_is_registered_as_its_checkout_and_lists_it() {
+    let fx = Fixture::new();
+    let outer = fx.repo("outer");
+    let inner = fx.repo("inner-source");
+    git(
+        &outer,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            inner.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let checkout = outer.join("sub");
+
+    let repo = fx
+        .service
+        .add_repo(checkout.to_str().unwrap())
+        .await
+        .unwrap();
+    let listed = fx.service.worktrees(&repo.id).await.unwrap();
+
+    assert_eq!(
+        (repo.path.as_str(), listed[0].path.as_str()),
+        (checkout.to_str().unwrap(), checkout.to_str().unwrap()),
+        "an agent started in {} matches no listed worktree",
+        checkout.display()
+    );
+}
+
+/// Same for a repository made with `git init --separate-git-dir`.
+#[tokio::test]
+async fn a_repository_with_a_separate_git_dir_is_registered_as_its_checkout() {
+    let fx = Fixture::new();
+    let checkout = fx.root.join("work");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let git_dir = fx.root.join("elsewhere.git");
+    git(
+        &checkout,
+        &[
+            "init",
+            "--quiet",
+            "--initial-branch=main",
+            "--separate-git-dir",
+            git_dir.to_str().unwrap(),
+        ],
+    );
+    git(
+        &checkout,
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    );
+
+    let repo = fx
+        .service
+        .add_repo(checkout.to_str().unwrap())
+        .await
+        .unwrap();
+    let listed = fx.service.worktrees(&repo.id).await.unwrap();
+
+    assert_eq!(
+        (repo.path.as_str(), listed[0].path.as_str()),
+        (checkout.to_str().unwrap(), checkout.to_str().unwrap()),
+    );
+    assert!(fx
+        .service
+        .worktree_root(checkout.to_str().unwrap())
+        .await
+        .is_ok());
+}
+
+/// A repository is registered under the path git gave on that day. When the
+/// same directory later answers to another path (a parent moved and
+/// symlinked back, a case-only rename), the entry follows it: its path stays
+/// the main worktree's path, and adding it again finds the same entry.
+#[tokio::test]
+async fn a_repository_whose_path_changed_form_is_still_one_repository() {
+    let fx = Fixture::new();
+    let home = fx.root.join("code");
+    std::fs::create_dir_all(&home).unwrap();
+    let dir = home.join("alpha");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let repo = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+
+    // `code` moves to another disk and a symlink is left in its place.
+    let moved = fx.root.join("volume");
+    std::fs::rename(&home, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &home).unwrap();
+
+    let again = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    let all = fx.service.list(None).await.unwrap();
+    let mains: Vec<(&str, &str)> = all
+        .iter()
+        .map(|listed| (listed.repo.path.as_str(), listed.worktrees[0].path.as_str()))
+        .collect();
+
+    assert_eq!(again.id, repo.id, "registered twice: {mains:?}");
+    assert_eq!(
+        all.len(),
+        1,
+        "the same worktrees under two repositories: {mains:?}"
+    );
+    assert_eq!(
+        mains[0].0, mains[0].1,
+        "the repository's path is not its main worktree's path"
+    );
+}
+
+/// Two entries for one repository in `repos.json` are read as one. With two,
+/// a worktree the app makes through one entry was seen by the other as made
+/// outside the app, and the agents service could credit it to an agent.
+#[tokio::test]
+async fn a_worktree_the_app_made_is_never_announced_as_external() {
+    let fx = Fixture::polling();
+    let dir = fx.repo("alpha");
+    let path = dir.to_str().unwrap();
+    std::fs::create_dir_all(fx.ctx.data_dir.join("worktrees")).unwrap();
+    std::fs::write(
+        store_path(&fx.ctx),
+        json!([
+            { "id": "one", "path": path, "name": "alpha" },
+            { "id": "two", "path": path, "name": "alpha" },
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: fx.ctx.data_dir.clone(),
+    };
+    let service = Service::with_options(
+        ctx.clone(),
+        watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_millis(30),
+            watch: false,
+        },
+    );
+    assert_eq!(service.repos().len(), 1, "one repository, named twice");
+    let repo = service.repos().remove(0);
+    assert_eq!(repo.id, "one");
+    // It has had its first look.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut events = ctx.events.subscribe();
+
+    service.create(create(&repo, "feature")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let origins: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| event.kind == "created")
+        .map(|event| event.payload["origin"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(origins, ["app"]);
+}
+
+/// The branch a worktree is on is part of what a workspace shows. Checking
+/// out another branch touches only `HEAD` (and `worktrees/<name>/HEAD`).
+#[tokio::test]
+async fn a_branch_switch_is_noticed_without_waiting_for_the_regular_look() {
+    let fx = Fixture::watching();
+    let (dir, _repo) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    let mut events = fx.ctx.events.subscribe();
+    git(
+        &dir,
+        &["worktree", "add", "-b", "feature", path.to_str().unwrap()],
+    );
+    assert_eq!(next_event(&mut events).await.kind, "created");
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+
+    git(&path, &["checkout", "--quiet", "-b", "renamed"]);
+
+    let changed = tokio::time::timeout(Duration::from_secs(3), next_of(&mut events, "changed"))
+        .await
+        .expect("worktrees/changed within 3s of the branch switch");
+    assert_eq!(changed.kind, "changed");
+}
+
+/// However the repository is pointed at, it is registered
+/// once and under git's own spelling of its main worktree.
+#[tokio::test]
+async fn symlinked_and_other_spellings_register_the_same_repository() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    let link = fx.root.join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    // On macOS the temp dir is under /var, a symlink to /private/var.
+    let uncanonical = fx._tmp.path().join("alpha");
+    let dotted = format!("{}/../alpha/", dir.display());
+    let mut spellings = vec![
+        link.to_str().unwrap().to_string(),
+        uncanonical.to_str().unwrap().to_string(),
+        dotted,
+    ];
+    let upper = fx.root.join("ALPHA");
+    if upper.is_dir() {
+        // A case-insensitive file system.
+        spellings.push(upper.to_str().unwrap().to_string());
+    }
+    for spelling in spellings {
+        let again = fx.service.add_repo(&spelling).await.unwrap();
+        assert_eq!(again, repo, "{spelling}");
+    }
+    assert_eq!(fx.service.repos().len(), 1);
+}
+
+/// A worktree the app is asked to make at a path spelled
+/// through a symlink is listed canonically and announced as the app's.
+#[tokio::test]
+async fn a_worktree_made_through_a_symlinked_path_is_the_apps_and_canonical() {
+    let fx = Fixture::new();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let wanted = fx._tmp.path().join("via-link");
+    let mut events = fx.ctx.events.subscribe();
+
+    let mut request = create(&repo, "feature");
+    request.path = Some(wanted.to_str().unwrap().to_string());
+    let made = fx.service.create(request).await.unwrap();
+
+    assert_eq!(made.path, fx.root.join("via-link").to_str().unwrap());
+    let created = next_of(&mut events, "created").await;
+    assert_eq!(created.payload["origin"], "app");
+    assert_eq!(created.payload["path"], json!(made.path));
+}
+
+// ---------------------------------------------------------------------------
+// Which worktrees are the user's workspaces (`shown`).
+
+async fn shown(service: &Service, repo: &Repo) -> Vec<(String, bool)> {
+    let worktrees = service.worktrees(&repo.id).await.unwrap();
+    worktrees
+        .into_iter()
+        .map(|worktree| {
+            let name = Path::new(&worktree.path).file_name().unwrap();
+            (name.to_str().unwrap().to_string(), worktree.shown)
+        })
+        .collect()
+}
+
+fn flags(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+    list.iter()
+        .map(|(name, shown)| (name.to_string(), *shown))
+        .collect()
+}
+
+#[tokio::test]
+async fn only_the_main_worktree_and_those_the_app_or_the_user_made_are_shown() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    // Made by hand, or by some tool: listed, but not a workspace.
+    let outside = fx.root.join("outside");
+    git(
+        &dir,
+        &["worktree", "add", "-b", "theirs", outside.to_str().unwrap()],
+    );
+    let mut events = fx.ctx.events.subscribe();
+    look_now(&fx, &repo).await;
+    let created = events.try_recv().unwrap();
+    assert_eq!(
+        (created.kind.as_str(), &created.payload["shown"]),
+        ("created", &json!(false))
+    );
+
+    // Made through the app.
+    let made = fx.service.create(create(&repo, "mine")).await.unwrap();
+    assert!(made.shown);
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("alpha-mine", true), ("outside", false)])
+    );
+
+    // The user chooses to show the other one, and to hide it again.
+    kinds(&mut events);
+    let outside_text = outside.to_str().unwrap();
+    let now = fx.service.show(outside_text).await.unwrap();
+    assert!(now.shown);
+    assert_eq!(kinds(&mut events), ["changed"]);
+    // Asking twice changes nothing and says nothing.
+    fx.service.show(outside_text).await.unwrap();
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("alpha-mine", true), ("outside", true)])
+    );
+
+    // It is remembered by the next daemon.
+    let restarted = Service::with_options(
+        Context {
+            events: EventBus::new(),
+            data_dir: fx.ctx.data_dir.clone(),
+        },
+        watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_secs(3600),
+            watch: false,
+        },
+    );
+    assert_eq!(
+        shown(&restarted, &repo).await,
+        flags(&[("alpha", true), ("alpha-mine", true), ("outside", true)])
+    );
+    drop(restarted);
+
+    let hidden = fx.service.hide(outside_text).await.unwrap();
+    assert!(!hidden.shown);
+    assert_eq!(kinds(&mut events), ["changed"]);
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("alpha-mine", true), ("outside", false)])
+    );
+    assert!(outside.is_dir(), "hiding touches nothing on disk");
+}
+
+#[tokio::test]
+async fn showing_and_hiding_refuse_what_is_not_a_linked_worktree() {
+    let fx = manual();
+    let (dir, _repo) = fx.registered("alpha").await;
+    let unregistered = fx.repo("beta");
+    let dir_text = dir.to_str().unwrap();
+
+    // A main worktree is always shown.
+    assert!(fx.service.show(dir_text).await.unwrap().shown);
+    assert!(invalid(fx.service.hide(dir_text).await.unwrap_err()).contains("always shown"));
+
+    for path in [
+        dir.join("README.md"),
+        fx.root.join("nowhere"),
+        unregistered.clone(),
+    ] {
+        for result in [
+            fx.service.show(path.to_str().unwrap()).await,
+            fx.service.hide(path.to_str().unwrap()).await,
+        ] {
+            assert!(
+                matches!(result, Err(Error::NotFound(_))),
+                "{}: {result:?}",
+                path.display()
+            );
+        }
+    }
+    assert!(matches!(
+        fx.service.show("relative/path").await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_worktree_an_agent_of_the_app_made_is_shown() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("agents");
+    git(
+        &dir,
+        &["worktree", "add", "-b", "agents", path.to_str().unwrap()],
+    );
+    look_now(&fx, &repo).await;
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("agents", false)])
+    );
+    let mut events = fx.ctx.events.subscribe();
+
+    // What the agents service publishes once it knows whose it is.
+    fx.ctx.events.publish(
+        "agents",
+        "worktree_spawned",
+        json!({
+            "repo": repo.path,
+            "path": path,
+            "branch": "agents",
+            "agent": { "kind": "chat", "id": "c1", "provider": "claude", "worktree": dir },
+        }),
+    );
+
+    let changed = next_event(&mut events).await;
+    assert_eq!(changed.kind, "changed");
+    assert_eq!(changed.payload, json!({ "repo": repo.path }));
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("agents", true)])
+    );
+}
+
+/// Shown is about a worktree, not about a path: when something else removes
+/// it and makes another in its place, that one is not a workspace.
+#[tokio::test]
+async fn a_worktree_made_again_at_a_shown_path_by_something_else_is_not_shown() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let made = fx.service.create(create(&repo, "mine")).await.unwrap();
+    assert!(made.shown);
+
+    git(&dir, &["worktree", "remove", &made.path]);
+    git(&dir, &["worktree", "add", "-b", "theirs", &made.path]);
+    let mut events = fx.ctx.events.subscribe();
+    look_now(&fx, &repo).await;
+
+    let removed = events.try_recv().unwrap();
+    assert_eq!(removed.kind, "removed");
+    let created = events.try_recv().unwrap();
+    assert_eq!(
+        (created.kind.as_str(), &created.payload["shown"]),
+        ("created", &json!(false))
+    );
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("alpha-mine", false)])
+    );
+}
+
+/// The same while the daemon was not running, and a shown worktree that is
+/// simply gone by then is forgotten.
+#[tokio::test]
+async fn what_happened_to_shown_worktrees_while_the_daemon_was_stopped_is_caught_up_with() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let replaced = fx.service.create(create(&repo, "replaced")).await.unwrap();
+    let gone = fx.service.create(create(&repo, "gone")).await.unwrap();
+    let kept = fx.service.create(create(&repo, "kept")).await.unwrap();
+    let file = fx.ctx.data_dir.join("worktrees/shown.json");
+    assert!(std::fs::read_to_string(&file).unwrap().contains(&gone.path));
+
+    git(&dir, &["worktree", "remove", &replaced.path]);
+    git(&dir, &["worktree", "add", "-b", "theirs", &replaced.path]);
+    git(&dir, &["worktree", "remove", &gone.path]);
+
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: fx.ctx.data_dir.clone(),
+    };
+    let mut events = ctx.events.subscribe();
+    let restarted = Service::with_options(
+        ctx.clone(),
+        watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_secs(3600),
+            watch: false,
+        },
+    );
+    // Right from the start, before the first look.
+    assert_eq!(
+        shown(&restarted, &repo).await,
+        flags(&[
+            ("alpha", true),
+            ("alpha-kept", true),
+            ("alpha-replaced", false)
+        ])
+    );
+
+    // Its first look tells everyone what there is now.
+    let listed = next_of(&mut events, "listed").await;
+    assert_eq!(
+        listed.payload,
+        json!({
+            "repo": repo.path,
+            "repo_id": repo.id,
+            "worktrees": [dir, kept.path, replaced.path],
+        })
+    );
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(&kept.path));
+    assert!(!saved.contains(&gone.path) && !saved.contains(&replaced.path));
+}
+
+/// Before there was a list of shown worktrees, every worktree was a
+/// workspace. Starting without one shows only the main worktrees.
+#[tokio::test]
+async fn with_no_record_yet_only_main_worktrees_are_shown() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("earlier");
+    git(
+        &dir,
+        &["worktree", "add", "-b", "earlier", path.to_str().unwrap()],
+    );
+    assert!(!fx.ctx.data_dir.join("worktrees/shown.json").exists());
+
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("earlier", false)])
+    );
+}
+
+/// Locking a worktree writes one file in the folder git keeps for it.
+#[tokio::test]
+async fn a_lock_is_noticed_without_waiting_for_the_regular_look() {
+    let fx = Fixture::watching();
+    let (dir, _repo) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    let mut events = fx.ctx.events.subscribe();
+    git(
+        &dir,
+        &["worktree", "add", "-b", "feature", path.to_str().unwrap()],
+    );
+    assert_eq!(next_event(&mut events).await.kind, "created");
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+
+    git(&dir, &["worktree", "lock", path.to_str().unwrap()]);
+
+    tokio::time::timeout(Duration::from_secs(3), next_of(&mut events, "changed"))
+        .await
+        .expect("worktrees/changed within 3s of the lock");
 }
