@@ -16,6 +16,7 @@ decided, why, and what enforces it.
 | [006](006-workspaces-are-stored-groups-of-worktrees.md) | Workspaces are groups of worktrees, stored by the daemon | Accepted | 2026-12-31 |
 | [007](007-logs-never-hold-what-people-or-agents-wrote.md) | Logs never hold what a person or an agent wrote | Accepted | 2026-12-31 |
 | [008](008-native-access-through-narrow-commands.md) | Native access goes through narrow Rust commands | Accepted | 2026-12-30 |
+| [018](018-a-clis-own-files-are-an-extra.md) | What an agent CLI keeps in its own files is an extra, and only read | Proposed | 2026-12-31 |
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 | [016](016-a-chat-goes-on-after-a-limit-only-as-told.md) | A chat goes on after a usage limit only if a person switched that on | Proposed | 2026-12-31 |
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |

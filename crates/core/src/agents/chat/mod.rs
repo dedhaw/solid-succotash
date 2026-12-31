@@ -33,6 +33,7 @@ mod mcp;
 mod shell;
 mod store;
 mod workflow;
+mod workflow_transcript;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,7 @@ use workspace_protocol::agents::{
     ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
     PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
     QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
+    TranscriptMissing, WorkflowAgentStatus, WorkflowTranscript,
 };
 
 use super::models::{check_effort, validate_effort, validate_model};
@@ -180,6 +182,12 @@ pub enum Update {
     WorkflowProgress {
         key: String,
         progress: WorkflowProgress,
+    },
+    /// The folder in which the provider says it writes what a workflow's
+    /// agents say and do. It stays with the daemon.
+    WorkflowFolder {
+        key: String,
+        dir: String,
     },
     /// Something a sub-agent said. `parent` is the key of its
     /// [`Update::Subagent`].
@@ -835,6 +843,9 @@ struct State {
     shell: shell::Shell,
     /// What it takes to copy this chat, and to be a copy.
     lineage: Lineage,
+    /// Where the transcripts of each workflow's agents are, by the id of its
+    /// item: never told to a client.
+    workflow_dirs: BTreeMap<String, String>,
     /// The first item of the turn that runs, and where the conversation was
     /// when it began. `None` when no turn runs, or if that is not known.
     turn_from: Option<(u64, Option<Point>)>,
@@ -1042,6 +1053,55 @@ impl Service {
         })
     }
 
+    /// What one agent of a workflow said and did, from the provider's own
+    /// files. See [`workflow_transcript`] for what it does without them.
+    pub async fn workflow_transcript(
+        &self,
+        id: &str,
+        item_id: &str,
+        index: u32,
+    ) -> Result<WorkflowTranscript> {
+        let projects = crate::statusline::Sources::detect()
+            .user_dir
+            .map(|dir| dir.join("projects"));
+        self.workflow_transcript_in(projects, id, item_id, index)
+            .await
+    }
+
+    /// `projects`: the folder under which the provider keeps such files.
+    async fn workflow_transcript_in(
+        &self,
+        projects: Option<PathBuf>,
+        id: &str,
+        item_id: &str,
+        index: u32,
+    ) -> Result<WorkflowTranscript> {
+        let entry = self.entry(id)?;
+        let (worktree, dir, agent) = {
+            let state = entry.state.lock().unwrap();
+            let found = state.items.iter().find(|item| item.id == item_id);
+            let Some(ChatItemBody::Workflow { agents, .. }) = found.map(|item| &item.body) else {
+                return Err(Error::NotFound(format!("workflow \"{item_id}\"")));
+            };
+            let agent = agents.iter().find(|agent| agent.index == index);
+            let agent = agent.ok_or_else(|| Error::NotFound(format!("workflow agent {index}")))?;
+            (
+                PathBuf::from(&state.session.home),
+                state.workflow_dirs.get(item_id).cloned(),
+                agent.clone(),
+            )
+        };
+        let (Some(projects), Some(dir), Some(agent_id)) = (projects, dir, agent.id) else {
+            return Ok(workflow_transcript::nothing(TranscriptMissing::NotRecorded));
+        };
+        let running = agent.status == WorkflowAgentStatus::Running;
+        tokio::task::spawn_blocking(move || {
+            workflow_transcript::read(&projects, Path::new(&dir), &agent_id, &worktree, running)
+        })
+        .await
+        .map_err(Error::other)
+    }
+
     /// Starts a provider as a chat in a worktree, with a first message if
     /// `prompt` is given. An `effort` is only checked to be one the CLI has:
     /// [`crate::agents::Service::start_chat`] knows the model's own.
@@ -1179,6 +1239,7 @@ impl Service {
                 activity_told: None,
                 shell: shell::Shell::default(),
                 lineage: Lineage::empty(),
+                workflow_dirs: BTreeMap::new(),
                 turn_from: None,
                 active_ms: now,
                 falling_asleep: false,
@@ -2272,6 +2333,7 @@ impl State {
         saved.resume_refused = self.resume_refused;
         saved.note = self.note.clone();
         saved.untold = self.shell.untold.clone();
+        saved.workflow_dirs = self.workflow_dirs.clone();
         saved.lineage = self.lineage.clone();
         saved.opened_at_ms = self.opened_ms;
         saved.limit_tries = self.limit_tries;
@@ -2617,6 +2679,12 @@ impl State {
                     description: None,
                     status: ToolStatus::Running,
                 });
+            }
+            Update::WorkflowFolder { key, dir } => {
+                if let Some(number) = self.keys.get(&key) {
+                    self.workflow_dirs.insert(format!("i{number}"), dir);
+                    self.store.mark(&self.session.id);
+                }
             }
             Update::WorkflowProgress { key, progress } => {
                 let Some(index) = self.index_of_key(&key) else {
@@ -3406,6 +3474,7 @@ fn restore(
         activity_told: None,
         shell: shell::Shell::default(),
         lineage,
+        workflow_dirs: BTreeMap::new(),
         turn_from: None,
         active_ms: now_ms(),
         falling_asleep: false,
@@ -3416,6 +3485,7 @@ fn restore(
         limit_declined: false,
     };
     state.shell.untold = saved.untold;
+    state.workflow_dirs = saved.workflow_dirs;
     state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;

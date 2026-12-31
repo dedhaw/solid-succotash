@@ -927,6 +927,11 @@ pub struct WorkflowPhase {
 pub struct WorkflowAgent {
     /// Unique in its workflow.
     pub index: u32,
+    /// The provider's own id for it. Absent until it has given one, and then
+    /// there is no transcript to ask for with
+    /// `GET /api/agents/chats/{id}/workflows/{item_id}/agents/{index}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub label: Option<String>,
     /// `index` of its phase. Absent: it belongs to none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -969,6 +974,35 @@ pub enum WorkflowAgentStatus {
     Failed,
     /// Cut short with the workflow.
     Stopped,
+}
+
+/// What one agent of a `workflow` item said and did, as far as the provider's
+/// own files tell: no provider promises them, so there may be nothing.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WorkflowTranscript {
+    /// `user` (its task), `assistant`, `tool`, `subagent` and `notice` items,
+    /// oldest first. Their ids are not those of the chat's items, and their
+    /// `at_ms` is 0: not known.
+    pub items: Vec<ChatItem>,
+    /// True when what came before `items` was left out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Why there is nothing to show. Absent when there is something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<TranscriptMissing>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptMissing {
+    /// The provider did not say where it writes it.
+    NotRecorded,
+    /// There is no file, or not where the provider keeps such files: not
+    /// written yet, or deleted since.
+    NoFile,
+    /// There is a file, and nothing in it is understood: the provider
+    /// writes them another way now.
+    NotUnderstood,
 }
 
 /// A sub-agent of a chat session, as listed in [`ChatSession::subagents`].

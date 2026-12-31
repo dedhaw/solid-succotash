@@ -334,6 +334,10 @@ impl State {
         );
         saved.note = (!notes.is_empty()).then(|| notes.join("\n\n"));
         saved.untold = untold;
+        saved.workflow_dirs = self.workflow_dirs.clone();
+        saved
+            .workflow_dirs
+            .retain(|item, _| number_of(item).is_some_and(|number| number < cut.before));
         let mut points = self.lineage.points.clone();
         points.split_off(&cut.before);
         saved.lineage = Lineage {
