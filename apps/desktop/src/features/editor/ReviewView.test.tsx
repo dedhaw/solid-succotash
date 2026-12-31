@@ -116,6 +116,10 @@ class FakeObserver {
   }
 }
 
+/** A line of a diff by its whole text, which its colours cut into pieces. */
+const line = (text: string) => (_: string, element: Element | null) =>
+  element?.classList.contains("rv-code") === true && element.textContent === text;
+
 /** The section of `path` scrolls near the page. */
 function reveal(path: string) {
   act(() => {
@@ -575,7 +579,7 @@ describe("the review tab", () => {
     diffs["src/c.ts"] = answer("src/c.ts", "@@ -1 +0,0 @@\n-bye\n");
     await review();
     await section("src/a.ts").findByRole("table");
-    await section("src/b.ts").findByText("is src/b.ts");
+    await section("src/b.ts").findByText(line("is src/b.ts"));
     await userEvent.click(section("src/a.ts").getByRole("button", { name: "src/a.ts" }));
     expect(section("src/a.ts").queryByRole("table")).toBeNull();
     await userEvent.click(section("src/c.ts").getByRole("button", { name: /Load diff/ }));
@@ -598,7 +602,7 @@ describe("the review tab", () => {
     expect(listCalls().length).toBe(asked.list + 1);
 
     // The changed file's diff is asked for again; the old one shows until it comes.
-    expect(await section("src/b.ts").findByText("newer text")).toBeInTheDocument();
+    expect(await section("src/b.ts").findByText(line("newer text"))).toBeInTheDocument();
     expect(diffCalls("src/b.ts")).toHaveLength(2);
     expect(await section("src/d.ts").findByRole("table")).toBeInTheDocument();
     // The same element, so the page did not jump; the rest is as it was left.
@@ -660,7 +664,7 @@ describe("the review tab", () => {
     await section("src/a.ts").findByRole("table");
     diffs["src/b.ts"] = undefined;
     await userEvent.click(failed.getByRole("button", { name: /Try again/ }));
-    expect(await failed.findByText("is src/b.ts")).toBeInTheDocument();
+    expect(await failed.findByText(line("is src/b.ts"))).toBeInTheDocument();
     expect(failed.queryByRole("alert")).toBeNull();
   });
 

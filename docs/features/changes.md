@@ -246,7 +246,11 @@ what is uncommitted:
   lines are left out before a hunk and what the hunk is in; a hunk that leaves
   nothing out has none. Added and removed lines stand on a tint of `--ok` or
   `--danger`, stronger under the numbers, and the sign is always there, so
-  colour is not the only mark. Long lines wrap; with wrapping off they scroll
+  colour is not the only mark. The code has the editor's syntax
+  colours, and the words that changed in an edited line are marked
+  (`diffColour.ts`): both come from the diff alone, a hunk at a time, so a hunk
+  that starts inside a comment or a string can be coloured wrongly. Lines over
+  2000 characters stay plain. Long lines wrap; with wrapping off they scroll
   sideways and the numbers and signs stay put. Numbers and signs are not selected
   when text is copied. `parseDiff` in `features/environment/diff.ts` reads the
   diff for both the tab and the tray's preview (`diffLines`).
@@ -282,8 +286,8 @@ what is uncommitted:
 
 ## Not built yet
 
-- The review tab has no syntax colours, no side-by-side view, no word-level
-  marks, and no way to stage, discard or comment on a change.
+- The review tab has no side-by-side view, no way to see the lines a diff
+  leaves out, and no way to stage, discard or comment on a change.
 - No staged/unstaged split, and no comparison with anything but HEAD (a
   branch's changes against `main`, say).
 - No whole-worktree diff in one call: **Review changes** asks per file.
