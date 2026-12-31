@@ -41,6 +41,42 @@ describe("editor store", () => {
     expect(isDirty(tab())).toBe(false);
   });
 
+  it("leaves untouched lines of a mixed-ending file byte-identical", async () => {
+    fetchMock.mockResolvedValueOnce(fileReply("a\r\nb\nc\r\n", 10));
+    await useEditor.getState().open("/repo", "a.txt");
+    expect(tab().content).toBe("a\nb\nc\n");
+
+    // Saved untouched, the file is written back exactly as it was.
+    fetchMock.mockResolvedValueOnce(json({ path: "a.txt", size: 9, modified_ms: 20 }));
+    await useEditor.getState().save(id);
+    expect(JSON.parse(fetchMock.mock.calls[1]?.[1].body).content).toBe("a\r\nb\nc\r\n");
+
+    // Editing the first line leaves the other lines' endings alone.
+    useEditor.getState().edit(id, "A\nb\nc\n");
+    fetchMock.mockResolvedValueOnce(json({ path: "a.txt", size: 9, modified_ms: 30 }));
+    await useEditor.getState().save(id);
+    expect(JSON.parse(fetchMock.mock.calls[2]?.[1].body).content).toBe("A\r\nb\nc\r\n");
+
+    // Two separate edits and a new line: the line between them is still
+    // untouched, and the new line gets the file's usual ending.
+    useEditor.getState().edit(id, "A2\nb\nnew\nc!\n");
+    fetchMock.mockResolvedValueOnce(json({ path: "a.txt", size: 9, modified_ms: 40 }));
+    await useEditor.getState().save(id);
+    expect(JSON.parse(fetchMock.mock.calls[3]?.[1].body).content).toBe("A2\r\nb\nnew\r\nc!\r\n");
+    expect(isDirty(tab())).toBe(false);
+  });
+
+  it("keeps the endings of a file that only uses carriage returns", async () => {
+    fetchMock.mockResolvedValueOnce(fileReply("old\rmac\r", 10));
+    await useEditor.getState().open("/repo", "a.txt");
+    expect(tab().content).toBe("old\nmac\n");
+
+    useEditor.getState().edit(id, "new\nmac\n");
+    fetchMock.mockResolvedValueOnce(json({ path: "a.txt", size: 8, modified_ms: 20 }));
+    await useEditor.getState().save(id);
+    expect(JSON.parse(fetchMock.mock.calls[1]?.[1].body).content).toBe("new\rmac\r");
+  });
+
   it("stays dirty when typing continued while the save was in flight", async () => {
     fetchMock.mockResolvedValueOnce(fileReply("a", 10));
     await useEditor.getState().open("/repo", "a.txt");
@@ -92,6 +128,46 @@ describe("editor store", () => {
     expect(tab().status).toBe("ready");
     expect(tab().content).toBe("my edit");
     expect(tab().notice).toEqual({ kind: "error", message: "a.txt does not exist" });
+  });
+
+  it("closes clean tabs and marks edited ones when their root is gone", async () => {
+    fetchMock.mockResolvedValue(fileReply("v1", 10));
+    await useEditor.getState().open("/repo", "a.txt");
+    await useEditor.getState().open("/repo", "b.txt");
+    await useEditor.getState().open("/other", "a.txt");
+    useEditor.getState().edit(id, "my edit");
+
+    // Saving finds out: the daemon says the root itself is missing.
+    fetchMock.mockResolvedValueOnce(
+      json({ code: "not_found", message: "/repo does not exist" }, 404),
+    );
+    expect(await useEditor.getState().save(id)).toBe(false);
+
+    expect(useEditor.getState().tabs.map((item) => item.id)).toEqual([
+      id,
+      tabId("/other", "a.txt"),
+    ]);
+    expect(tab().gone).toBe("worktree");
+    expect(tab().content).toBe("my edit");
+    expect(tab().saving).toBe(false);
+
+    // Nothing more is sent for a file that has nowhere to go.
+    fetchMock.mockClear();
+    expect(await useEditor.getState().save(id)).toBe(false);
+    await useEditor.getState().reload(id);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a missing file as a missing root", async () => {
+    fetchMock.mockResolvedValueOnce(fileReply("v1", 10));
+    await useEditor.getState().open("/repo", "a.txt");
+    fetchMock.mockResolvedValueOnce(
+      json({ code: "not_found", message: "a.txt does not exist" }, 404),
+    );
+    await useEditor.getState().revalidate(id);
+    fetchMock.mockResolvedValueOnce(json({ path: "", entries: [], truncated: false }));
+    await useEditor.getState().checkRoots();
+    expect(tab().gone).toBeNull();
   });
 
   it("opening the same file twice focuses the existing tab", async () => {

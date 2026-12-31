@@ -13,12 +13,17 @@ and a remote one.
 
 ## What the user gets
 
-- A file tree for the active worktree. Folders load when opened. Files hidden
+- A file tree for the active worktree, named in the "Files" header (a
+  popped-out Editor window has no sidebar to say which one it is). Folders
+  load when opened. Files hidden
   by `.gitignore` are left out unless "Show ignored files" is on; `.git` is
   never shown.
 - Files open in tabs in a CodeMirror editor, with syntax highlighting chosen by
   extension (JS/TS/JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python,
   Rust; anything else is plain text).
+- Tabs stay open when the active worktree changes. A tab whose file is not in
+  the active worktree also shows the name of the worktree (the last segment of
+  its root), so `a.txt` from two worktrees are two different-looking tabs.
 - A dot on the tab marks unsaved changes. Cmd+S / Ctrl+S saves. Closing a tab
   with unsaved changes asks first.
 - If the file changed on disk since it was opened (an agent rewrote it), the
@@ -26,6 +31,17 @@ and a remote one.
 - An open file with no local edits is refreshed from disk when you come back
   to the Editor tab, the window, or that file's tab. The tree refreshes at the
   same moments, and with the refresh button.
+- When a tab's worktree is removed, or the app is pointed at another daemon,
+  the tab is closed if it has no unsaved changes. If it has, it stays, says
+  the file can no longer be saved, and offers **Copy text** or **Discard
+  changes**; nothing more is sent to the daemon for it.
+- Saving keeps the file's line endings: `\r\n`, `\n` or `\r`. In a file that
+  mixes them, every line that was not edited keeps its own ending and new or
+  changed lines get the file's most common one, so a one-line edit is a
+  one-line diff.
+- On a narrow screen (under 700px, as in `app/mobile.css`) the tree and the
+  open files are shown one at a time: the tree first, the file once one is
+  opened, with a back button to the tree.
 - Binary files, files that are not UTF-8, and files over 5 MB are not opened;
   the tab says why.
 - "New file" creates an empty file (and any missing folders) and opens it.
@@ -108,7 +124,13 @@ active worktree.
 
 ## Events
 
-None. The feature neither publishes nor listens to daemon events.
+The feature publishes nothing. It listens to `worktrees` (`changed`) and to
+`connection` (`open`, sent by `lib/events.ts` when the stream reconnects), and
+on either asks the daemon whether the root of each open tab still exists (a
+listing of the root; `404 not_found` with `<root> does not exist` means it is
+gone). The same check runs when the active worktree changes, and a read or
+save that fails that way has the same effect. A change of daemon URL
+(`onDaemonChange`) orphans every open tab.
 
 ## UI notes
 
@@ -116,7 +138,11 @@ None. The feature neither publishes nor listens to daemon events.
   `path`, `initialValue` and `onChange`, and is replaced by a textarea in the
   panel tests.
 - `store.ts` (`useEditor`) holds the open tabs. Text is kept with `\n` line
-  endings; a file that used `\r\n` is saved with `\r\n` again.
+  endings. For a file with mixed endings the tab remembers the ending of each
+  line as saved; on save the lines are matched against the saved ones (common
+  start and end, then longest common subsequence for the edited region) to
+  carry the endings over. A tab with `gone` set is one that can no longer be
+  saved.
 - `theme.ts` builds the editor theme from the CSS variables in
   `app/tokens.css`. Syntax colours reuse One Dark's mapping of syntax tags,
   with each of its colours swapped for a token.
