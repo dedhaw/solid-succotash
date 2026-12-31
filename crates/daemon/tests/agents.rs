@@ -1021,6 +1021,8 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
                 "provider": "claude",
                 "worktree": h.worktree(),
             },
+            // The repository is not registered: no workspace to join.
+            "workspace": "",
         })
     );
     let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
