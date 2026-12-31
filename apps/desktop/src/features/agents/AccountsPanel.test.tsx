@@ -164,7 +164,7 @@ describe("AccountsPanel", () => {
     const daemon = fakeDaemon();
     // An older daemon sends no `can_logout` at all.
     const { can_logout: _, ...old } = claude;
-    daemon.state.providers = [old, { ...agy, can_logout: false }];
+    daemon.state.providers = [old as Provider, { ...agy, can_logout: false }];
     render(<AccountsPanel />);
 
     await screen.findAllByRole("listitem");

@@ -33,6 +33,7 @@ const claude: Provider = {
   version: "2.1.0 (Claude Code)",
   auth: "signed_in",
   can_login: true,
+  can_logout: true,
   builtin: true,
 };
 const codex: Provider = { ...claude, id: "codex", name: "Codex", auth: "signed_out" };

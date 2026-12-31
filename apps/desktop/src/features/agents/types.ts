@@ -10,11 +10,8 @@ export interface Provider {
   auth: AuthStatus;
   /** True when the daemon can start this provider's own sign-in flow. */
   can_login: boolean;
-  /**
-   * True when the daemon can start this provider's own sign-out flow. Absent
-   * on a daemon that predates sign-out: treat that as false.
-   */
-  can_logout?: boolean;
+  /** True when the daemon can start this provider's own sign-out command. */
+  can_logout: boolean;
   /** False for providers the user defined in `agents/providers.toml`. */
   builtin: boolean;
 }
@@ -42,6 +39,7 @@ export interface StartSession {
   title?: string;
 }
 
+/** Answer of both sign-in and sign-out: the terminal the provider's command runs in. */
 export interface LoginStarted {
   terminal_id: string;
 }

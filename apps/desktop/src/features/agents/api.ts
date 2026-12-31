@@ -30,7 +30,10 @@ export function startLogin(providerId: string): Promise<LoginStarted> {
   });
 }
 
-/** Starts the provider's own sign-out flow in a terminal on the daemon's machine. */
+/**
+ * Starts the provider's own sign-out command in a terminal on the daemon's
+ * machine. The app deletes nothing itself.
+ */
 export function startLogout(providerId: string): Promise<LoginStarted> {
   return api<LoginStarted>(`/api/agents/providers/${encodeURIComponent(providerId)}/logout`, {
     method: "POST",
