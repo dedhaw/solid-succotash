@@ -270,6 +270,7 @@ pub fn run() {
             features::browser::browser_cmd,
             features::links::links_cmd,
             features::native::native_cmd,
+            features::scan::scan_cmd,
             features::secrets::secrets_cmd,
             features::windows::windows_cmd,
         ]);
@@ -279,6 +280,9 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(handle_window_event);
+
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(features::scan::plugin());
 
     builder
         .build(tauri::generate_context!())
