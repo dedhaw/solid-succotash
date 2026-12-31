@@ -106,6 +106,25 @@ describe("while the parse after a change is not done", () => {
     expect(doc()).toBe(TWO.replace("|c|", "|cde|"));
   });
 
+  it("takes each undo and redo typed in the cell", async () => {
+    const { doc, enterCell } = openMarkdown(TWO);
+    const cell = await enterCell(2, 0);
+    typeIn(cell, "cd");
+    press("b", { ctrlKey: true });
+    const redone = { ctrlKey: true, shiftKey: true };
+    for (const [keys, text] of [
+      [{ ctrlKey: true }, "cd"],
+      [{ ctrlKey: true }, "c"],
+      [redone, "cd"],
+      [redone, "**cd**"],
+    ] as const) {
+      press("z", keys);
+      expect(cell.isConnected).toBe(true);
+      expect(cell.textContent).toBe(text);
+      expect(doc()).toBe(TWO.replace("|c|", `|${text}|`));
+    }
+  });
+
   it("shows a table's new text at its new place", async () => {
     const { cell, doc, enterCell, settle, view } = openMarkdown(TWO);
     const at = TWO.indexOf("|c|") + 1;
