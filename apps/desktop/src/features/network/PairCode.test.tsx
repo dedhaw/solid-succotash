@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setDaemon } from "../../lib/daemon";
-import { PairCode } from "./PairCode";
+import { PairAddresses } from "./PairCode";
 
 const URL_ = "http://100.64.0.2:7433";
 const CODE = "0123456789abcdef0123456789abcdef";
@@ -36,13 +36,13 @@ afterEach(() => {
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const qr = () => screen.queryByRole("img", { name: "Pairing code" });
 
-async function show() {
-  fireEvent.click(screen.getByRole("button", { name: `Pair a phone with ${URL_}` }));
+async function show(url = URL_) {
+  fireEvent.click(screen.getByRole("button", { name: `Pair a phone with ${url}` }));
   await pass(0);
 }
 
 it("shows a code only after a click, and takes it back when hidden", async () => {
-  const { container } = render(<PairCode url={URL_} />);
+  const { container } = render(<PairAddresses urls={[URL_]} />);
   await pass(5000);
   expect(qr()).toBeNull();
   expect(asked).toEqual([]);
@@ -59,14 +59,14 @@ it("shows a code only after a click, and takes it back when hidden", async () =>
 });
 
 it("takes the code back when the page closes", async () => {
-  const { unmount } = render(<PairCode url={URL_} />);
+  const { unmount } = render(<PairAddresses urls={[URL_]} />);
   await show();
   unmount();
   expect(asked).toEqual(["POST", "DELETE"]);
 });
 
 it("hides a code that was used", async () => {
-  render(<PairCode url={URL_} />);
+  render(<PairAddresses urls={[URL_]} />);
   await show();
   await pass(4000);
   expect(qr()).toBeInTheDocument();
@@ -77,7 +77,7 @@ it("hides a code that was used", async () => {
 });
 
 it("hides a code that has expired", async () => {
-  render(<PairCode url={URL_} />);
+  render(<PairAddresses urls={[URL_]} />);
   await show();
   await pass(120_000);
   expect(qr()).toBeNull();
@@ -86,7 +86,22 @@ it("hides a code that has expired", async () => {
 
 it("says so when the daemon is too old", async () => {
   status = 404;
-  render(<PairCode url={URL_} />);
+  render(<PairAddresses urls={[URL_]} />);
   await show();
   expect(screen.getByRole("alert")).toHaveTextContent("too old");
+});
+
+it("shows one code at a time, and does not take back the new one", async () => {
+  const other = "http://[fd7a::1]:7433";
+  render(<PairAddresses urls={[URL_, other]} />);
+  await show();
+  await show(other);
+  expect(screen.getAllByRole("img", { name: "Pairing code" })).toHaveLength(1);
+  // The first address offers a new code again: its old one no longer works.
+  expect(screen.getByRole("button", { name: `Pair a phone with ${URL_}` })).toBeEnabled();
+  expect(asked).toEqual(["POST", "POST"]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide the code" }));
+  expect(qr()).toBeNull();
+  expect(asked).toEqual(["POST", "POST", "DELETE"]);
 });

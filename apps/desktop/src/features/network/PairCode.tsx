@@ -10,16 +10,20 @@ const POLL_MS = 2000;
 type View =
   | { state: "hidden" }
   | { state: "making" }
-  | { state: "shown"; code: string; until: number }
-  | { state: "over"; message: string }
-  | { state: "failed"; message: string };
+  | { state: "shown"; url: string; code: string; until: number }
+  | { state: "over"; url: string; message: string }
+  | { state: "failed"; url: string; message: string };
 
 /**
- * A QR code that connects a phone to the daemon at `url`. It is a secret while
- * it works, so it appears only after a click, and goes when it was used, when
- * its two minutes are over, and with this page.
+ * The addresses a phone can reach this daemon at, each with a button for a QR
+ * code that connects it there. The code is a secret while it works, so it
+ * appears only after a click, and goes when it was used, when its two minutes
+ * are over, and with this page.
+ *
+ * One list and not one component per address: the daemon keeps one code, so
+ * a code for the second address ends the one for the first.
  */
-export function PairCode({ url }: { url: string }) {
+export function PairAddresses({ urls }: { urls: string[] }) {
   const [view, setView] = useState<View>({ state: "hidden" });
   const alive = useRef(true);
   const shown = useRef(false);
@@ -38,18 +42,19 @@ export function PairCode({ url }: { url: string }) {
     };
   }, [cancel]);
 
-  const show = async () => {
+  const show = async (url: string) => {
     setView({ state: "making" });
     try {
       const made = await api<Code>("/api/pair", { method: "POST" });
       if (!alive.current) return cancel();
       const until = Date.now() + made.expires_in_seconds * 1000;
-      setView({ state: "shown", code: made.code, until });
+      setView({ state: "shown", url, code: made.code, until });
     } catch (error) {
       if (!alive.current) return;
       const old = error instanceof DaemonError && error.status === 404;
       setView({
         state: "failed",
+        url,
         message: old
           ? "The daemon on this machine is too old to pair a phone. Update it, or enter the address and token on the phone."
           : "Could not make a code. Try again.",
@@ -62,7 +67,11 @@ export function PairCode({ url }: { url: string }) {
     if (until === null) return;
     const timer = setInterval(() => {
       if (Date.now() >= until) {
-        setView({ state: "over", message: "The code has expired." });
+        setView((now) =>
+          now.state === "shown"
+            ? { state: "over", url: now.url, message: "The code has expired." }
+            : now,
+        );
         return;
       }
       api<PairStatus>("/api/pair")
@@ -70,7 +79,11 @@ export function PairCode({ url }: { url: string }) {
           if (!alive.current || waiting) return;
           setView((now) =>
             now.state === "shown" && now.until === until
-              ? { state: "over", message: "The code was used. Your phone should be connected." }
+              ? {
+                  state: "over",
+                  url: now.url,
+                  message: "The code was used. Your phone should be connected.",
+                }
               : now,
           );
         })
@@ -79,53 +92,63 @@ export function PairCode({ url }: { url: string }) {
     return () => clearInterval(timer);
   }, [until]);
 
-  if (view.state === "shown") {
-    return (
-      <div className="net-pair">
-        <Qr text={pairLink({ url, code: view.code })} />
-        <div className="net-pair-text">
-          <p className="net-note">
-            Point your iPhone's Camera at this code, with Workspace and the same VPN on the phone.
-            It connects to <code>{url}</code>.
-          </p>
-          <p className="net-note">
-            Whoever scans it can use this machine as you do. It works once, for two minutes.
-          </p>
-          <button
-            type="button"
-            className="net-button"
-            onClick={() => {
-              cancel();
-              setView({ state: "hidden" });
-            }}
-          >
-            Hide the code
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const hide = () => {
+    cancel();
+    setView({ state: "hidden" });
+  };
+
   return (
-    <div className="net-pair-ask">
-      <button
-        type="button"
-        className="net-button"
-        aria-label={`Pair a phone with ${url}`}
-        disabled={view.state === "making"}
-        onClick={show}
-      >
-        Pair a phone
-      </button>
-      {view.state === "over" ? (
-        <span className="net-note" role="status">
-          {view.message}
-        </span>
-      ) : null}
-      {view.state === "failed" ? (
-        <span className="net-error" role="alert">
-          {view.message}
-        </span>
-      ) : null}
+    <ul className="net-addresses">
+      {urls.map((url) => (
+        <li key={url}>
+          <code>{url}</code>
+          {view.state === "shown" && view.url === url ? (
+            <Shown url={url} code={view.code} onHide={hide} />
+          ) : (
+            <div className="net-pair-ask">
+              <button
+                type="button"
+                className="net-button"
+                aria-label={`Pair a phone with ${url}`}
+                disabled={view.state === "making"}
+                onClick={() => show(url)}
+              >
+                Pair a phone
+              </button>
+              {view.state === "over" && view.url === url ? (
+                <span className="net-note" role="status">
+                  {view.message}
+                </span>
+              ) : null}
+              {view.state === "failed" && view.url === url ? (
+                <span className="net-error" role="alert">
+                  {view.message}
+                </span>
+              ) : null}
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Shown({ url, code, onHide }: { url: string; code: string; onHide: () => void }) {
+  return (
+    <div className="net-pair">
+      <Qr text={pairLink({ url, code })} />
+      <div className="net-pair-text">
+        <p className="net-note">
+          Point your iPhone's Camera at this code, with Workspace and the same VPN on the phone. It
+          connects to <code>{url}</code>.
+        </p>
+        <p className="net-note">
+          Whoever scans it can use this machine as you do. It works once, for two minutes.
+        </p>
+        <button type="button" className="net-button" onClick={onHide}>
+          Hide the code
+        </button>
+      </div>
     </div>
   );
 }

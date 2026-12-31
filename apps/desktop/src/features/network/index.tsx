@@ -24,7 +24,7 @@ import {
 } from "./machines";
 import "./network.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
-import { PairCode } from "./PairCode";
+import { PairAddresses } from "./PairCode";
 import type { Peer, PeersResponse, ProviderStatus, SelfInfo } from "./types";
 
 function useDaemonTarget(): DaemonTarget {
@@ -302,14 +302,7 @@ function ThisMachine({ info, embedded }: { info: SelfInfo | null; embedded: bool
           To use <strong>{info.hostname}</strong> from another device, enter one of these addresses
           there, with the token its daemon was started with:
         </p>
-        <ul className="net-addresses">
-          {reachable.map((address) => (
-            <li key={address.url}>
-              <code>{address.url}</code>
-              <PairCode url={address.url} />
-            </li>
-          ))}
-        </ul>
+        <PairAddresses urls={reachable.map((address) => address.url)} />
       </div>
     );
   }
