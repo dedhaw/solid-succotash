@@ -241,10 +241,14 @@ pub enum ToolKind {
 pub enum ToolStatus {
     Running,
     Done,
-    /// It reported an error, was interrupted, or the agent died first.
+    /// It reported an error, or the agent died first.
     Failed,
     /// A person (or a permission rule) refused it. It did not run.
     Denied,
+    /// It was cut short while it ran, and not by an error: the user
+    /// interrupted the turn or stopped the chat, or the app restarted. A
+    /// daemon older than this status says `failed` for these.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

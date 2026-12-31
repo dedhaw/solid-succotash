@@ -272,6 +272,14 @@ describe("summarize", () => {
     });
   });
 
+  it("does not count a call the user cut short as failed", () => {
+    const summary = summarize([
+      unit(tool("a", { status: "stopped" })),
+      unit(tool("b", { status: "failed" })),
+    ]);
+    expect(summary).toMatchObject({ text: "Ran 2 commands", failed: 1, denied: 0 });
+  });
+
   it("counts a sub-agent once, whatever it called, and no request", () => {
     const summary = summarize([
       unit(agent("g"), [unit(tool("a", { status: "failed" })), unit(tool("b"))]),
