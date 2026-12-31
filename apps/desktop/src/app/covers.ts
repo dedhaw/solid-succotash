@@ -31,9 +31,9 @@ interface Cover {
 }
 
 interface CoverState {
-  /** Open covers, the newest last. */
+  /** Open covers, the one on top last. */
   covers: Cover[];
-  /** Set when the newest one closed, until the keyboard has been given back. */
+  /** Set when the one on top closed, until the keyboard has been given back. */
   closed: Cover | null;
 }
 
@@ -72,12 +72,20 @@ export function useCover(
       element: element.current,
       before: before.current,
     };
-    useCovers.setState((state) => ({ covers: [...state.covers, cover], closed: null }));
+    // The loader is drawn under every other cover, also under one that was open before it.
+    const under = kind === "opening" ? useCovers.getState().covers[0] : undefined;
+    if (under) cover.before = under.before;
+    useCovers.setState(({ covers }) => ({
+      covers: under
+        ? [cover, { ...under, before: cover.element }, ...covers.slice(1)]
+        : [...covers, cover],
+      closed: null,
+    }));
     // Only while open: a press on a sidebar that can always take the focus would take it from the view.
     const reachable = cover.element?.hasAttribute("tabindex");
     if (!reachable) cover.element?.setAttribute("tabindex", "-1");
     cover.element?.setAttribute("data-cover", kind);
-    if (!cover.element?.contains(document.activeElement)) focus(cover.element);
+    if (!under && !cover.element?.contains(document.activeElement)) focus(cover.element);
     return () => {
       cover.element?.removeAttribute("data-cover");
       if (!reachable) cover.element?.removeAttribute("tabindex");

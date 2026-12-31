@@ -1098,7 +1098,9 @@ useCover("dialog", open, element);
   a touch screen, where that would bring the keyboard up). Something that took
   the focus as the cover closed keeps it.
 - Covers stack. Escape is for the one on top (`topCover()`); one that closes
-  under another leaves the way back to the view.
+  under another leaves the way back to the view. `opening` is always at the
+  bottom, as it is drawn: a repository that opens behind Settings takes nothing
+  from it.
 - App shortcuts that act on what is hidden do nothing: see "Shortcuts" in
   docs/features/commands.md.
 - Text that loses the focus loses the selection too: WebKit types into the

@@ -19,14 +19,18 @@ import { useRepoOpening, useRepoPrompt } from "./workspace/sync";
 vi.mock("../features/terminal/Xterm", () => ({
   Xterm: ({ ref, label }: XtermProps) => {
     const field = useRef<HTMLTextAreaElement>(null);
-    useImperativeHandle(ref as Ref<XtermHandle>, () => ({
-      write: () => {},
-      reset: () => {},
-      focus: () => field.current?.focus(),
-      paste: () => {},
-      fit: () => {},
-      size: () => ({ cols: 80, rows: 24 }),
-    }));
+    useImperativeHandle(
+      ref as Ref<XtermHandle>,
+      () =>
+        // Cast: only what these tests reach, so a new member of the handle does not break them.
+        ({
+          write: () => {},
+          reset: () => {},
+          focus: () => field.current?.focus(),
+          fit: () => {},
+          size: () => ({ cols: 80, rows: 24 }),
+        }) as Partial<XtermHandle> as XtermHandle,
+    );
     return <textarea ref={field} className="xterm-helper-textarea" aria-label={label} />;
   },
 }));
@@ -227,6 +231,31 @@ describe("covers", () => {
     act(() => useShell.getState().closeSettings());
     expect(topCover()).toBe("dialog");
     act(() => settleConfirm(false));
+    expect(field).toHaveFocus();
+  });
+
+  it("a repository that opens behind Settings leaves it the keyboard and Escape", async () => {
+    const field = await over("agent");
+    const load = (opening: unknown) => useRepoOpening.setState({ opening: opening as never });
+    act(() => useShell.getState().openSettings("network"));
+    const address = screen.getByLabelText("Address");
+    act(() => address.focus());
+    act(() => load({ name: "site" }));
+    expect(address).toHaveFocus();
+    await pressEscape();
+    // Settings has gone; the loader it was over still keeps the view out of reach.
+    expect(topCover()).toBe("opening");
+    await userEvent.keyboard("rm");
+    expect(field.value).toBe("ab");
+    act(() => load(null));
+    expect(field).toHaveFocus();
+
+    // The other way round: loaded first, then Settings closes.
+    act(() => useShell.getState().openSettings("network"));
+    act(() => load({ name: "site" }));
+    act(() => load(null));
+    expect(topCover()).toBe("settings");
+    await pressEscape();
     expect(field).toHaveFocus();
   });
 
