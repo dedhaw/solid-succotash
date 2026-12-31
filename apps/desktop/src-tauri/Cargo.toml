@@ -31,3 +31,8 @@ workspace-daemon.workspace = true
 # The folder picker. Called from Rust only (features/native.rs); no dialog
 # permission is granted to the UI in capabilities/.
 tauri-plugin-dialog = "2"
+# In-app updates. Called from Rust only (features/updates.rs); no updater
+# permission is granted to the UI in capabilities/ (ADR-008, ADR-024).
+tauri-plugin-updater = "2"
+semver = "1"
+time = { version = "0.3", features = ["formatting"] }

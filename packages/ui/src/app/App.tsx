@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { DrawerScrim, useDrawer } from "../features/mobile/drawer";
-import { featuresIn, findFeature, features as registry } from "../features/registry";
+import { findFeature, features as registry, useFeaturesIn } from "../features/registry";
 import { Welcome } from "../features/welcome/Welcome";
 import { CommandLayer, isComposing } from "./commands";
 import { useDaemonConnection } from "./connection";
@@ -30,7 +30,7 @@ function SettingsView() {
   const settings = useShell((state) => state.settings);
   const openSettings = useShell((state) => state.openSettings);
   const closeSettings = useShell((state) => state.closeSettings);
-  const panels = featuresIn("settings");
+  const panels = useFeaturesIn("settings");
   const open = settings !== null;
   const dialog = useRef<HTMLDivElement>(null);
   useCover("settings", open, dialog);
@@ -59,7 +59,8 @@ function SettingsView() {
     strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
   }, [settings]);
   if (settings === null) return null;
-  const current = findFeature(settings) ?? panels[0];
+  // A section that does not exist here (see `FeatureDef.available`) is the first one.
+  const current = panels.find((feature) => feature.id === settings) ?? panels[0];
 
   return (
     <div className="settings" role="dialog" aria-label="Settings" ref={dialog}>

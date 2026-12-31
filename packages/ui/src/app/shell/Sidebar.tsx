@@ -2,12 +2,15 @@
  * The sidebar: ONE box that is either the small pill (Account and Settings,
  * bottom left) or the full tray. It never unmounts, so the pill can grow into
  * the tray: the box changes size, the footer buttons travel by transform, and
- * the contents are laid out at the tray's full width all along.
+ * the contents are laid out at the tray's full width all along. The version
+ * pill between the two buttons (features/updates) is the tray's alone: it
+ * stays where it is and fades.
  *
  * What the tray lists is the sidebar feature's: features/sidebar.
  */
 import { useRef, useState } from "react";
 import { SidebarContents } from "../../features/sidebar/SidebarContents";
+import { VersionPill } from "../../features/updates/VersionPill";
 import { useCover } from "../covers";
 import { SettingsIcon } from "../icons/settings";
 import { UserIcon } from "../icons/ws";
@@ -55,6 +58,8 @@ export function Sidebar({
       >
         <UserIcon size={18} strokeWidth={1.7} />
       </button>
+      {/* Between the two, in the tray only: the pill has no room for it. */}
+      <VersionPill shown={contentsShown} />
       <button
         type="button"
         className="sb-foot sb-settings"
