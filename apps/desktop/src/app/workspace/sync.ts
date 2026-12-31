@@ -13,7 +13,7 @@ import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
 import { toast } from "../overlays";
 import { useShell, windowRole } from "../store";
-import { describeWorktree, forgetDaemon, useWorkspace } from "./store";
+import { describeWorktree, draftOfChat, forgetDaemon, useWorkspace } from "./store";
 
 let latestWorktrees = 0;
 let latestSessions = 0;
@@ -62,6 +62,20 @@ export async function refreshOpeners(): Promise<void> {
   } catch {
     // An older daemon: only an agent that is still listed is known as the opener.
   }
+}
+
+/**
+ * Asks for the list until it holds the worktree at `path`, which was just
+ * created: an answer that was already on its way may not have it. False if it
+ * never shows up.
+ */
+export async function worktreeListed(path: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await refreshWorktrees();
+    if (describeWorktree(path)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return false;
 }
 
 /** The agent named in `agents`/`worktree_spawned`. */
@@ -162,6 +176,21 @@ async function settle(agentId: string): Promise<void> {
 }
 
 /**
+ * The agent of a draft workspace made its worktree: the draft becomes that
+ * workspace, under the name the agent gave it. Selected, it stays selected
+ * with the agent's tab in front; otherwise a toast offers to show it.
+ */
+async function draftSpawned(draftId: string, made: WorktreeSpawned): Promise<void> {
+  const selected = useWorkspace.getState().workspaceId === draftId;
+  const resolved =
+    (await worktreeListed(made.path)) && useWorkspace.getState().resolveDraft(draftId, made.path);
+  const shown = useWorkspace.getState().workspaceId;
+  const here = resolved && selected && shown !== null && samePath(shown, made.path);
+  if (here) showAgentTab(shown, made.agent);
+  sayOpened(made, !here);
+}
+
+/**
  * An agent created a worktree: its row appears. If the user is watching that
  * agent (its workspace is the selected one), the window follows it into the
  * new workspace, unless more worktrees follow at once. Otherwise the selected
@@ -184,6 +213,12 @@ function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
       worktree: typeof agent.worktree === "string" ? agent.worktree : "",
     },
   };
+  // The first worktree of a chat that began in a draft is that draft's.
+  const draft = made.agent.kind === "chat" ? draftOfChat(made.agent.id) : undefined;
+  if (draft !== undefined && windowRole() !== "pop-out") {
+    void draftSpawned(draft, made);
+    return;
+  }
   const waiting = settling.get(made.agent.id);
   if (waiting) {
     waiting.made.push(made);

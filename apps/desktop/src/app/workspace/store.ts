@@ -36,6 +36,7 @@ import {
   moveTab,
   type OpenOptions,
   openTab,
+  type Pane,
   type PaneState,
   patchTab,
   reopenTab,
@@ -74,7 +75,23 @@ export interface Workspace {
    * known after that agent's session is gone.
    */
   opener?: string | null;
+  /**
+   * Set on a workspace that has no worktree yet (a draft, the sidebar's "+").
+   * Its `id` starts with `DRAFT_PREFIX`, its `path` is the repository's main
+   * worktree (where an agent asked here starts, until it has made the
+   * worktree) and its `branch` is `DRAFT_LABEL`. `chats`: ids of the chats
+   * started in it, oldest first.
+   */
+  draft?: { chats: string[] };
 }
+
+/** What a draft workspace's id starts with. No worktree path does. */
+export const DRAFT_PREFIX = "draft:";
+/** What stands for a draft's name where a branch is shown. */
+export const DRAFT_LABEL = "New workspace";
+
+export const isDraftId = (id: string | null | undefined): boolean =>
+  typeof id === "string" && id.startsWith(DRAFT_PREFIX);
 
 export interface RepoRef {
   id: string;
@@ -128,6 +145,27 @@ export interface WorkspaceState extends PaneState {
    */
   closeRepo: () => void;
   selectWorkspace: (workspaceId: string) => void;
+  /**
+   * Adds a workspace with no name and no worktree to the open repository,
+   * selects it and shows an agent tab. Nothing is created on disk. Returns
+   * its id, or null when there is no confirmed repository to add it to.
+   */
+  newDraft: () => string | null;
+  /** A chat was started in a draft: it is that draft's from now on. */
+  noteDraftChat: (draftId: string, chatId: string) => void;
+  /**
+   * Drops a draft. Nothing was on disk; a chat started in it stays where its
+   * agent ran, in the main worktree. If it was selected, the workspace used
+   * before it shows.
+   */
+  discardDraft: (draftId: string) => void;
+  /**
+   * A draft got its worktree (the user named it, or its agent made one): the
+   * draft's row becomes that workspace, its tabs go with it, and it stays
+   * selected if it was. False when the daemon's list does not hold `path`
+   * yet: refresh the list first.
+   */
+  resolveDraft: (draftId: string, path: string) => boolean;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
 
@@ -292,11 +330,26 @@ function repoKey(repo: RepoRef): string {
 function restore(repo: RepoRef): Pick<WorkspaceState, keyof PaneState | "trayTab"> | null {
   if (windowRole() !== "main") return null;
   const saved = load().repos[repoKey(repo)];
-  const panes = sanitizePanes(saved);
-  if (!panes) return null;
+  const clean = sanitizePanes(saved);
+  if (!clean) return null;
+  // A draft does not outlive the window: a tab that was pinned to one follows the selection.
+  const panes: PaneState = clean.panes.some((pane) => pane.tabs.some((tab) => isDraftId(tab.ws)))
+    ? { ...clean, panes: clean.panes.map((pane) => retarget(pane, isDraftId, null)) }
+    : clean;
   return {
     ...panes,
     trayTab: typeof saved?.trayTab === "string" ? saved.trayTab : "files",
+  };
+}
+
+/** Points the agent tabs pinned to a matching workspace at another one (null: the selected one). */
+function retarget(pane: Pane, from: (ws: string) => boolean, to: string | null): Pane {
+  if (!pane.tabs.some((tab) => typeof tab.ws === "string" && from(tab.ws))) return pane;
+  return {
+    ...pane,
+    tabs: pane.tabs.map((tab) =>
+      typeof tab.ws === "string" && from(tab.ws) ? { ...tab, ws: to } : tab,
+    ),
   };
 }
 
@@ -322,6 +375,33 @@ let openers: SpawnedWorktree[] = [];
 /** When each chat that is working (or waiting on a person) began that turn, by chat id. */
 let chatSince: Record<string, number> = {};
 let statusOverrides: Record<string, WorkspaceStatus> = {};
+
+/** A workspace that has no worktree yet. Kept by this window only, never saved. */
+interface Draft {
+  id: string;
+  /** Id of the repository it was added to. */
+  repo: string;
+  /** That repository's main worktree: where its agent starts. */
+  base: string;
+  chats: string[];
+}
+let drafts: Draft[] = [];
+let draftCount = 0;
+/** The worktree each resolved draft became, by draft id. */
+const became = new Map<string, string>();
+
+/**
+ * The worktree a draft became once it was named or its agent made one.
+ * Undefined for a draft that is still one, was discarded, or never was.
+ */
+export function draftBecame(draftId: string | null | undefined): string | undefined {
+  return typeof draftId === "string" ? became.get(draftId) : undefined;
+}
+
+/** The draft that owns a chat, if the chat was started in one that is still a draft. */
+export function draftOfChat(chatId: string): string | undefined {
+  return drafts.find((draft) => draft.chats.includes(chatId))?.id;
+}
 
 /** One agent in a worktree, started in a terminal or as a chat. */
 interface Run {
@@ -373,18 +453,34 @@ function runsIn(path: string): Run[] {
         since: session.started_at_ms,
       }),
     );
-  const chat = chats
-    .filter((session) => worksIn(session, path))
-    .map(
-      (session): Run => ({
-        provider: session.provider,
-        started: session.started_at_ms,
-        // A request nobody answered yet is what "needs" means, whatever the status says.
-        status: session.pending.length > 0 ? "needs" : (CHAT_STATUS[session.status] ?? "idle"),
-        since: chatSince[session.id] ?? session.updated_at_ms,
-      }),
-    );
+  const chat = chats.filter((session) => worksIn(session, path)).map(chatRun);
   return [...terminal, ...chat].sort((a, b) => b.started - a.started);
+}
+
+function chatRun(session: ChatSession): Run {
+  return {
+    provider: session.provider,
+    started: session.started_at_ms,
+    // A request nobody answered yet is what "needs" means, whatever the status says.
+    status: session.pending.length > 0 ? "needs" : (CHAT_STATUS[session.status] ?? "idle"),
+    since: chatSince[session.id] ?? session.updated_at_ms,
+  };
+}
+
+/** What a workspace shows of the agents in it, newest first: someone waiting beats someone working. */
+function summary(here: Run[]): Pick<Workspace, "harness" | "status" | "since"> {
+  const newest = here[0];
+  const waiting = here.find((run) => run.status === "needs");
+  const working = here.find((run) => run.status === "working");
+  const active = waiting ?? working;
+  let status: WorkspaceStatus = "idle";
+  if (active) status = active.status;
+  else if (newest) status = newest.status;
+  return {
+    harness: (active ?? newest)?.provider ?? null,
+    status,
+    since: active ? active.since : null,
+  };
 }
 
 function branchOf(worktree: RepoWorktrees["worktrees"][number]): string {
@@ -395,27 +491,53 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
   return entry.worktrees
     .filter((worktree) => !worktree.bare && !worktree.prunable)
     .map((worktree): Workspace => {
-      const here = runsIn(worktree.path);
-      const newest = here[0];
-      // Someone waiting beats someone working; otherwise the newest agent says.
-      const waiting = here.find((run) => run.status === "needs");
-      const working = here.find((run) => run.status === "working");
-      const active = waiting ?? working;
-      let status: WorkspaceStatus = "idle";
-      if (active) status = active.status;
-      else if (newest) status = newest.status;
+      const shown = summary(runsIn(worktree.path));
       return {
         id: worktree.path,
         branch: branchOf(worktree),
         path: worktree.path,
-        harness: (active ?? newest)?.provider ?? null,
-        status: statusOverrides[worktree.path] ?? status,
+        harness: shown.harness,
+        status: statusOverrides[worktree.path] ?? shown.status,
         main: worktree.main,
-        since: active ? active.since : null,
+        since: shown.since,
         opener: openerOf(worktree.path),
       };
     })
     .sort((a, b) => Number(b.main) - Number(a.main));
+}
+
+/** The drafts of a repository as workspaces, oldest first. They say what their own chats do. */
+function draftsOf(repoId: string): Workspace[] {
+  return drafts
+    .filter((draft) => draft.repo === repoId)
+    .map((draft): Workspace => {
+      const runs = chats
+        .filter((session) => draft.chats.includes(session.id))
+        .map(chatRun)
+        .sort((a, b) => b.started - a.started);
+      return {
+        id: draft.id,
+        branch: DRAFT_LABEL,
+        path: draft.base,
+        ...summary(runs),
+        main: false,
+        opener: null,
+        draft: { chats: draft.chats },
+      };
+    });
+}
+
+/** What the window lists for a repository: its worktrees, main first, then its drafts. */
+function shownWorkspaces(entry: RepoWorktrees): Workspace[] {
+  const own = draftsOf(entry.repo.id);
+  return own.length > 0 ? [...workspacesOf(entry), ...own] : workspacesOf(entry);
+}
+
+/** The draft that is selected, if the selected workspace is one. */
+function selectedDraft(): Draft | undefined {
+  const { workspaceId, repo } = useWorkspace.getState();
+  if (!isDraftId(workspaceId)) return undefined;
+  return drafts.find((draft) => draft.id === workspaceId && draft.repo === repo?.id);
 }
 
 function entryOf(path: string): RepoWorktrees | undefined {
@@ -435,6 +557,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.status === other.status &&
         (workspace.since ?? null) === (other.since ?? null) &&
         (workspace.opener ?? null) === (other.opener ?? null) &&
+        (workspace.draft?.chats.join("\n") ?? null) === (other.draft?.chats.join("\n") ?? null) &&
         workspace.main === other.main
       );
     })
@@ -505,8 +628,69 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     selectWorkspace: (workspaceId) => {
       const workspace = get().workspaces.find((candidate) => candidate.id === workspaceId);
       if (!workspace) return;
+      // Said first: a draft shares its path with the main worktree, so the
+      // path alone does not say which of the two is meant.
+      if (workspace.draft || isDraftId(get().workspaceId)) set({ workspaceId: workspace.id });
       useShell.getState().setActiveWorktree(workspace.path);
       followWorktree(workspace.path);
+    },
+    newDraft: () => {
+      const { repo } = get();
+      if (!repo || repo.provisional) return null;
+      const entry = entries.find((candidate) => candidate.repo.id === repo.id);
+      const base = entry ? workspacesOf(entry).find((workspace) => workspace.main) : undefined;
+      if (!entry || !base) return null;
+      draftCount += 1;
+      const id = `${DRAFT_PREFIX}${draftCount}`;
+      drafts = [...drafts, { id, repo: repo.id, base: base.path, chats: [] }];
+      set({ workspaces: shownWorkspaces(entry) });
+      get().selectWorkspace(id);
+      // The agent tab that follows the selection: in a draft it is an empty chat.
+      get().openTab("agent");
+      return id;
+    },
+    noteDraftChat: (draftId, chatId) => {
+      const draft = drafts.find((candidate) => candidate.id === draftId);
+      if (!draft || draft.chats.includes(chatId)) return;
+      drafts = drafts.map((candidate) =>
+        candidate === draft ? { ...draft, chats: [...draft.chats, chatId] } : candidate,
+      );
+      refreshWorkspaces();
+    },
+    discardDraft: (draftId) => {
+      const draft = drafts.find((candidate) => candidate.id === draftId);
+      if (!draft) return;
+      const selected = get().workspaceId === draftId;
+      drafts = drafts.filter((candidate) => candidate !== draft);
+      set({ panes: get().panes.map((pane) => retarget(pane, (ws) => ws === draftId, null)) });
+      refreshWorkspaces();
+      if (!selected) return;
+      const known = openSet().find((candidate) => samePath(candidate.path, get().repo?.path ?? ""));
+      const landing = (known ? landingOf(known, null) : null) ?? draft.base;
+      set({ workspaceId: landing });
+      useShell.getState().setActiveWorktree(landing);
+      followWorktree(landing);
+    },
+    resolveDraft: (draftId, path) => {
+      const draft = drafts.find((candidate) => candidate.id === draftId);
+      const entry = entryOf(path);
+      if (!draft || !entry || entry.repo.id !== draft.repo) return false;
+      const id = workspacesOf(entry).find((workspace) => samePath(workspace.id, path))?.id;
+      if (id === undefined) return false;
+      const selected = get().workspaceId === draftId;
+      drafts = drafts.filter((candidate) => candidate !== draft);
+      became.set(draftId, id);
+      set({
+        panes: get().panes.map((pane) => retarget(pane, (ws) => ws === draftId, id)),
+        // The same change as the row's: a tab never sees the draft gone and nothing in its place.
+        ...(get().repo?.id === entry.repo.id ? { workspaces: shownWorkspaces(entry) } : {}),
+        ...(selected ? { workspaceId: id } : {}),
+      });
+      if (selected) {
+        useShell.getState().setActiveWorktree(id);
+        followWorktree(id);
+      }
+      return true;
     },
     toggleSidebar: () => {
       if (get().repo) get().setSidebarOpen(!get().sidebarOpen);
@@ -566,7 +750,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     setLayout: (layout) =>
       change((state) =>
         setLayout(state, layout, {
-          workspaces: get().workspaces.map((workspace) => workspace.id),
+          workspaces: get()
+            .workspaces.filter((workspace) => !workspace.draft)
+            .map((workspace) => workspace.id),
           workspaceId: get().workspaceId,
         }),
       ),
@@ -594,6 +780,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!sameRepos(repos, get().repos)) set({ repos });
       if (nextEntries) {
         listKnown = true;
+        // A draft goes with its repository.
+        if (drafts.some((draft) => !entries.some((entry) => entry.repo.id === draft.repo))) {
+          drafts = drafts.filter((draft) => entries.some((entry) => entry.repo.id === draft.repo));
+        }
         // What the daemon no longer lists is not open, nor a workspace to go back to.
         pruneOpen();
         const { repo, workspaceId } = get();
@@ -613,7 +803,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               // Its last workspace is gone: nothing of it is left to show.
               dropOpen((candidate) => samePath(candidate.path, repo.path));
               showNextOpen();
-            } else if (fresh && !listed.some((workspace) => workspace.id === workspaceId)) {
+            } else if (
+              fresh &&
+              !selectedDraft() &&
+              !listed.some((workspace) => workspace.id === workspaceId)
+            ) {
               // The selected worktree was removed: the workspace used before it, else main.
               const known = openSet().find((candidate) => samePath(candidate.path, repo.path));
               useShell
@@ -832,7 +1026,7 @@ function refreshWorkspaces(): void {
   if (!repo || repo.provisional) return;
   const entry = entries.find((candidate) => candidate.repo.id === repo.id);
   if (!entry || entry.error !== null) return;
-  const next = workspacesOf(entry);
+  const next = shownWorkspaces(entry);
   if (!sameWorkspaces(next, workspaces)) useWorkspace.setState({ workspaces: next });
 }
 
@@ -848,9 +1042,13 @@ function followWorktree(path: string | null): void {
       useWorkspace.setState({ repo: null, workspaces: [], workspaceId: null });
     return;
   }
+  // A selected draft stands on the main worktree's path: that path is the
+  // draft's while it is selected (`selectWorkspace` says when it is not).
+  const draft = selectedDraft();
+  if (draft && samePath(draft.base, path)) return;
   const entry = entryOf(path);
   if (entry) {
-    const workspaces = workspacesOf(entry);
+    const workspaces = shownWorkspaces(entry);
     const workspaceId = workspaces.find((workspace) => samePath(workspace.id, path))?.id ?? path;
     touch(entry.repo, workspaceId);
     if (state.repo?.id === entry.repo.id && !state.repo.provisional) {
@@ -963,7 +1161,11 @@ export function tabWorkspace(
   tab: { ws?: string | null },
 ): Workspace | undefined {
   const id = tab.ws ?? state.workspaceId;
-  return state.workspaces.find((workspace) => workspace.id === id);
+  const own = state.workspaces.find((workspace) => workspace.id === id);
+  if (own || !isDraftId(tab.ws)) return own;
+  // Pinned to a draft that is gone: the worktree it became, else the selected workspace.
+  const next = draftBecame(tab.ws) ?? state.workspaceId;
+  return state.workspaces.find((workspace) => workspace.id === next);
 }
 
 // ---------- keeping `useShell` in step ----------
@@ -1041,6 +1243,8 @@ export function forgetDaemon(): void {
   openers = [];
   chatSince = {};
   statusOverrides = {};
+  drafts = [];
+  became.clear();
   listKnown = false;
   openSet();
   const { repo } = useWorkspace.getState();
@@ -1058,6 +1262,9 @@ export function resetWorkspace(): void {
   openers = [];
   chatSince = {};
   statusOverrides = {};
+  drafts = [];
+  draftCount = 0;
+  became.clear();
   listKnown = false;
   openList = [];
   openKey = daemonKey(getDaemon());

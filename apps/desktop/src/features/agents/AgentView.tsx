@@ -21,7 +21,14 @@ import {
 import { formatShortcut, useCommands } from "../../app/commands";
 import { useUnderTray } from "../../app/shell/useUnderTray";
 import { paneRects, type Tab } from "../../app/workspace/model";
-import { tabWorkspace, useSolo, useWorkspace, worksIn } from "../../app/workspace/store";
+import {
+  draftBecame,
+  tabWorkspace,
+  useSolo,
+  useWorkspace,
+  type Workspace,
+  worksIn,
+} from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { StatusPills } from "../statusline/StatusPills";
@@ -98,9 +105,21 @@ export function chatForTab(
     .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
 }
 
-/** Keeps `tab.ref` on the right chat, and that chat's transcript current. */
-function useTabChat(tab: Tab, worktree: string | null) {
-  const chats = useAgentData((state) => state.chats);
+/**
+ * Keeps `tab.ref` on the right chat, and that chat's transcript current.
+ *
+ * A draft workspace stands on the main worktree's path until it has a
+ * worktree of its own, but it is not the main workspace: only the chats that
+ * were started in it are its chats.
+ */
+function useTabChat(tab: Tab, workspace: Workspace | undefined) {
+  const worktree = workspace?.path ?? null;
+  const all = useAgentData((state) => state.chats);
+  const own = workspace?.draft?.chats;
+  const chats = useMemo(
+    () => (all && own ? all.filter((chat) => own.includes(chat.id)) : all),
+    [all, own],
+  );
   const fresh = useAgentData((state) =>
     worktree ? state.fresh[freshKey(tab.id, worktree)] === true : false,
   );
@@ -160,7 +179,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const { toggleMenu, pick, setFresh, noteChat } = useAgentData.getState();
 
   const worktree = workspace?.path ?? null;
-  const { transcript, session, loading, clear } = useTabChat(tab, worktree);
+  /** What the tab shows the chat of: a draft shares its path with the main worktree. */
+  const scope = workspace?.id ?? null;
+  const { transcript, session, loading, clear } = useTabChat(tab, workspace);
 
   const [text, setText] = useState("");
   /** A message on its way: shown until the transcript has more user messages than `after`. */
@@ -181,13 +202,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const input = useRef<HTMLTextAreaElement>(null);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
-  const [layer, setLayer] = useState({ worktree, count: 0 });
-  if (layer.worktree !== worktree) {
-    setLayer({ worktree, count: layer.count + 1 });
-    setPending(null);
-    setError(null);
-    setQueue([]);
-    setHeld(false);
+  const [layer, setLayer] = useState({ scope, count: 0 });
+  if (layer.scope !== scope) {
+    if (scope !== null && draftBecame(layer.scope) === scope) {
+      // The draft got its worktree: the same workspace and the same chat, under its name.
+      setLayer({ scope, count: layer.count });
+    } else {
+      setLayer({ scope, count: layer.count + 1 });
+      setPending(null);
+      setError(null);
+      setQueue([]);
+      setHeld(false);
+    }
   }
 
   const providerId =
@@ -300,12 +326,17 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         // The first message starts the chat. So does one after the agent has gone.
         clear();
         setPending({ text: value, after: 0 });
+        // In a workspace with no worktree yet the agent is asked to make one.
+        const draft = workspace?.draft ? workspace.id : null;
         const started = await startChat({
           provider: providerId,
           worktree,
           prompt: value,
           ...(hasModes ? { mode } : {}),
+          ...(draft ? { make_worktree: true } : {}),
         });
+        // Before the tab is bound to it: in a draft only the draft's own chats show.
+        if (draft) useWorkspace.getState().noteDraftChat(draft, started.id);
         noteChat(started);
         updateTab(tab.id, { ref: started.id });
       }
@@ -461,7 +492,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       <div className="ag-body">
         {chatMode ? (
           <Transcript
-            key={worktree ?? ""}
+            key={layer.count}
             paneId={paneId}
             items={items}
             loaded={transcript !== null}

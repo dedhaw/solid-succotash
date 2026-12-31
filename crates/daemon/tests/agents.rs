@@ -794,3 +794,63 @@ async fn a_chats_mode_is_changed_over_http() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_one() {
+    let h = Harness::with_scripted_chat();
+    let (status, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({
+                "provider": "claude",
+                "worktree": h.worktree(),
+                "prompt": "hello",
+                "make_worktree": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = session["id"].as_str().unwrap().to_string();
+    let done = h.wait_for_chat(&id, "done").await;
+    let items = done["items"].as_array().unwrap();
+    // The request went to the agent with the message; the transcript has the
+    // user's own words.
+    assert_eq!(items[0]["type"], "user");
+    assert_eq!(items[0]["text"], "hello");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["text"] == "Asked to make a worktree"),
+        "{items:?}"
+    );
+
+    // The user named the workspace: the app made the worktree and hands it over.
+    let made = std::path::Path::new(&h.worktree()).join("wt-named");
+    std::fs::create_dir_all(&made).unwrap();
+    let made = made.to_str().unwrap().to_string();
+    let uri = format!("/api/agents/chats/{id}/worktrees");
+    let (status, session) = h.send("POST", &uri, Some(json!({ "path": made }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session["spawned"], json!([made]));
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats[0]["spawned"], json!([made]));
+
+    for (uri, body, wanted) in [
+        (
+            uri.as_str(),
+            json!({ "path": "relative" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (uri.as_str(), json!({}), StatusCode::BAD_REQUEST),
+        (
+            "/api/agents/chats/nope/worktrees",
+            json!({ "path": made }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, error) = h.send("POST", uri, Some(body.clone())).await;
+        assert_eq!(status, wanted, "{uri} {body}");
+        assert!(error["code"].is_string(), "{uri} {body}");
+    }
+}

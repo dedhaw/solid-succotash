@@ -204,12 +204,13 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, title?, mode? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, title?, mode?, make_worktree? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
+| `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -220,6 +221,27 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   characters. `title` defaults to the first line of the prompt, or the
   provider's name. It returns as soon as the process has started: with a
   prompt the session is already `working`, without one it is `idle`.
+- `make_worktree: true` is for a chat started in a workspace that has no
+  worktree yet (docs/ui-shell.md, "Workspaces without a worktree"):
+  `worktree` is the repository's main worktree, and the agent is asked to
+  create a git worktree for the work on a new branch with a short name, to
+  do the work there, and to create none if the task changes no files. The
+  request goes to the agent after the user's words in the first message
+  (the `prompt`, else the first `POST /messages`); the `user` item of the
+  transcript holds the user's words only. It is said once. The worktree the
+  agent then makes is linked to the chat the usual way (see "Worktrees an
+  agent creates").
+- `POST /worktrees` is for a worktree the app made for the chat's work, when
+  the user names such a workspace after its agent began. `path` joins the
+  chat's `spawned` (so the chat belongs in that workspace too, and the
+  workspace counts as opened by that agent) and `agent_chat`/`session` says
+  so; `agents`/`worktree_spawned` is not published, because no agent made it.
+  An agent that is alive is told, with its next message and outside the
+  transcript, that the work has that worktree and to do the rest there. The
+  worktree the chat started in, or one it already has, changes nothing.
+  `400 invalid` when `path` is not an absolute path to an existing directory.
+  Neither note is kept across a daemon restart: one that had not been
+  delivered is lost.
 - `POST /messages` answers `400 invalid` when the text is empty or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
   interrupt it first), and once the session has ended (`running: false`).
@@ -427,6 +449,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 |---|---|
 | `providerSupportsChat(provider)` | `provider.chat === true`; otherwise use `startSession` (terminal) |
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
+| `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
@@ -582,6 +605,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 
 - **Which workspace**: the tab's `ws`, else the selected workspace. A tab
   that follows the selection shows each workspace's own chat.
+- **In a workspace with no worktree yet** (a draft, the sidebar's **+**): the
+  tab shows only the chats started in that draft, so it begins empty. The
+  first message is `POST /chats` in the repository's main worktree with
+  `make_worktree: true`, and the chat is noted as the draft's
+  (`noteDraftChat`). When the draft gets its worktree (its agent made one, or
+  the user named it) the tab keeps the chat, the text being typed and the
+  queue: it is the same workspace under its name.
 - **Another agent tab**: `newAgentTab(paneId?)` (`show.ts`) opens a new tab
   pinned to the selected workspace (`ws`) in the focused pane, which starts as
   an empty chat. It is the sidebar's Agents `+`, the tab strip's `+` → Agent,

@@ -32,9 +32,11 @@ function trimSlash(path: string): string {
 export function isLookingAt(worktree: string): boolean {
   if (typeof document === "undefined" || !document.hasFocus()) return false;
   if (document.visibilityState === "hidden") return false;
-  const { repo, workspaceId } = useWorkspace.getState();
+  const { repo, workspaceId, workspaces } = useWorkspace.getState();
   if (!repo || workspaceId === null) return false;
-  return trimSlash(workspaceId) === trimSlash(worktree);
+  // By path: a workspace with no worktree yet shows the agents it started in the main one.
+  const shown = workspaces.find((workspace) => workspace.id === workspaceId)?.path ?? workspaceId;
+  return trimSlash(shown) === trimSlash(worktree);
 }
 
 /** What the system notification says. */

@@ -83,7 +83,7 @@ stylesheet with its component, `mobile.css` last.
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `openRepos` | `string[]` | Paths of the repositories that are *open* in this window, most recently used first: `repo` and the ones a switch away, each with its tabs and its last workspace. See "Open repositories" below. Remembered. |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. |
+| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. After the worktrees come the **drafts** (`draft: { chats }`), workspaces that have no worktree yet: see "Workspaces without a worktree" below. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
@@ -98,6 +98,10 @@ stylesheet with its component, `mobile.css` last.
 | `openRepo(repoId)` | Opens a known repository: in the workspace last selected there while it has been open, else in its main worktree. |
 | `closeRepo()` | Closes the repository on screen and shows the open repository used before it, in its last workspace. The welcome screen only when no repository is left open. |
 | `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. |
+| `newDraft()` | Adds a workspace with no name and no worktree to the open repository, selects it and shows the agent tab that follows the selection. Nothing is created on disk. Returns its id (`draft:<n>`), or null without a confirmed repository. |
+| `noteDraftChat(draftId, chatId)` | A chat was started in a draft: it is that draft's. The agent tab calls it. |
+| `discardDraft(draftId)` | Drops a draft. If it was selected, the workspace used before it shows. A chat started in it stays in the main worktree, where its agent ran. |
+| `resolveDraft(draftId, path)` | The draft got its worktree: its row becomes that workspace, the tabs pinned to it go along, and it stays selected if it was. False while the daemon's list does not hold `path` (`worktreeListed(path)` in `sync.ts` waits for it). |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
 | `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. |
@@ -131,7 +135,10 @@ hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
 `needs`; returns a new array, so do not use it as a selector) and
 `tabWorkspace(state, tab)` (the workspace an agent tab shows: its `ws`, else
-the selected one), `worksIn(agent, path)` (the agent started in that worktree
+the selected one; a tab pinned to a draft that is gone shows the worktree the
+draft became, else the selected one), `isDraftId(id)`, `draftBecame(draftId)`
+(the worktree a draft turned into) and `draftOfChat(chatId)` (the draft a chat
+was started in, while it is one), `worksIn(agent, path)` (the agent started in that worktree
 or created it: it belongs in both) and `describeWorktree(path)` (repository and branch of a
 worktree in any listed repository; not reactive). `forgetDaemon()` is called by the sync when the window
 switches daemon; `resetWorkspace()` is for tests. `leaveWorktree(path)` and
@@ -237,6 +244,45 @@ window, by that window's own selection:
   each worktree gets its toast with Show.
 
 A pop-out never picks a workspace: it follows the first window.
+
+### Workspaces without a worktree (drafts)
+
+The **+** beside the sidebar's "Workspaces" heading (and the command
+`workspace.draft`, "New workspace without a name") adds a draft: a row with an
+empty name field and "no worktree yet", selected, with an empty chat in front.
+**Nothing is created**: no branch, no folder, no request to the daemon. A
+draft is this window's own and is not saved: it is gone after a reload.
+
+- A draft is a `Workspace` with `draft: { chats }`, id `draft:<n>` and
+  `branch` `DRAFT_LABEL` ("New workspace"), listed after the worktrees. Its
+  `path` is the repository's main worktree, so a terminal opened there, the
+  Files tab and `useShell().activeWorktree` have somewhere real to be. The
+  path does not say which of the two is selected: `workspaceId` does. Code
+  that compares the selection with a path should compare the selected
+  workspace's `path`, not its id.
+- **Its chat.** Only the chats started in a draft are its chats (an agent tab
+  there is an empty chat, whatever runs in the main worktree). The first
+  message starts the chat in the main worktree with `make_worktree: true`
+  (docs/features/agents.md): the daemon asks the agent, with that message, to
+  create a worktree for the work on a branch it names, and to work there. The
+  draft's row says what that agent is doing.
+- **The agent creates the worktree** (`agents`/`worktree_spawned` from a chat
+  of a draft): the draft becomes that workspace at once, under the branch the
+  agent chose, with the chat still in its tab and "<Harness> opened <branch>"
+  as a toast. If another workspace is selected the selection stays and the
+  toast has **Show**. Only the first worktree of that chat does this; later
+  ones follow "When an agent creates a worktree" above.
+- **The user names it** (Enter in the row's field, or leaving the field;
+  spaces become dashes): `nameDraft` (features/sidebar/actions.ts) creates the
+  worktree for that branch with `createWorktree`, as "New workspace" does, and
+  the draft becomes that workspace. Chats that already began in the draft are
+  handed the worktree (`POST /api/agents/chats/{id}/worktrees`): they show in
+  the new workspace, and the agent is told with its next message to work
+  there. A name git refuses is said under the field and the draft stays.
+- **Close** on the row discards the draft without asking: there is nothing to
+  delete. Escape in the field clears the name.
+- The main workspace still lists a draft's chat, because that is where its
+  agent runs until it has a worktree.
 
 ### How this relates to `useShell`
 
@@ -415,10 +461,12 @@ staggered rise.
   (`.sb-entering`). The lists are keyed by repository, so switching
   repositories does not animate every row; with no repository the last lists
   stay mounted (hidden, inert) so they can fade as the tray shrinks.
+- The heading's **+** ("New workspace") adds a draft, a workspace with no
+  name and no worktree: `DraftRow` is its row, a name field instead of a
+  branch. See "Workspaces without a worktree" above.
 - `NewWorkspace.tsx`: the palette command **New workspace**
   (`workspace.new`): a branch-name field where the palette was →
-  `createWorktree` → the new workspace is selected. The sidebar has no button
-  for it, as in the mocks.
+  `createWorktree` → the new workspace is selected.
 
 The sidebar owner also owns `app/shell/Sidebar.tsx` + `app/shell/sidebar.css`
 (the morphing box and the two footer buttons) if the box itself must change.
@@ -698,7 +746,9 @@ docs/features/commands.md.
   repository`…) exist only while that page is open, and its `Mod+O` then
   doubles with the shell's. The sidebar's Reveal (`lib/native.ts`,
   docs/features/native.md) / Close workspace replaces the removal part;
-  creating one is the palette's "New workspace" (the mocks have no button).
+  creating one is the palette's "New workspace", or the sidebar's **+**,
+  which adds a workspace that gets its worktree when it is named or when its
+  agent makes one.
 - The old sidebar's **Agents** panel (terminal agents: start with a prompt,
   show, stop, remove; providers) is a settings page, Settings → Terminal agents, and
   still the `?view=agents` pop-out. Its commands exist while it is mounted.

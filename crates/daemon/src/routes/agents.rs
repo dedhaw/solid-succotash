@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use workspace_protocol::agents::{
-    AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
+    AdoptWorktree, AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
     SendChatMessage, Session, SetChatMode, SpawnedWorktree, StartChat, StartSession,
 };
 
@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/interrupt", post(interrupt_chat))
         .route("/chats/{id}/stop", post(stop_chat))
         .route("/chats/{id}/mode", post(set_chat_mode))
+        .route("/chats/{id}/worktrees", post(adopt_worktree))
         .route(
             "/chats/{id}/permissions/{request_id}",
             post(answer_permission),
@@ -122,6 +123,14 @@ async fn set_chat_mode(
     body: Result<Json<SetChatMode>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
     Ok(Json(core.agents.chat.set_mode(&id, json(body)?.mode)?))
+}
+
+async fn adopt_worktree(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<AdoptWorktree>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    Ok(Json(core.agents.chat.adopt(&id, &json(body)?.path).await?))
 }
 
 async fn stop_chat(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {

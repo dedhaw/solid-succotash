@@ -208,6 +208,13 @@ export interface StartChat {
   title?: string;
   /** Defaults to `auto`. */
   mode?: ChatMode;
+  /**
+   * True for a chat started in a workspace that has no worktree yet (a
+   * draft): `worktree` is the repository's main worktree, and the daemon asks
+   * the agent, with its first message, to create a worktree for the work and
+   * do it there. That request is not in the transcript.
+   */
+  make_worktree?: boolean;
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -247,6 +254,16 @@ export async function fetchChats(): Promise<ChatSession[]> {
 /** Starts a provider as a chat in a worktree. Rejects if it cannot chat. */
 export function startChat(request: StartChat): Promise<ChatSession> {
   return api<ChatSession>(BASE, { method: "POST", body: request });
+}
+
+/**
+ * A worktree was created for this chat's work by someone other than its
+ * agent (the user named a draft workspace). The chat belongs in that
+ * worktree's workspace from now on (`spawned` gains the path) and its agent
+ * is told, with its next message, to work there. Returns the session.
+ */
+export function adoptWorktree(id: string, path: string): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/worktrees`, { method: "POST", body: { path } });
 }
 
 /** A session and its transcript so far. */

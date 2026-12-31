@@ -1,7 +1,8 @@
 /**
- * What the sidebar tray lists: Workspaces (one per git worktree, main first),
- * Agents, Terminals and Browsers (the open tabs of those kinds). The box around it
- * (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
+ * What the sidebar tray lists: Workspaces (one per git worktree, main first,
+ * then the drafts: workspaces that have no worktree yet), Agents, Terminals
+ * and Browsers (the open tabs of those kinds). The box around it (pill <->
+ * tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
@@ -13,14 +14,16 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { formatShortcut } from "../../app/commands";
+import { type Command, formatShortcut, useCommands } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
+import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
@@ -30,7 +33,7 @@ import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
-import { closeWorkspace, revealWorkspace } from "./actions";
+import { closeWorkspace, nameDraft, revealWorkspace } from "./actions";
 import { NewWorkspace } from "./NewWorkspace";
 import { type Presence, ROW_MS, Row, reducedMotion, sameRows, usePresence } from "./rows";
 import "./sidebar.css";
@@ -54,6 +57,8 @@ function elapsed(since: number, now: number): string {
 /** The line under a branch name: "Claude Code · working 2m". */
 export function subtitle(workspace: Workspace, harness: string | null, now: number): string {
   if (workspace.main && workspace.status === "idle") return "your checkout";
+  // A draft nobody has asked an agent in: there is nothing of it but the row.
+  if (workspace.draft && harness === null) return "no worktree yet";
   let words = STATUS_WORDS[workspace.status];
   if (workspace.status === "working" && typeof workspace.since === "number") {
     const time = elapsed(workspace.since, now);
@@ -197,6 +202,143 @@ function WorkspaceRow({
   );
 }
 
+/**
+ * A workspace that has no worktree yet. Its name is a field: typing one and
+ * pressing Enter (or leaving the field) creates the worktree for that branch,
+ * and the row becomes that workspace. Left alone, the agent asked here names
+ * it by creating the worktree itself. Close drops the draft; nothing is on disk.
+ */
+function DraftRow({
+  row,
+  index,
+  at,
+  harness,
+  now,
+  rowRef,
+}: {
+  row: Presence<Workspace>;
+  index: number;
+  at: number;
+  harness: string | null;
+  now: number;
+  rowRef: (element: HTMLLIElement | null) => void;
+}) {
+  const workspace = row.item;
+  const selected = useWorkspace((state) => state.workspaceId === workspace.id);
+  const selectWorkspace = useWorkspace((state) => state.selectWorkspace);
+  const discardDraft = useWorkspace((state) => state.discardDraft);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
+
+  // Not the state: Enter disables the field, which takes its focus, which is
+  // a second request to name it before the state has been drawn.
+  const naming = useRef(false);
+  const commit = async () => {
+    if (naming.current || name.trim() === "") return;
+    naming.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await nameDraft(workspace, name);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      // Refused: the name can be changed. Named, this row is on its way out
+      // and is not named again as it goes.
+      naming.current = false;
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Row
+      entering={row.entering}
+      leaving={row.leaving}
+      order={at}
+      className="sb-ws sb-acted sb-ws-draft"
+      rowRef={rowRef}
+    >
+      {/* A press anywhere on the row selects it; the keyboard gets there through the name field, which selects on focus. */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the row holds a field, so it cannot be a button */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: as above */}
+      <div
+        className={selected ? "sb-row sb-row-ws sb-draft sb-sel" : "sb-row sb-row-ws sb-draft"}
+        aria-current={selected ? "true" : undefined}
+        title="This workspace has no worktree yet. Name it to create one, or ask an agent here: it creates one and names it."
+        onClick={() => selectWorkspace(workspace.id)}
+      >
+        <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
+        <span className="sb-text">
+          <input
+            className="sb-branch sb-name"
+            value={name}
+            placeholder="Name this workspace"
+            aria-label="Workspace name"
+            aria-describedby={error ? errorId : undefined}
+            aria-invalid={error ? true : undefined}
+            disabled={busy || row.leaving}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
+            onFocus={() => selectWorkspace(workspace.id)}
+            onBlur={() => {
+              // Leaving for another app is not done naming.
+              if (document.hasFocus()) void commit();
+            }}
+            onKeyDown={(event) => {
+              // The Return that picks a word while typing Japanese or Chinese.
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void commit();
+              } else if (event.key === "Escape" && (name !== "" || error !== null)) {
+                event.stopPropagation();
+                setName("");
+                setError(null);
+              }
+            }}
+          />
+          {error ? (
+            <span className="sb-sub sb-name-error" id={errorId} role="alert">
+              {error}
+            </span>
+          ) : (
+            <span className="sb-sub">
+              {busy ? "Creating the worktree…" : subtitle(workspace, harness, now)}
+            </span>
+          )}
+        </span>
+        <span className="sb-meta">
+          <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+          {index >= 0 && index < 9 ? (
+            <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
+          ) : null}
+        </span>
+      </div>
+      <div className="sb-acts">
+        <button
+          type="button"
+          className="ws-iconbtn sb-act sb-act-close"
+          aria-label="Discard the new workspace"
+          title="Discard (nothing was created)"
+          disabled={busy}
+          // The press must not take the focus from the name field first: leaving it names the draft.
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => discardDraft(workspace.id)}
+        >
+          <XIcon size={13} />
+        </button>
+      </div>
+    </Row>
+  );
+}
+
 /** The Workspaces list, with the highlight that slides to the selected row. */
 function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
   const workspaceId = useWorkspace((state) => state.workspaceId);
@@ -294,6 +436,23 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
       {rows.map((row, position) => {
         const workspace = row.item;
         const index = row.leaving ? -1 : live++;
+        const rowRef = (element: HTMLLIElement | null) => {
+          if (element) elements.current.set(workspace.id, element);
+          else elements.current.delete(workspace.id);
+        };
+        if (workspace.draft) {
+          return (
+            <DraftRow
+              key={workspace.id}
+              row={row}
+              index={index}
+              at={1 + position}
+              harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+              now={now}
+              rowRef={rowRef}
+            />
+          );
+        }
         return (
           <WorkspaceRow
             key={workspace.id}
@@ -304,10 +463,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
             opener={workspace.opener ? (names[workspace.opener] ?? workspace.opener) : null}
             now={now}
             reveal={reveal}
-            rowRef={(element) => {
-              if (element) elements.current.set(workspace.id, element);
-              else elements.current.delete(workspace.id);
-            }}
+            rowRef={rowRef}
           />
         );
       })}
@@ -445,11 +601,35 @@ function Lists() {
   const browsers = useToolTabs("browser");
   const afterWorkspaces = 1 + workspaces.length;
   const afterAgents = afterWorkspaces + 1 + agents.length;
+  // A draft needs the repository's main worktree to stand on: not before the daemon has listed it.
+  const canAdd = useWorkspace((state) => state.repo !== null && !state.repo.provisional);
+  const newDraft = useWorkspace((state) => state.newDraft);
+  const commands: Command[] = [
+    {
+      id: "workspace.draft",
+      title: "New workspace without a name",
+      group: "Workspace",
+      keywords: ["temporary", "draft", "unnamed", "worktree", "agent", "add", "create"],
+      enabled: canAdd,
+      run: () => void newDraft(),
+    },
+  ];
+  useCommands(commands);
   return (
     <>
       <section aria-label="Workspaces">
-        <div className="sb-item sb-head" style={order(0)}>
+        <div className="sb-item sb-head sb-head-add sb-head-first" style={order(0)}>
           <h2 className="sb-label">Workspaces</h2>
+          <button
+            type="button"
+            className="ws-iconbtn"
+            aria-label="New workspace"
+            title="New workspace: no name and no worktree until you name it or an agent creates one"
+            disabled={!canAdd}
+            onClick={() => void newDraft()}
+          >
+            <PlusIcon size={14} />
+          </button>
         </div>
         <WorkspaceList rows={workspaces} />
       </section>
