@@ -2167,6 +2167,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           <WorkflowView
             key={flow.id}
             item={flow}
+            chatId={session.id}
+            harness={name}
+            root={session.worktree ?? worktree}
+            visible={visible}
+            paneId={paneId}
             head={<SubHead item={flow} back={name} onBack={() => closeSubagent(session.id)} />}
           />
         ) : null}

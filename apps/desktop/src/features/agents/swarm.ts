@@ -207,3 +207,8 @@ export function workflowText(item: WorkflowItem): string {
   ];
   return parts.filter(Boolean).join(" · ");
 }
+
+/** What an agent of a workflow is called. */
+export function agentName(agent: WorkflowAgent): string {
+  return agent.label ?? `Agent ${agent.index}`;
+}
