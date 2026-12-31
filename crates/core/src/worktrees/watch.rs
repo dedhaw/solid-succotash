@@ -109,7 +109,7 @@ enum Woke {
 
 async fn run(inner: Weak<Inner>, wake: Arc<tokio::sync::Notify>, options: Options) {
     let (changes, mut changed) = mpsc::unbounded_channel();
-    let mut poll = tokio::time::interval(options.poll);
+    let mut poll = tokio::time::interval_at(Instant::now() + options.poll, options.poll);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut task = Task {
         options,
@@ -120,8 +120,14 @@ async fn run(inner: Weak<Inner>, wake: Arc<tokio::sync::Notify>, options: Option
         due: None,
     };
 
-    // The first tick is immediate: it takes the first look at the
-    // repositories loaded from disk.
+    // The first look, at the repositories loaded from disk. Taken here and
+    // not at a first tick of `poll`: that one comes when the timer gets to
+    // it, and could then look at a repository that was added meanwhile.
+    if let Some(inner) = inner.upgrade() {
+        task.follow(&inner).await;
+        task.look(&inner, |_| true).await;
+    }
+
     loop {
         let due = task.due.map(|(at, _)| at);
         let woke = tokio::select! {
