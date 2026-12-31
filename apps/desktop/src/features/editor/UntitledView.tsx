@@ -55,6 +55,8 @@ export async function saveUntitled(
   if (path.endsWith("/")) return "Name a file, not a folder.";
   const content = untitledText(tabId);
   try {
+    // An empty buffer over a file that is there still has to empty it.
+    let replacing = false;
     try {
       // Makes any missing folders, which a plain write does not.
       await createEntry(root, path, "file");
@@ -69,8 +71,9 @@ export async function saveUntitled(
         danger: true,
       });
       if (!replace) return null;
+      replacing = true;
     }
-    if (content) await writeFile(root, path, content);
+    if (content || replacing) await writeFile(root, path, content);
   } catch (failure) {
     return failure instanceof Error ? failure.message : String(failure);
   }
