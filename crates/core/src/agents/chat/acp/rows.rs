@@ -9,7 +9,7 @@ use super::super::claude::{
     adds_worktree, bounded_hunks, bounded_output, bounded_target, one_line,
 };
 use super::super::{line_diff, ToolCall, Update};
-use super::{ended_as, AcpCodec};
+use super::{ended_as, withdrawn, AcpCodec, Waiting};
 use workspace_protocol::agents::{ToolKind, ToolStatus};
 
 impl AcpCodec {
@@ -20,6 +20,16 @@ impl AcpCodec {
         };
         let mut updates = Vec::new();
         let ended = matches!(tool["status"].as_str(), Some("completed" | "failed"));
+        if ended {
+            // Nobody can answer any more what was asked about it.
+            let about = |(_, waiting): &(&String, &Waiting)| waiting.call == id;
+            let requests = self.requests.iter().filter(about);
+            let requests: Vec<String> = requests.map(|(id, _)| id.clone()).collect();
+            for request in requests {
+                self.requests.remove(&request);
+                updates.push(withdrawn(request));
+            }
+        }
         if !self.calls.contains_key(id) {
             // One of an earlier turn, which has its end already.
             if tool["sessionUpdate"] != "tool_call" {

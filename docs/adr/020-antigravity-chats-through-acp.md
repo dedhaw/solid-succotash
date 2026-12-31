@@ -69,7 +69,8 @@ What agy does differently, and the owner accepted:
   MUST NOT send a message. It says what to change, or to use a terminal. Rules
   there that allow a single command hold, as Codex's do.
 - A request MUST be shown with all that its call is given. What the codec does
-  not know is shown as it came. What cannot be read is refused.
+  not know, or where agy says two different things, is shown as it came. What
+  cannot be read is refused, and so is what comes after an interrupt.
 - Only an answer that agy calls `allow_once` MUST be given for "Allow".
 - The chat MUST NOT start a sign-in (`authenticate`). It says where to sign in.
 - An agent that runs commands without asking, or has a tool that does, MUST NOT
@@ -83,7 +84,8 @@ What agy does differently, and the owner accepted:
   `nothing_is_sent_if_it_cannot_be_made_to_ask`,
   `nothing_is_sent_if_the_persons_settings_have_it_never_ask`,
   `it_is_made_to_ask_again_when_that_has_changed`,
-  `what_is_not_known_is_shown_as_it_came`, `what_cannot_be_read_is_refused` and
+  `what_is_not_known_is_shown_as_it_came`, `what_agy_says_twice_has_to_agree`,
+  `what_cannot_be_read_is_refused`, `after_an_interrupt_nothing_is_asked` and
   `a_request_that_is_too_long_ends_the_turn`.
 - Review only for which agents are registered in `builtin_adapters`.
 

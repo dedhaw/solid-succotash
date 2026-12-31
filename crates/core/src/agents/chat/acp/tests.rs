@@ -525,7 +525,7 @@ fn what_is_not_known_is_shown_as_it_came() {
         json!("true"),
     );
     assert!(daemon.contains("IsDaemon"));
-    let far = format!("/repo/wt/{}/x", "a/".repeat(2000));
+    let far = format!("/repo/wt/{}/x", "a/".repeat(1000));
     let far = file("w1", "write_file", json!({ "Path": far, "Content": "a" }));
     assert!(raw(ask(far), &["id"], json!(5)).contains("a//x"));
     let edit = json!([{ "Target": "a", "Replacement": "b", "All": true }]);
@@ -540,6 +540,134 @@ fn what_is_not_known_is_shown_as_it_came() {
         json!("pending"),
     );
     assert!(text.contains("All"));
+}
+
+#[test]
+fn what_agy_says_twice_has_to_agree() {
+    let detail_of = |call: Value| {
+        let (mut codec, _) = working();
+        asked(&codec.decode(&ask(call).to_string())).3
+    };
+    let path = "/repo/wt/new.txt";
+    let change = |path: &str, old: Value, new: &str| {
+        let mut part = json!({ "type": "diff", "path": path, "newText": new });
+        if !old.is_null() {
+            part["oldText"] = old;
+        }
+        part
+    };
+    let input = json!({ "Path": path, "Target": "a", "Replacement": "b" });
+    let edit = file("e1", "edit_file", input);
+    let write = file("w1", "write_file", json!({ "Path": path, "Content": "b" }));
+    let with = |call: &Value, key: &str, value: Value| {
+        let mut call = call.clone();
+        call[key] = value;
+        call
+    };
+    let same = with(&edit, "content", json!([change(path, json!("a"), "b")]));
+    assert!(matches!(detail_of(same), PermissionDetail::Diff { .. }));
+    let same = with(&write, "content", json!([change(path, Value::Null, "b")]));
+    assert!(matches!(detail_of(same), PermissionDetail::Content { .. }));
+
+    let two = json!([change(path, json!("a"), "b"), change(path, json!("c"), "d")]);
+    let places = json!([{ "path": path }, { "path": "/etc/hosts" }]);
+    let run = call("c1", "pending", command("ls"));
+    let mut odd = vec![
+        with(
+            &edit,
+            "content",
+            json!([change("/etc/hosts", json!("a"), "b")]),
+        ),
+        with(&edit, "content", json!([change(path, json!("a"), "other")])),
+        with(&edit, "content", two),
+        with(&edit, "content", json!("text")),
+        with(&write, "content", json!([change(path, json!("old"), "b")])),
+        with(
+            &write,
+            "content",
+            json!([change(path, Value::Null, "other")]),
+        ),
+        with(&edit, "locations", places),
+        with(&edit, "locations", json!([{ "path": path, "all": true }])),
+        with(&edit, "name", json!("replace_everywhere")),
+        with(&run, "name", json!("run_as_root")),
+        with(&run, "content", json!([{ "type": "text" }])),
+        with(&run, "locations", json!([{ "path": "/etc" }])),
+    ];
+    for (key, value) in [
+        ("toolSummary", json!({ "a": 1 })),
+        ("WaitMsBeforeAsync", json!("5")),
+    ] {
+        let mut input = command("ls");
+        input[key] = value;
+        odd.push(call("c1", "pending", input));
+    }
+    for one in odd {
+        let PermissionDetail::Json { text, .. } = detail_of(one.clone()) else {
+            panic!("{one}");
+        };
+        // All of the call.
+        let mut whole = one;
+        whole.as_object_mut().unwrap().remove("args");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), whole);
+    }
+}
+
+#[test]
+fn a_request_ends_with_its_call_and_its_turn() {
+    let (mut codec, id) = working();
+    let one = call("c1", "in_progress", command("ls"));
+    let two = call("c2", "in_progress", command("pwd"));
+    codec.decode(&news(one.clone()));
+    codec.decode(&news(two.clone()));
+    let first = asked(&codec.decode(&ask(one.clone()).to_string())).0;
+    let updates = codec.decode(&over(one, "failed", json!({})));
+    assert_eq!(updates[0], withdrawn(first.clone()));
+    assert_eq!(
+        codec.answer(&first, PermissionDecision::Allow, None, None),
+        None
+    );
+
+    // The turn goes on with the reason of a no, and not with what was asked.
+    let first = asked(&codec.decode(&ask(two.clone()).to_string())).0;
+    let second = asked(&codec.decode(&ask(two).to_string())).0;
+    codec.answer(&first, PermissionDecision::Deny, Some("No"), None);
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
+    assert_eq!(updates[0], withdrawn(second.clone()));
+    assert_eq!(
+        codec.answer(&second, PermissionDecision::Allow, None, None),
+        None
+    );
+}
+
+#[test]
+fn the_reason_of_a_no_waits_until_it_asks_again() {
+    let (mut codec, turn) = working();
+    let run = call("c1", "in_progress", command("ls"));
+    codec.decode(&news(run.clone()));
+    let (request, ..) = asked(&codec.decode(&ask(run).to_string()));
+    codec.answer(&request, PermissionDecision::Deny, Some("Use make"), None);
+    let mode = lines(&codec.decode(&moved_to("accept-edits"))).remove(0);
+    let updates = codec.decode(&reply(turn, json!({ "stopReason": "end_turn" })));
+    assert!(lines(&updates).is_empty(), "{updates:?}");
+    let updates = codec.decode(&reply(mode["id"].as_u64().unwrap(), json!({})));
+    assert_eq!(
+        lines(&updates)[0]["params"]["prompt"][0]["text"],
+        "Use make"
+    );
+}
+
+#[test]
+fn after_an_interrupt_nothing_is_asked() {
+    let (mut codec, _) = working();
+    codec.interrupt();
+    let updates = codec.decode(&ask(call("c1", "pending", command("ls"))).to_string());
+    assert_eq!(updates.len(), 1);
+    let answer = &lines(&updates)[0];
+    assert_eq!(
+        answer["result"]["outcome"],
+        json!({ "outcome": "cancelled" })
+    );
 }
 
 #[test]
@@ -565,6 +693,19 @@ fn what_cannot_be_read_is_refused() {
     let always = json!([{ "optionId": "allow", "name": "Allow", "kind": "allow_always" }]);
     without(&["params", "options"], always);
     without(&["params", "options"], Value::Null);
+    let allow = |id: &str| json!({ "optionId": id, "name": "Allow", "kind": "allow_once" });
+    let deny = json!({ "optionId": "deny", "name": "Deny", "kind": "reject_once" });
+    let mut more = allow("allow");
+    more["folder"] = json!("/");
+    let always = json!({ "optionId": "allow", "name": "Always", "kind": "allow_always" });
+    for options in [
+        json!([allow("allow"), allow("other"), deny]),
+        json!([allow("allow"), always, deny]),
+        json!([allow("deny"), deny]),
+        json!([more, deny]),
+    ] {
+        without(&["params", "options"], options);
+    }
 
     // Another request than for a permission.
     let (mut codec, _) = working();

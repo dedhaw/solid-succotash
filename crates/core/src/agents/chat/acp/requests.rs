@@ -106,12 +106,12 @@ impl AcpCodec {
             let line = json!({ "jsonrpc": "2.0", "id": id, "error": error });
             return vec![Update::Send(line.to_string())];
         }
-        let option = |kind: &str| {
-            let all = params["options"].as_array()?;
-            let one = all.iter().find(|option| option["kind"] == kind)?;
-            Some(one["optionId"].as_str()?.to_string())
-        };
-        let (allow, deny) = (option("allow_once"), option("reject_once"));
+        if self.interrupted {
+            // It was on its way when the person stopped the turn.
+            return vec![Update::Send(chosen(id, None))];
+        }
+        let allow = only_option(&params["options"], "allow_once");
+        let deny = only_option(&params["options"], "reject_once");
         let refused = |text: String| {
             vec![
                 Update::Send(chosen(id, deny.as_deref())),
@@ -126,7 +126,7 @@ impl AcpCodec {
             self.session.is_some() && params["sessionId"].as_str() == self.session.as_deref();
         let call = params["toolCall"]["toolCallId"].as_str();
         let (Some(shown), Some(call), Some(allow), Some(deny), true) =
-            (self.shown(params), call, &allow, &deny, ours && self.busy)
+            (self.shown(params), call, allow, &deny, ours && self.busy)
         else {
             return refused(format!(
                 "{} asked for something that this chat cannot show, so it was refused. Run it \
@@ -158,7 +158,7 @@ impl AcpCodec {
         let has_row = self.calls.contains_key(call);
         let waiting = Waiting {
             id: id.clone(),
-            allow: allow.clone(),
+            allow,
             deny: deny.clone(),
             call: call.into(),
             shown,
@@ -180,32 +180,38 @@ impl AcpCodec {
         let input = &tool["rawInput"];
         input.as_object().filter(|input| !input.is_empty())?;
         let row = self.row(tool);
-        let raw = |what: Value| Shown {
-            call: ToolCall {
-                tool: tool["name"]
-                    .as_str()
-                    .map_or(row.tool.clone(), bounded_target),
-                kind: ToolKind::Other,
-                target: None,
-                description: None,
-                summary: None,
-            },
-            note: None,
-            what: What::Raw(what),
+        let raw = || {
+            let mut call = tool.clone();
+            if tool["args"] == *input {
+                // The same once more.
+                call.as_object_mut()?.remove("args");
+            }
+            let more = unknown(params, &ABOUT_A_REQUEST);
+            if !more.is_empty() {
+                call = json!({ "toolCall": call, "more": more });
+            }
+            Some(Shown {
+                call: ToolCall {
+                    tool: tool["name"]
+                        .as_str()
+                        .map_or(row.tool.clone(), bounded_target),
+                    kind: ToolKind::Other,
+                    target: None,
+                    description: None,
+                    summary: None,
+                },
+                note: None,
+                what: What::Raw(call),
+            })
         };
-        // Something this file does not know: it can matter.
-        let mut more = unknown(params, &ABOUT_A_REQUEST);
-        more.extend(unknown(tool, &ABOUT_A_CALL));
-        if !tool["args"].is_null() && tool["args"] != *input {
-            more.insert("args".into(), tool["args"].clone());
-        }
-        if !more.is_empty() {
-            return Some(raw(json!({ "input": input, "more": more })));
-        }
-        // What does not have the form expected here is shown as it came.
-        let (target, what, note) = match self.plain(row.kind, tool) {
-            Some(plain) => plain,
-            None => return Some(raw(input.clone())),
+        // Something this file does not know can matter. What does not have the
+        // form expected here, or says two things, is shown as it came.
+        let known = only(params, &ABOUT_A_REQUEST)
+            && only(tool, &ABOUT_A_CALL)
+            && (tool["args"].is_null() || tool["args"] == *input);
+        let plain = self.plain(row.kind, tool).filter(|_| known);
+        let Some((target, what, note)) = plain else {
+            return raw();
         };
         let mut note: Vec<String> = note.iter().map(|note| note.to_string()).collect();
         // Not where the call names it: a link leads somewhere else.
@@ -228,23 +234,31 @@ impl AcpCodec {
         let input = &tool["rawInput"];
         let text = |key: &str| input[key].as_str().map(str::to_string);
         let flag = |key: &str| input[key] == true;
-        // Said, but not with yes or no; or a path that would be cut.
-        let odd = |key: &str| !(input[key].is_null() || input[key].is_boolean());
         let long = |path: &str| path.chars().count() > MAX_TARGET_CHARS;
+        let places = tool["locations"].as_array().map_or(0, Vec::len);
         let paths = [&input["Path"], &tool["locations"][0]["path"]];
-        if ["IsDaemon", "Append", "Overwrite"].into_iter().any(odd)
+        if !has_known_forms(input)
+            || places > usize::from(kind != ToolKind::Command)
+            || (places == 1 && !only(&tool["locations"][0], &["path"]))
             || paths.into_iter().filter_map(Value::as_str).any(long)
         {
             return None;
         }
         match kind {
-            ToolKind::Command if only(input, &ABOUT_A_COMMAND) => {
+            ToolKind::Command
+                if tool["name"] == "run_command"
+                    && nothing(&tool["content"])
+                    && only(input, &ABOUT_A_COMMAND) =>
+            {
                 let command = text("CommandLine")?;
                 let note = flag("IsDaemon").then_some("It keeps running after the answer.");
                 Some((bounded_target(&command), What::Command(command), note))
             }
             ToolKind::Write if only(input, &["Path", "Content", "Overwrite", "Append"]) => {
                 let (path, text) = (self.relative(&text("Path")?), text("Content")?);
+                if !shows_the_same(tool, &[(None, &text)]) {
+                    return None;
+                }
                 let note = match (flag("Append"), flag("Overwrite")) {
                     (true, _) => Some("Added to the end of the file."),
                     (_, true) => Some("Replaces the whole file if there is one."),
@@ -254,6 +268,14 @@ impl AcpCodec {
             }
             ToolKind::Edit if only(input, &["Path", "Target", "Replacement", "Edits"]) => {
                 let (path, edits) = (self.relative(&text("Path")?), edits(input)?);
+                let changes = edits
+                    .iter()
+                    .map(|(old, new)| (Some(old.as_str()), new.as_str()));
+                if tool["name"] != "edit_file"
+                    || !shows_the_same(tool, &changes.collect::<Vec<_>>())
+                {
+                    return None;
+                }
                 Some((path.clone(), What::Edits { path, edits }, None))
             }
             _ => None,
@@ -272,6 +294,61 @@ fn unknown(of: &Value, known: &[&str]) -> Map<String, Value> {
 
 fn only(of: &Value, known: &[&str]) -> bool {
     unknown(of, known).is_empty()
+}
+
+fn nothing(value: &Value) -> bool {
+    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+}
+
+/// Whether the fields that are not shown as they are have the form that their
+/// name says.
+fn has_known_forms(input: &Value) -> bool {
+    let each = |keys: &[&str], form: fn(&Value) -> bool| {
+        let mut said = keys.iter().filter_map(|key| input.get(key));
+        said.all(|value| value.is_null() || form(value))
+    };
+    each(&["IsDaemon", "Append", "Overwrite"], Value::is_boolean)
+        && each(
+            &["WaitMsBeforeAsync", "NotificationTimeoutSeconds"],
+            Value::is_number,
+        )
+        && each(&["toolSummary"], Value::is_string)
+}
+
+/// Whether `content` has just these changes, each the text before (if there is
+/// one) and after, in the file that the call names. It can also be left out.
+fn shows_the_same(tool: &Value, changes: &[(Option<&str>, &str)]) -> bool {
+    if nothing(&tool["content"]) {
+        return true;
+    }
+    let Some(parts) = tool["content"].as_array() else {
+        return false;
+    };
+    // Where a link leads is told in the card.
+    let files = [&tool["rawInput"]["Path"], &tool["locations"][0]["path"]];
+    parts.len() == changes.len()
+        && parts.iter().zip(changes).all(|(part, (old, new))| {
+            only(part, &["type", "path", "oldText", "newText"])
+                && part["type"] == "diff"
+                && part["path"].is_string()
+                && files.contains(&&part["path"])
+                && part["oldText"].as_str() == *old
+                && (old.is_some() || part["oldText"].is_null())
+                && part["newText"] == **new
+        })
+}
+
+/// The id of the option of this kind. `None` unless there is exactly one, and
+/// its id stands for nothing else.
+fn only_option(options: &Value, kind: &str) -> Option<String> {
+    let all = options.as_array()?;
+    let mut of_kind = all.iter().filter(|option| option["kind"] == kind);
+    let one = of_kind.next().filter(|_| of_kind.next().is_none())?;
+    let same_id = |option: &&Value| option["optionId"] == one["optionId"];
+    if all.iter().filter(same_id).count() != 1 || !only(one, &["optionId", "name", "kind"]) {
+        return None;
+    }
+    one["optionId"].as_str().map(str::to_string)
 }
 
 /// The edits of an `edit_file`: one, or a list. `None` if any of them says
