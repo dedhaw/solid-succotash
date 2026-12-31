@@ -91,11 +91,12 @@ async fn an_agent_that_succeeds_notifies_with_provider_and_worktree() {
     f.ctx.events.publish(
         "agents",
         "finished",
-        json!({ "id": "a1", "provider": "claude", "worktree": "/repos/app/feat-login", "exit_code": 0 }),
+        json!({ "id": "a1", "provider": "claude", "provider_name": "Claude Code",
+                "worktree": "/repos/app/feat-login", "exit_code": 0 }),
     );
 
     let event = f.next().await;
-    assert_eq!(event.title, "claude finished in feat-login");
+    assert_eq!(event.title, "Claude Code finished in feat-login");
     assert_eq!(event.body, "/repos/app/feat-login");
     assert_eq!(event.level, Level::Success);
     assert_eq!(event.source, "agents");

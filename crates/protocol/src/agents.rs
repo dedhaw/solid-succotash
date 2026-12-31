@@ -174,6 +174,9 @@ pub struct SessionStarted {
 pub struct SessionFinished {
     pub id: String,
     pub provider: String,
+    /// What people call the provider ("Codex" for `codex`).
+    #[serde(default)]
+    pub provider_name: String,
     pub worktree: String,
     pub exit_code: Option<i32>,
 }

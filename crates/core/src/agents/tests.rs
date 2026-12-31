@@ -364,6 +364,27 @@ async fn titles_default_to_the_provider_and_long_prompts_are_shortened() {
 }
 
 #[tokio::test]
+async fn finished_has_the_name_a_user_provider_has_now_or_its_id() {
+    let fx = Fixture::new(all_installed());
+    let define = |name: &str| {
+        let entry = format!("[[provider]]\nid = \"mine\"\nname = \"{name}\"\nprogram = \"agy\"\n");
+        fx.write_user_providers(&entry);
+    };
+    define("My Agent");
+    fx.service.start(fx.request("mine")).await.unwrap();
+    fx.service.start(fx.request("mine")).await.unwrap();
+    let mut events = fx.events.subscribe();
+    fx.exit("t1", Some(0));
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["provider_name"], "My Agent");
+
+    fx.write_user_providers("");
+    fx.exit("t2", Some(0));
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["provider_name"], "mine");
+}
+
+#[tokio::test]
 async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
     let fx = Fixture::new(all_installed());
     let session = fx.service.start(fx.request("claude")).await.unwrap();
@@ -377,6 +398,7 @@ async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
         json!({
             "id": session.id,
             "provider": "claude",
+            "provider_name": "Claude Code",
             "worktree": fx.worktree("wt-a"),
             "exit_code": 0,
         })
