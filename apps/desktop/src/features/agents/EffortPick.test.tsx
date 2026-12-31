@@ -32,6 +32,8 @@ it("leaves the menu over its pill where it fits", async () => {
   expect(await open(588, [280, 992])).toBe("");
 });
 
-it("keeps the start of a menu that is wider than its pane", async () => {
+it("makes the menu narrower than its least width in a pane that is narrower still", async () => {
+  // 150 wide with 8 free on both sides: from 108 to 242, where the pill starts at 150.
   expect(await open(150, [100, 250])).toBe("-42px");
+  expect(screen.getByRole("menu", { name: "Effort" }).style.width).toBe("134px");
 });

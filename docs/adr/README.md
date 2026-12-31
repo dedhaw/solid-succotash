@@ -27,6 +27,7 @@ decided, why, and what enforces it.
 | [012](012-a-repositorys-command-runs-only-as-approved.md) | A repository's command runs only as the user approved it | Accepted | 2026-12-31 |
 | [013](013-the-phone-keeps-tokens-in-the-keychain.md) | The phone keeps daemon tokens in the Keychain | Proposed | 2026-12-31 |
 | [014](014-a-phone-pairs-with-a-one-time-code.md) | A phone pairs with a one-time code | Proposed | 2026-12-31 |
+| [020](020-antigravity-chats-through-acp.md) | Antigravity chats run on `agy acp` | Accepted | 2026-12-31 |
 
 ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
 from the docs, the code and merged pull requests, and their dates are when the

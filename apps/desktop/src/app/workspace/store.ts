@@ -27,6 +27,7 @@ import {
   closeTab,
   cyclePane,
   cycleTab,
+  editsText,
   findTab,
   focusedTab,
   focusPane,
@@ -2351,9 +2352,9 @@ function followWorktree(path: string | null): void {
 export const selectSolo = (state: WorkspaceState): boolean => isSolo(state);
 
 /**
- * Where the Environment tray goes. Over the right side of a full agent view: a
- * single pane with an agent in front (it keeps clear of the tray). Whenever
- * something else has the stage or shares it (a terminal, an editor, split
+ * Where the Environment tray goes. Over the right side of a single pane with
+ * an agent or a file in front (both keep clear of the tray). Whenever
+ * something else has the stage or shares it (a terminal, a review, split
  * panes) it is a menu: the top bar's Environment button drops it down over
  * them. Null: no tray, with no repository open.
  */
@@ -2363,8 +2364,12 @@ export const selectTrayPlace = (state: WorkspaceState): TrayPlace | null => {
   const only = state.panes[0];
   if (state.repo === null || !only) return null;
   if (state.panes.length > 1) return "menu";
-  return activeTab(only)?.kind === "agent" ? "over" : "menu";
+  const front = activeTab(only);
+  return front?.kind === "agent" || editsText(front) ? "over" : "menu";
 };
+
+/** The focused tab is a file, or an untitled buffer: the tray turns to its Files page. */
+export const selectEditsText = (state: WorkspaceState): boolean => editsText(focusedTab(state));
 
 /** The layout has an Environment tray. Whether it is open is `useTray` (app/shell). */
 export const selectTrayVisible = (state: WorkspaceState): boolean =>
