@@ -124,7 +124,7 @@ async fn providers_lists_install_and_sign_in_state() {
         .iter()
         .map(|p| p["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "gemini", "opencode"]);
+    assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "agy"]);
     assert_eq!(
         providers[0],
         json!({
