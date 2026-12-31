@@ -7,6 +7,7 @@ import type { SplitTree, TabKind } from "../workspace/model";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
 import { Stage } from "./Stage";
 import { abortTabDrag } from "./tabDrag";
+import { FakeResizeObserver } from "./testing";
 
 const { mounts, unmounts } = vi.hoisted(() => ({
   mounts: {} as Record<string, number>,
@@ -265,12 +266,78 @@ describe("a pane's tab strip", () => {
     expect(terminal).toHaveFocus();
   });
 
+  it("stops at either end of the strip, and leaves other keys to the tab", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const first = screen.getByRole("tab", { name: /Claude Code/ });
+    first.focus();
+    await userEvent.keyboard("{ArrowLeft}{ArrowDown}a");
+    expect(first).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("closes a tab from its close button without showing it first", async () => {
     render(<Stage shown />);
     act(() => state().openTab("term"));
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     await userEvent.click(screen.getByRole("button", { name: "Close Terminal tab" }));
     expect(kinds()).toEqual([["agent"]]);
+  });
+});
+
+describe("a strip with more tabs than fit", () => {
+  let room = 250;
+
+  /** Four tabs of 100px in a row that shows `room` of them. */
+  function crowded() {
+    room = 250;
+    FakeResizeObserver.reset();
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    fakeLayout();
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => room);
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) {
+      return this.querySelectorAll(".st-tab").length * TAB_WIDTH;
+    });
+    const view = render(<Stage shown />);
+    for (const kind of ["term", "browser", "draw"] as const) act(() => state().openTab(kind));
+    const row = view.container.querySelector<HTMLElement>(".st-tabs");
+    if (!row) throw new Error("no strip");
+    return { ...view, row };
+  }
+
+  it("scrolls to the tab that is shown, clear of the + beside it", () => {
+    const { row } = crowded();
+    // The last tab ends at 400; 8px of the 250 are kept for the button.
+    expect(row.scrollLeft).toBe(158);
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    expect(row.scrollLeft).toBe(0);
+    // Already in view: nothing moves.
+    fireEvent.click(screen.getByRole("tab", { name: "Terminal" }));
+    expect(row.scrollLeft).toBe(0);
+  });
+
+  it("stays where a person scrolled it, until the pane changes width", () => {
+    const { row, unmount } = crowded();
+    row.scrollLeft = 20;
+    // A tab's title changed: no reason to jump.
+    act(() => FakeResizeObserver.resize(tabElement(/Terminal/)));
+    expect(row.scrollLeft).toBe(20);
+    room = 150;
+    act(() => FakeResizeObserver.resize(row));
+    expect(row.scrollLeft).toBe(258);
+    unmount();
+    expect(FakeResizeObserver.watches(row)).toBe(false);
+  });
+
+  it("turns a mouse wheel's up and down into sideways, and leaves a sideways swipe alone", () => {
+    const { row } = crowded();
+    row.scrollLeft = 50;
+    fireEvent.wheel(row, { deltaY: 30, deltaX: 2 });
+    expect(row.scrollLeft).toBe(80);
+    fireEvent.wheel(row, { deltaY: 2, deltaX: 30 });
+    expect(row.scrollLeft).toBe(80);
   });
 });
 
@@ -480,6 +547,24 @@ describe("split handles", () => {
     expect(split(state().tree).ratio).toBe(0.8);
   });
 
+  it("only answer the main mouse button, and follow the pointer down between rows", () => {
+    fakeLayout();
+    const { container } = render(<Stage shown />);
+    const columns = screen.getByRole("button", { name: "Resize columns" });
+    pointer(columns, "pointerdown", 500, 300, 2);
+    pointer(columns, "pointermove", 700, 300);
+    expect(split(state().tree).ratio).toBe(0.5);
+    expect(container.querySelector(".st-stage")).not.toHaveClass("st-dragging");
+
+    act(() => state().setLayout("rows2"));
+    const rows = screen.getByRole("button", { name: "Resize rows" });
+    pointer(rows, "pointerdown", 500, 300);
+    // 60 of the 600px down, however far sideways.
+    pointer(rows, "pointermove", 900, 360);
+    pointer(rows, "pointerup", 900, 360);
+    expect(split(state().tree).ratio).toBeCloseTo(0.6);
+  });
+
   it("move with the arrow keys along their axis", async () => {
     render(<Stage shown />);
     const handle = screen.getByRole("button", { name: "Resize columns" });
@@ -678,6 +763,24 @@ describe("dragging a tab", () => {
     expect(tabElement(/Terminal/)).not.toHaveAttribute("data-src");
   });
 
+  it("goes on when another key is pressed", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    drag(/Terminal/, [[950, 300]], false);
+    fireEvent.keyDown(window, { key: "Shift" });
+    pointer(window, "pointerup", 950, 300);
+    expect(kinds()).toEqual([["agent"], ["term"]]);
+  });
+
+  it("is cancelled when the system takes the pointer away", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    drag(/Terminal/, [[950, 300]], false);
+    pointer(window, "pointercancel", 950, 300);
+    expect(kinds()).toEqual([["agent", "term"]]);
+    expect(container.querySelector(".st-ghost")).toBeNull();
+  });
+
   it("starts only after the pointer has travelled, so a click still shows the tab", () => {
     const { container } = render(<Stage shown />);
     act(() => state().openTab("term"));
@@ -800,6 +903,67 @@ describe("with motion", () => {
     expect(animations[animations.length - 1]?.frames[1]).toMatchObject({ width: "0px" });
     finish(terminal);
     expect(terminal).not.toBeInTheDocument();
+  });
+
+  /** Where the ghost is drawn, as [x, y]. */
+  const ghostAt = (ghost: HTMLElement) =>
+    (ghost.style.transform.match(/-?[\d.]+(?=px)/g) ?? []).map(Number);
+
+  it("flies the ghost to where the dropped tab went, then takes it away", () => {
+    vi.useFakeTimers();
+    fakeLayout();
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    drag(/Terminal/, [[950, 300]]);
+    expect(kinds()).toEqual([["agent"], ["term"]]);
+    const ghost = container.querySelector<HTMLElement>(".st-ghost");
+    if (!ghost) throw new Error("no ghost");
+    expect(ghost).toHaveClass("st-landing");
+    // Let go at 940,290; the tab's new slot is at 500,0.
+    act(() => vi.advanceTimersByTime(200));
+    const [x = 0, y = 0] = ghostAt(ghost);
+    expect(x).toBeGreaterThanOrEqual(500);
+    expect(x).toBeLessThan(560);
+    expect(y).toBeLessThan(40);
+    act(() => vi.advanceTimersByTime(500));
+    expect(ghost.isConnected).toBe(false);
+  });
+
+  it("flies the ghost home when the drag is cancelled, and the tab grows back there", () => {
+    vi.useFakeTimers();
+    fakeLayout();
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const terminal = tabElement(/Terminal/);
+    finish(terminal);
+    drag(/Terminal/, [[950, 300]], false);
+    // The slot it left is closed up while it is away.
+    expect(animations[animations.length - 1]?.element).toBe(terminal);
+    expect(animations[animations.length - 1]?.frames[1]).toMatchObject({ width: "0px" });
+    act(() => void fireEvent.keyDown(window, { key: "Escape" }));
+    expect(terminal).not.toHaveAttribute("data-src");
+    expect(animations[animations.length - 1]?.frames[0]).toMatchObject({ width: "0px" });
+    finish(terminal);
+    expect(terminal).not.toHaveAttribute("data-anim");
+    const ghost = container.querySelector<HTMLElement>(".st-ghost");
+    act(() => vi.advanceTimersByTime(200));
+    expect(ghostAt(ghost as HTMLElement)[0]).toBeLessThan(200);
+    act(() => vi.advanceTimersByTime(500));
+    expect(ghost?.isConnected).toBe(false);
+  });
+
+  it("takes the ghost away when the tab closes before it has landed", () => {
+    vi.useFakeTimers();
+    fakeLayout();
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    drag(/Terminal/, [[950, 300]]);
+    const right = state().panes[1];
+    act(() => state().closeTab(right?.id ?? "", right?.tabs[0]?.id ?? ""));
+    act(() => vi.advanceTimersByTime(50));
+    expect(container.querySelector(".st-ghost")).toHaveClass("st-gone");
+    act(() => vi.advanceTimersByTime(200));
+    expect(container.querySelector(".st-ghost")).toBeNull();
   });
 
   it("fades a pane out where it was when its last tab closes", () => {

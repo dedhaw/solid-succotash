@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeBroadcastChannel } from "../test/fakeBroadcastChannel";
 
 const A = "http://machine-a:7433";
@@ -70,6 +70,30 @@ describe("shell state across reloads", () => {
     expect(shell.getState().activeWorktree).toBeNull();
     shell.getState().setActiveWorktree("/repo");
     expect((await openWindow({ url: A })).shell.getState().activeWorktree).toBe("/repo");
+  });
+});
+
+describe("saved shell state that is damaged", () => {
+  it("keeps the worktrees that can be read beside ones that cannot", async () => {
+    localStorage.setItem(
+      "workspace.shell",
+      JSON.stringify({ activeMain: 7, worktrees: { [A]: 12, [B]: "/home/b/repo" } }),
+    );
+    const { daemon, shell } = await openWindow({ url: A });
+    expect(shell.getState().activeWorktree).toBeNull();
+    expect(shell.getState().activeMain).toBe("terminal");
+    daemon.setDaemon({ url: B });
+    expect(shell.getState().activeWorktree).toBe("/home/b/repo");
+  });
+
+  it("starts empty from a value that is no object", async () => {
+    for (const saved of ["null", "3", '{"worktrees":null}']) {
+      localStorage.setItem("workspace.shell", saved);
+      const { shell } = await openWindow({ url: A });
+      expect(shell.getState().activeWorktree).toBeNull();
+      shell.getState().setActiveWorktree("/repo");
+      expect((await openWindow({ url: A })).shell.getState().activeWorktree).toBe("/repo");
+    }
   });
 });
 
@@ -190,6 +214,90 @@ describe("shell state across windows", () => {
       }),
     );
     expect(shell.getState().activeWorktree).toBe("/repo/two");
+
+    // Other keys, a cleared one, and what another version may write there.
+    const raise = (key: string, newValue: string | null) =>
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    raise("workspace.layout", JSON.stringify({ message: { ...message, path: "/no" } }));
+    raise("workspace.windows", null);
+    raise("workspace.windows", "{ not json");
+    expect(shell.getState().activeWorktree).toBe("/repo/two");
+  });
+});
+
+describe("the desktop app's windows", () => {
+  /** A window of the desktop app with this label; `fails`: an older shell that cannot say. */
+  async function openLabelled(label: string, fails = false) {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    vi.doMock("@tauri-apps/api/window", () => ({
+      getCurrentWindow: () => {
+        if (fails) throw new Error("no window api");
+        return { label };
+      },
+    }));
+    const opened = await openWindow({ url: A });
+    return { ...opened, role: (await import("./store")).windowRole() };
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+
+  it("remember the first one's worktree only", async () => {
+    const main = await openLabelled("main");
+    expect(main.role).toBe("main");
+    main.shell.getState().setActiveWorktree("/repo/one");
+
+    const second = await openLabelled("main:2");
+    expect(second.role).toBe("extra");
+    expect(second.shell.getState().activeWorktree).toBeNull();
+    second.shell.getState().setActiveWorktree("/repo/two");
+    expect(main.shell.getState().activeWorktree).toBe("/repo/one");
+    expect((await openLabelled("main")).shell.getState().activeWorktree).toBe("/repo/one");
+  });
+
+  it("one that cannot say which it is counts as the first: nothing it does is lost", async () => {
+    const only = await openLabelled("", true);
+    expect(only.role).toBe("main");
+    only.shell.getState().setActiveWorktree("/repo");
+    expect((await openLabelled("", true)).shell.getState().activeWorktree).toBe("/repo");
+  });
+});
+
+describe("a message channel between windows", () => {
+  it("goes quiet for a listener that stopped, with and without BroadcastChannel", async () => {
+    for (const channel of [FakeBroadcastChannel, undefined]) {
+      vi.stubGlobal("BroadcastChannel", channel);
+      const { openWindowChannel } = await import("./windowChannel");
+      const heard = vi.fn();
+      const stop = openWindowChannel().subscribe(heard);
+      const send = (message: unknown) => {
+        if (channel) new FakeBroadcastChannel("workspace.windows").postMessage(message);
+        else
+          window.dispatchEvent(
+            new StorageEvent("storage", {
+              key: "workspace.windows",
+              newValue: JSON.stringify({ message }),
+            }),
+          );
+      };
+      send("one");
+      stop();
+      send("two");
+      expect(heard.mock.calls).toEqual([["one"]]);
+    }
+  });
+
+  it("does not fail the sender when a message cannot be sent", async () => {
+    const { openWindowChannel } = await import("./windowChannel");
+    const heard = vi.fn();
+    openWindowChannel().subscribe(heard);
+    const sender = openWindowChannel();
+    // A function cannot be copied to another window.
+    expect(() => sender.post({ run: () => {} })).not.toThrow();
+    sender.post("after");
+    expect(heard.mock.calls).toEqual([["after"]]);
   });
 });
 

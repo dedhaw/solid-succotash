@@ -52,4 +52,13 @@ describe("useFullscreen", () => {
     unmount();
     expect(win.stopped).toBe(1);
   });
+
+  it("stops listening even if the view goes before the window has answered", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    win.fullscreen = true;
+    const { result, unmount } = renderHook(() => useFullscreen());
+    unmount();
+    await waitFor(() => expect(win.stopped).toBe(1));
+    expect(result.current).toBe(false);
+  });
 });

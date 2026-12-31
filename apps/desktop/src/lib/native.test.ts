@@ -83,6 +83,11 @@ describe("in the desktop app on its embedded daemon", () => {
     expect((error as Error).message).toBe("the folder dialog closed unexpectedly");
   });
 
+  it("keeps the message of a failure that is an Error already", async () => {
+    native = () => Promise.reject(new Error("native: ipc is closed"));
+    await expect(pickFolder()).rejects.toThrow(/^ipc is closed$/);
+  });
+
   it("reveals exactly the path it was given", async () => {
     await expect(revealInFileManager("/Users/me/code/my repo")).resolves.toBeUndefined();
     expect(nativeCalls()).toEqual([{ action: "reveal", args: { path: "/Users/me/code/my repo" } }]);

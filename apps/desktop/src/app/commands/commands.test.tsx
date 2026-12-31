@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CommandLayer,
   formatShortcut,
@@ -12,7 +12,7 @@ import {
 } from ".";
 import { modeFor, score } from "./Palette";
 import { leftToText } from "./shortcuts";
-import type { Command, PaletteMode } from "./types";
+import type { Command, PaletteItem, PaletteMode } from "./types";
 
 function platform(value: string) {
   vi.spyOn(navigator, "platform", "get").mockReturnValue(value);
@@ -27,7 +27,11 @@ const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", { bubbles:
 
 beforeEach(() => {
   platform("MacIntel");
-  useCommandStore.setState({ paletteOpen: false });
+  useCommandStore.setState({ paletteOpen: false, failure: null });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("shortcuts", () => {
@@ -75,6 +79,19 @@ describe("shortcuts", () => {
     expect(leftToText("Mod+B", inner)).toBe(true);
     expect(leftToText("Mod+S", inner)).toBe(false);
     expect(leftToText("Mod+B", document.body)).toBe(false);
+  });
+
+  it("outside a Mac is not a shortcut with the Windows key held too", () => {
+    platform("Win32");
+    const both = key({ key: "k", code: "KeyK", ctrlKey: true, metaKey: true });
+    expect(matchesShortcut(both, "Mod+K")).toBe(false);
+    expect(matchesShortcut(key({ key: "k", code: "KeyK", metaKey: true }), "Mod+K")).toBe(false);
+  });
+
+  it("can be the + key itself", () => {
+    expect(formatShortcut("Mod++")).toBe("⌘+");
+    expect(matchesShortcut(key({ key: "+", metaKey: true }), "Mod++")).toBe(true);
+    expect(matchesShortcut(key({ key: "-", metaKey: true }), "Mod++")).toBe(false);
   });
 
   it("formats for the platform", () => {
@@ -259,5 +276,230 @@ describe("palette modes", () => {
     await userEvent.type(within(dialog).getByRole("combobox"), ">al");
     expect(await within(dialog).findByRole("option", { name: /Alpha/ })).toBeInTheDocument();
     expect(within(dialog).getByRole("combobox", { name: "Search commands" })).toHaveValue(">al");
+  });
+});
+
+describe("choosing from the palette", () => {
+  const runs = { one: vi.fn(), two: vi.fn(), three: vi.fn() };
+  const three: Command[] = (["one", "two", "three"] as const).map((name) => ({
+    id: name,
+    title: `Command ${name}`,
+    group: "A",
+    run: runs[name],
+  }));
+  const selected = () => screen.getByRole("option", { selected: true });
+
+  beforeEach(() => {
+    for (const run of Object.values(runs)) run.mockReset();
+  });
+
+  async function openWith(commands: Command[]) {
+    const view = render(<Harness commands={commands} />);
+    act(() => useCommandStore.getState().setPaletteOpen(true));
+    await screen.findByRole("dialog", { name: "Command palette" });
+    return view;
+  }
+
+  it("steps with the arrow keys, round and round", async () => {
+    await openWith(three);
+    expect(selected()).toHaveTextContent("Command one");
+    await userEvent.keyboard("{ArrowUp}");
+    expect(selected()).toHaveTextContent("Command three");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(selected()).toHaveTextContent("Command two");
+    // What a screen reader is told is the active row.
+    expect(screen.getByRole("combobox")).toHaveAttribute("aria-activedescendant", selected().id);
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(runs.two).toHaveBeenCalledTimes(1));
+  });
+
+  it("follows the mouse, and a click runs that row with the input still focused", async () => {
+    await openWith(three);
+    const row = screen.getByRole("option", { name: /two/ });
+    fireEvent.mouseMove(row);
+    expect(selected()).toBe(row);
+    // Not prevented, the press would take the focus out of the input.
+    expect(fireEvent.mouseDown(row)).toBe(false);
+    fireEvent.click(row);
+    await waitFor(() => expect(runs.two).toHaveBeenCalledTimes(1));
+    expect(useCommandStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("closes on a press beside it, not on one inside", async () => {
+    await openWith(three);
+    const dialog = screen.getByRole("dialog");
+    fireEvent.mouseDown(dialog);
+    expect(useCommandStore.getState().paletteOpen).toBe(true);
+    fireEvent.mouseDown(dialog.parentElement as HTMLElement);
+    expect(useCommandStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("stays open, running nothing, when nothing matches", async () => {
+    await openWith(three);
+    await userEvent.keyboard("zzz");
+    expect(screen.getByText("No matching commands.")).toBeInTheDocument();
+    await userEvent.keyboard("{ArrowDown}{ArrowUp}{Enter}");
+    expect(useCommandStore.getState().paletteOpen).toBe(true);
+    // The row that comes back is the first, ready to run.
+    await userEvent.keyboard("{Backspace}{Backspace}{Backspace}{Enter}");
+    await waitFor(() => expect(runs.one).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not run a row with the Return that ends typing Japanese or Chinese", async () => {
+    await openWith(three);
+    const input = screen.getByRole("combobox");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    // Safari's, and so the Mac app's: composing is over, the key code says it was the input method's.
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    await act(async () => {});
+    expect(runs.one).not.toHaveBeenCalled();
+    expect(useCommandStore.getState().paletteOpen).toBe(true);
+  });
+
+  it("gives the focus back when it closes, unless the command moved it", async () => {
+    render(
+      <>
+        <input aria-label="editor" />
+        <input aria-label="address" />
+        <Harness
+          commands={[
+            {
+              id: "address",
+              title: "Focus the address bar",
+              group: "A",
+              run: () => screen.getByLabelText("address").focus(),
+            },
+          ]}
+        />
+      </>,
+    );
+    screen.getByLabelText("editor").focus();
+    act(() => useCommandStore.getState().setPaletteOpen(true));
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByLabelText("editor")).toHaveFocus());
+
+    act(() => useCommandStore.getState().setPaletteOpen(true));
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("address")).toHaveFocus();
+  });
+});
+
+describe("a shortcut held down, or already taken", () => {
+  it("runs its command once, and not when something else used the key", async () => {
+    const run = vi.fn();
+    render(
+      <Harness commands={[{ id: "a.new", title: "New", group: "A", shortcut: "Mod+N", run }]} />,
+    );
+    const press = { key: "n", code: "KeyN", metaKey: true };
+    fireEvent.keyDown(document.body, press);
+    fireEvent.keyDown(document.body, { ...press, repeat: true });
+    const taken = key({ ...press, cancelable: true });
+    taken.preventDefault();
+    document.body.dispatchEvent(taken);
+    await act(async () => {});
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+function WithMode({ mode }: { mode: PaletteMode }) {
+  usePaletteMode(mode);
+  return <CommandLayer />;
+}
+
+describe("what goes wrong in the palette", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  /** A mode whose searches the test answers itself. */
+  function byHand() {
+    const asked: {
+      query: string;
+      signal: AbortSignal;
+      answer: (items: PaletteItem[]) => void;
+      fail: (reason: unknown) => void;
+    }[] = [];
+    const mode: PaletteMode = {
+      id: "hand",
+      prefix: "%",
+      placeholder: "Search by hand",
+      empty: "Nothing found.",
+      search: (query, signal) =>
+        new Promise((answer, fail) => asked.push({ query, signal, answer, fail })),
+    };
+    return { mode, asked };
+  }
+  const item = (title: string, run: PaletteItem["run"] = () => {}) => ({ id: title, title, run });
+  const options = () => screen.queryAllByRole("option").map((option) => option.textContent);
+
+  it("a search overtaken by a newer one is called off, and its late answer ignored", async () => {
+    const { mode, asked } = byHand();
+    render(<WithMode mode={mode} />);
+    act(() => openPalette("%"));
+    const input = await screen.findByRole("combobox", { name: "Search by hand" });
+    await act(async () => asked[0]?.answer([item("first")]));
+    fireEvent.change(input, { target: { value: "%ab" } });
+    expect(asked.map((each) => each.query)).toEqual(["", "ab"]);
+    // The rows stay while the next answer is on its way.
+    expect(input).toHaveAttribute("aria-busy", "true");
+    expect(options()).toEqual(["first"]);
+    fireEvent.change(input, { target: { value: "%abc" } });
+    expect(asked[1]?.signal.aborted).toBe(true);
+
+    await act(async () => asked[2]?.answer([item("newest")]));
+    await act(async () => asked[1]?.answer([item("late")]));
+    expect(options()).toEqual(["newest"]);
+    fireEvent.change(input, { target: { value: "%abcd" } });
+    fireEvent.change(input, { target: { value: "%abcde" } });
+    await act(async () => asked[4]?.answer([item("last")]));
+    await act(async () => asked[3]?.fail(new Error("aborted")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(options()).toEqual(["last"]);
+  });
+
+  it("says why a search failed, and recovers with the next one", async () => {
+    const { mode, asked } = byHand();
+    render(<WithMode mode={mode} />);
+    act(() => openPalette("%"));
+    const input = await screen.findByRole("combobox", { name: "Search by hand" });
+    await act(async () => asked[0]?.fail(new Error("daemon unreachable")));
+    expect(screen.getByRole("alert")).toHaveTextContent("daemon unreachable");
+    expect(screen.queryByText("Nothing found.")).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "%a" } });
+    await act(async () => asked[1]?.answer([]));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Nothing found.")).toBeInTheDocument();
+  });
+
+  it("a mode that throws at once says so in the palette, which stays usable", async () => {
+    const broken: PaletteMode = {
+      ...byHand().mode,
+      search: () => {
+        throw "bad pattern";
+      },
+    };
+    render(<WithMode mode={broken} />);
+    act(() => openPalette("%("));
+    expect(await screen.findByRole("alert")).toHaveTextContent("bad pattern");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: ">" } });
+    expect(screen.getByText("No matching commands.")).toBeInTheDocument();
+  });
+
+  it("a row that fails says why under its own title, for a few seconds", async () => {
+    const { mode, asked } = byHand();
+    render(<WithMode mode={mode} />);
+    act(() => openPalette("%"));
+    await screen.findByRole("combobox", { name: "Search by hand" });
+    await act(async () => asked[0]?.answer([item("notes.md", () => Promise.reject("not a file"))]));
+    vi.useFakeTimers();
+    await act(async () => void fireEvent.click(screen.getByRole("option")));
+    expect(useCommandStore.getState().failure).toBe("notes.md: not a file");
+    act(() => vi.advanceTimersByTime(5000));
+    expect(useCommandStore.getState().failure).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useCommandStore.getState().failure).toBeNull();
   });
 });
