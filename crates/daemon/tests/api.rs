@@ -209,12 +209,18 @@ where
             >,
         > + Unpin,
 {
-    loop {
-        let event = next_frame(socket).await;
-        if event.topic != "heartbeat" {
-            return event;
+    // One limit for all of it: the heartbeats alone never let `next_frame` give up.
+    let event = async {
+        loop {
+            let event = next_frame(socket).await;
+            if event.topic != "heartbeat" {
+                return event;
+            }
         }
-    }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), event)
+        .await
+        .expect("an event within 10s")
 }
 
 /// The bus keeps a limited number of events for a client that is slow to
