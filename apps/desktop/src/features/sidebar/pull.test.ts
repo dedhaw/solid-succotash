@@ -52,6 +52,8 @@ describe("rowTitle", () => {
   const workspace: Workspace = {
     id: "/code/app-login",
     branch: "feat/login",
+    name: "feat/login",
+    worktrees: [],
     path: "/code/app-login",
     harness: null,
     status: "idle",

@@ -41,6 +41,12 @@ export interface Tab {
   sub?: string;
   /** A name the user typed for the tab. It wins over `title` wherever the tab is named. Remembered. */
   name?: string;
+  /**
+   * The worktree the tab works in: one of its workspace's, chosen when the tab
+   * was opened (the workspace's current worktree then). Absent: the
+   * workspace's current worktree (`tabRoot`). Remembered.
+   */
+  wt?: string;
 }
 
 /** What a tab is called: the name the user gave it, else the one its feature gave it. */
@@ -235,13 +241,33 @@ export function newId(prefix: string): string {
 export interface TabOptions {
   ws?: string | null;
   ref?: string;
+  /** The worktree the tab works in (`Tab.wt`). */
+  wt?: string;
 }
 
 export function newTab(kind: TabKind, options: TabOptions = {}): Tab {
   const tab: Tab = { id: newId("t"), kind };
   if (kind === "agent") tab.ws = options.ws ?? null;
   if (options.ref !== undefined) tab.ref = options.ref;
+  if (options.wt !== undefined) tab.wt = options.wt;
   return tab;
+}
+
+/**
+ * Gives every tab that has no worktree of its own (`wt`) this one. What the
+ * store does before a workspace's current worktree changes: a tab stays in
+ * the folder it was opened in.
+ */
+export function pinWorktree(state: PaneState, wt: string): PaneState {
+  if (!state.panes.some((pane) => pane.tabs.some((tab) => tab.wt === undefined))) return state;
+  return {
+    ...state,
+    panes: state.panes.map((pane) =>
+      pane.tabs.some((tab) => tab.wt === undefined)
+        ? { ...pane, tabs: pane.tabs.map((tab) => (tab.wt === undefined ? { ...tab, wt } : tab)) }
+        : pane,
+    ),
+  };
 }
 
 /** What a window starts with: one pane holding one agent tab. */
@@ -376,12 +402,21 @@ export interface OpenOptions extends TabOptions {
 /**
  * Shows a tab of this kind: jumps to the one already open that matches
  * (same `ref`; for agents, same `ws`), else opens one in the focused pane.
- * Without a `ref`, any tab of the kind matches.
+ * Without a `ref`, any tab of the kind matches. With a `wt`, only a tab in
+ * that worktree matches (a tab with none is in `root`). A new tab works in
+ * `wt`, else in `root` when one is given.
  */
-export function openTab(state: PaneState, kind: TabKind, options: OpenOptions = {}): PaneState {
+export function openTab(
+  state: PaneState,
+  kind: TabKind,
+  options: OpenOptions = {},
+  /** The worktree of the stage's workspace that new tabs open in now. */
+  root?: string,
+): PaneState {
   if (!options.fresh) {
     const hit = findTab(state, (tab) => {
       if (tab.kind !== kind) return false;
+      if (options.wt !== undefined && (tab.wt ?? root) !== options.wt) return false;
       if (kind === "agent") return (tab.ws ?? null) === (options.ws ?? null);
       return options.ref === undefined || tab.ref === options.ref;
     });
@@ -389,7 +424,8 @@ export function openTab(state: PaneState, kind: TabKind, options: OpenOptions = 
   }
   const pane = (options.paneId && findPane(state, options.paneId)) || focusedPane(state);
   if (!pane) return state;
-  const tab = newTab(kind, options);
+  const wt = options.wt ?? root;
+  const tab = newTab(kind, wt === undefined ? options : { ...options, wt });
   return {
     ...replacePane(state, { ...pane, tabs: [...pane.tabs, tab], active: tab.id }),
     focusedPane: pane.id,
@@ -433,7 +469,7 @@ export function closeTab(
 
 /** A closed tab, as much of it as is needed to bring it back. */
 export interface ClosedTab {
-  /** What the tab was: its kind and, where it had them, `ws`, `ref`, `title`, `sub` and `name`. */
+  /** What the tab was: its kind and, where it had them, `ws`, `ref`, `title`, `sub`, `name` and `wt`. */
   tab: Omit<Tab, "id" | "dirty">;
   /** Where it was: the pane, and its place among that pane's tabs. */
   paneId: string;
@@ -715,6 +751,7 @@ export function sanitizePanes(value: unknown): PaneState | null {
       if (typeof tab.title === "string") clean.title = tab.title;
       if (typeof tab.sub === "string") clean.sub = tab.sub;
       if (typeof tab.name === "string" && tab.name.trim()) clean.name = tab.name.trim();
+      if (typeof tab.wt === "string" && tab.wt) clean.wt = tab.wt;
       tabs.push(clean);
     }
     if (tabs.length === 0 || seen.has(pane.id)) continue;
