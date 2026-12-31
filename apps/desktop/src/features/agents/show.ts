@@ -1,10 +1,12 @@
 /**
- * Brings an agent's tab to the front in a workspace. An agent belongs in the
- * workspace it started in and in every workspace it created.
+ * Brings an agent's tab to the front in a workspace. An agent has one home
+ * workspace (`agentsOf`, app/workspace/store.ts): the worktrees it created
+ * do not list it.
  */
 import { findTab, type Tab } from "../../app/workspace/model";
-import { tabWorkspace, useWorkspace, worksIn } from "../../app/workspace/store";
+import { agentsOf, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import { useAgentData } from "./agentData";
+import { knownChats } from "./chat";
 
 /** Keys of "New agent tab". The first is the one buttons show. */
 export const NEW_AGENT_SHORTCUT = ["Mod+N", "Ctrl+N"];
@@ -35,51 +37,86 @@ export interface ShownAgent {
 }
 
 /**
- * A chat: the tab that has it, else an agent tab of the workspace that has no
- * chat of this workspace to show, else a new tab; either is bound to the chat.
- * A terminal agent has no chat: an agent tab of the workspace without one,
- * else a new tab, set to the agent's harness.
+ * Brings the tab of a chat or a terminal agent to the front. Both are bound
+ * to their tab by `tab.ref`:
+ *
+ * - the tab that has it and shows `workspaceId`;
+ * - else the tab that has it and is pinned to another workspace: that
+ *   workspace is selected with it, since the agent is already on screen there
+ *   and a second tab would show it twice;
+ * - else an agent tab of the workspace with nothing of this workspace to
+ *   show, which is bound to it;
+ * - else a new tab, bound to it.
+ *
+ * Nothing is bound in a workspace that is not the agent's home: a tab there
+ * would let go of it at once.
  */
 export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
   const state = useWorkspace.getState();
-  const path = state.workspaces.find((workspace) => workspace.id === workspaceId)?.path;
-  const chats = useAgentData.getState().chats ?? [];
+  const workspace = state.workspaces.find((candidate) => candidate.id === workspaceId);
+  const path = workspace?.path;
+  const data = useAgentData.getState();
+  // The agent views' own list is only kept while one of them is mounted.
+  const chats = data.chats ?? knownChats() ?? [];
+  const sessions = data.sessions ?? [];
   const ofWorkspace = (tab: Tab) =>
     tab.kind === "agent" && tabWorkspace(state, tab)?.id === workspaceId;
-  /** The tab has no chat, or one that belongs to another workspace. */
+  /** The tab has no agent, or one that belongs to another workspace or has ended. */
   const free = (tab: Tab) => {
     if (!tab.ref) return true;
-    const bound = chats.find((chat) => chat.id === tab.ref);
-    return bound !== undefined && path !== undefined && !worksIn(bound, path);
+    if (workspace === undefined) return false;
+    const chat = chats.find((candidate) => candidate.id === tab.ref);
+    const session = sessions.find((candidate) => candidate.id === tab.ref);
+    if (!chat && !session) return false;
+    const own = agentsOf(workspace, {
+      chats: chat ? [chat] : [],
+      sessions: session?.status === "running" ? [session] : [],
+    });
+    return own.chats.length === 0 && own.sessions.length === 0;
   };
+  const has = (tab: Tab) => tab.kind === "agent" && tab.ref === agent.id;
+  /** The agent, when the lists have it, is one of this workspace's. Not listed: taken on trust. */
+  const belongs = () => {
+    if (workspace === undefined) return false;
+    const chat = chats.find((candidate) => candidate.id === agent.id);
+    const session = sessions.find((candidate) => candidate.id === agent.id);
+    if (!chat && !session) return true;
+    const own = agentsOf(workspace, {
+      chats: chat ? [chat] : [],
+      sessions: session ? [session] : [],
+    });
+    return own.chats.length + own.sessions.length > 0;
+  };
+  // Asked to show an agent where it does not live (it made this worktree and
+  // stayed at home): no tab here is bound to it. The workspace is on screen.
+  if (!belongs()) return;
 
-  if (agent.kind === "chat") {
-    const hit =
-      findTab(state, (tab) => tab.kind === "agent" && tab.ref === agent.id) ??
-      findTab(state, (tab) => ofWorkspace(tab) && free(tab));
-    if (!hit) {
-      state.openTab("agent", { ws: workspaceId, fresh: true, ref: agent.id });
-      return;
-    }
-    if (hit.tab.ref !== agent.id) state.updateTab(hit.tab.id, { ref: agent.id });
-    // The tab has a chat again: "new chat" (`/clear`) is over for it here.
-    const shown = tabWorkspace(state, hit.tab)?.path;
-    if (shown) useAgentData.getState().setFresh(hit.tab.id, shown, false);
-    state.activateTab(hit.pane.id, hit.tab.id);
+  const here = findTab(state, (tab) => has(tab) && ofWorkspace(tab));
+  if (here) {
+    state.activateTab(here.pane.id, here.tab.id);
     return;
   }
-
-  let hit = findTab(state, (tab) => ofWorkspace(tab) && !tab.ref);
-  if (hit) state.activateTab(hit.pane.id, hit.tab.id);
-  else {
-    state.openTab("agent", { ws: workspaceId, fresh: true });
-    const now = useWorkspace.getState();
-    hit = findTab(now, (tab) => tab.kind === "agent" && tab.ws === workspaceId && !tab.ref);
+  const elsewhere = findTab(state, has);
+  if (elsewhere) {
+    const own = tabWorkspace(state, elsewhere.tab);
+    if (own && own.id !== state.workspaceId) state.selectWorkspace(own.id);
+    useWorkspace.getState().activateTab(elsewhere.pane.id, elsewhere.tab.id);
+    return;
   }
-  // Its terminal shows in a tab whose harness is the agent's.
-  if (hit && agent.provider) {
+  let hit = findTab(state, (tab) => ofWorkspace(tab) && free(tab));
+  if (hit) {
+    // Shown an agent: no longer the empty chat that was asked for.
+    if (path !== undefined) data.setFresh(hit.tab.id, path, false);
+    state.updateTab(hit.tab.id, { ref: agent.id });
+    state.activateTab(hit.pane.id, hit.tab.id);
+  } else {
+    state.openTab("agent", { ws: workspaceId, fresh: true, ref: agent.id });
+    hit = findTab(useWorkspace.getState(), has);
+  }
+  // A terminal agent's tab has its harness from the start, before the list
+  // of terminal agents (which says so too) has come.
+  if (hit && agent.kind === "terminal" && agent.provider) {
     const { picked } = useAgentData.getState();
-    // Its model is its session's own, which the view shows while it runs.
     if (picked[hit.tab.id] !== agent.provider) {
       useAgentData.setState({ picked: { ...picked, [hit.tab.id]: agent.provider } });
     }

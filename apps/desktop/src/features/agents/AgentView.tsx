@@ -23,12 +23,13 @@ import { formatShortcut, useCommands } from "../../app/commands";
 import { useUnderTray } from "../../app/shell/useUnderTray";
 import { findTab, paneRects, type Tab } from "../../app/workspace/model";
 import {
+  agentsOf,
+  chatsOf,
   draftBecame,
   tabWorkspace,
   useSolo,
   useWorkspace,
   type Workspace,
-  worksIn,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
@@ -38,14 +39,17 @@ import {
   freshKey,
   harnessFor,
   lastMode,
+  lastShownIn,
   modelFor,
   modelName,
+  noteShown,
   providerName,
   rememberMode,
   useAgentData,
   useAgentFeed,
 } from "./agentData";
 import {
+  adoptWorktree,
   answerPermission,
   type ChatMode,
   type ChatSession,
@@ -87,9 +91,9 @@ import {
 import { ModelMenu } from "./ModelMenu";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
-import { runningSession, TerminalAgent } from "./TerminalAgent";
+import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
-import type { AgentModel, ProviderModels } from "./types";
+import type { AgentModel, ProviderModels, Session } from "./types";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -116,71 +120,172 @@ function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
 }
 
-/** Chat ids the other agent tabs show: a tab does not take another tab's chat. */
-function takenChats(exceptTabId: string): Set<string> {
-  const taken = new Set<string>();
-  for (const pane of useWorkspace.getState().panes) {
+/**
+ * What the other agent tabs show (chat ids and terminal session ids), as a
+ * set and as one string that changes when any of them does: a tab does not
+ * take another tab's agent, and looks again when one is let go.
+ */
+function takenBy(panes: { tabs: Tab[] }[], exceptTabId: string): string[] {
+  const taken: string[] = [];
+  for (const pane of panes) {
     for (const other of pane.tabs) {
-      if (other.kind === "agent" && other.id !== exceptTabId && other.ref) taken.add(other.ref);
+      if (other.kind === "agent" && other.id !== exceptTabId && other.ref) taken.push(other.ref);
     }
   }
-  return taken;
+  return taken.sort();
 }
 
+/** A workspace as the choice needs it; a bare path stands for a worktree's workspace. */
+type Place = Pick<Workspace, "path" | "draft"> | string;
+
+const placeOf = (place: Place): Pick<Workspace, "path" | "draft"> =>
+  typeof place === "string" ? { path: place } : place;
+
 /**
- * The chat a tab shows for a worktree: the one it is bound to; else, for the
- * tab that follows the selected workspace, the newest chat of that worktree
- * that no other tab shows (so going back to a workspace goes back to its
- * chat); else none. A tab opened for one workspace (`ws`) starts empty: it
- * never takes up an older chat nobody asked it to show.
+ * The chat a tab shows for a workspace: the one it is bound to; else, for the
+ * tab that follows the selected workspace, the chat it showed there last
+ * (`last`), else the newest chat of that workspace that no other tab shows (so
+ * going back to a workspace goes back to its chat); else none. A tab opened
+ * for one workspace (`ws`) starts empty: it never takes up an older chat
+ * nobody asked it to show.
  *
- * A chat is of the worktree it started in and of every worktree it created,
- * so the tab keeps its chat when the selection moves to a workspace that
- * agent opened.
+ * A chat has one home workspace (`chatsOf`): a draft has the chats started in
+ * it, a worktree the chats whose home it is, less those a draft still holds.
  */
 export function chatForTab(
   tab: Pick<Tab, "id" | "ref" | "ws">,
-  worktree: string,
+  place: Place,
   chats: ChatSession[],
   taken: Set<string>,
   fresh: boolean,
+  last?: string,
 ): string | undefined {
-  const bound = tab.ref ? chats.find((chat) => chat.id === tab.ref) : undefined;
-  if (bound && worksIn(bound, worktree)) return bound.id;
+  const own = chatsOf(placeOf(place), chats);
+  if (tab.ref && own.some((chat) => chat.id === tab.ref)) return tab.ref;
   if (fresh || tab.ws) return undefined;
-  return chats
-    .filter((chat) => worksIn(chat, worktree) && !taken.has(chat.id))
-    .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
+  const free = own.filter((chat) => !taken.has(chat.id));
+  if (last !== undefined && free.some((chat) => chat.id === last)) return last;
+  return free.sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
+}
+
+export interface AgentChoice {
+  /** Every chat the daemon lists. */
+  chats: ChatSession[];
+  /** The terminal agents. Null: not known yet, so an id that is no chat's may be one of theirs. */
+  sessions: Session[] | null;
+  /** What the other agent tabs show. */
+  taken: Set<string>;
+  /** The tab asked for a new chat here. */
+  fresh: boolean;
+  /** What the tab showed in this workspace last. */
+  last?: string | undefined;
+  /** The harness picked for the tab by hand, if any. */
+  picked?: string | undefined;
+}
+
+/** The terminal agents that run in a workspace. A draft has none. */
+function runningIn(place: Place, sessions: Session[] | null): Session[] {
+  return agentsOf(placeOf(place), { chats: [], sessions: sessions ?? [] }).sessions.filter(
+    (session) => session.status === "running",
+  );
 }
 
 /**
- * Keeps `tab.ref` on the right chat, and that chat's transcript current.
+ * The agent a tab shows for a workspace, as the id `tab.ref` holds: a chat's
+ * (`chatForTab`), or a terminal agent session's. A terminal session is bound
+ * to its tab like a chat: the tab keeps it while it runs there, two tabs never
+ * embed the same one, and the tab that follows the selected workspace takes
+ * the newest free one when the workspace has no chat for it, unless another
+ * harness was picked for the tab by hand.
+ */
+export function agentForTab(
+  tab: Pick<Tab, "id" | "ref" | "ws">,
+  place: Place,
+  { chats, sessions, taken, fresh, last, picked }: AgentChoice,
+): string | undefined {
+  const running = runningIn(place, sessions);
+  const isChat = tab.ref !== undefined && chats.some((chat) => chat.id === tab.ref);
+  if (tab.ref !== undefined && !isChat) {
+    // Not known yet whether it is a terminal agent's: it stays until it is.
+    if (sessions === null) return tab.ref;
+    if (running.some((session) => session.id === tab.ref)) return tab.ref;
+  }
+  const lastChat = last !== undefined && chats.some((chat) => chat.id === last) ? last : undefined;
+  const chat = chatForTab(tab, place, chats, taken, fresh, lastChat);
+  if (chat !== undefined || fresh || tab.ws) return chat;
+  const free = running.filter(
+    (session) => !taken.has(session.id) && (picked === undefined || picked === session.provider),
+  );
+  if (last !== undefined && free.some((session) => session.id === last)) return last;
+  return free.sort((a, b) => b.started_at_ms - a.started_at_ms)[0]?.id;
+}
+
+/**
+ * Keeps `tab.ref` on the right agent, and a chat's transcript current.
  *
  * A draft workspace stands on the main worktree's path until it has a
  * worktree of its own, but it is not the main workspace: only the chats that
- * were started in it are its chats.
+ * were started in it are its chats, and no terminal agent is. The store's
+ * `chatsOf` / `agentsOf` say which agents are a workspace's.
  */
-function useTabChat(tab: Tab, workspace: Workspace | undefined) {
+function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const worktree = workspace?.path ?? null;
-  const all = useAgentData((state) => state.chats);
-  const own = workspace?.draft?.chats;
-  const chats = useMemo(
-    () => (all && own ? all.filter((chat) => own.includes(chat.id)) : all),
-    [all, own],
-  );
+  const scope = workspace?.id ?? null;
+  const chats = useAgentData((state) => state.chats);
+  const sessions = useAgentData((state) => state.sessions);
+  // Which chat is whose changes with the drafts too: they are in the list of workspaces.
+  const workspaces = useWorkspace((state) => state.workspaces);
   const fresh = useAgentData((state) =>
     worktree ? state.fresh[freshKey(tab.id, worktree)] === true : false,
   );
+  const picked = useAgentData((state) => state.picked[tab.id]);
+  /** What the other agent tabs show: this tab looks again when one of them lets go. */
+  const others = useWorkspace((state) => takenBy(state.panes, tab.id).join("\n"));
   const dropChat = useAgentData((state) => state.dropChat);
+  const setFresh = useAgentData((state) => state.setFresh);
   const updateTab = useWorkspace((state) => state.updateTab);
   const [loaded, setLoaded] = useState<ChatTranscript | null>(null);
-  const chatId = tab.ref;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `workspaces` says which chat is whose (`chatsOf` reads the drafts)
   useEffect(() => {
-    if (chats === null || !worktree) return;
-    const next = chatForTab(tab, worktree, chats, takenChats(tab.id), fresh);
+    if (chats === null || !workspace || !worktree || !scope) return;
+    const next = agentForTab(tab, workspace, {
+      chats,
+      sessions,
+      taken: new Set(others === "" ? [] : others.split("\n")),
+      fresh,
+      last: lastShownIn(tab.id, scope),
+      picked,
+    });
+    if (next !== undefined) {
+      noteShown(tab.id, scope, next);
+      // Bound again (a chat was started, or the tab was shown one): the next
+      // visit here goes back to it.
+      if (fresh) setFresh(tab.id, worktree, false);
+    }
     if (next !== tab.ref) updateTab(tab.id, { ref: next });
-  }, [chats, worktree, tab, fresh, updateTab]);
+  }, [
+    chats,
+    sessions,
+    workspace,
+    workspaces,
+    worktree,
+    scope,
+    tab,
+    fresh,
+    picked,
+    others,
+    updateTab,
+    setFresh,
+  ]);
+
+  /** The terminal agent the tab is bound to, while it runs here. */
+  const terminal =
+    tab.ref !== undefined && workspace
+      ? runningIn(workspace, sessions).find((session) => session.id === tab.ref)
+      : undefined;
+  // A terminal agent's id is no chat's: there is no transcript to ask for.
+  const chatId = terminal ? undefined : tab.ref;
 
   useEffect(() => {
     if (!chatId) return;
@@ -198,13 +303,15 @@ function useTabChat(tab: Tab, workspace: Workspace | undefined) {
     );
   }, [chatId, dropChat]);
 
-  const here = (session: ChatSession) => worktree !== null && worksIn(session, worktree);
+  const here = (session: ChatSession) =>
+    workspace !== undefined && chatsOf(workspace, [session]).length > 0;
   const transcript = loaded && loaded.session.id === chatId && here(loaded.session) ? loaded : null;
   const listed = chatId ? chats?.find((chat) => chat.id === chatId && here(chat)) : undefined;
   return {
     transcript,
     /** The session as far as it is known: from the transcript, else from the list. */
     session: transcript?.session ?? listed ?? null,
+    terminal,
     /** A chat is bound and its transcript has not come yet. */
     loading: chatId !== undefined && transcript === null,
   };
@@ -222,7 +329,6 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const updateTab = useWorkspace((state) => state.updateTab);
   const providers = useAgentData((state) => state.providers);
   const models = useAgentData((state) => state.models);
-  const sessions = useAgentData((state) => state.sessions);
   const picked = useAgentData((state) => state.picked);
   const pickedModel = useAgentData((state) => state.pickedModel);
   const menuOpen = useAgentData((state) => state.menu === tab.id);
@@ -233,7 +339,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const worktree = workspace?.path ?? null;
   /** What the tab shows the chat of: a draft shares its path with the main worktree. */
   const scope = workspace?.id ?? null;
-  const { transcript, session, loading } = useTabChat(tab, workspace);
+  const { transcript, session, terminal, loading } = useTabAgent(tab, workspace);
 
   // The text bar and the queue of this tab in this workspace (`drafts.ts`):
   // what is typed for one workspace stays there, and is there after a reload.
@@ -291,10 +397,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   }
 
   const providerId =
-    session?.provider ?? harnessFor(tab.id, { providers, models, picked }, workspace?.harness);
+    session?.provider ??
+    terminal?.provider ??
+    harnessFor(tab.id, { providers, models, picked }, workspace?.harness);
   const provider = providers?.find((candidate) => candidate.id === providerId);
   const name = providerName(providers, providerId);
-  const chatMode = session !== null || !provider || providerSupportsChat(provider);
+  // A terminal agent bound to the tab shows its terminal, whatever its harness could do.
+  const chatMode = session !== null || (!terminal && (!provider || providerSupportsChat(provider)));
   const alive = session?.running === true;
 
   // The model. A chat's own is the daemon's (`requested_model`); it is kept
@@ -306,7 +415,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   useLayoutEffect(() => {
     if (chatId && chatProvider && asked !== undefined) noteModel(tab.id, chatProvider, asked);
   }, [chatId, chatProvider, asked, tab.id, noteModel]);
-  const inTerminal = chatMode ? undefined : runningSession(sessions, providerId, worktree);
+  const inTerminal = chatMode ? undefined : terminal;
   const modelId = inTerminal
     ? (inTerminal.model ?? null)
     : alive && asked === undefined
@@ -516,7 +625,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         // gone: the chat it leaves stays on screen until the new one is there.
         // In a workspace with no worktree yet the agent is asked to make one.
         const draft = workspace?.draft ? workspace.id : null;
-        const started = await startChat({
+        let started = await startChat({
           provider: providerId,
           worktree,
           prompt: value,
@@ -525,7 +634,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           ...(modelId ? { model: modelId } : {}),
         });
         // Before the tab is bound to it: in a draft only the draft's own chats show.
-        if (draft) useWorkspace.getState().noteDraftChat(draft, started.id);
+        if (draft) {
+          const became = draftBecame(draft);
+          if (became === undefined) useWorkspace.getState().noteDraftChat(draft, started.id);
+          else {
+            // The draft was named while the chat was starting: nobody handed
+            // the chat its worktree, as the chats it already had were.
+            try {
+              started = await adoptWorktree(started.id, became);
+            } catch {
+              // The daemon is older: the chat stays in the main worktree.
+            }
+          }
+        }
         noteChat(started);
         setPending((current) =>
           current === mine ? { ...mine, chat: started.id, after: 0 } : current,
@@ -657,10 +778,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * which it finishes.
    */
   const leaveChat = () => {
-    if (!session || !worktree) return;
-    // Already gone is as good as stopped.
-    if (session.running && !turn) stopChat(session.id).catch(() => {});
+    if ((!session && !terminal) || !worktree) return;
+    // Already gone is as good as stopped. A terminal agent goes on in its terminal.
+    if (session?.running && !turn) stopChat(session.id).catch(() => {});
     setFresh(tab.id, worktree, true);
+    if (scope) noteShown(tab.id, scope, undefined);
     updateTab(tab.id, { ref: undefined });
   };
 
@@ -886,9 +1008,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const pickModel = (next: ProviderModels, model: AgentModel | null) => {
     const id = model?.id ?? null;
     pick(tab.id, next.provider, id);
-    if (next.provider !== providerId) {
-      // A chat keeps its harness: another one means a new, empty chat. What
-      // is queued was written for the chat it leaves: it waits to be sent on.
+    if (next.provider !== providerId || terminal) {
+      // A chat keeps its harness, and a terminal agent is what it is: another
+      // pick means a new, empty tab. What is queued was written for the chat
+      // it leaves: it waits to be sent on.
       if (draftOf(key).queue.length > 0) setHeld(true);
       leaveChat();
       return;
@@ -943,6 +1066,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             provider={provider}
             model={modelId}
             worktree={worktree}
+            session={terminal}
+            onStarted={(started) => {
+              // The list asked for after the start may have lost to a newer request.
+              useAgentData.getState().noteSession(started);
+              if (worktree) setFresh(tab.id, worktree, false);
+              updateTab(tab.id, { ref: started.id });
+            }}
             visible={visible}
             focused={focused}
           />
