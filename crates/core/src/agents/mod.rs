@@ -35,18 +35,20 @@ pub mod providers;
 pub mod runner;
 pub mod testing;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use futures_util::future::join_all;
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
-    AgentKind, AuthStatus, LoginStarted, Provider, ProviderModels, Session, SessionFinished,
-    SessionStarted, SessionStatus, SpawnedWorktree, SpawningAgent, StartSession, WorktreeSpawned,
+    AgentKind, AuthStatus, ChatSession, LoginStarted, Provider, ProviderModels, Session,
+    SessionFinished, SessionMoved, SessionStarted, SessionStatus, SpawnedWorktree, SpawningAgent,
+    StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
@@ -70,6 +72,67 @@ pub const SPAWNED_FILE: &str = "spawned.json";
 /// terminal printed something or was typed into this shortly before. Longer
 /// than the worktrees feature takes to notice a worktree when it has to poll.
 const TERMINAL_ACTIVE_WINDOW_MS: u64 = 15 * 1000;
+/// What a terminal prints this long after its agent was started again (when
+/// the daemon starts) is the agent coming back, not the agent doing something.
+const RESUME_GRACE_MS: u64 = 20 * 1000;
+
+/// What this service needs of the worktrees feature: implemented by
+/// [`crate::worktrees::Service`], and handed over with
+/// [`Service::attach_worktrees`] once both exist.
+#[async_trait]
+pub trait Worktrees: Send + Sync {
+    /// Every registered repository whose worktrees can be listed just now.
+    async fn repositories(&self) -> Vec<ListedRepo>;
+    /// Makes the worktree at `path` one of the user's workspaces. Nothing
+    /// happens for a path that is no worktree of a registered repository.
+    async fn show(&self, path: &str);
+}
+
+/// A repository as [`Worktrees::repositories`] lists it.
+#[derive(Debug, Clone)]
+pub struct ListedRepo {
+    /// Its main worktree.
+    pub repo: String,
+    /// Every worktree, the main one included.
+    pub worktrees: Vec<ListedWorktree>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListedWorktree {
+    pub path: String,
+    pub branch: Option<String>,
+    /// Whether it is one of the user's workspaces already.
+    pub shown: bool,
+}
+
+#[async_trait]
+impl Worktrees for crate::worktrees::Service {
+    async fn repositories(&self) -> Vec<ListedRepo> {
+        let listed = self.list(None).await.unwrap_or_default();
+        listed
+            .into_iter()
+            // One that cannot be listed says nothing about what is gone.
+            .filter(|repo| repo.error.is_none())
+            .map(|repo| ListedRepo {
+                repo: repo.repo.path,
+                worktrees: repo
+                    .worktrees
+                    .into_iter()
+                    .map(|worktree| ListedWorktree {
+                        path: worktree.path,
+                        branch: worktree.branch,
+                        shown: worktree.shown,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    async fn show(&self, path: &str) {
+        // Not a worktree of a registered repository: nothing to show.
+        let _ = crate::worktrees::Service::show(self, path).await;
+    }
+}
 
 struct Shared {
     events: EventBus,
@@ -89,6 +152,15 @@ struct Shared {
     /// Who created which worktree. It outlasts the sessions, so the worktree
     /// is still known as an agent's after its session has been forgotten.
     spawned: StdMutex<Vec<SpawnedWorktree>>,
+    /// When the agents that were running were started again, and in which
+    /// terminals. Fixed once the service is built.
+    resumed_at_ms: u64,
+    resumed: Vec<String>,
+    /// The worktrees feature, once it is attached.
+    worktrees: OnceLock<Arc<dyn Worktrees>>,
+    /// The worktrees each repository was last known to have, by the path of
+    /// its main worktree: what tells a new one when events were missed.
+    known: StdMutex<HashMap<String, HashSet<String>>>,
 }
 
 pub struct Service {
@@ -134,12 +206,19 @@ impl Service {
         let agents_dir = ctx.data_dir.join("agents");
         let sessions_file = agents_dir.join(SESSIONS_FILE);
         let mut sessions = load_sessions(&sessions_file);
+        let tidied = tidy_sessions(&mut sessions);
+        let resumed_at_ms = now_ms();
         let resumed = resume_sessions(
             &mut sessions,
             &agents_dir,
             spawner.as_ref(),
             runner.as_ref(),
-        );
+        ) | tidied;
+        let resumed_terminals = sessions
+            .iter()
+            .filter(|session| session.status == SessionStatus::Running)
+            .map(|session| session.terminal_id.clone())
+            .collect();
         let spawned_file = agents_dir.join(SPAWNED_FILE);
         let shared = Arc::new(Shared {
             events: ctx.events.clone(),
@@ -150,6 +229,10 @@ impl Service {
             spawner: spawner.clone(),
             spawned: StdMutex::new(load_spawned(&spawned_file)),
             spawned_file,
+            resumed_at_ms,
+            resumed: resumed_terminals,
+            worktrees: OnceLock::new(),
+            known: StdMutex::new(HashMap::new()),
         });
         if resumed {
             shared.save(&sessions);
@@ -163,8 +246,9 @@ impl Service {
                         Err(RecvError::Lagged(missed)) => {
                             tracing::warn!(
                                 missed,
-                                "agents fell behind the event bus; a session may stay marked running, or a new worktree may not be linked to its agent"
+                                "agents fell behind the event bus; a session may stay marked running. Looking at the worktrees again"
                             );
+                            shared.catch_up().await;
                         }
                         Err(RecvError::Closed) => break,
                     }
@@ -179,6 +263,20 @@ impl Service {
             shared,
             listener,
             model_lists: models::Cache::default(),
+        }
+    }
+
+    /// Hands over the worktrees feature. Call it once, when both services
+    /// exist. The worktree every running session and every chat is in (and
+    /// its home) is then one of the user's workspaces, so that no agent sits
+    /// in a workspace that is not shown; and when events were missed, the
+    /// worktrees are looked at again instead.
+    ///
+    /// Must be called from inside a Tokio runtime.
+    pub fn attach_worktrees(&self, worktrees: Arc<dyn Worktrees>) {
+        if self.shared.worktrees.set(worktrees).is_ok() {
+            let shared = self.shared.clone();
+            tokio::spawn(async move { shared.show_homes().await });
         }
     }
 
@@ -393,7 +491,6 @@ impl Service {
         let session = Session {
             id: uuid::Uuid::new_v4().to_string(),
             provider: provider.id,
-            worktree,
             terminal_id,
             title,
             status: SessionStatus::Running,
@@ -401,6 +498,8 @@ impl Service {
             started_at_ms: now_ms(),
             spawned: Vec::new(),
             model,
+            home: worktree.clone(),
+            worktree,
         };
         sessions.push(session.clone());
         self.shared.save(&sessions);
@@ -417,6 +516,8 @@ impl Service {
             },
         );
         drop(sessions);
+        // An agent is there now: it is one of the user's workspaces.
+        self.shared.show(&session.home).await;
         Ok(session)
     }
 
@@ -437,6 +538,54 @@ impl Service {
     /// Unlike a session's `spawned`, this outlasts the session.
     pub fn spawned(&self) -> Vec<SpawnedWorktree> {
         self.shared.spawned.lock().unwrap().clone()
+    }
+
+    /// Starts a chat ([`chat::Service::start`]); the worktree it is in is
+    /// one of the user's workspaces from then on.
+    pub async fn start_chat(
+        &self,
+        request: workspace_protocol::agents::StartChat,
+    ) -> Result<ChatSession> {
+        let session = self.chat.start(request).await?;
+        self.shared.show(&session.home).await;
+        Ok(session)
+    }
+
+    /// Hands chat `id` the worktree at `path`, which someone else created
+    /// for its work (the app, when the user names a workspace that had no
+    /// worktree yet). The chat lists it in `spawned` from now on, it becomes
+    /// the chat's `home` if the chat was waiting for a worktree, and it is
+    /// remembered as that agent's like a worktree the agent made itself.
+    /// Refused when another agent already has the worktree.
+    pub async fn adopt_worktree(&self, id: &str, path: &str) -> Result<ChatSession> {
+        // An unknown chat is said first, whatever the path.
+        self.chat.transcript(id)?;
+        let path = validate_worktree(path).await?;
+        let real = PathBuf::from(&path);
+        // Held so that this and a worktree being linked to its maker do not
+        // cross.
+        let sessions = self.shared.sessions.lock().await;
+        let held_by_a_session = sessions
+            .iter()
+            .any(|session| session.spawned.iter().any(|made| same_place(made, &real)));
+        if held_by_a_session || self.shared.chats.another_has_spawned(id, &real) {
+            return Err(Error::Invalid(format!(
+                "another agent already has the worktree \"{path}\""
+            )));
+        }
+        let (session, added) = self.chat.adopt(id, &path)?;
+        if added && !self.shared.has_spawned(&path) {
+            self.shared.remember_spawned(SpawnedWorktree {
+                path: path.clone(),
+                provider: session.provider.clone(),
+                kind: AgentKind::Chat,
+                at_ms: now_ms(),
+            });
+        }
+        drop(sessions);
+        // A chat is there now: it is one of the user's workspaces.
+        self.shared.show(&path).await;
+        Ok(session)
     }
 
     /// Forgets a session that has ended. A running session must be stopped
@@ -481,6 +630,7 @@ impl Shared {
             ("terminal", "exited") => self.on_terminal_exited(event).await,
             ("worktrees", "created") => self.on_worktree_created(event).await,
             ("worktrees", "removed") => self.on_worktree_removed(event).await,
+            ("worktrees", "listed") => self.on_worktrees_listed(event).await,
             // Answered in order, so a test can wait until everything it
             // published before this has been handled, however slow the machine.
             #[cfg(test)]
@@ -530,9 +680,20 @@ impl Shared {
         let Ok(created) = serde_json::from_value::<WorktreeCreated>(event.payload.clone()) else {
             return;
         };
+        {
+            let mut known = self.known.lock().unwrap();
+            let worktrees = known.entry(created.repo.clone()).or_default();
+            worktrees.extend(created.worktrees.iter().cloned());
+            worktrees.insert(created.path.clone());
+        }
         if created.origin != "external" {
             return;
         }
+        self.link(created).await;
+    }
+
+    /// Works out which agent made the worktree and links it to that agent.
+    async fn link(&self, created: WorktreeCreated) {
         let new = canonical(&created.path).await;
         let mut siblings = Vec::new();
         for worktree in &created.worktrees {
@@ -559,10 +720,18 @@ impl Shared {
             if session.status == SessionStatus::Running
                 && siblings.contains(&canonical(&session.worktree).await)
             {
+                // An agent started again with the daemon prints as it comes
+                // back; that is not it doing anything.
+                let settled_ms = match self.resumed.contains(&session.terminal_id) {
+                    true => self.resumed_at_ms + RESUME_GRACE_MS,
+                    false => 0,
+                };
                 let active = self
                     .spawner
                     .last_activity_ms(&session.terminal_id)
-                    .is_some_and(|at| now.saturating_sub(at) <= TERMINAL_ACTIVE_WINDOW_MS);
+                    .is_some_and(|at| {
+                        at > settled_ms && now.saturating_sub(at) <= TERMINAL_ACTIVE_WINDOW_MS
+                    });
                 candidates.push(Candidate {
                     agent: SpawningAgent {
                         kind: AgentKind::Terminal,
@@ -571,6 +740,7 @@ impl Shared {
                         worktree: session.worktree.clone(),
                     },
                     evidence: active.then_some(Evidence::Active),
+                    working: false,
                 });
             }
         }
@@ -583,13 +753,12 @@ impl Shared {
                         provider: chat.provider,
                         worktree: chat.worktree,
                     },
-                    evidence: if chat.named {
-                        Some(Evidence::Named)
-                    } else if chat.made {
-                        Some(Evidence::Made)
-                    } else {
-                        None
-                    },
+                    evidence: chat.evidence.map(|evidence| match evidence {
+                        chat::WorktreeEvidence::Named => Evidence::Named,
+                        chat::WorktreeEvidence::NamedEarlier => Evidence::NamedEarlier,
+                        chat::WorktreeEvidence::Made => Evidence::Made,
+                    }),
+                    working: chat.working,
                 });
             }
         }
@@ -605,7 +774,10 @@ impl Shared {
                 self.save(&sessions);
             }
             // Publishes `agent_chat`/`session`, so chat lists refresh.
-            AgentKind::Chat => self.chats.add_spawned(&agent.id, &created.path),
+            AgentKind::Chat => {
+                self.chats
+                    .add_spawned(&agent.id, &created.path, created.branch.as_deref())
+            }
         }
         self.remember_spawned(SpawnedWorktree {
             path: created.path.clone(),
@@ -613,6 +785,10 @@ impl Shared {
             kind: agent.kind,
             at_ms: now,
         });
+        drop(sessions);
+        // An agent of the app made it: it is one of the user's workspaces.
+        // Said here too, so that it does not hang on the event below.
+        self.show(&created.path).await;
         self.events.publish(
             "agents",
             "worktree_spawned",
@@ -631,19 +807,210 @@ impl Shared {
         let Some(path) = event.payload.get("path").and_then(|path| path.as_str()) else {
             return;
         };
+        // The repository's main worktree: where an agent whose own worktree
+        // this was belongs from now on.
+        let repo = event.payload.get("repo").and_then(|repo| repo.as_str());
+        if let Some(worktrees) = repo.and_then(|repo| self.known.lock().unwrap().get(repo).cloned())
+        {
+            let mut worktrees = worktrees;
+            worktrees.remove(path);
+            let repo = repo.unwrap_or_default().to_string();
+            self.known.lock().unwrap().insert(repo, worktrees);
+        }
+        // However it is spelled in a `spawned`: as git says it, or as the
+        // file system does (a worktree handed to a chat).
+        let real = canonical(path).await;
+        let mut sessions = self.sessions.lock().await;
+        let mut changed = false;
+        let mut moved = Vec::new();
+        for session in sessions.iter_mut() {
+            let before = session.spawned.len();
+            session
+                .spawned
+                .retain(|spawned| !same_place(spawned, &real));
+            changed |= session.spawned.len() != before;
+            if let Some(repo) = repo.filter(|_| same_place(&session.home, &real)) {
+                if session.home != repo {
+                    session.home = repo.to_string();
+                    changed = true;
+                    moved.push(SessionMoved {
+                        id: session.id.clone(),
+                        provider: session.provider.clone(),
+                        home: session.home.clone(),
+                    });
+                }
+            }
+        }
+        if changed {
+            self.save(&sessions);
+        }
+        drop(sessions);
+        for session in moved {
+            self.events.publish("agents", "moved", session);
+        }
+        self.chats.remove_spawned(&real, repo);
+        self.forget_spawned(&real);
+    }
+
+    /// The worktrees feature looked at a repository for the first time (the
+    /// daemon started, or the repository was registered) and says what git
+    /// lists.
+    async fn on_worktrees_listed(&self, event: &Event) {
+        let Ok(listed) = serde_json::from_value::<WorktreesListed>(event.payload.clone()) else {
+            return;
+        };
+        self.reconcile(&listed.repo, &listed.worktrees).await;
+        self.show_homes().await;
+    }
+
+    /// `worktrees` is everything git lists for the repository whose main
+    /// worktree is `repo`. What went away while nobody watched, for which
+    /// no `removed` came, leaves the `spawned` of the agents of that
+    /// repository and the record, and an agent whose home is gone belongs to
+    /// the main worktree.
+    ///
+    /// An agent is one of that repository's when the worktree it started in,
+    /// its home or a worktree it created is listed. One that cannot be tied
+    /// to it that way (its own worktree is gone and it made none) is left as
+    /// it is.
+    async fn reconcile(&self, repo: &str, worktrees: &[String]) {
+        let mut real = Vec::new();
+        for worktree in worktrees {
+            real.push(canonical(worktree).await);
+        }
+        let is_listed = |path: &str| real.iter().any(|worktree| same_place(path, worktree));
+
+        let mut sessions = self.sessions.lock().await;
+        let mut changed = false;
+        let mut dropped = Vec::new();
+        let mut moved = Vec::new();
+        for session in sessions.iter_mut() {
+            let of_this_repository = is_listed(&session.worktree)
+                || is_listed(&session.home)
+                || session.spawned.iter().any(|made| is_listed(made));
+            if !of_this_repository {
+                continue;
+            }
+            let (kept, gone): (Vec<String>, Vec<String>) = std::mem::take(&mut session.spawned)
+                .into_iter()
+                .partition(|made| is_listed(made));
+            session.spawned = kept;
+            changed |= !gone.is_empty();
+            dropped.extend(gone);
+            if !is_listed(&session.home) {
+                session.home = repo.to_string();
+                changed = true;
+                moved.push(SessionMoved {
+                    id: session.id.clone(),
+                    provider: session.provider.clone(),
+                    home: session.home.clone(),
+                });
+            }
+        }
+        if changed {
+            self.save(&sessions);
+        }
+        drop(sessions);
+        for session in moved {
+            self.events.publish("agents", "moved", session);
+        }
+        dropped.extend(self.chats.keep_listed(&real, repo));
+        for path in dropped {
+            self.forget_spawned(&tidy(&path));
+        }
+        let listed = worktrees.iter().cloned().collect();
+        self.known.lock().unwrap().insert(repo.to_string(), listed);
+    }
+
+    /// Events were missed. With the worktrees feature at hand its lists
+    /// stand in for them: what is gone is dropped as in [`Self::reconcile`],
+    /// and a worktree that is new since the last news of its repository,
+    /// and that the app did not make, is linked to its maker as if its
+    /// `created` had arrived. Without it, the worktrees that are no longer
+    /// on disk are dropped.
+    async fn catch_up(&self) {
+        let Some(worktrees) = self.worktrees.get() else {
+            self.drop_missing_worktrees().await;
+            return;
+        };
+        for repo in worktrees.repositories().await {
+            let paths: Vec<String> = repo.worktrees.iter().map(|w| w.path.clone()).collect();
+            let before = self.known.lock().unwrap().get(&repo.repo).cloned();
+            self.reconcile(&repo.repo, &paths).await;
+            // Never heard of this repository: nothing tells old from new.
+            let Some(before) = before else {
+                continue;
+            };
+            for worktree in &repo.worktrees {
+                // One the app made is shown from the start.
+                if before.contains(&worktree.path) || worktree.shown || worktree.path == repo.repo {
+                    continue;
+                }
+                self.link(WorktreeCreated {
+                    repo: repo.repo.clone(),
+                    path: worktree.path.clone(),
+                    branch: worktree.branch.clone(),
+                    origin: "external".into(),
+                    worktrees: paths.clone(),
+                })
+                .await;
+            }
+        }
+        self.show_homes().await;
+    }
+
+    /// The worktrees that are no longer on disk leave every `spawned` and
+    /// the record, as when the daemon starts.
+    async fn drop_missing_worktrees(&self) {
+        let there = |path: &String| Path::new(path).is_dir();
         let mut sessions = self.sessions.lock().await;
         let mut changed = false;
         for session in sessions.iter_mut() {
             let before = session.spawned.len();
-            session.spawned.retain(|spawned| spawned != path);
+            session.spawned.retain(there);
             changed |= session.spawned.len() != before;
         }
         if changed {
             self.save(&sessions);
         }
         drop(sessions);
-        self.chats.remove_spawned(path);
-        self.forget_spawned(path);
+        self.chats.drop_missing();
+        let mut spawned = self.spawned.lock().unwrap();
+        let before = spawned.len();
+        spawned.retain(|worktree| there(&worktree.path));
+        if spawned.len() != before {
+            self.save_spawned(&spawned);
+        }
+    }
+
+    /// Makes the worktree at `path` one of the user's workspaces, if the
+    /// worktrees feature is at hand.
+    async fn show(&self, path: &str) {
+        if let Some(worktrees) = self.worktrees.get() {
+            worktrees.show(path).await;
+        }
+    }
+
+    /// Where a running session or a chat is, is one of the user's
+    /// workspaces: a chat is the user's conversation, and it must be
+    /// reachable.
+    async fn show_homes(&self) {
+        if self.worktrees.get().is_none() {
+            return;
+        }
+        let mut paths = Vec::new();
+        for session in self.sessions.lock().await.iter() {
+            if session.status == SessionStatus::Running {
+                paths.push(session.worktree.clone());
+                paths.push(session.home.clone());
+            }
+        }
+        paths.extend(self.chats.homes());
+        paths.sort();
+        paths.dedup();
+        for path in paths {
+            self.show(&path).await;
+        }
     }
 
     fn has_spawned(&self, path: &str) -> bool {
@@ -657,10 +1024,10 @@ impl Shared {
         self.save_spawned(&spawned);
     }
 
-    fn forget_spawned(&self, path: &str) {
+    fn forget_spawned(&self, real: &Path) {
         let mut spawned = self.spawned.lock().unwrap();
         let before = spawned.len();
-        spawned.retain(|worktree| worktree.path != path);
+        spawned.retain(|worktree| !same_place(&worktree.path, real));
         if spawned.len() != before {
             self.save_spawned(&spawned);
         }
@@ -692,32 +1059,57 @@ struct WorktreeCreated {
     worktrees: Vec<String>,
 }
 
+/// What this service reads of a `worktrees`/`listed` payload.
+#[derive(serde::Deserialize)]
+struct WorktreesListed {
+    /// The repository's main worktree.
+    repo: String,
+    /// Every worktree of the repository.
+    #[serde(default)]
+    worktrees: Vec<String>,
+}
+
 /// An agent that could have made a new worktree.
 struct Candidate {
     agent: SpawningAgent,
     /// What says it did, if anything does.
     evidence: Option<Evidence>,
+    /// A chat in the middle of a turn: it could be making a worktree in a
+    /// way that leaves no evidence, so a terminal is not alone beside it.
+    working: bool,
 }
 
 /// What says an agent made a new worktree, strongest first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
-    /// A chat: one of its recent tool calls names the worktree.
+    /// A chat: a recent call of its that creates worktrees names this one,
+    /// and no worktree has been put down to that call yet.
     Named,
-    /// A chat: it started something that creates worktrees a moment ago.
+    /// A chat: the same, but the call already has a worktree to its name
+    /// (the worktree was removed and made again, or one command made two).
+    NamedEarlier,
+    /// A chat: it started something that creates worktrees a moment ago,
+    /// and no worktree has been put down to that call yet.
     Made,
     /// An agent in a terminal: the terminal was active a moment ago. This
-    /// counts only when no other agent runs in the repository.
+    /// counts only when no other agent in the repository is busy.
     Active,
 }
 
 /// The agent that made the worktree: the only chat that named it, else the
-/// only chat that was creating worktrees, else an agent in a terminal that is
-/// the only agent there and was active. Running there is not enough, and with
-/// any doubt left it is nobody: a person may have made it by hand.
+/// only chat that was creating worktrees, else the only agent in a terminal
+/// that was active, if no chat is in the middle of a turn. Running there is
+/// not enough, and with any doubt left it is nobody: a person may have made
+/// it by hand.
 fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
-    let alone = candidates.len() == 1;
-    for evidence in [Evidence::Named, Evidence::Made, Evidence::Active] {
+    // Agents that sit idle are no rivals of the one active terminal.
+    let alone = !candidates.iter().any(|candidate| candidate.working);
+    for evidence in [
+        Evidence::Named,
+        Evidence::NamedEarlier,
+        Evidence::Made,
+        Evidence::Active,
+    ] {
         let mut with: Vec<&Candidate> = candidates
             .iter()
             .filter(|candidate| candidate.evidence == Some(evidence))
@@ -739,11 +1131,51 @@ fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
 async fn canonical(path: &str) -> PathBuf {
     match tokio::fs::canonicalize(path).await {
         Ok(real) => real,
-        Err(_) => {
-            let tidy = path.trim_end_matches('/');
-            PathBuf::from(if tidy.is_empty() { "/" } else { tidy })
-        }
+        Err(_) => tidy(path),
     }
+}
+
+/// A path without the slashes at its end.
+fn tidy(path: &str) -> PathBuf {
+    let tidy = path.trim_end_matches('/');
+    PathBuf::from(if tidy.is_empty() { "/" } else { tidy })
+}
+
+/// True if `path`, as some list has it, is the directory `real` (a path from
+/// [`canonical`]). Also when the directory is gone and only the spelling is
+/// left to go by.
+pub(crate) fn same_place(path: &str, real: &Path) -> bool {
+    Path::new(path) == real
+        || tidy(path) == real
+        || std::fs::canonicalize(path).is_ok_and(|there| there == real)
+}
+
+/// `path` as the file system names it, if it is a directory there: the form
+/// git lists worktrees in. Otherwise as it is.
+pub(crate) fn real_if_there(path: &str) -> String {
+    match std::fs::canonicalize(path) {
+        Ok(real) if real.is_dir() => real.to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
+}
+
+/// Brings saved sessions up to date with the disk: paths in the form git
+/// lists them, a `home` for sessions saved before there was one, and no
+/// created worktree that is gone (one removed while the daemon was not
+/// running is never announced as removed). Returns whether anything changed.
+fn tidy_sessions(sessions: &mut [Session]) -> bool {
+    let mut changed = false;
+    for session in sessions {
+        let before = session.clone();
+        session.worktree = real_if_there(&session.worktree);
+        session.home = match session.home.as_str() {
+            "" => session.worktree.clone(),
+            home => real_if_there(home),
+        };
+        session.spawned.retain(|made| Path::new(made).is_dir());
+        changed |= *session != before;
+    }
+    changed
 }
 
 /// The sessions saved in `path`. A missing file is normal. One that cannot be
@@ -910,8 +1342,11 @@ async fn validate_worktree(worktree: &str) -> Result<String> {
     if !path.is_absolute() {
         return Err(Error::Invalid("worktree must be an absolute path".into()));
     }
-    match tokio::fs::metadata(path).await {
-        Ok(metadata) if metadata.is_dir() => Ok(worktree.to_string()),
+    // As the file system names it, which is how git lists worktrees: a
+    // session started through a symlink or with a slash at the end is then
+    // found in its worktree by anyone who compares the two.
+    match tokio::fs::canonicalize(path).await {
+        Ok(real) if real.is_dir() => Ok(real.to_string_lossy().into_owned()),
         _ => Err(Error::Invalid(format!(
             "worktree \"{worktree}\" is not a directory on this machine"
         ))),

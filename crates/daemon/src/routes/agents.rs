@@ -125,7 +125,7 @@ async fn start_chat(
     State(core): State<AppState>,
     body: Result<Json<StartChat>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<ChatSession>)> {
-    let session = core.agents.chat.start(json(body)?).await?;
+    let session = core.agents.start_chat(json(body)?).await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
 
@@ -182,7 +182,8 @@ async fn adopt_worktree(
     Path(id): Path<String>,
     body: Result<Json<AdoptWorktree>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
-    Ok(Json(core.agents.chat.adopt(&id, &json(body)?.path).await?))
+    let path = json(body)?.path;
+    Ok(Json(core.agents.adopt_worktree(&id, &path).await?))
 }
 
 async fn stop_chat(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
