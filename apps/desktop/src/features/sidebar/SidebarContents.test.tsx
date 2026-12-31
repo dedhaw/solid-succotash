@@ -5,7 +5,12 @@ import { formatShortcut, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { Overlays } from "../../app/overlays/Overlays";
 import { useShell } from "../../app/store";
-import { resetWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
+import {
+  resetWorkspace,
+  setCloseGuard,
+  useWorkspace,
+  type Workspace,
+} from "../../app/workspace/store";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
@@ -586,7 +591,7 @@ describe("A workspace with no worktree yet", () => {
 
 describe("Agents", () => {
   const rowButtons = () =>
-    rows("Agents").map((row) => within(row as HTMLElement).getByRole("button"));
+    rows("Agents").map((row) => (row as HTMLElement).querySelector("button.sb-row") as HTMLElement);
 
   it("lists the open agent tabs by harness, and shows one on click", async () => {
     open();
@@ -636,7 +641,7 @@ describe("Agents", () => {
     ]);
     // The new one is in front, and its row is lit.
     expect(store().panes[0]?.active).toBe(tabs()[1]?.id);
-    expect(within(rows("Agents")[1] as HTMLElement).getByRole("button")).toHaveAttribute(
+    expect((rows("Agents")[1] as HTMLElement).querySelector("button.sb-row")).toHaveAttribute(
       "aria-current",
       "true",
     );
@@ -651,7 +656,7 @@ describe("Agents", () => {
     render(<SidebarContents />);
     expect(
       screen.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
-    ).toEqual(["Workspaces", "Agents", "Terminals", "Browsers"]);
+    ).toEqual(["Workspaces", "Agents", "Terminals", "Browsers", "Editors", "Drawings"]);
   });
 });
 
@@ -686,7 +691,7 @@ describe("Terminals and Browsers", () => {
     const tab = store().panes[0]?.tabs.find((candidate) => candidate.kind === "term");
     act(() => store().updateTab(tab?.id ?? "", { title: "Terminal 2", sub: "zsh" }));
     const [row] = rows("Terminals");
-    expect(within(row as HTMLElement).getByRole("button")).toHaveTextContent("Terminal 2");
+    expect((row as HTMLElement).querySelector("button.sb-row")).toHaveTextContent("Terminal 2");
     expect((row as HTMLElement).querySelector(".sb-sub")).toHaveTextContent("zsh");
   });
 
@@ -706,5 +711,128 @@ describe("Terminals and Browsers", () => {
     await waitFor(() => expect(document.querySelector(".sb-leaving")).toBeNull(), {
       timeout: ROW_MS + 1000,
     });
+  });
+});
+
+describe("The open tabs belong to the selected workspace", () => {
+  const rowOf = (region: string, at = 0) =>
+    (rows(region)[at] as HTMLElement | undefined)?.querySelector<HTMLElement>("button.sb-row") ??
+    null;
+  const firstTab = (kind: string) =>
+    store()
+      .panes.flatMap((pane) => pane.tabs)
+      .find((tab) => tab.kind === kind);
+
+  it("lists only what is open in the selected workspace, and finds it again on the way back", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "npm run dev" }));
+    expect(rows("Terminals")).toHaveLength(1);
+
+    act(() => store().selectWorkspace("/code/app-login"));
+    await waitFor(() => expect(rows("Terminals")).toHaveLength(0), { timeout: ROW_MS + 1000 });
+    // A workspace with nothing open shows the default: one agent.
+    expect(rows("Agents")).toHaveLength(1);
+
+    act(() => store().selectWorkspace("/code/app"));
+    expect(rowOf("Terminals")).toHaveTextContent("npm run dev");
+  });
+
+  it("lists editors and drawings too, each opened with its +", async () => {
+    open();
+    render(<SidebarContents />);
+    expect(rows("Editors")).toHaveLength(0);
+    expect(rows("Drawings")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "New editor tab" }));
+    await userEvent.click(screen.getByRole("button", { name: "New drawing" }));
+    expect(rows("Editors")).toHaveLength(1);
+    expect(rows("Drawings")).toHaveLength(1);
+    act(() =>
+      store().updateTab(firstTab("draw")?.id ?? "", { ref: "diagrams/login flow.excalidraw" }),
+    );
+    expect(rowOf("Drawings")).toHaveTextContent("login flow");
+  });
+
+  it("closes a tab with the row's x, and a close guard can keep it", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "vim" }));
+    const kept = vi.fn(() => false);
+    setCloseGuard("term", kept);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Close vim" }));
+      expect(kept).toHaveBeenCalledTimes(1);
+      expect(firstTab("term")).toBeDefined();
+      setCloseGuard("term", null);
+      await userEvent.click(screen.getByRole("button", { name: "Close vim" }));
+      expect(firstTab("term")).toBeUndefined();
+    } finally {
+      setCloseGuard("term", null);
+    }
+  });
+
+  it("marks a tab with unsaved changes", () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "notes" }));
+    act(() => store().setTabDirty(firstTab("term")?.id ?? "", true));
+    expect(rowOf("Terminals")?.querySelector(".sb-unsaved")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Close notes (unsaved changes)" })).toBeDefined();
+  });
+
+  it("renames on double-click: Enter keeps the name, which wins over the tab's own", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "zsh", sub: "app" }));
+    await userEvent.dblClick(rowOf("Terminals") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    expect(field).toHaveValue("zsh");
+    expect(field).toHaveFocus();
+    await userEvent.clear(field);
+    await userEvent.type(field, "  dev server {Enter}");
+    expect(firstTab("term")?.name).toBe("dev server");
+    expect(screen.queryByRole("textbox", { name: "Tab name" })).toBeNull();
+    expect(rowOf("Terminals")).toHaveTextContent("dev server");
+    // The keyboard is back on the row.
+    expect(rowOf("Terminals")).toHaveFocus();
+    // The tab renaming itself does not change what the row says.
+    act(() => store().updateTab(firstTab("term")?.id ?? "", { title: "vim" }));
+    expect(rowOf("Terminals")).toHaveTextContent("dev server");
+  });
+
+  it("F2 renames too; Escape leaves the name alone and an empty name goes back to the automatic one", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    const id = firstTab("term")?.id ?? "";
+    act(() => store().updateTab(id, { title: "zsh" }));
+    act(() => store().renameTab(id, "mine"));
+
+    (rowOf("Terminals") as HTMLElement).focus();
+    await userEvent.keyboard("{F2}");
+    await userEvent.type(screen.getByRole("textbox", { name: "Tab name" }), "x{Escape}");
+    expect(firstTab("term")?.name).toBe("mine");
+
+    await userEvent.keyboard("{F2}");
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    await userEvent.clear(field);
+    await userEvent.keyboard("{Enter}");
+    expect(firstTab("term")?.name).toBeUndefined();
+    expect(rowOf("Terminals")).toHaveTextContent("zsh");
+  });
+
+  it("a typed name wins over an agent's harness name, and leaving the field keeps it", async () => {
+    open();
+    render(<SidebarContents />);
+    await userEvent.dblClick(rowOf("Agents") as HTMLElement);
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    await userEvent.type(field, "reviewer");
+    act(() => field.blur());
+    expect(firstTab("agent")?.name).toBe("reviewer");
+    expect(rowOf("Agents")).toHaveTextContent("reviewer");
   });
 });

@@ -274,6 +274,65 @@ describe("a pane's tab strip", () => {
   });
 });
 
+describe("renaming a tab in the strip", () => {
+  const term = () => state().panes[0]?.tabs.find((tab) => tab.kind === "term");
+
+  it("double-click turns the title into a field; Enter keeps the name and hands the focus back", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    await userEvent.dblClick(screen.getByRole("tab", { name: "Terminal" }));
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "dev server{Enter}");
+    expect(term()?.name).toBe("dev server");
+    expect(screen.queryByRole("textbox", { name: "Tab name" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "dev server" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Close dev server tab" })).toBeInTheDocument();
+  });
+
+  it("F2 renames the focused tab, whatever its kind's label; Escape cancels; empty clears", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const agent = screen.getByRole("tab", { name: /Claude Code/ });
+    agent.focus();
+    await userEvent.keyboard("{F2}");
+    // The strip draws the field in place of the kind's own label.
+    expect(within(agent).queryByText("Claude Code")).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Tab name" }), "reviewer{Escape}");
+    expect(state().panes[0]?.tabs[0]?.name).toBeUndefined();
+    expect(within(agent).getByText("Claude Code")).toBeInTheDocument();
+
+    act(() => state().renameTab(term()?.id ?? "", "mine"));
+    screen.getByRole("tab", { name: "mine" }).focus();
+    await userEvent.keyboard("{F2}");
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    expect(field).toHaveValue("mine");
+    await userEvent.clear(field);
+    await userEvent.keyboard("{Enter}");
+    expect(term()?.name).toBeUndefined();
+    expect(screen.getByRole("tab", { name: "Terminal" })).toBeInTheDocument();
+  });
+
+  it("typing a space or an arrow in the field does not show or leave the tab", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    await userEvent.dblClick(screen.getByRole("tab", { name: "Terminal" }));
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    await userEvent.type(field, "a b{ArrowLeft}");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("a b");
+  });
+
+  it("a double-click on a control inside a kind's label is not a rename", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    await userEvent.dblClick(screen.getByRole("button", { name: "Change model" }));
+    expect(screen.queryByRole("textbox", { name: "Tab name" })).not.toBeInTheDocument();
+  });
+});
+
 describe("the new-tab menu", () => {
   it("opens from the +, lists the kinds, and opens the one picked in that pane", async () => {
     render(<Stage shown />);
