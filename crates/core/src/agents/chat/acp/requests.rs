@@ -46,6 +46,8 @@ pub(super) struct Waiting {
     deny: String,
     /// The call it is about.
     pub(super) call: String,
+    /// What that call was given.
+    pub(super) input: Value,
     shown: Shown,
 }
 
@@ -161,6 +163,7 @@ impl AcpCodec {
             allow,
             deny: deny.clone(),
             call: call.into(),
+            input: params["toolCall"]["rawInput"].clone(),
             shown,
         };
         self.requests.insert(request_id, waiting);
@@ -171,6 +174,20 @@ impl AcpCodec {
             about: vec![call.into()],
             permission: Box::new(permission),
         }]
+    }
+
+    /// Takes requests back: no for the agent, and off the screen.
+    pub(super) fn withdraw(&mut self, which: impl Fn(&Waiting) -> bool) -> Vec<Update> {
+        let over = self.requests.iter().filter(|(_, waiting)| which(waiting));
+        let over: Vec<String> = over.map(|(id, _)| id.clone()).collect();
+        let mut updates = Vec::new();
+        for request_id in over {
+            if let Some(waiting) = self.requests.remove(&request_id) {
+                updates.push(Update::Send(waiting.cancelled()));
+            }
+            updates.push(Update::PermissionCancelled { request_id });
+        }
+        updates
     }
 
     /// What a request asks for. `None`: it does not say what the call is
@@ -235,11 +252,16 @@ impl AcpCodec {
         let text = |key: &str| input[key].as_str().map(str::to_string);
         let flag = |key: &str| input[key] == true;
         let long = |path: &str| path.chars().count() > MAX_TARGET_CHARS;
-        let places = tool["locations"].as_array().map_or(0, Vec::len);
+        let places: &[Value] = match &tool["locations"] {
+            Value::Null => &[],
+            places => places.as_array()?,
+        };
+        let place = |place: &Value| only(place, &["path"]) && place["path"].is_string();
         let paths = [&input["Path"], &tool["locations"][0]["path"]];
         if !has_known_forms(input)
-            || places > usize::from(kind != ToolKind::Command)
-            || (places == 1 && !only(&tool["locations"][0], &["path"]))
+            || places.len() > usize::from(kind != ToolKind::Command)
+            || !places.iter().all(place)
+            || (flag("Append") && flag("Overwrite"))
             || paths.into_iter().filter_map(Value::as_str).any(long)
         {
             return None;

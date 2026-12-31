@@ -514,6 +514,7 @@ pub fn builtin_adapters() -> HashMap<String, Arc<dyn ChatAdapter>> {
     let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
     adapters.insert("claude".to_string(), Arc::new(claude::ClaudeAdapter));
     adapters.insert("codex".to_string(), Arc::new(codex::CodexAdapter));
+    adapters.insert("agy".to_string(), Arc::new(acp::AntigravityAdapter));
     adapters
 }
 

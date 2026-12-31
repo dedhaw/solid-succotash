@@ -589,6 +589,13 @@ fn what_agy_says_twice_has_to_agree() {
         ),
         with(&edit, "locations", places),
         with(&edit, "locations", json!([{ "path": path, "all": true }])),
+        with(&edit, "locations", json!([{ "path": 1 }])),
+        with(&edit, "locations", json!("/etc/hosts")),
+        file(
+            "w1",
+            "write_file",
+            json!({ "Path": path, "Content": "b", "Append": true, "Overwrite": true }),
+        ),
         with(&edit, "name", json!("replace_everywhere")),
         with(&run, "name", json!("run_as_root")),
         with(&run, "content", json!([{ "type": "text" }])),
@@ -613,6 +620,34 @@ fn what_agy_says_twice_has_to_agree() {
     }
 }
 
+/// No for agy, and off the screen.
+fn withdrawn(request: &str) -> [Update; 2] {
+    let no = json!({ "outcome": { "outcome": "cancelled" } });
+    let no = json!({ "jsonrpc": "2.0", "id": "1", "result": no });
+    let request_id = request.to_string();
+    [
+        Update::Send(no.to_string()),
+        Update::PermissionCancelled { request_id },
+    ]
+}
+
+#[test]
+fn a_request_ends_when_its_call_becomes_another() {
+    let (mut codec, _) = working();
+    codec.decode(&news(call("c1", "in_progress", command("ls"))));
+    let run = call("c1", "pending", command("ls"));
+    let request = asked(&codec.decode(&ask(run.clone()).to_string())).0;
+    assert!(codec.decode(&over(run, "pending", json!({}))).is_empty());
+    let other = call("c1", "pending", command("rm -rf ."));
+    let updates = codec.decode(&over(other, "pending", json!({})));
+    assert!(matches!(&updates[0], Update::Notice { .. }));
+    assert_eq!(updates[1..], withdrawn(&request));
+    assert_eq!(
+        codec.answer(&request, PermissionDecision::Allow, None, None),
+        None
+    );
+}
+
 #[test]
 fn a_request_ends_with_its_call_and_its_turn() {
     let (mut codec, id) = working();
@@ -622,7 +657,7 @@ fn a_request_ends_with_its_call_and_its_turn() {
     codec.decode(&news(two.clone()));
     let first = asked(&codec.decode(&ask(one.clone()).to_string())).0;
     let updates = codec.decode(&over(one, "failed", json!({})));
-    assert_eq!(updates[0], withdrawn(first.clone()));
+    assert_eq!(updates[..2], withdrawn(&first));
     assert_eq!(
         codec.answer(&first, PermissionDecision::Allow, None, None),
         None
@@ -633,7 +668,7 @@ fn a_request_ends_with_its_call_and_its_turn() {
     let second = asked(&codec.decode(&ask(two).to_string())).0;
     codec.answer(&first, PermissionDecision::Deny, Some("No"), None);
     let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
-    assert_eq!(updates[0], withdrawn(second.clone()));
+    assert_eq!(updates[..2], withdrawn(&second));
     assert_eq!(
         codec.answer(&second, PermissionDecision::Allow, None, None),
         None
@@ -660,7 +695,13 @@ fn the_reason_of_a_no_waits_until_it_asks_again() {
 #[test]
 fn after_an_interrupt_nothing_is_asked() {
     let (mut codec, _) = working();
+    // A model is refused meanwhile.
+    let mode = lines(&codec.decode(&moved_to("accept-edits"))).remove(0);
+    codec.set_model(Some("nope"));
+    let model = lines(&codec.decode(&reply(mode["id"].as_u64().unwrap(), json!({})))).remove(0);
+    assert_eq!(model["method"], "session/set_model");
     codec.interrupt();
+    codec.decode(&failure(model["id"].as_u64().unwrap(), -32602, "no"));
     let updates = codec.decode(&ask(call("c1", "pending", command("ls"))).to_string());
     assert_eq!(updates.len(), 1);
     let answer = &lines(&updates)[0];
