@@ -131,7 +131,7 @@ describe("the tray's Agents tab of a workspace with no worktree yet (a draft)", 
 
     // The draft's own agent tab is an empty chat (docs/ui-shell.md, "Its chat"),
     // and its sidebar row says "no worktree yet": the tray must agree.
-    expect(page().queryByRole("button", { name: /Claude Code/ })).toBeNull();
+    expect(page().queryByRole("button", { name: /^(?!Close ).*Claude Code/ })).toBeNull();
     expect(page().queryByRole("button", { name: /Codex/ })).toBeNull();
     expect(tray().getByRole("tab", { name: "Agents" })).toBeInTheDocument();
   });
@@ -152,7 +152,7 @@ describe("the tray's Agents tab of a workspace with no worktree yet (a draft)", 
     await waitFor(() => expect(useEnv.getState().chats).toHaveLength(2));
 
     // Only the second draft's chat (the one that needs a person) is its agent.
-    const rows = page().queryAllByRole("button", { name: /Claude Code/ });
+    const rows = page().queryAllByRole("button", { name: /^(?!Close ).*Claude Code/ });
     // A chat is named by its title, then its harness.
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "second, Claude Code, needs you",
@@ -173,7 +173,7 @@ describe("the tray's Agents tab of a workspace with no worktree yet (a draft)", 
     render(<EnvTray shown />);
     await waitFor(() => expect(useEnv.getState().chats).toHaveLength(2));
 
-    const rows = page().queryAllByRole("button", { name: /Claude Code/ });
+    const rows = page().queryAllByRole("button", { name: /^(?!Close ).*Claude Code/ });
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Claude Code, working"]);
     // One agent working here; the one that needs a person is the draft's.
     expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
@@ -214,4 +214,58 @@ it("calls an agent by the name typed for its tab", async () => {
   act(() => useWorkspace.getState().updateTab(tab, { ref: "c1" }));
   act(() => useWorkspace.getState().renameTab(tab, "reviewer"));
   expect(page().getByRole("button", { name: /^reviewer, Claude Code/ })).toBeInTheDocument();
+});
+
+describe("an agent row's X", () => {
+  const state = () => useWorkspace.getState();
+  const tabs = () => state().panes.flatMap((pane) => pane.tabs);
+
+  it("closes that agent's tab, and leaves the other agent tabs", async () => {
+    routes["/api/agents/chats"] = () => [chat({ id: "c1" }), chat({ id: "c2", provider: "codex" })];
+    render(<EnvTray shown />);
+    await waitFor(() => expect(useEnv.getState().chats).toHaveLength(2));
+    act(() => {
+      state().updateTab(tabs()[0]?.id ?? "", { ref: "c1" });
+      state().openTab("agent", { ws: "/code/app", fresh: true, ref: "c2" });
+    });
+    expect(tabs().map((tab) => tab.ref)).toEqual(["c1", "c2"]);
+
+    await userEvent.click(await page().findByRole("button", { name: "Close Claude Code" }));
+    expect(tabs().map((tab) => tab.ref)).toEqual(["c2"]);
+  });
+
+  it("closing the last agent tab leaves a fresh one, as the tab's own X does", async () => {
+    routes["/api/agents/chats"] = () => [chat({ id: "c1" })];
+    render(<EnvTray shown />);
+    await waitFor(() => expect(useEnv.getState().chats).toHaveLength(1));
+    act(() => state().updateTab(tabs()[0]?.id ?? "", { ref: "c1" }));
+
+    await userEvent.click(await page().findByRole("button", { name: "Close Claude Code" }));
+    expect(tabs()).toHaveLength(1);
+    expect(tabs()[0]).toMatchObject({ kind: "agent" });
+    expect(tabs()[0]?.ref).toBeUndefined();
+  });
+
+  it("stops an agent that no tab shows: a chat, then a terminal agent", async () => {
+    routes["/api/agents/chats"] = () => [chat({ id: "c1" })];
+    routes["/api/agents/sessions"] = () => [terminal({ id: "s1", terminal_id: "t9" })];
+    const posted: string[] = [];
+    routes["/api/agents/chats/c1/stop"] = () => {
+      posted.push("chat c1");
+      return null;
+    };
+    routes["/api/terminal/t9/kill"] = () => {
+      posted.push("terminal t9");
+      return null;
+    };
+    render(<EnvTray shown />);
+    await waitFor(() => expect(useEnv.getState().sessions).toHaveLength(1));
+    const before = tabs().map((tab) => tab.id);
+
+    await userEvent.click(await page().findByRole("button", { name: "Close Claude Code" }));
+    await userEvent.click(await page().findByRole("button", { name: "Close Codex" }));
+    await waitFor(() => expect(posted).toEqual(["chat c1", "terminal t9"]));
+    // No tab of either was there to close.
+    expect(tabs().map((tab) => tab.id)).toEqual(before);
+  });
 });
