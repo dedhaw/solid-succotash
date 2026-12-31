@@ -125,6 +125,20 @@ async fn an_agent_that_fails_notifies_as_an_error_with_the_exit_code() {
 }
 
 #[tokio::test]
+async fn agents_that_end_with_the_daemon_are_no_news() {
+    let mut fx = fixture();
+    fx.service.shutdown();
+    fx.ctx.events.publish(
+        "agents",
+        "finished",
+        json!({ "id": "1", "provider": "claude", "worktree": "/w", "exit_code": 129 }),
+    );
+    fx.settle().await;
+    assert!(fx.drain().is_empty());
+    assert!(fx.service.history().notifications.is_empty());
+}
+
+#[tokio::test]
 async fn an_agent_the_user_stopped_is_listed_but_not_announced() {
     let mut f = fixture();
     f.ctx.events.publish(
