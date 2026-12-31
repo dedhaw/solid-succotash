@@ -1616,7 +1616,8 @@ What a Claude Code chat does and does not do:
   written anywhere, ends with the process and leaves the person's own settings
   and `--settings` flag as they are. Checked with 2.1.352 and a stand-in API:
   in all four modes, at the start, after a resume and a fork, and after a
-  change of mode or effort. If the CLI refuses the rule, the chat says so.
+  change of mode or effort. If the CLI refuses the rule, or its
+  first message comes before an answer about it, the chat says so.
   Agents in a terminal are not given it.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
