@@ -263,6 +263,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The gap after an answer has room for its Copy (22px): in the usual 14px the
+   button lay under the next row, which took its presses. */
+.ag-say + .ag-msg {
+  margin-top: 24px;
+}
+
 /* Copy for the whole message: just under its text, in the gap before the
    next row, and seen only while the message is pointed at. */
 .ag-say-actions {
