@@ -1365,8 +1365,8 @@ describe("Pull requests", () => {
     expect(login).toHaveTextContent("#8");
     expect(screen.queryByRole("button", { name: /^Open pull request/ })).toBeNull();
     // Main has no other action: nothing slides over its row.
-    expect(main).not.toHaveClass("sb-acted");
-    expect(login).not.toHaveClass("sb-acts-3");
+    expect(main.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
+    expect(login.querySelector(".sb-ws-main")).not.toHaveClass("sb-acts-3");
 
     expect(runCommand("workspace.openPull")).toBe(false);
     act(() => store().selectWorkspace("/code/app-login"));
@@ -1413,9 +1413,9 @@ describe("Pull requests", () => {
     render(<SidebarContents />);
     const [main, login] = rows("Workspaces") as HTMLElement[];
     // Main has no Close and, here, no Reveal: the pull request alone brings the actions.
-    expect(main).not.toHaveClass("sb-acted");
+    expect(main.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
     const action = await screen.findByRole("button", { name: "Open pull request #7 of main" });
-    expect(main).toHaveClass("sb-acted");
+    expect(main.querySelector(".sb-ws-main")).toHaveClass("sb-acted");
     expect(main).toContainElement(action);
     expect(action).toHaveAttribute("title", "Open pull request #7 (checks passing)");
     expect(within(login as HTMLElement).queryByRole("button", { name: /pull request/ })).toBeNull();
