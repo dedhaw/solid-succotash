@@ -23,18 +23,24 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::super::antigravity;
+use super::claude::commands;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
 use workspace_protocol::agents::{
-    ChatMode, ContextUsage, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
+    ChatMode, ContextUsage, PermissionDecision, PermissionDetail, RateLimit, ToolKind, ToolStatus,
 };
 
 mod requests;
 mod rows;
+mod usage;
 
 use requests::Waiting;
 
 const PROTOCOL: u64 = 1;
 const MAX_ERROR_CHARS: usize = 2000;
+/// How a text begins with which agy says that the model could not be asked. It
+/// comes in one piece, and then the turn ends as if all was well. The model can
+/// write the same, but agy counts the tokens after what the model wrote.
+const OWN_ERROR: &str = "⚠ agent executor error:";
 /// The error that says nobody is signed in.
 const SIGNED_OUT: i64 = -32000;
 /// agy's name of a mode. It asks before it runs a command in each of them,
@@ -80,6 +86,15 @@ impl ChatAdapter for AntigravityAdapter {
         let mut codec = AcpCodec::new("Antigravity", worktree);
         codec.never_asks = self.never_asks();
         Box::new(codec)
+    }
+
+    /// `agy acp` does not say them.
+    fn limits_args(&self) -> Option<Vec<String>> {
+        Some(vec!["usage".into(), "--json".into()])
+    }
+
+    fn limits(&self, output: &[u8], model: Option<&str>) -> Vec<RateLimit> {
+        usage::limits(output, model)
     }
 
     fn never_asks(&self) -> bool {
@@ -133,6 +148,12 @@ struct AcpCodec {
     /// A turn runs.
     busy: bool,
     interrupted: bool,
+    /// A text that is agy's own error if nothing of the model's comes after it
+    /// ([`OWN_ERROR`]).
+    maybe_error: Option<Value>,
+    /// The turn is `/compact` and agy has said nothing in it yet. If it works
+    /// agy says nothing but its end.
+    compacting: bool,
     /// The text that is being streamed: the agent's id for it, and ours.
     text: Option<(Option<String>, String)>,
     /// The text has had something to show.
@@ -173,6 +194,8 @@ impl AcpCodec {
             waiting: VecDeque::new(),
             busy: false,
             interrupted: false,
+            maybe_error: None,
+            compacting: false,
             text: None,
             said: false,
             calls: HashMap::new(),
@@ -267,6 +290,9 @@ impl AcpCodec {
         }
         let prompt = self.waiting.pop_front()?;
         self.interrupted = false;
+        let text = prompt.iter().find_map(|part| part["text"].as_str());
+        let command = text.and_then(|text| text.split_whitespace().next());
+        self.compacting = command == Some("/compact");
         Some(self.prompt(prompt))
     }
 
@@ -415,11 +441,26 @@ impl AcpCodec {
         text.chars().take(MAX_ERROR_CHARS).collect()
     }
 
+    /// What was held back is a text of the model's after all: more came of it.
+    fn not_an_error(&mut self) -> Vec<Update> {
+        let held = self.maybe_error.take();
+        held.map(|text| self.streamed(&text)).unwrap_or_default()
+    }
+
     fn turn_over(&mut self, why: Option<&str>) -> Vec<Update> {
         let reasons = std::mem::take(&mut self.reasons);
+        if why == Some("end_turn") && !self.interrupted && reasons.is_empty() {
+            if let Some(held) = self.maybe_error.take() {
+                let text = held["content"]["text"].as_str().unwrap_or_default();
+                let error = text.trim().trim_start_matches(OWN_ERROR).trim();
+                let error = error.chars().take(MAX_ERROR_CHARS).collect();
+                return self.turn_ends(turn_end(false, Some(error)));
+            }
+        }
         if why == Some("end_turn") && !self.interrupted && !reasons.is_empty() {
             let text = json!({ "type": "text", "text": reasons.join("\n") });
-            let mut updates = self.end_text();
+            let mut updates = self.not_an_error();
+            updates.extend(self.end_text());
             // agy's turn is over, and so is what it asked in it.
             updates.extend(self.withdraw(|_| true));
             self.busy = false;
@@ -427,7 +468,15 @@ impl AcpCodec {
             updates.extend(self.next_turn().map(Update::Send));
             return updates;
         }
-        self.turn_ends(match why {
+        // One that failed ends in the same way, but says so in a text.
+        let compacted =
+            std::mem::take(&mut self.compacting) && why == Some("end_turn") && !self.interrupted;
+        let notice = compacted.then(|| Update::Notice {
+            text: "The conversation was compacted, as asked.".into(),
+            level: NoticeLevel::Info,
+            once: false,
+        });
+        let end = self.turn_ends(match why {
             Some("cancelled") if self.interrupted => turn_end(false, None),
             Some("cancelled") => turn_end(false, Some(format!("{} stopped.", self.name))),
             Some("max_tokens") => turn_end(false, Some("The answer became too long.".into())),
@@ -437,12 +486,14 @@ impl AcpCodec {
             ),
             Some("refusal") => turn_end(false, Some(format!("{} refused.", self.name))),
             _ => turn_end(true, None),
-        })
+        });
+        notice.into_iter().chain(end).collect()
     }
 
     fn turn_ends(&mut self, end: Update) -> Vec<Update> {
         let ok = matches!(end, Update::TurnEnd { ok: true, .. });
-        let mut updates = self.end_text();
+        let mut updates = self.not_an_error();
+        updates.extend(self.end_text());
         for key in self.subagents.drain() {
             let status = if ok {
                 ToolStatus::Done
@@ -481,8 +532,28 @@ impl AcpCodec {
             return Vec::new();
         }
         let update = &params["update"];
-        match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") => self.streamed(update),
+        let kind = update["sessionUpdate"].as_str();
+        let mut updates = Vec::new();
+        if let Some("agent_message_chunk" | "tool_call" | "tool_call_update" | "usage_update") =
+            kind
+        {
+            updates = self.not_an_error();
+        }
+        updates.extend(self.read(kind, update));
+        updates
+    }
+
+    fn read(&mut self, kind: Option<&str>, update: &Value) -> Vec<Update> {
+        match kind {
+            Some("agent_message_chunk") => {
+                self.compacting = false;
+                let text = update["content"]["text"].as_str().unwrap_or_default();
+                if text.trim_start().starts_with(OWN_ERROR) {
+                    self.maybe_error = Some(update.clone());
+                    return Vec::new();
+                }
+                self.streamed(update)
+            }
             Some("tool_call" | "tool_call_update") => self.called(update),
             // Not only we can change it. It is set back at once.
             Some("current_mode_update") => {
@@ -494,6 +565,10 @@ impl AcpCodec {
                 self.open().map(Update::Send).into_iter().collect()
             }
             Some("usage_update") => context(update).into_iter().collect(),
+            Some("available_commands_update") => {
+                let list = commands(&update["availableCommands"]);
+                list.map(Update::Commands).into_iter().collect()
+            }
             _ => Vec::new(),
         }
     }
