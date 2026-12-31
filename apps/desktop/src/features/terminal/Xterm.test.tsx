@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useOptionKey } from "./optionKey";
@@ -407,6 +407,33 @@ describe("Xterm", () => {
     if (fake.term) fake.term.selection = "cargo test";
     expect(copy()).toBe(false);
     expect(writeText.mock.calls).toEqual([["cargo test"]]);
+    expect(onInput).not.toHaveBeenCalled();
+  });
+
+  it("asks for a clear with Command+K on a Mac, and leaves Control+K to the shell", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const onClear = vi.fn();
+    const onInput = vi.fn();
+    const draw = () =>
+      render(<Xterm label="t" onInput={onInput} onResize={() => {}} onClear={onClear} />);
+    const press = (type: string, init: KeyboardEventInit) =>
+      fake.keys?.(new KeyboardEvent(type, { key: "k", code: "KeyK", ...init }));
+
+    const { unmount } = draw();
+    // The palette, which has the key elsewhere, leaves it alone here.
+    expect(screen.getByRole("group")).toHaveAttribute("data-own-keys", "Mod+K");
+    expect(press("keydown", { metaKey: true })).toBe(false);
+    expect(press("keydown", { metaKey: true, repeat: true })).toBe(false);
+    expect(press("keyup", { metaKey: true })).toBe(false);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(press("keydown", { ctrlKey: true })).toBe(true);
+    unmount();
+
+    platform.mockReturnValue("Linux x86_64");
+    draw();
+    expect(screen.getByRole("group")).not.toHaveAttribute("data-own-keys");
+    expect(press("keydown", { ctrlKey: true })).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
     expect(onInput).not.toHaveBeenCalled();
   });
 

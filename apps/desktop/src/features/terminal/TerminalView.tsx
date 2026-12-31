@@ -17,7 +17,7 @@ import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
 import { onConnectionLost } from "../../lib/events";
 import { focusForTyping, isTouchOnly } from "../../lib/touch";
-import { terminalSocketUrl } from "./api";
+import { clearTerminal, terminalSocketUrl } from "./api";
 import { KeyRow } from "./KeyRow";
 import { type ExtraKey, keyBytes, withCtrl } from "./keys";
 import type { ResizeMessage, ServerMessage } from "./types";
@@ -64,6 +64,11 @@ function openLink(url: string) {
   // The browser feature listens for this. If it is not there, nothing happens.
   window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
   useShell.getState().setActiveMain("browser");
+}
+
+/** The daemon forgets the output and tells every view of the terminal, this one too. */
+function clear(id: string) {
+  clearTerminal(id).catch(() => toast("Could not clear the terminal"));
 }
 
 export function TerminalView({
@@ -277,6 +282,7 @@ export function TerminalView({
         onInput={typed}
         onResize={sendResize}
         onLink={openLink}
+        onClear={() => clear(id)}
       />
       {isTouchOnly() ? (
         <KeyRow ctrl={ctrl} onCtrl={() => holdCtrl(!ctrlHeld.current)} onKey={onKey} />

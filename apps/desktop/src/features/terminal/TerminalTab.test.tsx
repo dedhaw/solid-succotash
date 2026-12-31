@@ -534,6 +534,16 @@ describe("terminal commands", () => {
     await waitFor(() => expect(daemon.terminals.map((item) => item.id)).toEqual(["new1"]));
   });
 
+  it("clears the terminal in front", async () => {
+    render(<Window />);
+    expect(command("terminal.clear")).toBeUndefined();
+    await run("terminal.new");
+    await screen.findByTestId("view-new1");
+    await waitFor(() => expect(command("terminal.clear")).toBeDefined());
+    await run("terminal.clear");
+    expect(daemon.sent("POST").at(-1)?.path).toBe("/api/terminal/new1/clear");
+  });
+
   it("offers every terminal the daemon has, by the name its tab has", async () => {
     daemon.terminals = [terminal("other", { title: "claude", shell: false, cwd: "/repos/api" })];
     render(<Window />);
