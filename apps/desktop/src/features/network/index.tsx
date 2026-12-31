@@ -3,15 +3,18 @@ import { useShell } from "../../app/store";
 import {
   api,
   type DaemonTarget,
+  embeddedDaemon,
   getDaemon,
   onDaemonChange,
   resetDaemon,
   setDaemon,
 } from "../../lib/daemon";
 import type { FeatureModule } from "../types";
+import { isLoopbackUrl } from "./address";
 import {
   checkMachine,
   forgetMachine,
+  hasChosenDaemon,
   hostLabel,
   loadMachines,
   normaliseUrl,
@@ -28,6 +31,24 @@ function useDaemonTarget(): DaemonTarget {
     return onDaemonChange(setTarget);
   }, []);
   return target;
+}
+
+/**
+ * True once the app is known to have a daemon of its own (the desktop app).
+ * False while asking, and in a browser tab or on a phone.
+ */
+function useHasEmbeddedDaemon(): boolean {
+  const [found, setFound] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    embeddedDaemon().then((embedded) => {
+      if (!cancelled) setFound(embedded !== null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return found;
 }
 
 type Attempt = { state: "idle" } | { state: "checking" } | { state: "failed"; message: string };
@@ -92,6 +113,11 @@ function PeerRow({
   const tokenId = useId();
   const connected = url !== null && url === target.url;
   const runsWorkspace = peer.workspace?.workspace === true;
+  // Asked, and no Workspace daemon answered: connecting will most likely fail.
+  const notFound = peer.online && peer.workspace !== null && !runsWorkspace;
+  // The full name the mesh gives the machine; two machines with look-alike
+  // short names differ here.
+  const meshName = peer.dns_name && peer.dns_name !== peer.name ? peer.dns_name : null;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -104,7 +130,7 @@ function PeerRow({
       <div className="net-row-main">
         <span className="net-name">{peer.name}</span>
         <span className="net-meta">
-          {[peer.addresses[0] ?? "address unknown", peer.os].filter(Boolean).join(" · ")}
+          {[meshName, peer.addresses[0] ?? "address unknown", peer.os].filter(Boolean).join(" · ")}
         </span>
       </div>
       <div className="net-row-side">
@@ -120,15 +146,21 @@ function PeerRow({
         ) : url ? (
           <button
             type="button"
-            className="net-button"
+            className={notFound ? "net-button net-button-quiet" : "net-button"}
             aria-expanded={open}
-            aria-label={`Connect to ${peer.name}`}
+            aria-label={notFound ? `Try ${peer.name} anyway` : `Connect to ${peer.name}`}
             onClick={() => setOpen(!open)}
           >
-            Connect
+            {notFound ? "Try anyway" : "Connect"}
           </button>
         ) : null}
       </div>
+      {notFound && !connected ? (
+        <p className="net-note net-row-note">
+          No Workspace daemon answered on port {peer.workspace?.port}. Start <code>workspaced</code>{" "}
+          on that machine to use it from here.
+        </p>
+      ) : null}
       {open && url ? (
         <form className="net-inline-form" onSubmit={submit} aria-label={`Token for ${peer.name}`}>
           <label htmlFor={tokenId}>Token for {peer.name}</label>
@@ -484,6 +516,8 @@ function Panel() {
     return () => controller.abort();
   }, [target.url, round]);
 
+  const hasEmbedded = useHasEmbeddedDaemon();
+  const local = !target.embedded && isLoopbackUrl(target.url);
   const savedName = saved.find((machine) => machine.url === target.url)?.name;
   const statusLabel = { connecting: "Connecting", online: "Connected", offline: "Not reachable" }[
     status
@@ -507,7 +541,7 @@ function Panel() {
                 : (savedName ?? info?.hostname ?? hostLabel(target.url))}
             </span>
             <span className="net-meta">
-              {target.embedded ? "Built-in daemon · " : ""}
+              {target.embedded ? "Built-in daemon · " : local ? "Local daemon · " : ""}
               {target.url}
             </span>
           </div>
@@ -515,11 +549,17 @@ function Panel() {
             <span className={`net-badge ${status === "online" ? "net-badge-ok" : ""}`}>
               {statusLabel}
             </span>
-            {target.embedded ? null : (
+            {target.embedded ? null : hasEmbedded ? (
               <button type="button" className="net-button" onClick={() => resetDaemon()}>
                 Back to this Mac
               </button>
-            )}
+            ) : // No daemon of its own to go back to (a browser tab, a phone):
+            // all that can be undone is the choice of machine.
+            hasChosenDaemon() ? (
+              <button type="button" className="net-button" onClick={() => resetDaemon()}>
+                Disconnect
+              </button>
+            ) : null}
           </div>
         </div>
         <ThisMachine info={info} embedded={target.embedded === true} />

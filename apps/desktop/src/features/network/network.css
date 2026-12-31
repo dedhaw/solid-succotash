@@ -172,6 +172,10 @@
   font-size: var(--text-s);
 }
 
+.net-row-note {
+  flex-basis: 100%;
+}
+
 .net-inline-form {
   flex-basis: 100%;
   display: flex;
