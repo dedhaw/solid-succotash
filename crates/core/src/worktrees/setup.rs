@@ -289,9 +289,15 @@ impl Inner {
             return Ok(None);
         }
         let to = PathBuf::from(path);
-        tokio::task::spawn_blocking(move || Some(copy::copy(&root, &to, &items)))
-            .await
-            .map_err(Error::other)
+        // Copies nothing if git cannot say.
+        let (items, left_out) = copy::ignored_there(&root, &to, items).await?;
+        tokio::task::spawn_blocking(move || {
+            let mut report = copy::copy(&root, &to, &items);
+            left_out.into_iter().for_each(|path| report.skip(path));
+            Some(report)
+        })
+        .await
+        .map_err(Error::other)
     }
 }
 

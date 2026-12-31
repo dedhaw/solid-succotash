@@ -20,7 +20,8 @@ is made through the app or by an agent of the app.
 
 - The repository names them in `.worktreeinclude` at its root, in `.gitignore`
   syntax. Each user can add patterns of their own, kept by the daemon.
-- Only paths that git ignores are copied.
+- Only paths that git ignores are copied, and only where git ignores them in the
+  new worktree as well.
 - The file needs no approval. It can only choose among files already in the
   user's own checkout, they stay in the same repository on the same machine,
   and nothing is run.
@@ -33,12 +34,18 @@ is made through the app or by an agent of the app.
 
 ### Negative
 - Another file at the root of the repository.
+- A worktree made by hand while an agent is active in the same repository can be
+  credited to that agent (see [Agents](../features/agents.md)). It then gets the
+  files too.
 - A folder with links that leave the repository, such as a Python virtual
   environment, arrives incomplete.
 
 ### Rules
 - Copying MUST NOT replace anything, and MUST NOT read or write through a link.
-- A worktree made outside the app MUST NOT be changed.
+- A copied path MUST be ignored in the new worktree. If git cannot say, nothing
+  is copied.
+- A worktree that is neither made through the app nor credited to an agent of the
+  app MUST NOT be changed.
 - What a file contains MUST NOT be logged or sent in an event.
 - Settings of a repository MUST be dropped when it is removed from the list, so
   that another one at the same path does not get them.
@@ -50,6 +57,7 @@ is made through the app or by an agent of the app.
   `a_link_in_the_new_worktree_is_not_written_through` and
   `links_that_leave_the_repository_are_left_out_and_others_stay_links`.
 - `crates/core/src/worktrees/tests.rs`:
+  `what_the_new_worktrees_branch_does_not_ignore_is_not_copied`,
   `only_worktrees_of_the_app_and_its_agents_are_set_up` and
   `the_setup_of_a_repository_says_what_would_be_copied_and_what_is_wrong`.
 - What is logged: review only.

@@ -156,6 +156,17 @@ worktree. Tracked files are in the new worktree already, and an untracked file
 that git does not ignore is somebody's unfinished work. With no patterns,
 nothing is copied.
 
+Git must ignore the path in the *new* worktree too. Its branch may be older, or
+a change to `.gitignore` may not be committed yet, and there a copied `.env`
+would be a new file that `git add -A` takes. Such a path is left out and the
+app says so ("not ignored on this branch"). If git cannot say, nothing is
+copied. A folder that is ignored only by a `.gitignore` inside itself (some
+tools make one with `*`) is left out for the same reason.
+
+Which worktrees are an agent's is worked out, and can be wrong: one made by hand
+while an agent is active in the same repository may be put down to that agent
+([agents.md](agents.md)), and then gets the files like the agent's own.
+
 When git ignores a folder as a whole, only a pattern with a slash that leads
 into it looks inside: `dist/config/*.json` does, while `.env` does not search
 `node_modules`.
@@ -220,9 +231,8 @@ worktree. The user's login shell sets up the environment, then
 `WORKSPACE_MAIN_WORKTREE` is the path of the main worktree. Agents do not
 wait for it.
 
-Which worktrees are an agent's is worked out, and can be wrong: one made by hand
-while an agent is active in the same repository may be put down to that agent
-([agents.md](agents.md)), and is then set up like the agent's own.
+It runs in the same worktrees as get the files, with the same exception for one
+made by hand.
 
 **What the user sees.** While it runs or after it failed, a notice at the top
 of the workspace says so, with **Show output** (its terminal) and, after a

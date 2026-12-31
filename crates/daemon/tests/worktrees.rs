@@ -948,6 +948,8 @@ async fn setup_is_read_and_changed_per_repository() {
     let fx = Fixture::new();
     let dir = fx.repo("alpha");
     std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+    git(&dir, &["add", ".gitignore"]);
+    git(&dir, &["commit", "--quiet", "-m", "ignore"]);
     std::fs::write(dir.join(".env"), "KEY=1").unwrap();
     let repo = fx.add_repo(&dir).await;
     let uri = format!("/api/worktrees/repos/{}/setup", repo.id);

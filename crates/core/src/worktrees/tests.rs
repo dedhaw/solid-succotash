@@ -2955,6 +2955,8 @@ async fn an_agents_worktrees_join_its_home_and_from_main_start_one_workspace_per
 async fn with_ignored_files(fx: &Fixture) -> (PathBuf, Repo) {
     let (dir, repo) = fx.registered("alpha").await;
     std::fs::write(dir.join(".gitignore"), ".env\n/deps/\n").unwrap();
+    git(&dir, &["add", ".gitignore"]);
+    git(&dir, &["commit", "--quiet", "-m", "ignore"]);
     std::fs::write(dir.join(".worktreeinclude"), ".env\nREADME.md\n").unwrap();
     std::fs::write(dir.join(".env"), "KEY=main").unwrap();
     std::fs::create_dir(dir.join("deps")).unwrap();
@@ -2999,6 +3001,90 @@ async fn a_worktree_made_in_the_app_has_its_ignored_files_when_it_is_returned() 
     assert_eq!(payload["copied"], 2);
     assert_eq!(payload["repo_id"], repo.id);
     assert_eq!(payload["path"], made.to_str().unwrap());
+}
+
+/// Untracked files that git would add with `git add -A`.
+fn untracked(dir: &Path) -> String {
+    let args = ["status", "--porcelain", "--untracked-files=all"];
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn what_the_new_worktrees_branch_does_not_ignore_is_not_copied() {
+    let fx = Fixture::new();
+    let (dir, repo) = fx.registered("alpha").await;
+    git(&dir, &["branch", "old"]);
+    std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+    git(&dir, &["add", ".gitignore"]);
+    git(&dir, &["commit", "--quiet", "-m", "logs only"]);
+    git(&dir, &["branch", "between"]);
+    std::fs::write(dir.join(".gitignore"), "*.log\n.env\ndeps/\n").unwrap();
+    std::fs::write(dir.join(".worktreeinclude"), ".env\ndeps/\nlogs/\n").unwrap();
+    git(&dir, &["add", ".gitignore", ".worktreeinclude"]);
+    git(&dir, &["commit", "--quiet", "-m", "ignore more"]);
+    std::fs::write(dir.join(".env"), "KEY=main").unwrap();
+    for file in ["deps/lib", "logs/a.log", "logs/deep/b.log"] {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+
+    let mut events = fx.ctx.events.subscribe();
+    for (branch, there, left_out) in [
+        ("old", vec![], 4),
+        // `logs` is no ignored folder: only what is in it is ignored.
+        ("between", vec!["logs/a.log", "logs/deep/b.log"], 2),
+        (
+            "new",
+            vec![".env", "deps/lib", "logs/a.log", "logs/deep/b.log"],
+            0,
+        ),
+    ] {
+        let created = fx.service.create(create(&repo, branch)).await.unwrap();
+        let path = PathBuf::from(&created.path);
+        assert_eq!(untracked(&path), "", "{branch}");
+        for file in [".env", "deps/lib", "logs/a.log", "logs/deep/b.log"] {
+            assert_eq!(
+                path.join(file).exists(),
+                there.contains(&file),
+                "{branch}: {file}"
+            );
+        }
+        let news = copied(&mut events).await;
+        assert_eq!(news["skipped_total"], left_out, "{branch}");
+        assert!(news["error"].is_null());
+        if left_out > 0 {
+            assert_eq!(news["skipped"][0]["path"], ".env");
+            assert_eq!(news["skipped"][0]["reason"], "not ignored on this branch");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_branch_with_a_link_in_place_of_a_folder_gets_the_other_files() {
+    let fx = Fixture::new();
+    let (dir, repo) = with_ignored_files(&fx).await;
+    std::os::unix::fs::symlink("/tmp", dir.join("conf")).unwrap();
+    git(&dir, &["add", "conf"]);
+    git(&dir, &["commit", "--quiet", "-m", "link"]);
+    git(&dir, &["branch", "linked"]);
+    git(&dir, &["rm", "--quiet", "conf"]);
+    git(&dir, &["commit", "--quiet", "-m", "folder"]);
+    std::fs::create_dir(dir.join("conf")).unwrap();
+    std::fs::write(dir.join("conf/.env"), "KEY=conf").unwrap();
+    let mut events = fx.ctx.events.subscribe();
+    let made = fx.service.create(create(&repo, "linked")).await.unwrap();
+    assert!(Path::new(&made.path).join(".env").is_file());
+    let news = copied(&mut events).await;
+    assert_eq!(news["skipped"][0]["path"], "conf/.env");
+    assert_eq!(news["skipped_total"], 1);
 }
 
 #[tokio::test]

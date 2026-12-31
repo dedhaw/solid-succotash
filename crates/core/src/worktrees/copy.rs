@@ -4,6 +4,8 @@
 //! What is copied is what git ignores in the main worktree *and* a pattern
 //! names, so a tracked file is never copied. Rules that hold throughout:
 //!
+//! - git must ignore it in the new worktree too, whose branch may have another
+//!   `.gitignore`: a secret must not arrive where `git add -A` takes it;
 //! - nothing that exists in the new worktree is replaced;
 //! - no link is followed, on either side. A relative link that stays inside
 //!   the repository is made again as a link; any other is left out;
@@ -177,6 +179,70 @@ fn is_worktree(dir: &Path) -> bool {
         .is_ok_and(|found| !found.is_dir())
 }
 
+/// Splits `items` into those git also ignores in the new worktree `to`, and
+/// those to leave out, with the reason.
+pub(super) async fn ignored_there(
+    root: &Path,
+    to: &Path,
+    items: Vec<Item>,
+) -> Result<(Vec<Item>, Vec<CopySkipped>)> {
+    let mut left_out = Vec::new();
+    let mut leave = |item: &Item, reason: &str| {
+        left_out.push(CopySkipped {
+            path: item.path.to_string_lossy().into_owned(),
+            reason: reason.into(),
+        });
+    };
+    // Git refuses to answer at all when one path leads through a link.
+    let mut asked = Vec::new();
+    for item in items {
+        if behind_link(to, &item) {
+            leave(&item, "reached through a link in the new worktree");
+        } else {
+            asked.push(item);
+        }
+    }
+    let names: Vec<String> = asked.iter().map(name_for_git).collect();
+    let there = git::ignored(to, &names).await?;
+    let (kept, others): (Vec<Item>, Vec<Item>) = asked
+        .into_iter()
+        .partition(|item| there.contains(&name_for_git(item)));
+
+    // Git lists a folder as ignored also when only everything in it is
+    // (`*.log`). It then lists what is inside as well, which is judged by
+    // itself, so nothing is said of such a folder.
+    let folders: Vec<String> = others
+        .iter()
+        .filter(|item| item.dir)
+        .map(name_for_git)
+        .collect();
+    let whole = git::ignored(root, &folders).await?;
+    for item in &others {
+        // What is there already, tracked perhaps, would stay as it is anyway.
+        let told = match item.dir {
+            true => whole.contains(&name_for_git(item)),
+            false => to.join(&item.path).symlink_metadata().is_err(),
+        };
+        if told {
+            leave(item, "not ignored on this branch");
+        }
+    }
+    Ok((kept, left_out))
+}
+
+fn name_for_git(item: &Item) -> String {
+    let slash = if item.dir { "/" } else { "" };
+    format!("{}{slash}", item.path.to_string_lossy())
+}
+
+/// Whether a link stands where the new worktree should have a folder.
+fn behind_link(to: &Path, item: &Item) -> bool {
+    let above = item.path.ancestors().skip(usize::from(!item.dir));
+    above
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .any(|folder| to.join(folder).is_symlink())
+}
+
 /// What came of copying.
 #[derive(Debug, Default)]
 pub(super) struct Report {
@@ -212,6 +278,15 @@ pub(super) fn copy(from: &Path, to: &Path, items: &[Item]) -> Report {
     copy.report
 }
 
+impl Report {
+    pub fn skip(&mut self, skipped: CopySkipped) {
+        self.skipped_total += 1;
+        if self.skipped.len() < MAX_SKIPPED {
+            self.skipped.push(skipped);
+        }
+    }
+}
+
 struct Copy<'a> {
     from: &'a Path,
     to: &'a Path,
@@ -228,13 +303,10 @@ struct Copy<'a> {
 
 impl Copy<'_> {
     fn skip(&mut self, path: &Path, reason: impl Into<String>) {
-        self.report.skipped_total += 1;
-        if self.report.skipped.len() < MAX_SKIPPED {
-            self.report.skipped.push(CopySkipped {
-                path: path.to_string_lossy().into_owned(),
-                reason: reason.into(),
-            });
-        }
+        self.report.skip(CopySkipped {
+            path: path.to_string_lossy().into_owned(),
+            reason: reason.into(),
+        });
     }
 
     fn failed(&mut self, path: &Path, error: &io::Error) {
