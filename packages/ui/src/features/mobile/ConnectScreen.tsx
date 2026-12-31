@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useCover } from "../../app/covers";
 import { useShell } from "../../app/store";
 import { TryNow } from "../../app/TryNow";
+import { AppMark } from "../../app/ui/AppMark";
 import { isTauri } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
@@ -85,6 +86,7 @@ function WhichMachine() {
       aria-labelledby="connect-title"
     >
       <div className="connect-card">
+        <AppMark size={56} className="connect-mark" />
         <h1 id="connect-title">
           {refused
             ? "This daemon needs its token"

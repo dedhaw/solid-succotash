@@ -54,6 +54,7 @@ it("shows the address and sends nothing before the person agrees", async () => {
   render(<PairScreen />);
   const dialog = await screen.findByRole("dialog", { name: "Connect to this machine?" });
   expect(dialog).toHaveTextContent(DAEMON);
+  expect(dialog.querySelector(".ws-mark")).toHaveAttribute("aria-hidden", "true");
   expect(dialog).toHaveTextContent(BEFORE);
   expect(dialog).not.toHaveTextContent(CODE);
   expect(fetch).not.toHaveBeenCalled();

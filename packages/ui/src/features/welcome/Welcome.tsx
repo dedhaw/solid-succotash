@@ -1,6 +1,6 @@
 /**
- * The welcome screen, shown while no repository is open: "Open a repository"
- * and nothing else. Asking (a click, or Mod+O) shows the system's folder
+ * The welcome screen, shown while no repository is open: the app's mark,
+ * "Open a repository" and nothing else. Asking (a click, or Mod+O) shows the system's folder
  * dialog where there is one (`askForRepository`); elsewhere it turns the
  * prompt into a path field, with the repositories the daemon already knows
  * under it. On a narrow screen what is running comes first (Running.tsx).
@@ -15,6 +15,7 @@ import { useNarrow } from "../mobile/drawer";
 import { Repositories, Running } from "./Running";
 import "./welcome.css";
 import { useShell } from "../../app/store";
+import { AppMark } from "../../app/ui/AppMark";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusForTyping } from "../../lib/touch";
 
@@ -62,6 +63,7 @@ export function Welcome() {
   if (!asking) {
     const opener = (
       <section className="wl-welcome" aria-label="Welcome">
+        <AppMark className="wl-mark" />
         <button type="button" className="wl-open" onClick={() => void askForRepository()}>
           <span>Open a repository</span>
           <span className="wl-keys" aria-hidden="true">
@@ -84,6 +86,7 @@ export function Welcome() {
 
   return (
     <section className="wl-welcome" aria-label="Welcome">
+      <AppMark className="wl-mark" />
       <form
         className="wl-form"
         onSubmit={submit}

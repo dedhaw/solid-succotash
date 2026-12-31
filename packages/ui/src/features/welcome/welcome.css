@@ -37,6 +37,11 @@
   max-height: calc(100% - 48px);
 }
 
+/* The app's mark, over the prompt. */
+.wl-mark {
+  margin-bottom: 6px;
+}
+
 .wl-open {
   display: flex;
   align-items: center;

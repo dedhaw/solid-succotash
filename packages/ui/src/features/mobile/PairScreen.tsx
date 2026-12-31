@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCover } from "../../app/covers";
+import { AppMark } from "../../app/ui/AppMark";
 import { LoaderMark } from "../../app/ui/Loader";
 import { getDaemon, isTauri, setDaemon } from "../../lib/daemon";
 import { type PairTarget, readPairLink } from "../network/pairLink";
@@ -122,6 +123,7 @@ export function PairPrompt({
       aria-labelledby="pair-title"
     >
       <div className="connect-card">
+        <AppMark size={56} className="connect-mark" />
         <h1 id="pair-title">
           {target ? "Connect to this machine?" : "This pairing link does not work"}
         </h1>
