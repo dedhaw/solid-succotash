@@ -671,7 +671,9 @@ describe("a running chat", () => {
     expect(screen.getByText("Waiting on checks of #532")).toHaveAttribute("role", "status");
     // The turn is over, and the agent is not done: its command goes on.
     expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
-    act(() => emit("session", chat({ status: "working", pull_step: { kind: "merging" }, seq: 10 })));
+    act(() =>
+      emit("session", chat({ status: "working", pull_step: { kind: "merging" }, seq: 10 })),
+    );
     expect(screen.getByText("Merging a pull request")).toBeInTheDocument();
     act(() => emit("session", chat({ status: "done", seq: 11 })));
     expect(screen.queryByText(/Waiting on checks|Merging/)).toBeNull();
