@@ -28,7 +28,7 @@
 //!   for a `SessionStart` hook, whose `output` is what the hook printed: a
 //!   JSON object first, then perhaps context for the agent. Only the
 //!   object's `systemMessage` is for the person. `compact_boundary` marks a
-//!   compacted conversation. (Checked against Claude Code 2.1.396.)
+//!   compacted conversation. (All three seen from Claude Code 2.1.352.)
 //!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
