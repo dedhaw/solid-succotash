@@ -9,13 +9,15 @@
 //! and the service writes every dirty chat a moment later, so a stream of text
 //! is a few writes, not one per piece. A change to the session itself (a turn
 //! began or ended, a request is waiting) is written at once: those decide what
-//! happens to the chat after a restart.
+//! happens to the chat after a restart. A chat that could not be written is
+//! tried again, after longer and longer waits, until it is.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -25,6 +27,10 @@ use crate::{Error, Result};
 
 /// Version of the file's shape. A file with another version is skipped.
 const VERSION: u32 = 1;
+/// How long after its first failure a chat is written again. Each failure
+/// after that doubles the wait, up to [`LONGEST_RETRY`].
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
 /// One chat as it is kept on disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,9 +85,21 @@ impl Saved {
     }
 }
 
+/// When a chat that could not be written is tried again.
+struct Retry {
+    wait: Duration,
+    due: Instant,
+}
+
 pub(super) struct Store {
     dir: PathBuf,
     dirty: Mutex<HashSet<String>>,
+    /// The chats whose last write failed.
+    failed: Mutex<HashMap<String, Retry>>,
+    /// Tells [`Store::retry_due`] that `failed` has changed.
+    rescheduled: Notify,
+    /// [`FIRST_RETRY`], except in tests.
+    pub(super) first_retry: Duration,
     /// Held while files are written or deleted, so that an older copy of a
     /// chat never lands after a newer one or after its removal.
     writing: Mutex<()>,
@@ -102,6 +120,9 @@ impl Store {
         Self {
             dir,
             dirty: Mutex::new(HashSet::new()),
+            failed: Mutex::new(HashMap::new()),
+            rescheduled: Notify::new(),
+            first_retry: FIRST_RETRY,
             writing: Mutex::new(()),
             frozen: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -140,7 +161,7 @@ impl Store {
 
     /// Resolves after `delay`, or sooner if a chat was marked with
     /// [`Store::mark_now`].
-    pub async fn settle(&self, delay: std::time::Duration) {
+    pub async fn settle(&self, delay: Duration) {
         if !self.urgent.swap(false, Ordering::SeqCst) {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
@@ -154,6 +175,49 @@ impl Store {
         std::mem::take(&mut *self.dirty.lock().unwrap())
     }
 
+    /// The chat could not be written at `now`: it is tried again later. True
+    /// if its write before this one had not failed.
+    pub fn write_failed(&self, id: &str, now: Instant) -> bool {
+        let mut failed = self.failed.lock().unwrap();
+        let before = failed.get(id).map(|retry| retry.wait);
+        let wait = before.map_or(self.first_retry, |wait| (wait * 2).min(LONGEST_RETRY));
+        let due = now + wait;
+        failed.insert(id.to_string(), Retry { wait, due });
+        self.rescheduled.notify_one();
+        before.is_none()
+    }
+
+    /// The chat was written, or is gone: there is nothing to try again. True
+    /// if its last write had failed.
+    pub fn forget_failure(&self, id: &str) -> bool {
+        self.failed.lock().unwrap().remove(id).is_some()
+    }
+
+    /// The chats to try again: those whose wait is over at `now`, or with
+    /// `None` all of them.
+    pub fn retries(&self, now: Option<Instant>) -> Vec<String> {
+        let failed = self.failed.lock().unwrap();
+        let due = failed
+            .iter()
+            .filter(|(_, retry)| now.is_none_or(|now| retry.due <= now));
+        due.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Resolves when a chat that could not be written is to be tried again.
+    pub async fn retry_due(&self) {
+        loop {
+            let next = self.failed.lock().unwrap().values().map(|it| it.due).min();
+            let Some(next) = next else {
+                self.rescheduled.notified().await;
+                continue;
+            };
+            tokio::select! {
+                _ = tokio::time::sleep_until(next.into()) => return,
+                _ = self.rescheduled.notified() => {}
+            }
+        }
+    }
+
     pub fn writing(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap()
     }
@@ -164,6 +228,7 @@ impl Store {
 
     pub fn freeze(&self) {
         self.frozen.store(true, Ordering::SeqCst);
+        self.failed.lock().unwrap().clear();
     }
 
     /// The service is gone; the writing task should end.
@@ -212,6 +277,7 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) {
+        self.forget_failure(id);
         if !is_file_name(id) {
             return;
         }
