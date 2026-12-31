@@ -24,8 +24,8 @@ and a remote one.
   their tabs are still open, only hidden.
 - A header over the code: the folders and the file name, a status word
   (**Saved**, **Edited**, **Saving…**, **Not saved**, **Updated from disk**)
-  and the language. With a lone editor tab the Environment tray shows beside
-  it.
+  and the language. The Environment tray is in the top bar's Environment
+  button while an editor is in front.
 - A CodeMirror editor with syntax highlighting chosen by extension (JS/TS/
   JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python, Rust; anything else
   is plain text), in Geist Mono with the prototype's colours.

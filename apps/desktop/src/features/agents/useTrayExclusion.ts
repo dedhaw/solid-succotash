@@ -23,7 +23,7 @@ import {
  */
 export function useTrayExclusion(scroller: RefObject<HTMLElement | null>) {
   const tray = useTray();
-  // Over split panes the tray is a menu that drops down and goes: nothing steps aside for it.
+  // Elsewhere the tray is a menu that drops down and goes: nothing steps aside for it.
   const floating = tray.open && tray.place === "over";
   /** Marks the rows again, with what was last measured. Set while the tray floats. */
   const again = useRef<(() => void) | null>(null);

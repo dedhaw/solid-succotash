@@ -19,7 +19,6 @@ import {
   selectCanReopen,
   selectSidebarShown,
   selectSolo,
-  selectTrayHost,
   selectTrayPlace,
   selectTrayVisible,
   selectWorktree,
@@ -430,12 +429,11 @@ describe("workspaces", () => {
 describe("panes, tabs and trays", () => {
   beforeEach(() => workspace().openRepo("r1"));
 
-  it("puts the Environment tray over a lone agent pane and in a menu for split panes", () => {
+  it("puts the Environment tray over a full agent view and in a menu for anything else", () => {
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().openTab("term");
     expect(selectSolo(workspace())).toBe(false);
-    expect(selectTrayPlace(workspace())).toBeNull();
-    expect(selectTrayVisible(workspace())).toBe(false);
+    expect(selectTrayPlace(workspace())).toBe("menu");
     workspace().openTab("agent");
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().setLayout("cols2");
@@ -495,11 +493,13 @@ describe("panes, tabs and trays", () => {
     expect(JSON.parse(localStorage.getItem("workspace.layout") ?? "{}").trayOpen).toBeUndefined();
   });
 
-  it("keeps the Environment tray beside a lone editor too", () => {
-    workspace().openTab("editor");
-    expect(selectTrayVisible(workspace())).toBe(true);
-    workspace().openTab("draw");
-    expect(selectTrayVisible(workspace())).toBe(false);
+  it("has the Environment menu whatever takes the main screen from the agent", () => {
+    for (const kind of ["term", "browser", "editor", "draw"] as const) {
+      workspace().openTab(kind);
+      expect(selectTrayPlace(workspace())).toBe("menu");
+    }
+    workspace().closeRepo();
+    expect(selectTrayPlace(workspace())).toBeNull();
   });
 
   it("toggles the sidebar, in step with useShell, and only with a repository open", () => {
@@ -809,24 +809,6 @@ describe("closing several tabs", () => {
     } finally {
       setCloseGuard("browser", null);
     }
-  });
-});
-
-describe("the tab that has the Environment tray", () => {
-  it("is the pane's agent or editor tab, while another kind is in front of it", () => {
-    workspace().openRepo("r1");
-    const agent = workspace().panes[0]?.tabs[0];
-    // The tray is there already.
-    expect(selectTrayHost(workspace())).toBeUndefined();
-    workspace().openTab("term", { fresh: true });
-    expect(selectTrayPlace(workspace())).toBeNull();
-    expect(selectTrayHost(workspace())).toBe(agent);
-    workspace().closeTab(workspace().panes[0]?.id ?? "", agent?.id ?? "");
-    expect(selectTrayHost(workspace())).toBeUndefined();
-  });
-
-  it("is nothing with no repository open", () => {
-    expect(selectTrayHost(workspace())).toBeUndefined();
   });
 });
 

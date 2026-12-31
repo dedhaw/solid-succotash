@@ -1,7 +1,6 @@
 /*
  * The review tab (ReviewView.tsx): a worktree's changed files down one page.
- * It sits in `.ed-root`, so it keeps clear of the Environment tray as a file
- * does. The colours of a diff are the tray's (environment/env.css).
+ * It sits in `.ed-root`, as a file does. The colours of a diff are the tray's (environment/env.css).
  */
 
 .rv-root {
