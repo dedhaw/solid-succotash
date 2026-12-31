@@ -9,6 +9,7 @@ import { type Command, isMac, useCommands } from "../../app/commands";
 import { useIsFront } from "../../app/store";
 import { findTab, focusedTab, tabTitle } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
+import { clearTerminal } from "./api";
 import {
   allTerminalTabs,
   focusTerminal,
@@ -40,6 +41,10 @@ export function TerminalBackground() {
   // tab is in front answers them. The welcome screen covers all three.
   const front = useIsFront("terminal");
   const parked = useWorkspace((state) => state.parked);
+  const inFront = useWorkspace((state) => {
+    const tab = focusedTab(state);
+    return tab?.kind === "term" ? tab.ref : undefined;
+  });
   // On screen: what the tab shortcuts move through.
   const tabs = terminalTabs({ panes });
   // In any workspace: a terminal's tab keeps its name while it is parked.
@@ -82,6 +87,16 @@ export function TerminalBackground() {
         const hit = tab?.kind === "term" && findTab(workspace, (item) => item.id === tab.id);
         if (hit) workspace.closeTab(hit.pane.id, hit.tab.id);
       },
+    },
+    {
+      // On a Mac also Command+K, but only while the terminal has the keyboard
+      // (Xterm.tsx): anywhere else that key is the palette's.
+      id: "terminal.clear",
+      title: "Clear terminal",
+      group: "Terminal",
+      keywords: ["scrollback", "screen", "output", "erase"],
+      enabled: front && inFront !== undefined,
+      run: () => (inFront ? clearTerminal(inFront) : undefined),
     },
     {
       id: "terminal.next",
