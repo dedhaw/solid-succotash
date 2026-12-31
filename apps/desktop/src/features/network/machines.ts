@@ -1,9 +1,17 @@
 /**
  * Saved machines and the check that runs before the app switches daemon.
  *
- * Saved machines (name, URL, token) live in this device's localStorage. They
- * are never sent to a daemon other than the one they belong to.
+ * Saved machines live in this device's localStorage, their tokens where
+ * `lib/secrets.ts` keeps them. They are never sent to a daemon other than the
+ * one they belong to.
  */
+import {
+  DAEMON_KEY,
+  MACHINES_KEY,
+  recordsChanged,
+  tokenInRecord,
+  tokenOf,
+} from "../../lib/secrets";
 import { normaliseDaemonAddress } from "./address";
 
 export interface SavedMachine {
@@ -13,12 +21,11 @@ export interface SavedMachine {
   token: string;
 }
 
-const STORAGE_KEY = "workspace.network.machines";
 const CHECK_TIMEOUT_MS = 5000;
 
 export function loadMachines(): SavedMachine[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(localStorage.getItem(MACHINES_KEY) ?? "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter(
@@ -27,27 +34,32 @@ export function loadMachines(): SavedMachine[] {
           item !== null &&
           typeof item.name === "string" &&
           typeof item.url === "string" &&
-          typeof item.token === "string",
+          (typeof item.token === "string" || !tokenInRecord()),
       )
-      .map(({ name, url, token }) => ({ name, url, token }));
+      .map(({ name, url, token }) => ({ name, url, token: tokenOf(url, token) ?? "" }));
   } catch {
     return [];
   }
 }
 
 function store(machines: SavedMachine[]): SavedMachine[] {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(machines));
+  const kept = tokenInRecord() ? machines : machines.map(({ name, url }) => ({ name, url }));
+  localStorage.setItem(MACHINES_KEY, JSON.stringify(kept));
   return machines;
 }
 
 /** Adds a machine, or updates the one already saved under the same URL. */
 export function saveMachine(machine: SavedMachine): SavedMachine[] {
   const others = loadMachines().filter((saved) => saved.url !== machine.url);
-  return store([...others, machine]);
+  const machines = store([...others, machine]);
+  recordsChanged(machine.url, machine.token);
+  return machines;
 }
 
 export function forgetMachine(url: string): SavedMachine[] {
-  return store(loadMachines().filter((saved) => saved.url !== url));
+  const machines = store(loadMachines().filter((saved) => saved.url !== url));
+  recordsChanged();
+  return machines;
 }
 
 /**
@@ -61,11 +73,11 @@ export function normaliseUrl(input: string): string | null {
 
 /**
  * True if the user picked a daemon earlier (as opposed to the app falling back
- * to the embedded or default one). Reads the key `lib/daemon.ts` writes.
+ * to the embedded or default one). Reads what `lib/daemon.ts` writes.
  */
 export function hasChosenDaemon(): boolean {
   try {
-    return localStorage.getItem("workspace.daemon") !== null;
+    return localStorage.getItem(DAEMON_KEY) !== null;
   } catch {
     return false;
   }

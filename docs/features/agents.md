@@ -562,10 +562,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/effort` | `{ effort }` (a string, or null) | Changes how hard the agent thinks | The `ChatSession` |
+| `POST /chats/{id}/continue-at-reset` | `{ on }` | Whether the chat goes on by itself when a usage limit that stopped it has reset (see [Going on after a usage limit](#going-on-after-a-usage-limit)) | The `ChatSession` |
 | `POST /chats/{id}/mcp` | `{ reconnect? }` (a server's name) | Has the running agent look at its MCP servers again, after connecting to one of them again | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
+| `GET /chats/{id}/workflows/{item_id}/agents/{index}` | | What one agent of a workflow said and did, see [its transcript](#the-transcript-of-an-agent-in-a-workflow) | `WorkflowTranscript` |
 | `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
 | `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
@@ -708,7 +710,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   a `result` item with `interrupted: true` and status `idle`. When no turn is
   running it does nothing, unless a sub-agent in the background waits for the
   person: then it stops what runs there, the status is `idle` at once, and no
-  `result` item comes.
+  `result` item comes. A chat that waits for a usage limit to reset no longer
+  does, in every case.
 - `GET /permissions/{request_id}` answers with the request's `detail`, of the
   same `type`, without the limits that keep it small in the transcript. A
   client must not offer to allow a request whose `detail` is `truncated`
@@ -1042,6 +1045,40 @@ Checked with Claude Code 2.1.352, by running it with `stream-json` input:
   ended chat; a chat of commands only; and an output that gave an order, which
   the agent did not follow.
 
+### The transcript of an agent in a workflow
+
+`GET /chats/{id}/workflows/{item_id}/agents/{index}` answers with a
+`WorkflowTranscript`:
+
+```ts
+{
+  items: ChatItem[],     // user (its task), assistant, tool, subagent, notice; at_ms is 0: not known
+  truncated?: true,      // what came before `items` was left out
+  missing?: "not_recorded" | "no_file" | "not_understood" // then `items` is empty
+}
+```
+
+Claude Code does not print what these agents say. It writes it to a file for
+each, in a folder that it names, and **neither the files' names nor their lines
+are documented**: its documentation says that they change between versions. They
+were read with 2.1.352. So this is an extra that any release can take away
+([ADR-018](../adr/018-a-clis-own-files-are-an-extra.md)):
+
+- `not_recorded`: the CLI named no folder, or no id for this agent (also a
+  workflow that ran before the daemon kept the folder). `no_file`: there is no
+  file (yet, or any more: the CLI deletes old ones). `not_understood`: there is
+  one, and nothing in it makes sense to the daemon. All are answered with
+  `200`; an unknown chat, workflow or agent is a `404`.
+- Lines that are not understood are skipped, and so is a last one that is still
+  being written.
+- Files are only read, and only as plain files in Claude Code's own `projects`
+  folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`), links followed. The folder is
+  kept with the saved chat and never sent to a client.
+- Of a file the last 16 MiB are read, and the last 500 items or 2 MiB answered.
+  Texts and outputs are cut as in a chat.
+- Nothing is published when it grows. A client asks again when the agent's entry
+  in the `workflow` item changes.
+
 ### Agents that sleep
 
 Every live agent is a process of a few hundred megabytes. So the daemon shuts
@@ -1166,6 +1203,46 @@ not end one.
 Claude Code keeps its own record of each conversation in the user's
 `~/.claude`. The daemon never touches that.
 
+### Going on after a usage limit
+
+When one of the account's usage limits refuses a turn, the turn fails and the
+session has `limit_stop`: `resets_at_ms`, when that limit starts over, if the
+provider said so. In a chat for which a person switched it on
+(`POST /chats/{id}/continue-at-reset` with `{ "on": true }`; the session's
+`continue_at_reset`), the daemon then sends the agent a message by itself a
+minute after that: "The usage limit has reset. Continue from where you left
+off." `limit_stop.continues_at_ms` says when. The message is a `user` item like
+any other. The rules, and why, are in
+[ADR-016](../adr/016-a-chat-goes-on-after-a-limit-only-as-told.md);
+the code is `core/src/agents/chat/limit.rs`.
+
+- It is off in a new chat and in a copy. Switched on while a limit holds, it
+  counts for that limit too. Switched off, the chat waits no longer.
+- Without a time from the provider, or with one that has passed, both times are
+  null and nothing is sent.
+- The agent goes on with the model, effort and mode the chat has. One that was
+  put to sleep meanwhile is started again, as by any message. While a
+  permission request or a question waits, nothing is sent.
+- Writing to the chat takes `limit_stop` away. `POST /interrupt` and
+  `POST /stop` end the wait only, and so does a rewind, whose copy the person
+  goes on in.
+- `limit_stops` counts how often a limit has stopped the chat since a person last
+  wrote to it, and stays when the chat has gone on by itself. While it is not 0
+  a client holds the messages that a person queued, and sends them only when
+  told to: each counts as the person writing.
+- If the provider says when the limit resets only after a person stopped the
+  chat, the time is shown and the chat does not wait for it.
+- After three messages of this kind the chat says that it stops doing so, until
+  a person writes to it or switches it on again.
+- The wait is saved with the chat, as a time of day and not as a countdown: it
+  goes on after a restart. The clock is looked at every 30 seconds or sooner. A
+  computer that slept through the reset sends the message when it wakes, unless
+  that is more than 12 hours late: then the chat says so and nothing is sent.
+- That the wait is over is written to disk before the message goes out, so a
+  restart does not send it twice. If it cannot be written, nothing is sent and
+  it is tried again.
+- A chat that waits is not deleted as unused.
+
 ### After a restart
 
 Every chat is written to `<data dir>/agents/chats/<id>.json`: the session, the
@@ -1266,6 +1343,9 @@ chat was last saved:
       activity?,       // ChatActivity: thinking or compacting, right now
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
+      limit_stops?,    // how often one has since a person last wrote; missing: 0
+      limit_stop?,     // LimitStop: a usage limit refused the last turn
+      continue_at_reset?, // true: it goes on by itself when such a limit has reset
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
       still_working?,  // true while a sub-agent goes on after the turn, and /interrupt ends it
       effort?,         // the effort level asked for; absent for the CLI's default
@@ -1289,6 +1369,8 @@ chat was last saved:
     RateLimit         { window, utilization, resets_at_ms, status }
       window: the provider's name, e.g. "five_hour", "seven_day"; utilization: 0 to 1, or null;
       status: the provider's word, e.g. "allowed", "allowed_warning", "rejected"
+    LimitStop         { resets_at_ms, continues_at_ms }
+      resets_at_ms: null if the provider did not say; continues_at_ms: null if it does not go on by itself
     ChatForkedFrom    { id, title, rewound }
       title: the source's when the copy was made; rewound: it ends before one of its messages
     SubagentSummary   { item_id, name, description, status } // item_id: a `subagent` or `workflow` item
@@ -1475,7 +1557,7 @@ null, an empty list or false); a daemon from before the field never sends it:
   has ended, until the provider reports its end. `phases` is `{ index, title
   }[]`, every phase the script names. `agents` is what the script has started
   or asked for so far, at most 200 (`agents_omitted` counts the others): how
-  many there will be nobody knows. Each is `{ index, label, status, phase?,
+  many there will be nobody knows. Each is `{ index, id?, label, status, phase?,
   model?, prompt?, tool?, activity?, started_at_ms?, tool_uses?, tokens?,
   duration_ms?, result?, error? }`. `phase` is the `index` of its phase.
   `status` is `waiting` (for a free place), `running`, `done`, `failed` or
@@ -1483,8 +1565,10 @@ null, an empty list or false); a daemon from before the field never sends it:
   it used last and on what, while it runs. `prompt`, `result` and `error` are
   how these begin, on one line of at most 240 characters; they count towards
   the 4 MiB of detail. The numbers are the provider's: one that is absent was
-  not reported, so a client shows none. What the agents of a workflow say and
-  call is not in the transcript.
+  not reported, so a client shows none. `id` is the provider's own id for it:
+  with one, what the agent said and called can be
+  [asked for](#the-transcript-of-an-agent-in-a-workflow). It is not in the
+  chat's transcript.
 - A permission request or question outlives a turn while a sub-agent goes on
   after it, since it may be that sub-agent's. The chat stays `needs` until it is
   answered, the CLI withdraws it, or the chat is interrupted. An interrupt then
@@ -1807,7 +1891,12 @@ What a Claude Code chat does and does not do:
     in the same run) is not the one in use, so it is not read.
   - A `rate_limit_event` line has `rate_limit_info.unifiedWindows`, an
     object by window (`seven_day`) with `utilization` (0 to 1), `resetsAt`
-    (seconds) and `status`. Those become `limits`. Nothing else of that
+    (seconds) and `status`. Those become `limits`. The line's own `status`,
+    `resetsAt` and `errorCode` are of the limit that decided over the
+    request. A turn was stopped by a limit when its `result` is an error and
+    the agent's last `assistant` line has `error: "rate_limit"`; it resets at
+    that `resetsAt` if that `status` is `rejected`. Not with
+    `credits_required`: then only buying more helps. Nothing else of that
     line, of the context answer or of a `get_usage` answer is read or kept:
     they describe the account.
 - **A mode the app does not have**: a `permissionMode` that is none of
@@ -1848,7 +1937,10 @@ What a Claude Code chat does and does not do:
   of the whole and either `workflow_progress` (every phase and agent) or
   `workflow_agent_tool_calls` (only counts); `task_notification` ends it.
   An agent in `state: "start"` without `startedAt` waits; `error` with
-  `endedWithRun` was stopped, not failed.
+  `endedWithRun` was stopped, not failed. `transcriptDir` in the call's result
+  and each agent's `agentId` say where its transcript is, which
+  `chat/workflow_transcript.rs` reads
+  ([ADR-018](../adr/018-a-clis-own-files-are-an-extra.md)).
 - **Commands in the background**: one (`Bash` with `run_in_background`) is a
   task too: `task_started` with `task_type: "local_bash"` and
   `is_backgrounded: true`, a result at once with
@@ -2355,6 +2447,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   model without),
   `/mcp` opens the list of the chat's MCP servers (below; with words after
   it, or in a chat without servers, it goes to the agent),
+  `/auto-continue [on|off]` switches going on after a usage limit
+  (below; the list has it once there is a chat),
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`
@@ -2645,11 +2739,26 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     head, and the next message takes it away.
   - A click on a line shows that sub-agent or workflow; a second click goes back.
   - A narrow pane leaves out the tokens, then the tools.
+- **A short window** (500px or less, such as a phone on its side): the panel
+  takes at most 28% of the height, less with a line about the queue under it,
+  and scrolls. Lines in `.ag-foot` with `role="group"` share a row where they
+  fit; give a new one that role, so that the chat or the workflow's agents keep
+  their room. While the panel is there, the heading with the way back scrolls
+  away with the rest; a click on the panel's line goes back too.
 - **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
   phases in order, also those not started or not reached, each with its agents.
   A click on an agent shows its task, its model, and its answer or error, as
-  far as the CLI reports them. What such an agent says and does is not in the
-  CLI's stream, so there is no transcript of it.
+  far as the CLI reports them, and "Open transcript" once it has begun and the
+  CLI has given its id.
+- **An agent's transcript** (`WorkflowTranscript.tsx`) lies over the workflow's
+  view, which is as it was on the way back. It is asked for when it opens and
+  again when the agent's entry in the item changes, at most every 1.5 seconds.
+  Nothing changes after its end, so it is then asked for once more, 3 seconds
+  after an answer that failed, found no file, or may have come before the last
+  lines were written.
+  It rests on
+  [files the CLI does not promise](#the-transcript-of-an-agent-in-a-workflow):
+  when there is nothing to read it says why, over the previews.
 - Agents that run in a terminal have no panel: their own screen shows what they
   start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
@@ -2777,6 +2886,20 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   "Weekly limit reached, resets Fri 9:00 AM". With several, the one reached
   shows and the tooltip has them all. It goes away once the window has
   started over.
+- **After a limit** (`ContinueNote.tsx`): when a limit has stopped the agent
+  and the provider said when it resets, a line over the text bar says so:
+  "Usage limit reached. Resets at 3:40 PM", with "Continue then". That switches
+  on, for this chat, that it
+  [goes on by itself](#going-on-after-a-usage-limit), and the line becomes
+  "Usage limit reached. Continues at 3:41 PM" with "Cancel". While it is on and
+  no limit holds, the line says so and has "Turn off"; without a reset time
+  from the provider it says that the chat does not go on. Messages in the
+  queue do not go out by themselves after a limit, also when the agent went on by
+  itself: "Usage limit: 2 messages are waiting", and Send sends them,
+  one per turn (`limit_stops`). The command
+  `/auto-continue [on|off]` and "Continue by itself after a usage limit" in
+  the palette switch it at any time, once there is a chat. Stop while the agent
+  waits, and any message, end the wait.
 - **MCP servers** (`McpList.tsx`): `/mcp` and the command "Show MCP servers"
   open a list over the text bar: each server, its state in words (how many
   tools, why it failed) and its scope, with a button that connects again to
@@ -2930,7 +3053,10 @@ read, change and send. `textBar.ts` is the only way in, and it never sends:
   (`@/…`, `@../…`). Checked by running it, with a stand-in for the API that kept
   what it was sent. What other agents do with `@` was not checked.
 
-The review tab's comments use it (docs/features/changes.md, "Comments").
+The review tab's comments use it (docs/features/changes.md, "Comments"), and
+what GitHub says about a pull request (docs/features/worktrees.md, "Handing it
+to an agent"). Text that somebody else wrote has rules of its own: see
+[ADR-015](../adr/015-outside-text-reaches-an-agent-only-through-a-person.md).
 
 ### Settings: Terminal agents
 

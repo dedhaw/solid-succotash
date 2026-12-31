@@ -241,3 +241,29 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+
+.net-pair,
+.net-pair-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+}
+
+.net-pair-text {
+  flex: 1 1 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+/* Dark on light in every theme: a camera may not read the other way round. */
+.net-qr {
+  width: 200px;
+  height: 200px;
+  border-radius: var(--radius-m);
+  background: #fff;
+  fill: #000;
+}

@@ -1747,6 +1747,96 @@ async fn listings_asked_for_together_look_for_changes_once() {
     assert!(second.unwrap()[0].worktrees[0].dirty);
 }
 
+/// The first `git status` has looked at the files and is still running when one
+/// of them changes. Its answer is right for who asked before the change only.
+#[cfg(unix)]
+#[tokio::test]
+async fn who_asks_while_git_is_looking_hears_of_a_change_it_missed() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let fx = manual();
+    let dir = fx.repo("alpha");
+    // Git reads this after it has compared the files, and waits for it.
+    let excludes = dir.join(".git/info/exclude");
+    std::fs::create_dir_all(excludes.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&excludes);
+    let made = Command::new("mkfifo").arg(&excludes).status().unwrap();
+    assert!(made.success());
+
+    let looks = looks::Looks::new();
+    let first = looks.is_dirty(&dir);
+    let second = looks.is_dirty(&dir);
+    tokio::pin!(first, second);
+    assert!(futures_util::poll!(&mut first).is_pending());
+    let git_waits = async {
+        loop {
+            // Works only once git has the other end open.
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).custom_flags(libc::O_NONBLOCK);
+            match open.open(&excludes) {
+                Ok(pipe) => break pipe,
+                Err(_) => tokio::time::sleep(Duration::from_millis(2)).await,
+            }
+        }
+    };
+    let pipe = tokio::time::timeout(Duration::from_secs(4), git_waits).await;
+    let pipe = pipe.expect("git never got to its excludes");
+
+    std::fs::write(dir.join("README.md"), "changed\n").unwrap();
+    assert!(futures_util::poll!(&mut second).is_pending());
+    // Nothing for the next one to wait for; then let the first one go on.
+    let empty = dir.join(".git/info/empty");
+    std::fs::write(&empty, "").unwrap();
+    std::fs::rename(&empty, &excludes).unwrap();
+    drop(pipe);
+
+    assert!(!first.await, "it had looked before the change");
+    assert!(
+        second.await,
+        "it was given the answer from before the change"
+    );
+}
+
+/// Also those that do not ask for changes, which a window does all the time.
+#[tokio::test]
+async fn lists_asked_for_together_run_git_once_for_a_repository() {
+    let fx = manual();
+    let dir = fx.repo("alpha");
+    fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+
+    let listings = fx.service.inner.listings.clone();
+    let all = listings.turns.available_permits() as u32;
+    let busy = listings.turns.acquire_many(all).await.unwrap();
+    let ask = || fx.service.list_with(None, Changes::Skip);
+    let both = futures_util::future::join(ask(), ask());
+    tokio::pin!(both);
+    let second = Duration::from_secs(1);
+    assert!(tokio::time::timeout(second, &mut both).await.is_err());
+    let answer = listings.lock().values().next().cloned().unwrap();
+    // The one in the list, this one, and one for each who asked.
+    assert_eq!(answer.strong_count(), Some(4));
+
+    // Made while they wait: git has not been asked yet, so both have it.
+    git(&dir, &["worktree", "add", "-q", "-b", "late", "../late"]);
+    drop(busy);
+    let (first, second) = both.await;
+    assert_eq!(first.unwrap()[0].worktrees.len(), 2);
+    assert_eq!(second.unwrap()[0].worktrees.len(), 2);
+    assert!(listings.lock().is_empty());
+}
+
+#[tokio::test]
+async fn a_shared_listing_that_fails_says_why() {
+    let fx = manual();
+    let dir = fx.repo("alpha");
+    let repo = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let direct = list_entries(&dir).await.unwrap_err();
+    let shared = fx.service.worktrees(&repo.id).await.unwrap_err();
+    assert!(matches!(shared, Error::Invalid(_)), "{shared:?}");
+    assert_eq!(shared.to_string(), direct.to_string());
+}
+
 // ---------------------------------------------------------------------------
 // One repository is one entry, a worktree is told from a later one at the
 // same path, and the watcher sees more than worktrees coming and going.

@@ -20,7 +20,8 @@
 //! - `task_notification` ends it, with the last `workflow_progress`. Its
 //!   `summary` says why a workflow failed.
 //!
-//! What its agents say and do is not in the output.
+//! What its agents say and do is not in the output: [`super::workflow_transcript`]
+//! reads it where `transcriptDir` in the call's result says it is.
 
 use serde_json::Value;
 use workspace_protocol::agents::{
@@ -28,7 +29,7 @@ use workspace_protocol::agents::{
 };
 
 use super::claude::{count, one_line, task_usage, HANDBACK_TOOL};
-use super::SubagentProgress;
+use super::{plain_id, SubagentProgress};
 
 /// Agents of one workflow that are kept; the others are only counted.
 const MAX_AGENTS: usize = 200;
@@ -36,6 +37,8 @@ const MAX_PHASES: usize = 50;
 const MAX_NAME_CHARS: usize = 120;
 /// Longest preview of a task, an activity, an answer or an error.
 const MAX_LINE_CHARS: usize = 240;
+/// Longest path taken for `transcriptDir`.
+const MAX_DIR_BYTES: usize = 4096;
 
 /// News of a workflow. Only what is there changes.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -56,6 +59,12 @@ pub struct WorkflowProgress {
     pub omitted: u32,
     /// Why it failed.
     pub error: Option<String>,
+}
+
+/// Where the result of the call says that the agents' transcripts are written.
+pub fn folder(result: &Value) -> Option<String> {
+    let dir = result["transcriptDir"].as_str()?;
+    (!dir.is_empty() && dir.len() <= MAX_DIR_BYTES).then(|| dir.to_string())
 }
 
 fn line(value: &Value, limit: usize) -> Option<String> {
@@ -134,6 +143,10 @@ fn agent(index: u32, entry: &Value) -> Option<WorkflowAgent> {
     let working = status == WorkflowAgentStatus::Running && entry["lastToolName"] != HANDBACK_TOOL;
     Some(WorkflowAgent {
         index,
+        id: entry["agentId"]
+            .as_str()
+            .filter(|id| plain_id(id))
+            .map(str::to_string),
         label: line(&entry["label"], MAX_NAME_CHARS),
         phase: count(&entry["phaseIndex"]),
         status,
