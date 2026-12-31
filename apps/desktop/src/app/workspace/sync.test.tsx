@@ -227,7 +227,7 @@ describe("a worktree that is gone", () => {
 });
 
 describe("an agent creating a worktree", () => {
-  it("adds its row with the agent working there, and says so without switching to it", async () => {
+  it("adds its row, opened by the agent, and says so without switching to it", async () => {
     await openWindow();
     const before = { worktrees: count("/api/worktrees"), sessions: count("/api/agents/sessions") };
 
@@ -238,11 +238,14 @@ describe("an agent creating a worktree", () => {
     await waitFor(() =>
       expect(store().workspaces[2]).toMatchObject({
         id: "/code/app-cart",
-        harness: "claude",
-        status: "working",
         opener: "claude",
       }),
     );
+    // The agent is listed where it belongs, not also in what it made.
+    await waitFor(() =>
+      expect(store().workspaces[0]).toMatchObject({ harness: "claude", status: "working" }),
+    );
+    expect(store().workspaces[2]).toMatchObject({ harness: null, status: "idle" });
     expect(count("/api/worktrees")).toBe(before.worktrees + 1);
     expect(count("/api/agents/sessions")).toBe(before.sessions + 1);
     expect(screen.getByText("Claude Code opened fix/cart")).toBeInTheDocument();
@@ -416,10 +419,14 @@ describe("the agent of a workspace with no worktree yet creating one", () => {
     emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
 
+    // The agent belongs to fix/cart now. Someone in another workspace is not watching it.
+    act(() => store().selectWorkspace("/code/app-login"));
     listed = [app(MAIN, LOGIN, CART, DOCS)];
     emit("agents", "worktree_spawned", byChat("/code/app-docs", "docs", "/code/app"));
-    // The user is in fix/cart, not where that agent started: a toast with Show.
     expect(await screen.findByText("Claude Code opened docs")).toBeInTheDocument();
-    expect(store().workspaceId).toBe("/code/app-cart");
+    expect(screen.getAllByRole("button", { name: "Show" }).length).toBeGreaterThan(0);
+    expect(store().workspaceId).toBe("/code/app-login");
+    // The draft stays what it became: only its first worktree is the draft's.
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart", "/code/app-docs"]);
   });
 });

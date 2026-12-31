@@ -28,6 +28,12 @@ export interface Worktree {
   main: boolean;
   /** Uncommitted or untracked changes. */
   dirty: boolean;
+  /**
+   * False for a worktree that is not a workspace of the app: one neither the
+   * user nor the app (or an agent in it) made, and that the user did not
+   * choose to show. Missing on an older daemon: shown.
+   */
+  shown?: boolean;
 }
 
 export interface RepoWorktrees {

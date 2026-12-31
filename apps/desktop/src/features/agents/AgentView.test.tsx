@@ -1128,19 +1128,21 @@ describe("the tab's chat", () => {
     expect(chatForTab({ id: "t", ws: WT, ref: "c" }, WT, chats, none, false)).toBe("c");
   });
 
-  it("stays with its chat in a workspace that chat's agent created", () => {
+  it("shows a chat in the one workspace it belongs to, not in those its agent created", () => {
     const chats = [
       chat({ id: "a", updated_at_ms: 1, spawned: [`${WT2}/`] }),
       chat({ id: "b", updated_at_ms: 3 }),
+      // The daemon says this one belongs to the worktree it made.
+      chat({ id: "c", updated_at_ms: 2, spawned: [WT2], home: `${WT2}/` }),
     ];
     const none = new Set<string>();
-    // Bound to the agent: the same chat where it started and where it went.
+    // Made a worktree and stayed: it is where it started, and only there.
     expect(chatForTab({ id: "t", ref: "a" }, WT, chats, none, false)).toBe("a");
-    expect(chatForTab({ id: "t", ref: "a" }, WT2, chats, none, false)).toBe("a");
-    // Arriving there with another chat, or none: the agent that made the workspace.
-    expect(chatForTab({ id: "t", ref: "b" }, WT2, chats, none, false)).toBe("a");
-    expect(chatForTab({ id: "t" }, WT2, chats, none, false)).toBe("a");
-    expect(chatForTab({ id: "t" }, WT2, chats, new Set(["a"]), false)).toBeUndefined();
+    expect(chatForTab({ id: "t", ref: "a" }, WT2, chats, none, false)).toBe("c");
+    // Its home is the worktree it made: there, and not where it started.
+    expect(chatForTab({ id: "t", ref: "c" }, WT2, chats, none, false)).toBe("c");
+    expect(chatForTab({ id: "t", ref: "c" }, WT, chats, none, false)).toBe("b");
+    expect(chatForTab({ id: "t" }, WT2, chats, new Set(["c"]), false)).toBeUndefined();
   });
 });
 

@@ -2,7 +2,8 @@ import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
-import { leaveRepo, leaveWorktree, useWorkspace } from "../../app/workspace/store";
+import { leaveRepo, leaveWorktree } from "../../app/workspace/store";
+import { offerWorktrees } from "../../app/workspace/sync";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { revealSidebar } from "../mobile/drawer";
@@ -562,7 +563,7 @@ export function WorktreesPanel() {
         // was just read (the Refresh button included) must reach it too. As
         // above, only a list from the daemon the app has settled on counts.
         if (useShell.getState().daemonStatus === "online") {
-          useWorkspace.getState().syncDaemon(list, null);
+          offerWorktrees(list);
         }
       } catch (failure) {
         if (request !== latest.current) return;

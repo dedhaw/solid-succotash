@@ -792,7 +792,9 @@ describe("Worktrees panel", () => {
       // Once connected the list is read again, and now it counts.
       act(() => useShell.setState({ daemonStatus: "online" }));
       await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
-      expect(fake.to("GET", "/api/worktrees")).toHaveLength(2);
+      // The panel's two, and the workspace store asking for itself: a list it
+      // is handed cannot tell it that a workspace is gone.
+      await waitFor(() => expect(fake.to("GET", "/api/worktrees")).toHaveLength(3));
     });
 
     it("is kept when its repository cannot be read just now", async () => {

@@ -595,7 +595,7 @@ describe("helpers", () => {
     expect(busyCount(rows)).toBe(2);
   });
 
-  it("lists an agent in a worktree it created as well as the one it started in", () => {
+  it("lists an agent in the one worktree it belongs to, not in those it created", () => {
     const state = {
       chats: [chat({ worktree: "/code/app", spawned: ["/code/app-cart/"] })],
       sessions: [
@@ -615,9 +615,17 @@ describe("helpers", () => {
     };
     const keys = (worktree: string) => agentRows(state, worktree).map((row) => row.key);
     expect(keys("/code/app")).toEqual(["chat:c1", "term:s1"]);
-    expect(keys("/code/app-cart")).toEqual(["chat:c1", "term:s1"]);
+    expect(keys("/code/app-cart")).toEqual([]);
     expect(keys("/code/app-login")).toEqual([]);
-    expect(agentRows(state, "/code/app-cart")[1]).toMatchObject({ provider: "codex" });
+    expect(agentRows(state, "/code/app")[1]).toMatchObject({ provider: "codex" });
+    // A chat the daemon gives a home is that worktree's, and only its.
+    const moved = { ...state, chats: [{ ...state.chats[0], home: "/code/app-cart/" }] };
+    expect(agentRows(moved as typeof state, "/code/app-cart").map((row) => row.key)).toEqual([
+      "chat:c1",
+    ]);
+    expect(agentRows(moved as typeof state, "/code/app").map((row) => row.key)).toEqual([
+      "term:s1",
+    ]);
   });
 
   it("picks an icon by the file's extension", () => {
