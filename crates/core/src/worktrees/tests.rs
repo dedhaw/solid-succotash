@@ -54,16 +54,16 @@ pub(super) fn get_git_stuck(dir: &Path) {
     git(dir, &["config", "include.path", pipe.to_str().unwrap()]);
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _tmp: tempfile::TempDir,
     /// Canonical, because git reports canonical paths.
-    root: PathBuf,
-    service: Service,
+    pub(super) root: PathBuf,
+    pub(super) service: Service,
     ctx: Context,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(watch::Options::default())
     }
 
@@ -111,7 +111,7 @@ impl Fixture {
         dir
     }
 
-    async fn registered(&self, name: &str) -> (PathBuf, Repo) {
+    pub(super) async fn registered(&self, name: &str) -> (PathBuf, Repo) {
         let dir = self.repo(name);
         let repo = self.service.add_repo(dir.to_str().unwrap()).await.unwrap();
         (dir, repo)
@@ -1354,6 +1354,7 @@ async fn a_repository_removed_while_gh_runs_leaves_nothing_kept() {
         assert_eq!(fx.service.pulls.kept(), 0);
         gh.unset("gate");
     });
+    assert_eq!(found.unavailable, None);
     assert_eq!(found.pulls.len(), 1, "the call under way is still answered");
     assert_eq!(
         fx.service.pulls.kept(),
@@ -1719,9 +1720,31 @@ async fn a_worktree_whose_changes_cannot_be_read_in_time_counts_as_clean() {
     let fx = Fixture::new();
     let dir = fx.repo("alpha");
     std::fs::write(dir.join("untracked.txt"), "new\n").unwrap();
-    assert!(is_dirty(&dir, DIRTY_LIMIT).await);
+    assert!(uncommitted::is_dirty(&dir, uncommitted::LIMIT).await);
     get_git_stuck(&dir);
-    assert!(!is_dirty(&dir, Duration::from_millis(50)).await);
+    assert!(!uncommitted::is_dirty(&dir, Duration::from_millis(50)).await);
+}
+
+#[tokio::test]
+async fn listings_asked_for_together_look_for_changes_once() {
+    let fx = manual();
+    let dir = fx.repo("alpha");
+    fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    std::fs::write(dir.join("untracked.txt"), "new\n").unwrap();
+
+    let looks = fx.service.inner.looks.clone();
+    let all = looks.turns.available_permits() as u32;
+    let busy = looks.turns.acquire_many(all).await.unwrap();
+    let both = futures_util::future::join(fx.service.list(None), fx.service.list(None));
+    tokio::pin!(both);
+    let second = Duration::from_secs(1);
+    assert!(tokio::time::timeout(second, &mut both).await.is_err());
+    assert_eq!(looks.waiting.lock().unwrap().len(), 1);
+
+    drop(busy);
+    let (first, second) = both.await;
+    assert!(first.unwrap()[0].worktrees[0].dirty);
+    assert!(second.unwrap()[0].worktrees[0].dirty);
 }
 
 // ---------------------------------------------------------------------------

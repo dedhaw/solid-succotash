@@ -25,7 +25,11 @@ function useFeatures(): FeatureDef[] {
     let cancelled = false;
     // On demand: the registry imports this feature, so a static import would be circular.
     import("../registry").then(({ features: all }) => {
-      if (!cancelled) setFeatures(all.filter((feature) => feature.id !== "windows"));
+      // A background feature (Search) has no panel to show in a window.
+      if (!cancelled)
+        setFeatures(
+          all.filter((feature) => feature.id !== "windows" && feature.area !== "background"),
+        );
     });
     return () => {
       cancelled = true;

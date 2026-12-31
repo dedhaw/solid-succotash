@@ -20,7 +20,9 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+mod awake;
 pub mod claude;
+pub mod codex;
 mod commands;
 mod fork;
 mod housekeeping;
@@ -35,6 +37,7 @@ mod workflow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -57,7 +60,7 @@ use super::{
 use crate::{Context, Error, EventBus, Result};
 use commands::CommandLists;
 use fork::{Lineage, Point};
-use housekeeping::{keep_house, Housekeeper};
+use housekeeping::{keep_house, stay_awake, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
 use workflow::WorkflowProgress;
@@ -71,8 +74,18 @@ const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 /// Items kept per session. Older ones are dropped from the daemon's copy.
 const MAX_ITEMS: usize = 5000;
+/// Longest line read from an agent. A real one can be long: it can hold the
+/// pictures or the document a tool returned, tens of megabytes in base64.
+const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// Room kept for the next line after a longer one, and how much is kept of one
+/// that is too long.
+const KEPT_LINE_BYTES: usize = 64 * 1024;
 /// How long a stopped agent gets to leave by itself before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long the daemon waits at its end for the agents to leave: their grace,
+/// and time to end what one that had to be killed was running.
+const LEAVE_LIMIT: Duration = Duration::from_secs(3);
+const _: () = assert!(LEAVE_LIMIT.as_millis() > STOP_GRACE.as_millis());
 /// How long output is still read after the process has gone (a child of the
 /// agent can hold the pipe open).
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
@@ -344,6 +357,11 @@ pub trait ChatAdapter: Send + Sync {
     fn effort_args(&self, _effort: &str) -> Vec<String> {
         Vec::new()
     }
+    /// The CLI is told the model and the effort in the conversation (see
+    /// [`ChatCodec::begin`]), not on its command line.
+    fn told_in_conversation(&self) -> bool {
+        false
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
     /// [`ChatAdapter::resume_args`] find the conversation by its id from any
@@ -355,17 +373,38 @@ pub trait ChatAdapter: Send + Sync {
     }
 }
 
+/// How the conversation of a process that was just started begins.
+#[derive(Debug, Clone, Default)]
+pub struct Beginning {
+    /// The conversation to carry on, by the provider's id. `None`: a new one.
+    pub session: Option<String>,
+    /// What was asked for. `None`: the provider's default.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// Translates between one running agent's lines and ours. Must not panic on
 /// any input.
 pub trait ChatCodec: Send {
+    /// Called once, before [`ChatCodec::hello`]. For a provider that is told
+    /// these things in the conversation: the others have them on the command
+    /// line.
+    fn begin(&mut self, _how: Beginning) {}
     /// Lines written to the agent as soon as it has started, before any
     /// message: what the provider needs to be asked once per process.
     fn hello(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// What can be told of a line that was too long to be read, from how it
+    /// starts: at least that it ended the turn, or the chat works for ever.
+    fn decode_cut(&mut self, _start: &str) -> Vec<Update> {
+        Vec::new()
+    }
     /// What one line of the agent's output means.
     fn decode(&mut self, line: &str) -> Vec<Update>;
-    /// The line that sends a user message.
+    /// The line that sends a user message. Empty: the agent cannot take it
+    /// yet, and the codec sends it later with [`Update::Send`]. Then every
+    /// message still gets its own [`Update::TurnEnd`].
     fn user_message(&mut self, text: &str) -> String;
     /// The line that sends a user message with pictures. `text` is empty
     /// when it is pictures alone. Only asked of a provider that
@@ -374,6 +413,7 @@ pub trait ChatCodec: Send {
         self.user_message(text)
     }
     /// The line that interrupts the current turn, if the provider has one.
+    /// Empty: the codec sends it when it can, with [`Update::Send`].
     fn interrupt(&mut self) -> Option<String>;
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
@@ -405,6 +445,12 @@ pub trait ChatCodec: Send {
         message: Option<&str>,
         suggestion: Option<&str>,
     ) -> Option<String>;
+    /// What a pending permission request to use `tool` asks for, without the
+    /// limits that keep it small in the transcript: `truncated` when it is
+    /// too much to show at all. `None` if it is not known (any more).
+    fn whole_request(&self, _request_id: &str, _tool: &str) -> Option<PermissionDetail> {
+        None
+    }
     /// The line that answers a question to the person. `answers`: for each
     /// question, in the order of [`Update::Question`], what was chosen or
     /// said; `None`: the person dismissed it. `None` back if the request is
@@ -435,6 +481,7 @@ pub trait ChatCodec: Send {
 pub fn builtin_adapters() -> HashMap<String, Arc<dyn ChatAdapter>> {
     let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
     adapters.insert("claude".to_string(), Arc::new(claude::ClaudeAdapter));
+    adapters.insert("codex".to_string(), Arc::new(codex::CodexAdapter));
     adapters
 }
 
@@ -453,6 +500,8 @@ pub struct Service {
 /// What it takes to start a provider's CLI. Shared with the tasks that carry
 /// restored chats on.
 struct Launcher {
+    /// The daemon is going away: no agent is started any more.
+    closing: AtomicBool,
     agents_dir: PathBuf,
     runner: Arc<dyn CommandRunner>,
     adapters: HashMap<String, Arc<dyn ChatAdapter>>,
@@ -467,6 +516,14 @@ struct Agent {
 }
 
 impl Launcher {
+    /// An error once the daemon is going away.
+    fn open(&self) -> Result<()> {
+        match self.closing.load(Ordering::Acquire) {
+            true => Err(Error::other("the app is closing")),
+            false => Ok(()),
+        }
+    }
+
     /// The adapter for a provider, if it can chat. User-defined providers
     /// cannot: nothing says which dialect they speak.
     fn adapter(&self, provider_id: &str, builtin: bool) -> Option<Arc<dyn ChatAdapter>> {
@@ -480,6 +537,7 @@ impl Launcher {
         args: impl Iterator<Item = String>,
         worktree: &str,
     ) -> Result<Agent> {
+        self.open()?;
         let mut command = tokio::process::Command::new(program);
         command
             .args(args)
@@ -489,8 +547,7 @@ impl Launcher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = command
-            .spawn()
+        let mut child = crate::process::spawn(&mut command)
             .map_err(|error| Error::other(format!("could not start {provider_name}: {error}")))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -607,6 +664,7 @@ impl Launcher {
         let mode = adapter
             .default_mode()
             .map(|default| saved_mode.unwrap_or(default));
+        let on_command_line = !adapter.told_in_conversation();
         let args = provider
             .args
             .iter()
@@ -615,7 +673,7 @@ impl Launcher {
             .chain(resume_args.iter().cloned())
             .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
             // The model that was asked for, as when it was first started.
-            .chain(provider.model_args(saved_model))
+            .chain(provider.model_args(saved_model.filter(|_| on_command_line)))
             .chain(
                 saved_effort
                     .map(|effort| adapter.effort_args(effort))
@@ -775,7 +833,8 @@ struct State {
     /// Something the app has to tell the agent: it goes with the next user
     /// message, after the user's own words, and is not in the transcript.
     note: Option<String>,
-    /// True while a saved chat is put back together: nothing is announced.
+    /// True while a saved chat is put back together, and once the daemon is
+    /// going away: nothing is announced.
     quiet: bool,
     /// Lines for the agent's standard input. `None` once it is closed.
     stdin: Option<mpsc::UnboundedSender<String>>,
@@ -836,6 +895,7 @@ impl Service {
         let agents_dir = ctx.data_dir.join("agents");
         let store = Arc::new(Store::new(agents_dir.join("chats")));
         let launcher = Arc::new(Launcher {
+            closing: AtomicBool::new(false),
             agents_dir,
             runner,
             adapters,
@@ -872,6 +932,7 @@ impl Service {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
+                runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -921,15 +982,39 @@ impl Service {
 
     /// The daemon is going away. Writes every changed chat, then stops
     /// writing for good and asks the agents to leave. What they do from here
-    /// on (they die with the daemon) is not recorded, so a chat that was alive
-    /// is carried on by the next daemon. Does not wait for the agents.
+    /// on is neither recorded nor announced, so a chat that was alive is
+    /// carried on by the next daemon, and no client takes the end of a turn
+    /// for the time to send its next message. No agent is started any more.
+    /// Does not wait for the agents: see [`Service::gone`].
     pub fn shutdown(&self) {
+        self.launcher.closing.store(true, Ordering::Release);
         save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
         self.commands.save();
+        self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
+            entry.state.lock().unwrap().quiet = true;
             entry.kill_shell();
             entry.ask_to_leave();
+        }
+    }
+
+    /// After [`Service::shutdown`]: waits until the agents have left and the
+    /// commands started from chats are over, [`LEAVE_LIMIT`] at most. An agent
+    /// ends its own commands as it leaves. Taken down with the daemon it
+    /// cannot, and they would run on beside the ones the next daemon's agent
+    /// starts when it is told to continue.
+    pub async fn gone(&self) {
+        let entries = self.sessions.lock().unwrap().clone();
+        // One after the other: all of them were asked already.
+        let all = async {
+            for entry in entries {
+                entry.stop().await;
+                entry.command_gone().await;
+            }
+        };
+        if tokio::time::timeout(LEAVE_LIMIT, all).await.is_err() {
+            tracing::warn!("some agents did not leave in time");
         }
     }
 
@@ -941,6 +1026,12 @@ impl Service {
     pub fn takes_images(&self, provider_id: &str, builtin: bool) -> bool {
         self.adapter(provider_id, builtin)
             .is_some_and(|adapter| adapter.takes_images())
+    }
+
+    /// Whether chats with this provider have a mode.
+    pub fn has_modes(&self, provider_id: &str, builtin: bool) -> bool {
+        self.adapter(provider_id, builtin)
+            .is_some_and(|adapter| adapter.default_mode().is_some())
     }
 
     fn entry(&self, id: &str) -> Result<Arc<Entry>> {
@@ -1004,6 +1095,7 @@ impl Service {
         if let Some(effort) = &effort {
             takes_effort(&provider.name, adapter.as_ref(), effort, None)?;
         }
+        let on_command_line = model.as_deref().filter(|_| !adapter.told_in_conversation());
         let effort_args = effort
             .as_deref()
             .map(|effort| adapter.effort_args(effort))
@@ -1037,7 +1129,7 @@ impl Service {
                 .cloned()
                 .chain(adapter.args())
                 .chain(mode_args)
-                .chain(provider.model_args(model.as_deref()))
+                .chain(provider.model_args(on_command_line))
                 .chain(effort_args),
             &worktree,
         )?;
@@ -1272,12 +1364,15 @@ impl Service {
         Ok((state.session.clone(), !has))
     }
 
-    /// Asks the agent to stop the current turn. The process stays alive. Does
-    /// nothing when no turn is running.
+    /// Asks the agent to stop the current turn. The process stays alive.
+    /// Between turns it stops what runs in the background, if that waits for
+    /// the person, and else does nothing.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.turn_active || !state.session.running {
+        // Between turns only a background sub-agent can be waiting for the person.
+        let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
+        if !state.session.running || !(state.turn_active || asked) {
             return Ok(());
         }
         let Some(line) = state.codec.interrupt() else {
@@ -1286,8 +1381,17 @@ impl Service {
                 state.provider_name
             )));
         };
-        state.interrupting = true;
         state.write(line);
+        if state.turn_active {
+            state.interrupting = true;
+        } else {
+            // The CLI stops what runs in the background, but there is no turn
+            // whose end would say so. `interrupting` would stay set, and the
+            // next turn would count as interrupted.
+            state.settle(ToolStatus::Stopped, Outlives::Nothing);
+            state.resting = ChatStatus::Idle;
+            state.publish_session();
+        }
         Ok(())
     }
 
@@ -1460,6 +1564,28 @@ impl Service {
         state.session.effort = effort;
         state.publish_session();
         Ok(state.session.clone())
+    }
+
+    /// All that a pending permission request asks for, for one whose `detail`
+    /// is `truncated`.
+    pub fn whole_request(&self, id: &str, request_id: &str) -> Result<PermissionDetail> {
+        let entry = self.entry(id)?;
+        let state = entry.state.lock().unwrap();
+        let detail = state
+            .session
+            .pending
+            .iter()
+            .find(|pending| pending.request_id == request_id)
+            .and_then(|pending| state.codec.whole_request(request_id, &pending.tool))
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "all of permission request \"{request_id}\" (it may already be answered)"
+                ))
+            })?;
+        if detail.truncated() {
+            return Err(Error::Invalid("this request is too long to show".into()));
+        }
+        Ok(detail)
     }
 
     /// Answers a pending permission request.
@@ -2030,6 +2156,32 @@ impl Entry {
         self.ended.send_modify(|count| *count += 1);
     }
 
+    /// The agent printed a line too long to be read, which starts like this.
+    /// What it said is lost, and it may be waiting for an answer to it, so the
+    /// person is told, once for each place in the transcript.
+    fn on_long_line(&self, start: &str) {
+        let mut state = self.state.lock().unwrap();
+        let text = format!(
+            "{} printed a message of more than {} MB, which was skipped. If it does not go on, \
+             interrupt it.",
+            state.provider_name,
+            MAX_LINE_BYTES / 1024 / 1024
+        );
+        // One long answer is several lines in a row: said once.
+        let last = state.items.last().map(|item| &item.body);
+        if !matches!(last, Some(ChatItemBody::Notice { text: said, .. }) if *said == text) {
+            state.apply(Update::Notice {
+                text,
+                level: NoticeLevel::Warning,
+                once: false,
+            });
+        }
+        for update in state.codec.decode_cut(start) {
+            state.apply(update);
+        }
+        state.publish_session();
+    }
+
     fn on_line(&self, line: &str) {
         let mut state = self.state.lock().unwrap();
         for update in state.codec.decode(line) {
@@ -2201,7 +2353,12 @@ impl State {
         }
     }
 
+    /// Writes a line to the agent. An empty one is a codec's way to say that
+    /// there is nothing to write yet.
     fn write(&mut self, line: String) {
+        if line.is_empty() {
+            return;
+        }
         if let Some(stdin) = &self.stdin {
             // Fails only when the process has gone; its exit is handled there.
             let _ = stdin.send(line);
@@ -2315,6 +2472,11 @@ impl State {
     /// Writes what the provider is asked once per process. Called when the
     /// agent has started, before anything is said to it.
     fn greet(&mut self) {
+        self.codec.begin(Beginning {
+            session: self.provider_session.clone().filter(|_| self.used),
+            model: self.session.requested_model.clone(),
+            effort: self.session.effort.clone(),
+        });
         for line in self.codec.hello() {
             self.write(line);
         }
@@ -2990,27 +3152,10 @@ impl State {
 
     /// Closes whatever is still open: streamed text ends, unanswered requests
     /// are cancelled, and what runs gets `outcome`, but for what `outlives`
-    /// it. A sub-agent that goes on keeps its own calls and text.
+    /// it. A sub-agent that goes on keeps its own calls and text, and while
+    /// one does, the requests stay.
     fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
         self.end_worktree_calls(outlives != Outlives::Subagents);
-        for request_id in self
-            .session
-            .pending
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_permission(&request_id, PermissionStatus::Cancelled);
-        }
-        for request_id in self
-            .session
-            .questions
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_question(&request_id, None);
-        }
         // Thinking and compacting last no longer than the turn.
         self.session.activity = None;
         let mut still_running: Vec<String> = Vec::new();
@@ -3040,6 +3185,29 @@ impl State {
             };
             if goes_on {
                 still_running.push(item.id.clone());
+            }
+        }
+        // A request of a sub-agent that goes on still waits for its answer.
+        // Whose each request is, is not kept here, so all stay while one goes
+        // on; those the CLI no longer wants answered it withdraws itself.
+        if still_running.is_empty() {
+            for request_id in self
+                .session
+                .pending
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_permission(&request_id, PermissionStatus::Cancelled);
+            }
+            for request_id in self
+                .session
+                .questions
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_question(&request_id, None);
             }
         }
         let goes_on = |subagent: &Option<String>| {
@@ -3506,6 +3674,8 @@ fn revive(
     state: &mut State,
     asked: bool,
 ) -> Result<()> {
+    // Not a reason to give the chat up.
+    launcher.open()?;
     let started = launcher.revivable(state).and_then(|prepared| {
         let model = state.session.requested_model.clone();
         launcher
@@ -3684,13 +3854,17 @@ fn detail_size(body: &ChatItemBody) -> usize {
         ChatItemBody::Permission {
             detail: Some(detail),
             ..
-        } => match detail {
-            PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
-            PermissionDetail::Content { text, .. }
-            | PermissionDetail::Plan { text, .. }
-            | PermissionDetail::Command { text, .. }
-            | PermissionDetail::Json { text, .. } => text.len(),
-        },
+        } => {
+            let notes: usize = detail.notes().iter().map(|note| note.text.len()).sum();
+            notes
+                + match detail {
+                    PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
+                    PermissionDetail::Content { text, .. }
+                    | PermissionDetail::Plan { text, .. }
+                    | PermissionDetail::Command { text, .. }
+                    | PermissionDetail::Json { text, .. } => text.len(),
+                }
+        }
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
         ChatItemBody::Workflow { agents, .. } => workflow::previews_size(agents),
         ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
@@ -3700,7 +3874,8 @@ fn detail_size(body: &ChatItemBody) -> usize {
 
 /// If `items` hold more than `limit` bytes of detail (`total` is the count),
 /// takes it out of the oldest ones until they hold well under the limit, so
-/// that this is not done again for every item that follows.
+/// that this is not done again for every item that follows. A request that
+/// still waits keeps its own: the person must see what they allow.
 fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
     if *total <= limit {
         return;
@@ -3711,7 +3886,14 @@ fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
             break;
         }
         let size = detail_size(&item.body);
-        if size > 0 {
+        let waits = matches!(
+            item.body,
+            ChatItemBody::Permission {
+                status: PermissionStatus::Pending,
+                ..
+            }
+        );
+        if size > 0 && !waits {
             drop_detail(&mut item.body);
             *total = total.saturating_sub(size);
         }
@@ -3863,14 +4045,73 @@ async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<S
 }
 
 async fn read_lines(stdout: impl AsyncRead + Unpin, entry: Arc<Entry>) {
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
+    let mut lines = Lines::new(stdout, MAX_LINE_BYTES);
+    while let Some(line) = lines.next().await {
+        match line {
             // Bytes that are not UTF-8 become a line that does not parse.
-            Ok(_) => entry.on_line(&String::from_utf8_lossy(&line)),
+            Line::Whole(line) => entry.on_line(&String::from_utf8_lossy(line)),
+            Line::TooLong(start) => entry.on_long_line(&String::from_utf8_lossy(start)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Line<'a> {
+    /// With its end, except for the last one.
+    Whole(&'a [u8]),
+    /// Longer than the limit: how it starts. Said as soon as it is; the rest
+    /// is skipped.
+    TooLong(&'a [u8]),
+}
+
+/// Lines of at most `limit` bytes, in memory for not much more than that,
+/// whatever is printed.
+struct Lines<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+    limit: usize,
+    /// In a line that was too long, whose end has not come yet.
+    skipping: bool,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    fn new(from: R, limit: usize) -> Self {
+        Self {
+            reader: BufReader::new(from),
+            line: Vec::new(),
+            limit,
+            skipping: false,
+        }
+    }
+
+    /// `None` at the end, also at one that comes as an error.
+    async fn next(&mut self) -> Option<Line<'_>> {
+        self.line.clear();
+        // One long line does not take its memory for as long as the agent lives.
+        self.line.shrink_to(KEPT_LINE_BYTES);
+        loop {
+            let read = self.reader.fill_buf().await.unwrap_or_default();
+            if read.is_empty() {
+                let last = !self.line.is_empty();
+                return last.then_some(Line::Whole(&self.line));
+            }
+            let end = read.iter().position(|byte| *byte == b'\n');
+            let part = &read[..end.map_or(read.len(), |at| at + 1)];
+            let used = part.len();
+            let too_long = !self.skipping && self.line.len() + used > self.limit;
+            if !self.skipping && !too_long {
+                self.line.extend_from_slice(part);
+            }
+            self.reader.consume(used);
+            if too_long {
+                self.skipping = end.is_none();
+                self.line.truncate(KEPT_LINE_BYTES);
+                self.line.shrink_to_fit();
+                return Some(Line::TooLong(&self.line));
+            }
+            if end.is_some() && !std::mem::take(&mut self.skipping) {
+                return Some(Line::Whole(&self.line));
+            }
         }
     }
 }

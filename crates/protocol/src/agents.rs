@@ -44,6 +44,11 @@ pub struct Provider {
     /// ([`SendChatMessage::images`]). False: name their paths in the text.
     #[serde(default)]
     pub images: bool,
+    /// True when a chat with this provider has a [`ChatMode`]. False: it has
+    /// none, and [`StartChat::mode`] does nothing. Missing on a daemon older
+    /// than this field, where every chat has one.
+    #[serde(default)]
+    pub modes: bool,
 }
 
 /// One model a provider's CLI offers.
@@ -113,6 +118,9 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort level it was started with. Missing: the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The one worktree whose workspace the session belongs to. It is
     /// `worktree` at the start, and becomes a worktree the agent creates to
     /// work in (not one of several made at once). If the home worktree is
@@ -192,6 +200,9 @@ pub struct StartSession {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// One of the model's `effort_levels`. Omit for the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// Response of `POST /api/agents/providers/{id}/login` and `.../logout`: the
@@ -763,7 +774,7 @@ pub struct DiffHunk {
 }
 
 /// What a permission request asks for, in full. Text is cut to fit and says
-/// so with `truncated`.
+/// so with `truncated`. `notes` say what else the call has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PermissionDetail {
@@ -774,6 +785,8 @@ pub enum PermissionDetail {
         hunks: Vec<DiffHunk>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// A file to be written whole. `text` is at most 8 KiB.
     Content {
@@ -781,25 +794,69 @@ pub enum PermissionDetail {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
     /// A plan the agent wants to carry out, in Markdown. At most 24 KiB.
     Plan {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
-    /// A command too long for `target`, whole (at most 16 KiB).
+    /// A command `target` does not say all of: it is too long for it, or it
+    /// has `notes`. Whole (at most 16 KiB).
     Command {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
-    /// Anything else: the call's input as indented JSON. At most 4 KiB.
+    /// Anything else as text: the call's input as indented JSON, or a change
+    /// to several files as one patch. At most 4 KiB.
     Json {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<PermissionNote>,
     },
+}
+
+impl PermissionDetail {
+    /// There is more than this: it must not be allowed on the strength of it.
+    pub fn truncated(&self) -> bool {
+        match self {
+            Self::Diff { truncated, .. }
+            | Self::Content { truncated, .. }
+            | Self::Plan { truncated, .. }
+            | Self::Command { truncated, .. }
+            | Self::Json { truncated, .. } => *truncated,
+        }
+    }
+
+    pub fn notes(&self) -> &[PermissionNote] {
+        match self {
+            Self::Diff { notes, .. }
+            | Self::Content { notes, .. }
+            | Self::Plan { notes, .. }
+            | Self::Command { notes, .. }
+            | Self::Json { notes, .. } => notes,
+        }
+    }
+}
+
+/// Something a request asks for that the rest of its [`PermissionDetail`]
+/// does not show. It must be shown wherever the request can be allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionNote {
+    /// A sentence, or a field of the call as "`name`: value".
+    pub text: String,
+    /// It makes the request allow more than it seems to.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub warning: bool,
 }
 
 /// A way to allow a permission request and not be asked again. It only ever
@@ -1109,6 +1166,13 @@ pub struct ChatSettings {
     /// Chats nobody has used for this many days are deleted, for good. 0:
     /// never, which is what holds unless a person sets it.
     pub delete_unused_days: u32,
+    /// The daemon's machine does not go to sleep by itself while an agent
+    /// works. Absent where the daemon cannot do that (anywhere but macOS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
+    /// It is being kept awake right now. Told, never set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awake_now: Option<bool>,
 }
 
 impl Default for ChatSettings {
@@ -1116,6 +1180,8 @@ impl Default for ChatSettings {
         Self {
             sleep_after_secs: DEFAULT_SLEEP_AFTER_SECS,
             delete_unused_days: 0,
+            keep_awake: None,
+            awake_now: None,
         }
     }
 }
@@ -1126,6 +1192,8 @@ impl Default for ChatSettings {
 pub struct ChatSettingsPatch {
     pub sleep_after_secs: Option<u64>,
     pub delete_unused_days: Option<u32>,
+    /// Refused where [`ChatSettings::keep_awake`] is absent.
+    pub keep_awake: Option<bool>,
 }
 
 /// Query of `GET /api/agents/chat-cleanup`.
@@ -1341,6 +1409,7 @@ mod tests {
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
             model: Some("sonnet".into()),
+            effort: None,
             home: "/repo/wt".into(),
             report: None,
         };
@@ -1664,6 +1733,7 @@ mod tests {
                     path: "a.txt".into(),
                     hunks: vec![hunk],
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "diff", "path": "a.txt", "hunks": [
                     { "old_start": 7, "new_start": 7, "lines": [" one", "-two", "+three"] }] }),
@@ -1673,6 +1743,7 @@ mod tests {
                     path: "new.txt".into(),
                     text: "one\n".into(),
                     truncated: true,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "content", "path": "new.txt", "text": "one\n",
                     "truncated": true }),
@@ -1681,6 +1752,7 @@ mod tests {
                 PermissionDetail::Plan {
                     text: "# Plan".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "plan", "text": "# Plan" }),
             ),
@@ -1688,6 +1760,7 @@ mod tests {
                 PermissionDetail::Command {
                     text: "make".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "command", "text": "make" }),
             ),
@@ -1695,6 +1768,7 @@ mod tests {
                 PermissionDetail::Json {
                     text: "{}".into(),
                     truncated: false,
+                    notes: vec![],
                 },
                 serde_json::json!({ "type": "json", "text": "{}" }),
             ),

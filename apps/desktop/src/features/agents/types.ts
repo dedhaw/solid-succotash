@@ -14,8 +14,12 @@ export interface Provider {
   can_logout: boolean;
   /** False for providers the user defined in `agents/providers.toml`. */
   builtin: boolean;
+  /** True when it can run as a chat. Missing: an older daemon, which cannot. */
+  chat?: boolean;
   /** True when a chat message to it can carry pictures. Missing: an older daemon, which cannot. */
   images?: boolean;
+  /** False: its chats have no mode. Missing: an older daemon, where every chat has one. */
+  modes?: boolean;
 }
 
 /** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */
@@ -49,6 +53,8 @@ export interface Session {
   /** Null while running, and when the process was killed. */
   exit_code: number | null;
   started_at_ms: number;
+  /** The effort level it was started with. Missing: the CLI's own default. */
+  effort?: string;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
   /** The model it was started with; null or missing (an older daemon): the CLI's own default. */
@@ -110,6 +116,8 @@ export interface StartSession {
   title?: string;
   /** Omit for the CLI's own default. */
   model?: string;
+  /** One of the model's `effort_levels`. Omit for the CLI's own default. */
+  effort?: string;
 }
 
 /** Answer of both sign-in and sign-out: the terminal the provider's command runs in. */

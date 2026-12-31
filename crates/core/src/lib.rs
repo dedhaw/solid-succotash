@@ -4,10 +4,12 @@
 //! A feature pull request edits only its own module; this file and
 //! `context.rs`, `error.rs`, `events.rs` are shared and should not need edits.
 
+mod blocking;
 pub mod context;
 pub mod error;
 pub mod events;
 mod path;
+mod process;
 mod unseen;
 
 pub mod agents;
@@ -89,6 +91,13 @@ impl Core {
         self.agents.shutdown();
         self.agents.chat.shutdown();
         self.terminal.shutdown();
+    }
+
+    /// Call after [`Core::shutdown`], before the process ends: waits for the
+    /// agents of the chats to leave, for a few seconds at most, so that their
+    /// commands end with them.
+    pub async fn gone(&self) {
+        self.agents.chat.gone().await;
     }
 }
 

@@ -31,11 +31,20 @@ struct Args {
     data_dir: Option<PathBuf>,
 }
 
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    // It has been read. What the daemon starts (terminals, agents, git and its
+    // hooks) inherits its environment, and has no business with the token.
+    // Before anything else runs: the environment is not safe to change while
+    // another thread reads it.
+    std::env::remove_var("WORKSPACE_TOKEN");
+    run(args)
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run(args: Args) -> anyhow::Result<()> {
     workspace_daemon::logging::init();
 
-    let args = Args::parse();
     let token = args.token.filter(|t| !t.is_empty());
     if !args.host.is_loopback() && token.is_none() {
         bail!(
@@ -86,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
             core.shutdown();
+            core.gone().await;
         }
     }
     Ok(())

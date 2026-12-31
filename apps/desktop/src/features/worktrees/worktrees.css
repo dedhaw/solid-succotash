@@ -85,6 +85,26 @@
   background: var(--bg-hover);
 }
 
+.wt-item {
+  container: wt-item / inline-size;
+}
+
+/* Narrow: the branch has a line of its own, and what is said of it goes below. */
+@container wt-item (max-width: 480px) {
+  .wt-row:has(.wt-ws, .wt-flags) {
+    flex-wrap: wrap;
+    padding-bottom: 2px;
+  }
+
+  .wt-row:has(.wt-ws, .wt-flags) > .wt-select {
+    flex-basis: 100%;
+  }
+
+  .wt-select + :is(.wt-ws, .wt-flags) {
+    margin-left: var(--space-2);
+  }
+}
+
 .wt-row.wt-active {
   background: var(--bg-active);
 }

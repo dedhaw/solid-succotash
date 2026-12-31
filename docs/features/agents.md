@@ -87,6 +87,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       home: the worktree whose workspace the session belongs to: `worktree`
             at the start, then a worktree the agent creates to work in
             (see "Where an agent belongs")
+      effort: the effort level it was started with; absent for the CLI's own default
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
       report: what the agent itself last said it is doing; absent when it said
@@ -103,7 +104,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       kind: "terminal" | "chat": what the agent that created it was
       (see "Worktrees an agent creates")
 
-    POST /sessions body: { provider, worktree, prompt?, title?, model? }
+    POST /sessions body: { provider, worktree, prompt?, title?, model?, effort? }
 
 Details worth knowing:
 
@@ -151,8 +152,7 @@ whose sign-in state is `unknown` has.
   worktree's settings apply, and keeps each model's id, name and description.
 - `models` is empty when nothing lists the provider's models (Gemini CLI, a
   provider of yours without `models_args` or `models`), when the provider
-  cannot be started with a model (no model flag: opencode, a provider of yours
-  without `model_flag`), and when the listing failed. A failure is never an
+  cannot be started with a model (one of yours without `model_flag`), and when the listing failed. A failure is never an
   error for the whole call: it is logged with the provider's id, and the entry
   is there with no models.
 - Each listing may take 10 seconds and print 4 MiB; at most 500 models are
@@ -170,12 +170,29 @@ A `model` in a request (`POST /sessions`, `POST /chats`,
 - is trimmed; an empty one, null and a missing one all mean "no model": the
   CLI's own default.
 - is `400 invalid` when it is over 200 characters, contains a NUL, or starts
-  with `-` (it would be read as an option), and when the provider has no model
-  flag.
+  with `-` (it would be read as an option), and when the provider has no way
+  to be started with a model.
 - is **not** checked against the list: a list can be stale, and the CLI
   refuses what it does not know. What each CLI does when started with a
   model it does not know was not tried; a live Claude Code chat refuses the
   change and goes on (see [Chat sessions](#chat-sessions)).
+
+An `effort` in `POST /sessions` is a level of the model's `effort_levels`:
+
+- **Claude Code**: `--effort <level>`. **Codex**: `-c
+  model_reasoning_effort=<level>`; it has no flag of its own for this, and
+  `codex debug models` gives each model's `supported_reasoning_levels`. The
+  arguments come before all others, also when the session is started again
+  after a restart of the daemon.
+- Codex takes any word there without complaint, so the daemon refuses a level
+  that is not in the model's list (`400 invalid`). With no model asked for
+  Codex does not say which levels its default has: the app offers none, and
+  the API takes any single word.
+- **Antigravity** has `--effort`, but its models say their level themselves
+  (`gemini-4-neon-high`), and the flag beside one starts another model than
+  either names. Its level is picked with the model, and an `effort` is
+  refused. opencode's interactive session has no flag for one, and none is
+  known for Gemini CLI: refused too.
 
 ### After a restart
 
@@ -185,7 +202,8 @@ When the daemon starts, before it answers its first request:
   (same `terminal_id`, so its tab reattaches and shows the old output above
   the new), with the provider's *resume arguments*: `args` followed by
   `resume_args` (see the provider table), and then the model flag and the
-  session's `model` if it has one (`codex resume --last --model gpt-6-luna`).
+  session's `model` if it has one (`codex --no-daemon resume --last --model
+  gpt-6-luna`).
   Its `id`, `title`, `started_at_ms`, `spawned` and `model` are unchanged and
   it is `running`.
 - **The original prompt is never passed again**: that would make the agent do
@@ -204,6 +222,22 @@ What is saved is the `Session` object as the API returns it. There is no
 prompt in it and no environment; the `title` is saved, and by default that is
 the first line of the prompt. A file saved before sessions had a `model` is
 read as sessions without one.
+
+**Antigravity comes back by its conversation's id.** In a directory with no
+conversation of its own, `agy --continue` opens the one of the nearest
+directory above it (seen with 1.6.7), so an agent that was never used came
+back in another project's. The daemon looks the directory up in `agy`'s own
+`~/.gemini/antigravity-cli/cache/last_conversations.json` and passes
+`--conversation <id>`; when exactly that directory is not in it, or the file
+cannot be read, the agent starts afresh (`agents/antigravity.rs`).
+
+**Claude Code that was never used starts afresh.** `claude --continue` in a
+directory without a conversation prints "No conversation found to continue"
+and exits 1 (2.1.352). So `--continue` is left out when Claude Code clearly
+keeps none for that directory: no `.jsonl` in
+`~/.claude/projects/<directory, every character but letters and digits as ->`
+(or under `CLAUDE_CONFIG_DIR`). In doubt it is passed, as before: an unusual
+or very long path, or no `projects` folder (`agents/claude_code.rs`).
 
 Resume arguments continue "the most recent conversation in this directory",
 which is what each CLI offers without knowing its own conversation id. Two
@@ -518,6 +552,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
+| `GET /chats/{id}/permissions/{request_id}` | | All that a pending request asks for, when its `detail` is `truncated` | `200` `PermissionDetail` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
@@ -665,9 +700,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   like the answer. When a turn ends well while a sub-agent still runs in the
   background, that sub-agent, its calls and its text stay `running`; they
   end when the CLI says so.
-- `POST /interrupt` does nothing, and still answers `204`, when no turn is
-  running. The turn's end arrives afterwards as events: a `result` item with
-  `interrupted: true` and status `idle`.
+- `POST /interrupt` answers `204`. The turn's end arrives afterwards as events:
+  a `result` item with `interrupted: true` and status `idle`. When no turn is
+  running it does nothing, unless a sub-agent in the background waits for the
+  person: then it stops what runs there, the status is `idle` at once, and no
+  `result` item comes.
+- `GET /permissions/{request_id}` answers with the request's `detail`, of the
+  same `type`, without the limits that keep it small in the transcript. A
+  client must not offer to allow a request whose `detail` is `truncated`
+  before the person has seen all of this. `404 not_found` when the daemon no
+  longer has it (the request is not pending), `400 invalid` when it is over
+  1 MiB: such a request can only be denied.
 - `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
   `message` (optional, with `deny`) is told to the agent as the reason.
   Answers `404 not_found` when the request is not pending: already answered
@@ -695,8 +738,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `mode` says how much the agent does without asking: `"auto"` (the default:
   it acts by itself, and the provider's own safety check stops what looks
   risky, so routine commands are not asked about), `"ask"` (edits and commands
-  are asked about), `"accept_edits"` (file edits are made, the rest is asked
-  about) or `"plan"` (it reads and plans and changes nothing). There is no
+  are asked about), `"accept_edits"` (file edits are made, also with commands
+  such as `mv` and `mkdir` in the folder, and the rest is asked about) or
+  `"plan"` (it reads and plans and changes nothing). There is no
   mode that skips every check. `POST /mode` works in the middle of a turn and
   holds from the agent's next action. In an ended chat that is `resumable` it
   starts nothing: the mode is kept on the session (and `session` published),
@@ -935,12 +979,21 @@ command runs on. The code is
   (`nohup x >log 2>&1 &`) is let go, as when a terminal closes. There is no
   time limit.
 - **One at a time** in a chat: another is `400 invalid` until it is over.
-  `400 invalid` too for an empty command, one over 16 KiB, a folder that is
-  gone, and an ended chat that cannot be continued (nobody could be told).
+  `400 invalid` too for an empty command, one over 16 KiB, and an ended chat
+  that cannot be continued (nobody could be told).
+- **Its start** may take long, or for ever in a folder on a network drive that
+  is gone. The answer and the `running` item do not wait for it, and neither
+  does anybody who reads the chat or writes to it. One that cannot start (its
+  folder is gone, say) ends as `failed`, with the reason as its `output` and no
+  `exit_code`. Stopped before it has started, it is `stopped` at once, the next
+  command may run, and it is not started any more. If the system was already
+  starting it by then, it is killed as soon as it has. The agent is not told of
+  a command that never ran.
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
-  `Core::shutdown()` kills it. `POST /stop` ends the agent only. A daemon
+  `Core::shutdown()` kills it, and `Core::gone()` waits until it is over, also
+  when it was only just being started. `POST /stop` ends the agent only. A daemon
   that is itself killed (`kill -9`) cannot do either.
 - **The agent is told** with the next message: every
   command that has ended since the last one (the latest 10), with its folder,
@@ -1028,6 +1081,29 @@ an agent with a `sleep 25` in the background, one with a `Monitor` and one
 with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
+
+### Keeping the Mac awake
+
+`ChatSettings.keep_awake` (Settings, Chats: "Keep the Mac awake while agents
+work"; off unless it is set) stops the daemon's Mac from going to sleep for
+want of use while an agent works: a chat is in a turn, or a sub-agent of its
+runs on after it. A turn that waits for a permission or an answer still runs,
+so a phone can reach the agent to give it. A shell command left in the
+background does not count, nor does an agent that runs in a terminal: the
+daemon cannot tell when that one is in a turn.
+
+The daemon runs `/usr/bin/caffeinate -i -w <its own process id>` for as long
+(`chat/awake.rs`). It ends it when the last turn ends, the last agent is
+stopped, the setting is turned off or the daemon shuts down; `-w` makes it end
+by itself if the daemon crashes or is killed. It works on battery too.
+
+- The display still turns off, and closing the lid, "Sleep" in the Apple menu
+  and an empty battery still put the Mac to sleep.
+- `awake_now` says whether the Mac is being kept awake at this moment. A change
+  is published as `agent_chat`/`settings`. `pmset -g assertions` shows the same
+  from outside.
+- Only macOS. On any other system both fields are absent, the page does not show
+  the setting, and `PATCH` with `keep_awake` is refused with `400`.
 
 ### Finished and not looked at
 
@@ -1137,7 +1213,15 @@ chat was last saved:
 - When the daemon is told to stop, `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
-  ending. Without that call (a crash, `kill -9`) the last write decides, which
+  ending. From then on it announces nothing and starts no agent, or a client
+  would take the end of a turn for the time to send its next message.
+  `Core::gone()` then waits until the agents have left and the commands started
+  from chats are over, 3 seconds at most. An agent that is asked to leave ends
+  its own commands, but it needs a moment for that: Claude Code 2.1.352 took
+  0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
+  that has not left after 2 s is killed, and what it was running with it.
+  Gone at once, the daemon left the command running, and after the restart the
+  agent, told to continue, ran it a second time beside the first. Without that call (a crash, `kill -9`) the last write decides, which
   says the same thing unless the daemon saw the
   agent die in its own last moment.
 
@@ -1340,7 +1424,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 - A chat keeps at most 4 MiB of such detail (`output`, `diff`, a request's
   `detail`). Past that the oldest items lose theirs: the rows stay, what was
   behind them is gone the next time the transcript is fetched. No event says
-  so.
+  so. A request that is still `pending` keeps its own.
 - `subagent` on a `tool` item is the `id` of the `subagent` item that made the
   call; null when the agent itself made it.
 - `subagent` on an `assistant` item is the `id` of the `subagent` item that
@@ -1384,6 +1468,13 @@ null, an empty list or false); a daemon from before the field never sends it:
   the 4 MiB of detail. The numbers are the provider's: one that is absent was
   not reported, so a client shows none. What the agents of a workflow say and
   call is not in the transcript.
+- A permission request or question outlives a turn while a sub-agent goes on
+  after it, since it may be that sub-agent's. The chat stays `needs` until it is
+  answered, the CLI withdraws it, or the chat is interrupted. An interrupt then
+  stops that sub-agent and all else in the background, and the chat is `idle`.
+  Recorded with Claude Code 2.1.352: between turns the CLI answers an interrupt
+  with `control_cancel_request` and a `stopped` `task_notification`, and prints
+  no `result`. So the daemon does not wait for one.
 - What was left in the background (`background` on a `tool` or `subagent`, and
   every `workflow`) goes on when a turn fails, and ends with an interrupt:
   Claude Code stops it then (recorded).
@@ -1402,18 +1493,28 @@ null, an empty list or false); a daemon from before the field never sends it:
   | `diff` | `path`, `hunks` (`DiffHunk[]`), `truncated`? | An edit: the text it replaces and what it puts there, with up to 3 unchanged lines around. The line numbers are 0: the agent does not say where in the file |
   | `content` | `path`, `text`, `truncated`? | A file written whole. At most 8 KiB of it |
   | `plan` | `text`, `truncated`? | The plan the agent wants to carry out (Claude Code's `ExitPlanMode`), Markdown. At most 24 KiB |
-  | `command` | `text`, `truncated`? | A command longer than `target` holds, whole. At most 16 KiB |
+  | `command` | `text`, `truncated`? | A command longer than `target` holds, or one with `notes`, whole. At most 16 KiB |
   | `json` | `text`, `truncated`? | Any other tool: its input as indented JSON. At most 4 KiB |
 
-  Absent for a command that fits in `target`, for a read, and for a call
-  with no input. A client that does not know a `type` shows the target only.
+  Each also has `notes`? (`{ text, warning? }[]`): what else the call has that
+  is not shown otherwise. Above all that a command runs outside the sandbox;
+  also that it runs in the background or how long it may, that an edit changes
+  every place with its text, and any field the daemon does not know, as
+  "`name`: value". `warning`: the request allows more than it seems to. Show
+  them wherever the request can be allowed. At most 2 KiB; more of them sets
+  `truncated`.
+
+  Absent for a command that fits in `target` and has no `notes`, for a read,
+  and for a call with no input. A client that does not know a `type` shows the target only.
 - `suggestions` are the ways to allow the request and not be asked again in
   this chat: `{ id, label }[]`, at most 8. `label` is the daemon's wording
   for a button ("Always allow `npm test *` in this chat", "Always allow
   edits in this chat", "Always allow access to `/path` in this chat"). Send
   the `id` as `suggestion` with `allow`. They are only of use while the
   request is `pending`. Which are offered is the provider's choice; see
-  [Providers](#providers).
+  [Providers](#providers). `label` is never cut: one that a button cannot show
+  whole is not offered (over 1000 characters or 10 lines, an empty line, or a
+  character that does not show, `core/src/unseen.rs`).
 - `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
   null); `ok` false otherwise carries the reason in `error`, for example that
   the CLI is not signed in. `duration_ms` is the provider's own figure.
@@ -1528,7 +1629,7 @@ this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 | Provider | `chat` | Why |
 |---|---|---|
 | Claude Code | yes | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` |
-| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, but is marked experimental. Run Codex in a terminal for now |
+| Codex | yes | `codex app-server`, JSON-RPC over standard input and output ([ADR-017](../adr/017-codex-chats-through-app-server.md)). Marked experimental by the CLI, so it also still runs in a terminal: Settings → Chats has the choice |
 | Gemini CLI, opencode, Antigravity | no | Not looked at |
 | Your own providers | no | Nothing says which dialect they speak |
 
@@ -1634,11 +1735,27 @@ What a Claude Code chat does and does not do:
   `addRules` entry rewritten to `session`, a second `touch x1` ran without a
   request; after a `setMode` entry, the CLI said `permissionMode:
   "acceptEdits"` (the session's `mode` follows) and an `Edit` and a `Write`
-  ran without a request. `addDirectories` was not sent back in any run. A
+  ran without a request. A rule that allows also covers a command with
+  `dangerouslyDisableSandbox: true`, without a request (documented, and seen
+  with 2.1.352); see "Leaving the sandbox" below. For a request that is itself
+  outside the sandbox, or has a field the daemon does not know, no suggestion
+  is offered. `addDirectories` was not sent back in any run. A
   `setMode` to a mode the app does not have (`bypassPermissions`, `dontAsk`),
   to `default` or to `plan`, a rule that denies, and any kind not named here
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
   suggestions.
+- **Leaving the sandbox is always asked about.** The CLI lets a command with
+  `dangerouslyDisableSandbox: true` run without a request when a rule allows
+  the command, in accept-edits mode when it only touches files in the folder,
+  and in auto mode. So the daemon gives every process it starts a rule to ask
+  about `Bash(dangerouslyDisableSandbox:true)`, right after `initialize`, with
+  an `apply_flag_settings` request. It wins over all of these. It is not
+  written anywhere, ends with the process and leaves the person's own settings
+  and `--settings` flag as they are. Checked with 2.1.352 and a stand-in API:
+  in all four modes, at the start, after a resume and a fork, and after a
+  change of mode or effort. If the CLI refuses the rule, or its
+  first message comes before an answer about it, the chat says so.
+  Agents in a terminal are not given it.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a
@@ -1646,6 +1763,12 @@ What a Claude Code chat does and does not do:
   the count from the `system`/`thinking_tokens` lines (`estimated_tokens`)
   the CLI prints meanwhile. Those lines do not say whose thinking they
   count, so one outside such a block (a sub-agent's) is not read.
+- **A line has a limit.** What the CLI prints is read line by line, for every
+  provider. A line of more than 64 MB is skipped and the chat says so; the next
+  line is read as usual. If its start says that it ended the turn, the turn is
+  over (`ChatCodec::decode_cut`; Claude Code only so far). Without a limit, one
+  line that never ended took all the memory of the daemon. Real lines can be
+  long: they hold the pictures and documents that tools return.
 - **Compacting** is `activity` too: from a `system`/`status` line with
   `status: "compacting"` to the next `status` line that says otherwise
   (recorded: `status: null, compact_result: "success"`). A `status` line
@@ -1744,6 +1867,83 @@ What a Claude Code chat does and does not do:
 - A signed-out CLI was not tried. It should end the first turn with a failed
   `result` whose `error` says so; sign in with `POST /providers/{id}/login`.
 
+What a Codex chat does and does not do (`chat/codex.rs`,
+[ADR-017](../adr/017-codex-chats-through-app-server.md)), checked with Codex
+0.179.0 and `gpt-5.6-luna` through a daemon:
+
+- **It asks before it starts a command or changes a file**, whatever the
+  person's own Codex settings say; a rule in them that allows a command still
+  does. What it may do is said for the conversation alone. `config.toml` and
+  the rules in `~/.codex` were the same before and after.
+- **Each request for a command says that it may run outside the sandbox.**
+  Codex does not tell whether the model wants that from the start, so the
+  chat cannot say that it stays inside. Such a request always has a `detail`:
+  a list must not offer to allow it. The reason in `description` is the
+  model's own and comes after what the app has to say.
+- **Input for a command that already runs in the sandbox is shown, not
+  asked about**, as a call `Input`: Codex tells it only afterwards. To allow
+  `bash` or `python3` is to allow what is typed into it. For a command
+  outside the sandbox Codex asks.
+- **Sub-agents** have a row each with what they run and say. They ask too, and
+  the request says so; one whose request still waits when the chat's own turn
+  ends asks again. An interrupted turn ends them with their commands. After a
+  turn that went well they go on in the background, and Stop ends them.
+- **A request shows all that it allows.** A command is shown as it will run,
+  with the shell around it. If there is more to it (another directory, input
+  for a program that runs, more permissions, a second try without the
+  sandbox, or a field this version does not know), `detail` has every field.
+  A change has every file in it: one file as `diff` or `content`; several
+  files, a deleted or a moved one as one patch in `json`.
+- **What cannot be shown whole is refused** and a notice says so: a request
+  for a whole folder, for more permissions in general, a change with a field
+  this version does not know, and more than 50 requests at once.
+- **A tool of an MCP server** is asked about with its name and input as Codex
+  gave them when the call began (`mcpToolCall`), not as the request has them:
+  Codex passes on what a server writes, and a server can make its own question
+  look like a request of Codex's. A request that does not match a call Codex
+  has just begun, and has not asked about, is the server's own question. It is
+  refused, and a notice names the server. One that could be about such a call
+  but has a part this version does not know is refused too, and the notice
+  names that part. If the server marks the tool as destructive the card says
+  so, as the server's claim; that a tool is harmless is not passed on. If Codex calls a tool without
+  asking, the server can still ask about that same call in Codex's words, so
+  the card says that the server can have written the request.
+- A file that a change would replace is named. It is looked up on a thread of
+  its own; without an answer in 50 ms the request says that it is not known.
+- **Codex can ask the person to choose** (`item/tool/requestUserInput`), shown
+  like a question of Claude Code. Outside its plan mode it does that only with
+  the feature `default_mode_request_user_input`, which the daemon switches on
+  for the conversation and Codex calls "under development". Codex waits for
+  the answer; dismissed, it reads that nothing was answered. A question with a
+  secret answer is refused, since the chat keeps answers, and so is one that
+  is too long or has a field this version does not know.
+- **There is no "Always allow".** What Codex offers for it is a rule that
+  reaches further than the chat.
+- An allowed command runs in Codex's sandbox unless the model asked for more
+  (see above): it can write in the worktree and the temporary folders and has
+  no network. When that stops it, Codex asks again to run it without the
+  sandbox.
+- The reason given with a "no" is added to the running turn, since Codex's
+  answer has no place for it.
+- An interrupted turn takes its commands along, also the ones earlier turns
+  left running.
+- The model and the effort are said when the conversation is opened, and
+  changed from the next turn on. "Default" is looked up (the person's setting,
+  else what Codex lists as its default), since Codex cannot be told to forget
+  one. Codex takes any name for a model; a wrong one fails the next turn.
+- After a restart `thread/resume` goes on with the conversation, in the
+  worktree the chat is at home in. It asks as before. If Codex no longer has
+  the conversation, each message fails and says so.
+- **Pictures** go with the message as `{ type: "image", url: "data:…" }` items
+  of the turn's `input`, before the text. Checked with Codex 0.179.0: one
+  picture with `gpt-5.6-luna`, and six of together 20 MB with a stand-in for
+  the model.
+- **The context meter** shows `thread/tokenUsage/updated`: the tokens of the
+  last request to the model (`last`, not `total`) of `modelContextWindow`. A
+  sub-agent's does not count.
+- Not there: usage limits, cost, slash commands,
+  modes, forking and rewinding.
+
 ### Adding a provider
 
 `crates/core/src/agents/chat/` has two traits. `ChatAdapter` gives the
@@ -1759,6 +1959,11 @@ session: `decode(line)` turns a line of the CLI's output into `Update`s
 `user_message`, `interrupt` and `answer` produce the lines to write back
 (`answer` also takes the id of a suggestion the codec offered with the
 request, and keeps what that id stands for);
+A line that is empty is not written: the agent cannot take it yet, and the
+codec sends it later with `Update::Send`.
+`begin` is told which conversation to carry on, the model and the effort. It
+is for a CLI that takes them in the conversation: its adapter says so with
+`told_in_conversation`, and they are then left off the command line.
 `hello` gives lines to write once when the process starts (Claude Code's asks
 for the slash commands, reported as `Update::Commands`).
 `set_mode` and `set_model` are optional: the lines that change the mode or
@@ -1775,15 +1980,29 @@ handling are shared and need no change.
 
 ## Built-in providers
 
+What was seen to work with each CLI, and what not:
+[agent-cli-matrix.md](agent-cli-matrix.md).
+
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
-| `claude` | `claude` | `claude -- <prompt>` | `claude --continue` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
-| `codex` | `codex` | `codex -- <prompt>` | `codex resume --last` | `codex login` | `codex logout` | `codex login status` | no |
+| `claude` | `claude` | `claude -- <prompt>` | `claude --continue`, or afresh | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
+| `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | yes |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
-| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
-| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy --continue` | `agy login` | `agy logout` | `agy login --status` | no |
+| `opencode` | `opencode --standalone` | `opencode --standalone --prompt <prompt>` | `opencode --standalone --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
+| `agy` | `agy --no-server` | `agy --no-server --prompt-interactive <prompt>` | `agy --no-server --conversation <id>`, or afresh | `agy login` | `agy logout` | `agy login --status` | no |
 
 The prompt is always passed as one argument, never through a shell.
+
+**Each session does its own work.** Codex, opencode and Antigravity can leave
+the work to a background server that all their windows share. The process in
+our terminal is then only a screen: after Stop, or after the app was quit, the
+agent would work on with nobody watching. `--no-daemon`, `--standalone` and
+`--no-server` keep the work in the session's own processes. Older versions do
+not know these flags, so each is passed only when the CLI's `--help` lists it
+(asked at each start; once per provider when the daemon starts). Seen with
+opencode 2.5.1 and, on a private app server, Codex 0.179: without the flag a
+`sleep 40 && touch file` went on after Stop and made its file; with it nothing
+was left running. The conversations are the same ones either way.
 
 Models:
 
@@ -1792,7 +2011,7 @@ Models:
 | `claude` | `claude -p --input-format stream-json --output-format stream-json --verbose`, sent one `initialize` control request on its standard input | `models[]` of the answer: `value` (the id), `displayName`, `description`, `resolvedModel` | `--model` |
 | `codex` | `codex debug models` | JSON `models[]` with `visibility: "list"`: `slug` (the id), `display_name`, `description` | `--model` |
 | `gemini` | nothing known | | `--model` |
-| `opencode` | `opencode models` (one `provider/model` per line) | not asked: see below | none |
+| `opencode` | `opencode models` (one `provider/model` per line) | the line, as the id | none: `OPENCODE_CONFIG_CONTENT`, see below |
 | `agy` | `agy models` | `id<TAB>name` per line | `--model` |
 
 - Claude Code is started as for a chat but sent no message, so nothing is
@@ -1804,22 +2023,24 @@ Models:
 - A line without a tab among lines with tabs is not a model ("Fetching
   available models...", which `agy` prints on its error output anyway). A
   line with blanks in what would be its id never is.
-- **opencode has no model flag**, so `GET /models` lists it with no models
-  and a model in a request for it is `400 invalid`. opencode 2.5.1's
-  interactive session does not take one: `opencode --model <id>` prints the
-  help and exits 1 (seen). `opencode run` and `opencode mini` have `--model`,
-  but those are another interface. Its 15 models were listed by
-  `opencode models`; the registry keeps that command for the day the session
-  takes a flag.
+- **opencode gets its model in its environment.** Its interactive session has
+  no flag for one (2.5.1: `opencode --model <id>` prints the help and exits
+  1; `opencode run` and `opencode mini` have it, but those are another
+  interface). It reads settings from `OPENCODE_CONFIG_CONTENT`, over those in
+  its files, so the session gets `{"model":"<id>"}` there. Settings the
+  daemon's own environment has in that variable are kept. It works because of
+  `--standalone`: the shared background server has an environment of its own.
+  A version without that flag can ignore the choice.
+  Checked with 2.5.1: a session started this way answered with that model.
 - Checked by running a daemon on this machine with Claude Code 2.1.352, Codex
   0.179, opencode 2.5.1 and Antigravity 1.6.6 installed and Gemini CLI not:
   `GET /models` answered Claude Code (14 models, default "Opus 5.5"), Codex
-  (2), opencode (none) and Antigravity (23), no entry for Gemini CLI, in
+  (2), opencode (15) and Antigravity (23), no entry for Gemini CLI, in
   under 3 seconds; again from the kept lists in 0.2 seconds.
 - `--model` was read from the `--help` of `claude`, `codex` (also under
-  `codex resume`) and `agy`. No session was started with one against a real
-  CLI, and that `agy --continue --model <id>` accepts both is not stated by
-  its help. Gemini CLI's flag is from its documentation.
+  `codex resume`) and `agy`. Sessions of all three were started with
+  one and came back with it after a restart (Codex 0.179, Claude Code 2.1.352,
+  Antigravity 1.6.7). Gemini CLI's flag is from its documentation.
 
 What was checked, and what was not:
 
@@ -1840,13 +2061,10 @@ What was checked, and what was not:
   directory"), `codex resume --last` ("Continue the most recent session
   without showing the picker"; sessions of other directories are left out
   unless `--all`), `opencode --continue` ("Continue the last session") and
-  `agy --continue` ("Continue the most recent conversation").
+  `agy --conversation` ("Resume a previous conversation by ID").
   `opencode --continue` was run in a directory with no session and started a
-  new one. What `claude`, `codex` and `agy` do when there is no conversation
-  to continue (the agent was started and never used) was not seen: if one of
-  them exits instead, that session shows as failed after the restart. That
-  `agy --continue` only looks at the current directory is not stated by its
-  help.
+  new one, and so does `codex resume --last`. `claude --continue` exits 1, so it is not
+  passed there.
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
 - A one-word prompt that is also a subcommand name (for example `update`) may
@@ -2339,9 +2557,32 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the reader was. The text bar stays the agent's: sending a message goes
   back to the chat. `mainItems(items)` is the chat without what sub-agents
   said. A sub-agent whose item the daemon no longer keeps shows the chat.
+- **The swarm panel** (`SwarmPanel.tsx`, its rules in `swarm.ts`) is above the
+  composer, in the chat and in a sub-agent's view. It has a line for each
+  sub-agent and workflow that runs, and for those that ended since the last
+  message of the person. A lone sub-agent the agent waits for has no panel: its
+  row says it all. The head counts every agent, those inside a workflow too
+  ("6 agents, 5 running, 1 done"). A line has the state, the description, what
+  it does now, and the tools, tokens and time.
+  - Only what the provider reported is shown. Of a running one the time counts
+    on from `started_at_ms`; one that is over shows its `duration_ms`, or no
+    time. A sub-agent with no `started_at_ms` and no sign of life is "Waiting".
+  - A sub-agent started by another is indented under it. Of a long list those
+    that are done fold into one line. When all is over the panel folds to its
+    head, and the next message takes it away.
+  - A click on a line shows that sub-agent or workflow; a second click goes back.
+  - A narrow pane leaves out the tokens, then the tools.
+- **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
+  phases in order, also those not started or not reached, each with its agents.
+  A click on an agent shows its task, its model, and its answer or error, as
+  far as the CLI reports them. What such an agent says and does is not in the
+  CLI's stream, so there is no transcript of it.
+- Agents that run in a terminal have no panel: their own screen shows what they
+  start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
-  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  pane (one agent pane, `data-tray="shown"`) the transcript, and a
+  workflow's view, wraps around it:
   what is level with the tray ends 24px to its left, what is under its
   bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval** (`Approval.tsx`): a `permission` item that is `pending` is a
@@ -2351,9 +2592,21 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `detail.type`: `diff` as a diff (`DiffView`) under the file's path,
   `content` as the path and the file's text, `command` as the whole command,
   `json` as the tool's name and its input. Without a `detail`, or with a
-  type the app does not know, it shows the target. Nothing is shortened in
+  type the app does not know, it shows the target. Above it are the `notes`,
+  the warnings among them in the warning colour ("Runs outside the
+  sandbox: …"). Nothing is shortened in
   silence: each block scrolls in a box of its own (with the arrow keys too),
-  and a `truncated` one says "There is more than is shown here."
+  and a `truncated` one says "There is more than is shown here." Such a
+  request has no Allow, no "Always allow" and no A or Y key, only Deny and
+  **Show all of it**, which loads the whole (`GET /permissions/{request_id}`)
+  in the same, taller, box. Allow comes once the end of it has been in sight.
+  When the daemon no longer has all of it, or it is too long to show, the card
+  says so and the request can only be denied. Under a text
+  of several lines is their number ("13 lines."), and under a box that scrolls
+  "Scroll to see all of it.", as scrollbars can hide themselves. Long lines
+  wrap. A character that does not show, or that turns the text around, is
+  written as its code (`‹U+202E›`, `lib/unseen.ts`; the daemon has the same
+  set in `core/src/unseen.rs`), in the "Always allow" buttons too.
   Deny opens a field, "Tell the agent what to do instead": Enter (or Deny)
   sends the denial, with what was written as its `message`, or with none;
   Escape (or Back) goes back to the two buttons. With the keyboard on one of
@@ -2415,7 +2668,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   gets one section per installed provider with "Default" only.
 - **A provider without a chat** (`chat: false`): the tab shows a terminal
   agent (`GET /sessions`, `TerminalEmbed`), or "Start <name>"
-  (`POST /sessions`) and, when signed out, "Sign in". There is no text bar.
+  (`POST /sessions`), with the effort picker beside it when the model picked has
+  levels, and, when signed out, "Sign in". There is no text bar.
   A terminal session is bound to its tab like a chat (`tab.ref` holds the
   session's id; `agentForTab`, AgentView.tsx): one session shows in one tab,
   the session a tab starts is that tab's, and a second agent tab can start a
@@ -2663,6 +2917,11 @@ Installed, sign-in unknown, Not installed) and offers:
 `ChatsPanel.tsx`, feature id `chats`. The settings are the daemon's: every
 window and device on that daemon shows the same.
 
+- **Chat or terminal**, for each installed agent besides Claude Code that can
+  run as a chat (now Codex): whether a new one is a chat or runs in a terminal
+  (`RunInChoice.tsx`, `runIn.ts`). Kept on this device, unlike the rest. The
+  store takes `chat` away from a provider that is to run in a terminal, so
+  everything that offers agents follows. A chat that is there stays one.
 - After how long an idle agent is shut down (10 minutes, 30 minutes, 1 hour,
   4 hours, 1 day, or never). See [Agents that sleep](#agents-that-sleep).
 - After how long an unused chat is deleted (never, 30 days, 90 days, 1 year).
