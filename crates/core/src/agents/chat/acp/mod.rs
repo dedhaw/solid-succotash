@@ -437,12 +437,8 @@ impl AcpCodec {
         let update = &params["update"];
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => self.streamed(update),
-<<<<<<< HEAD
             Some("tool_call" | "tool_call_update") => self.called(update),
-            // Not only we can change it. The next message sets it back.
-=======
             // Not only we can change it. It is set back at once.
->>>>>>> feat/agy-acp
             Some("current_mode_update") => {
                 self.asks = update["currentModeId"] == ASKS;
                 self.moved = !self.asks;
