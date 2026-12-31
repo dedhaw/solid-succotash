@@ -77,7 +77,7 @@ stylesheet with its component, `mobile.css` last.
 | `repo` | `RepoRef \| null` | The open repository (`id`, `name`, `path`, `provisional?`). `null` = welcome. |
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the newest agent session, or null), `status` (`idle \| working \| needs \| done`), `main`. |
+| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `workingSince` (ms since the epoch while `working` or `needs`, else null: for "working 2m"), `main`. Agents started in a terminal and chat sessions both count. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
@@ -100,7 +100,8 @@ stylesheet with its component, `mobile.css` last.
 | `focusPane(paneId)` | |
 | `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
 | `setTrayTab(tab)` | |
-| `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. The daemon only reports running/ended, so **`needs` must be set by whoever knows an agent is waiting** (the approvals work). |
+| `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
+| `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
 | `syncDaemon(entries, sessions)` | Called by `useWorkspaceSync`; features do not call it. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayVisible`,
@@ -109,7 +110,8 @@ hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
 `needs`; returns a new array, so do not use it as a selector) and
 `tabWorkspace(state, tab)` (the workspace an agent tab shows: its `ws`, else
-the selected one). `forgetDaemon()` is called by the sync when the window
+the selected one) and `describeWorktree(path)` (repository and branch of a
+worktree in any listed repository; not reactive). `forgetDaemon()` is called by the sync when the window
 switches daemon; `resetWorkspace()` is for tests.
 
 From `model.ts`: types `Tab`, `Pane`, `TabKind`, `Layout`, `LayoutPreset`,
@@ -235,15 +237,42 @@ hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
 machine, so there is no native folder picker) with the known repositories
 under it.
 
-### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: approvals PR)
+### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: attention)
 
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
 keeps the daemon status dot; the bar gets `.tb-has-repo` while a repository is
 open. Now: the switcher lists `repos`, has "Open a repository…" (or a path
 field where there is no folder dialog) and "Close repository", and shows
-`/ branch` while the sidebar is closed; the bell shows the `attention` count
-only. There is no layout menu (the design dropped it).
+`/ branch` while the sidebar is closed. There is no layout menu (the design
+dropped it).
+
+### Needs attention: `features/attention/` (+ `features/topbar/Bell.tsx`)
+
+Prefix `at-`, styles in `features/attention/attention.css` (not in
+`topbar.css`).
+
+- `sync.ts`: `useAttentionSync()`, mounted by the bell (one per workspace
+  window, none in pop-outs). It is the window's one `watchChats`: it keeps
+  `useAttention` current, calls `useWorkspace.syncChats`, and raises a system
+  notification when a request appears that nobody is looking at.
+- `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
+  `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
+  permission request, all repositories, oldest first), `harnessName(id,
+  names?)`, `wants(item)`, `ago(at, now)`. **Pending requests have one source,
+  the daemon's chat sessions**: the chat's Allow / Deny card and the
+  Environment tray's Agents tab stay consistent with the bell by reading the
+  same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
+  of their own.
+- `AttentionList.tsx`: the popover's rows; `goToAgent(worktree)` selects that
+  workspace (opening its repository if needed) and brings its agent tab to the
+  front.
+- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
+  what needs your attention").
+
+The system notification goes through the notifications feature's
+`showNative` in the one window where `announcesNatively()` is true, so it is
+said once however many windows are open; see docs/features/notifications.md.
 
 ### Environment tray: `features/environment/` (owner: environment PR; one file per tab)
 
@@ -294,7 +323,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 |---|---|---|---|---|
 | `core.js`, `base.css` | `ws-` | `app/workspace/*`, `app/tokens.css`, `app/shell.css`, `app/App.tsx` | Reduced-motion rule; `ws-*` keyframes | — (no agent simulation: real data) |
 | `sidebar.*` | `sb-` | `app/shell/Sidebar.tsx`, `app/shell/sidebar.css`, `features/sidebar/*`, `features/welcome/*` (`wl-`) | Pill ⇄ tray grow; footer buttons travel; rows rise in staggered; welcome fades/scales out; status dot pulse | Sliding selection highlight (`.sb-hl`); row enter/leave collapse; hover actions (Reveal, Close) |
-| `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label/switcher and `/ branch` fade in; menus pop | Label ⇄ switcher cross-slide; menus kept in the DOM to animate out; branch name swap; bell shake, badge pop; attention popover |
+| `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label/switcher and `/ branch` fade in; menus pop | Label ⇄ switcher cross-slide; menus kept in the DOM to animate out; branch name swap. Bell shake, badge pop, attention popover and its collapsing rows are done (`features/attention`) |
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast and modal enter | Toast/modal leave |
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
@@ -333,7 +362,7 @@ tab`, `Move this tab to a new pane on the right / below`
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.
-- Placeholders: the agent view, all three Environment bodies, the bell, the
+- Placeholders: the agent view, all three Environment bodies, the
   Terminals/Browsers sidebar lists, static (non-sliding) tab highlights, and
   tab dragging (not built).
 - `tests/bdd` drivers have not been updated to the new shell.

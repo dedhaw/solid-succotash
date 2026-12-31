@@ -12,6 +12,7 @@
  * - `sidebarHidden` mirrors `sidebarOpen` (both directions).
  */
 import { create } from "zustand";
+import type { ChatSession } from "../../features/agents/chat";
 import type { Session } from "../../features/agents/types";
 import type { RepoWorktrees } from "../../features/worktrees/api";
 import { getDaemon } from "../../lib/daemon";
@@ -51,6 +52,11 @@ export interface Workspace {
   /** Provider id of the newest agent session here, or null when there is none. */
   harness: string | null;
   status: WorkspaceStatus;
+  /**
+   * When the agent here began the work it is on (ms since the epoch), while
+   * `status` is `working` or `needs`; otherwise null. For "working 2m".
+   */
+  workingSince?: number | null;
   /** The repository's main worktree: always listed, cannot be closed. */
   main: boolean;
 }
@@ -112,6 +118,11 @@ export interface WorkspaceState extends PaneState {
   setWorkspaceStatus: (workspaceId: string, status: WorkspaceStatus | null) => void;
   /** Feeds the daemon's worktrees and agent sessions in. Called by `useWorkspaceSync`. */
   syncDaemon: (entries: RepoWorktrees[] | null, sessions: Session[] | null) => void;
+  /**
+   * Feeds the daemon's chat sessions in (every chat, any repository). Called
+   * by the attention feature's sync, the one watcher of chats for status.
+   */
+  syncChats: (chats: ChatSession[]) => void;
 }
 
 const STORAGE_KEY = "workspace.layout";
@@ -182,25 +193,77 @@ function baseName(path: string): string {
 // window shows, these are what it is worked out from.
 let entries: RepoWorktrees[] = [];
 let sessions: Session[] = [];
+let chats: ChatSession[] = [];
+/** When each chat that is working (or waiting on a person) began that turn, by chat id. */
+let chatSince: Record<string, number> = {};
 let statusOverrides: Record<string, WorkspaceStatus> = {};
+
+/** One agent in a worktree, started in a terminal or as a chat. */
+interface Run {
+  provider: string;
+  started: number;
+  status: WorkspaceStatus;
+  since: number;
+}
+
+const CHAT_STATUS: Record<ChatSession["status"], WorkspaceStatus> = {
+  idle: "idle",
+  working: "working",
+  needs: "needs",
+  done: "done",
+  failed: "done",
+};
+
+/** Every agent the daemon reported in a worktree, newest first. */
+function runsIn(path: string): Run[] {
+  const terminal = sessions
+    .filter((session) => samePath(session.worktree, path))
+    .map(
+      (session): Run => ({
+        provider: session.provider,
+        started: session.started_at_ms,
+        status: session.status === "running" ? "working" : "done",
+        since: session.started_at_ms,
+      }),
+    );
+  const chat = chats
+    .filter((session) => samePath(session.worktree, path))
+    .map(
+      (session): Run => ({
+        provider: session.provider,
+        started: session.started_at_ms,
+        // A request nobody answered yet is what "needs" means, whatever the status says.
+        status: session.pending.length > 0 ? "needs" : (CHAT_STATUS[session.status] ?? "idle"),
+        since: chatSince[session.id] ?? session.updated_at_ms,
+      }),
+    );
+  return [...terminal, ...chat].sort((a, b) => b.started - a.started);
+}
+
+function branchOf(worktree: RepoWorktrees["worktrees"][number]): string {
+  return worktree.branch ?? (worktree.head ? worktree.head.slice(0, 7) : "detached");
+}
 
 function workspacesOf(entry: RepoWorktrees): Workspace[] {
   return entry.worktrees
     .filter((worktree) => !worktree.bare && !worktree.prunable)
     .map((worktree): Workspace => {
-      const here = sessions
-        .filter((session) => samePath(session.worktree, worktree.path))
-        .sort((a, b) => b.started_at_ms - a.started_at_ms);
+      const here = runsIn(worktree.path);
       const newest = here[0];
+      // Someone waiting beats someone working; otherwise the newest agent says.
+      const waiting = here.find((run) => run.status === "needs");
+      const working = here.find((run) => run.status === "working");
+      const active = waiting ?? working;
       let status: WorkspaceStatus = "idle";
-      if (here.some((session) => session.status === "running")) status = "working";
-      else if (newest) status = "done";
+      if (active) status = active.status;
+      else if (newest) status = newest.status;
       return {
         id: worktree.path,
-        branch: worktree.branch ?? (worktree.head ? worktree.head.slice(0, 7) : "detached"),
+        branch: branchOf(worktree),
         path: worktree.path,
-        harness: newest?.provider ?? null,
+        harness: (active ?? newest)?.provider ?? null,
         status: statusOverrides[worktree.path] ?? status,
+        workingSince: active ? active.since : null,
         main: worktree.main,
       };
     })
@@ -222,6 +285,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.branch === other.branch &&
         workspace.harness === other.harness &&
         workspace.status === other.status &&
+        (workspace.workingSince ?? null) === (other.workingSince ?? null) &&
         workspace.main === other.main
       );
     })
@@ -341,6 +405,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       followWorktree(useShell.getState().activeWorktree);
       refreshWorkspaces();
     },
+    syncChats: (nextChats) => {
+      const since: Record<string, number> = {};
+      for (const chat of nextChats) {
+        if (chat.status === "working" || chat.status === "needs" || chat.pending.length > 0) {
+          since[chat.id] = chatSince[chat.id] ?? chat.updated_at_ms;
+        }
+      }
+      chats = nextChats;
+      chatSince = since;
+      refreshWorkspaces();
+    },
   };
 });
 
@@ -419,6 +494,20 @@ export const selectSidebarShown = (state: WorkspaceState): boolean =>
 /** The selected workspace. */
 export const selectWorkspace = (state: WorkspaceState): Workspace | undefined =>
   state.workspaces.find((workspace) => workspace.id === state.workspaceId);
+
+/**
+ * The repository and branch of a worktree the daemon listed, in any
+ * repository (not only the open one). Not reactive: read it while rendering
+ * something that already follows the daemon.
+ */
+export function describeWorktree(
+  path: string,
+): { repo: RepoRef; branch: string; main: boolean } | undefined {
+  const entry = entryOf(path);
+  const worktree = entry?.worktrees.find((candidate) => samePath(candidate.path, path));
+  if (!entry || !worktree) return undefined;
+  return { repo: { ...entry.repo }, branch: branchOf(worktree), main: worktree.main };
+}
 
 /** Workspaces whose agent is waiting for a person. Keep the result out of selectors: it is a new array. */
 export function attention(state: Pick<WorkspaceState, "workspaces">): Workspace[] {
@@ -505,6 +594,8 @@ followWorktree(useShell.getState().activeWorktree);
 export function forgetDaemon(): void {
   entries = [];
   sessions = [];
+  chats = [];
+  chatSince = {};
   statusOverrides = {};
   const { repo } = useWorkspace.getState();
   useWorkspace.setState({
@@ -517,6 +608,8 @@ export function forgetDaemon(): void {
 export function resetWorkspace(): void {
   entries = [];
   sessions = [];
+  chats = [];
+  chatSince = {};
   statusOverrides = {};
   useWorkspace.setState({
     repo: null,

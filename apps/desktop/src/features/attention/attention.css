@@ -1,0 +1,247 @@
+/* Needs attention: the bell, its count and the list behind it. Prefix at-.
+   Ported from the prototype's bell (design/prototype/css/topbar.css). */
+.at-anchor {
+  position: relative;
+  display: flex;
+}
+
+/* ---------- bell ---------- */
+.at-bell {
+  position: relative;
+}
+
+.at-bell-icon {
+  display: grid;
+  place-items: center;
+  transform-origin: 50% 15%;
+}
+
+.at-bell-icon.at-shake {
+  animation: at-shake 520ms var(--ease-in-out);
+}
+
+@keyframes at-shake {
+  20% {
+    transform: rotate(-16deg);
+  }
+  40% {
+    transform: rotate(13deg);
+  }
+  60% {
+    transform: rotate(-8deg);
+  }
+  80% {
+    transform: rotate(4deg);
+  }
+}
+
+.at-badge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--warn);
+  color: var(--accent-contrast);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--bg-sunken);
+  opacity: 0;
+  transform: scale(0.3);
+  pointer-events: none;
+  transition:
+    opacity var(--fast) ease,
+    transform var(--med) cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.at-badge.at-on {
+  opacity: 1;
+  transform: none;
+}
+
+/* The digit pops again each time the count changes. */
+.at-badge-digit {
+  display: block;
+  animation: at-digit var(--med) cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+@keyframes at-digit {
+  from {
+    transform: scale(0.4);
+  }
+}
+
+/* ---------- the list (kept in the DOM, opened with .at-open) ---------- */
+.at-pop {
+  top: 34px;
+  right: -4px;
+  z-index: 6;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 16px;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  transform-origin: top right;
+  animation: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px) scale(0.97);
+  pointer-events: none;
+  transition:
+    opacity var(--fast) var(--ease),
+    transform var(--fast) var(--ease),
+    visibility 0s linear var(--fast);
+}
+
+.at-pop.at-open {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+
+.at-pop:focus {
+  outline: none;
+}
+
+.at-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px 8px;
+}
+
+.at-heading {
+  font-weight: 600;
+}
+
+.at-count {
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.at-empty {
+  padding: 8px;
+  color: var(--text-muted);
+  animation: ws-fade var(--med) var(--ease);
+}
+
+.at-foot {
+  padding: 10px 8px 4px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.at-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.at-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: var(--bg-hover);
+  overflow: hidden;
+  animation: ws-rise var(--med) var(--ease);
+  transition:
+    height var(--med) var(--ease),
+    margin var(--med) var(--ease),
+    opacity var(--fast) ease,
+    transform var(--med) var(--ease);
+}
+
+.at-item:last-child {
+  margin-bottom: 0;
+}
+
+/* The row's height goes to 0 from script, which knows what it was. */
+.at-item[data-leaving] {
+  margin-bottom: 0;
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+.at-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 10px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition: background-color var(--fast) ease;
+}
+
+.at-body:hover {
+  background: var(--bg-active);
+}
+
+.at-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.at-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.at-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.at-what {
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.at-target {
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.at-where {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.at-actions {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 10px 27px;
+}

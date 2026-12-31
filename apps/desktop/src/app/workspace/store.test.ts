@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import type { ChatSession } from "../../features/agents/chat";
 import type { Session } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { useShell } from "../store";
 import {
   attention,
+  describeWorktree,
   forgetDaemon,
   resetWorkspace,
   selectSidebarShown,
@@ -264,5 +266,92 @@ describe("panes, tabs and trays", () => {
     expect(workspace().layout).toBe("rows2");
     expect(workspace().panes).toEqual(saved);
     expect(workspace().tree).toEqual(tree);
+  });
+});
+
+const chat = (
+  worktreePath: string,
+  status: ChatSession["status"],
+  overrides: Partial<ChatSession> = {},
+): ChatSession => ({
+  id: "c1",
+  provider: "codex",
+  worktree: worktreePath,
+  title: "",
+  status,
+  running: true,
+  model: null,
+  cost_usd: null,
+  pending:
+    status === "needs"
+      ? [{ request_id: "r1", item_id: "i1", tool: "Bash", kind: "command", target: "ls", at_ms: 5 }]
+      : [],
+  subagents: [],
+  started_at_ms: 10,
+  updated_at_ms: 10,
+  seq: 1,
+  ...overrides,
+});
+
+describe("chat sessions", () => {
+  const login = () =>
+    workspace().workspaces.find((candidate) => candidate.id === "/code/app-login");
+
+  beforeEach(() => workspace().openRepo("r1"));
+
+  it("give a workspace its status, harness and when the work began", () => {
+    workspace().syncChats([chat("/code/app-login", "working", { updated_at_ms: 40 })]);
+    expect(login()).toMatchObject({ status: "working", harness: "codex", workingSince: 40 });
+
+    // Waiting for a person is part of the same stretch of work.
+    workspace().syncChats([chat("/code/app-login", "needs", { updated_at_ms: 90 })]);
+    expect(login()).toMatchObject({ status: "needs", workingSince: 40 });
+    expect(attention(workspace()).map((candidate) => candidate.id)).toEqual(["/code/app-login"]);
+
+    workspace().syncChats([chat("/code/app-login", "working", { updated_at_ms: 120 })]);
+    expect(login()).toMatchObject({ status: "working", workingSince: 40 });
+
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 200 })]);
+    expect(login()).toMatchObject({ status: "done", workingSince: null });
+
+    // The next turn is timed from its own start.
+    workspace().syncChats([chat("/code/app-login", "working", { updated_at_ms: 300 })]);
+    expect(login()).toMatchObject({ status: "working", workingSince: 300 });
+
+    workspace().syncChats([chat("/code/app-login", "failed")]);
+    expect(login()?.status).toBe("done");
+    workspace().syncChats([chat("/code/app-login", "idle")]);
+    expect(login()?.status).toBe("idle");
+    workspace().syncChats([]);
+    expect(login()).toMatchObject({ status: "idle", harness: null });
+  });
+
+  it("count together with agents started in a terminal", () => {
+    // A finished terminal agent, then a chat that waits: the chat wins.
+    workspace().syncDaemon(null, [session("/code/app-login", "finished", 1)]);
+    workspace().syncChats([chat("/code/app-login", "needs")]);
+    expect(login()).toMatchObject({ status: "needs", harness: "codex" });
+
+    // A chat that is done, and a newer terminal agent still running.
+    workspace().syncChats([chat("/code/app-login", "done")]);
+    workspace().syncDaemon(null, [session("/code/app-login", "running", 50)]);
+    expect(login()).toMatchObject({ status: "working", harness: "claude", workingSince: 50 });
+  });
+
+  it("are forgotten with the daemon", () => {
+    workspace().syncChats([chat("/code/app-login", "needs")]);
+    forgetDaemon();
+    workspace().syncDaemon([APP, SITE], []);
+    expect(login()?.status).toBe("idle");
+  });
+
+  it("describeWorktree names the repository and branch of any listed worktree", () => {
+    expect(describeWorktree("/code/site")).toMatchObject({
+      repo: { id: "r2", name: "site" },
+      branch: "main",
+      main: true,
+    });
+    expect(describeWorktree("/code/app-login/")?.branch).toBe("feat/login");
+    expect(describeWorktree("/elsewhere")).toBeUndefined();
   });
 });
