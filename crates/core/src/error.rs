@@ -6,6 +6,9 @@ pub enum Error {
     NotFound(String),
     #[error("invalid request: {0}")]
     Invalid(String),
+    /// The daemon got no answer from itself at an address a client gave.
+    #[error("{0}")]
+    OwnAddress(String),
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
     #[error(transparent)]
