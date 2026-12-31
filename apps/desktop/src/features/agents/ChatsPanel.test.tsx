@@ -149,7 +149,13 @@ describe("deleting old chats", () => {
   it("does not turn it on when the daemon cannot say what would go", async () => {
     render(<ChatsPanel />);
     await deleting();
-    api.mockRejectedValueOnce(new Error("offline"));
+    // Only the question about 30 days fails: the list below asks the daemon
+    // too, and "whichever request comes next" could be that one.
+    const answer = api.getMockImplementation();
+    api.mockImplementation(async (path: string, options?: object) => {
+      if (path === "/api/agents/chat-cleanup?days=30") throw new Error("offline");
+      return answer?.(path, options);
+    });
     await userEvent.selectOptions(await deleting(), "30 days");
     expect((await screen.findByRole("alert")).textContent).toBe("offline");
     expect(settings.delete_unused_days).toBe(0);

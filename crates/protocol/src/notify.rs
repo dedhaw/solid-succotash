@@ -24,6 +24,9 @@ pub struct Notification {
     pub level: Level,
     /// What raised it: `agents`, `terminal`, `external` or `test`.
     pub source: String,
+    /// Id of the agent's provider, for one that `agents` raised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub ts_ms: u64,
     pub read: bool,
@@ -178,6 +181,7 @@ mod tests {
             body: "b".into(),
             level: Level::Error,
             source: "agents".into(),
+            provider: Some("claude".into()),
             ts_ms: 1,
             read: false,
         };

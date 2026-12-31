@@ -4278,7 +4278,7 @@ describe("a chat's title", () => {
     expect(tab.querySelector(".ag-tab-chat")).toHaveTextContent("Fix the redirect");
     expect(tab.querySelector(".st-tab-title")).toHaveAttribute(
       "title",
-      "Claude Code: Fix the redirect",
+      "Claude Code: Fix the redirect\nModel: Default",
     );
     // The model menu's button is still the tab's.
     expect(screen.getByRole("button", { name: "Change model" })).toBeInTheDocument();
@@ -4292,7 +4292,32 @@ describe("a chat's title", () => {
     bind(chat({ status: "idle", title: "Claude Code" }));
     await ready();
     expect(document.querySelector(".ag-tab-chat")).toBeNull();
-    expect(document.querySelector(".st-tab-title")).not.toHaveAttribute("title");
+    expect(document.querySelector(".st-tab-title")).toHaveAttribute(
+      "title",
+      "Claude Code\nModel: Default",
+    );
+  });
+
+  it("comes after the harness, the model it reports and the arrow, which are together", async () => {
+    // Asked for Opus; the agent says that it runs another.
+    bind(
+      chat({
+        status: "idle",
+        title: "Fix the redirect",
+        running: true,
+        requested_model: "opus",
+        model: "claude-sonnet-5-5",
+      }),
+    );
+    await ready();
+    const tab = screen.getByTestId(`view-${onlyTab().id}`);
+    const arrow = screen.getByRole("button", { name: "Change model" });
+    expect(arrow.previousElementSibling).toHaveClass("ag-tab-model");
+    expect(arrow.previousElementSibling).toHaveTextContent("Sonnet 5.5");
+    expect(arrow.previousElementSibling?.previousElementSibling).toHaveTextContent("Claude Code");
+    expect(arrow.nextElementSibling).toBe(tab.querySelector(".ag-tab-chat"));
+    // The selector on the text bar says the same.
+    expect(selector("Claude Code, Sonnet 5.5")).toHaveTextContent("Claude CodeSonnet 5.5");
   });
 
   it("changes with /rename, which starts from the title in use when none is given", async () => {
