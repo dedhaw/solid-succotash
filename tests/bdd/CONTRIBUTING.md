@@ -127,6 +127,11 @@ for the `claude` CLI on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the
 head of that file lists what it answers. It asks no model and touches no
 account. `drivers/web/chat.ts` talks to it in the agent tab.
 
+**No real agent CLI.** The daemons run on your computer, not in a microVM. On a
+Mac they run in a sandbox that cannot read the agent CLIs installed on it, nor
+their sign-ins, and `scripts/bdd.sh` stops before anything runs if a daemon
+finds one that is not a stand-in. A stand-in has `stand-in` in its version.
+
 | Range | Area |
 |---|---|
 | 01-04 | the baseline scenarios |

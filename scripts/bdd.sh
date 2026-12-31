@@ -155,6 +155,29 @@ for tool in tailscale zerotier-cli netbird; do
   chmod +x "$WORK/vpn/$tool"
 done
 printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
+# A message to a real agent CLI is paid for, and may show an account. The daemon
+# looks for one in Homebrew's folder and the like, whatever its PATH says
+# (crates/core/src/path.rs), so a stand-in does not keep it away. On a Mac the
+# daemons run in a sandbox that cannot read a real one, nor its sign-in.
+# Elsewhere the check below stops the run when there is one.
+BOX=()
+if command -v sandbox-exec >/dev/null; then
+  hidden=""
+  hide() { hidden="$hidden($1 \"$2\")"; }
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    for cli in claude codex gemini opencode agy; do
+      hide literal "$dir/$cli"
+      [ ! -e "$dir/$cli" ] || hide literal "$(realpath "$dir/$cli")"
+    done
+  done < <(printf '%s\n' "$PATH" | tr ':' '\n'
+    printf '%s\n' /opt/homebrew/bin /usr/local/bin \
+      "$HOME"/{.local,.cargo,.bun,.npm-global,.opencode}/bin)
+  for secret in .claude .claude.json .codex .gemini .config/opencode .local/share/opencode Library/Keychains; do
+    hide subpath "$HOME/$secret"
+  done
+  BOX=(sandbox-exec -p "(version 1)(allow default)(deny file-read* file-write* process-exec* $hidden)")
+fi
 say "starting workspaced on $HOST:$DAEMON_PORT"
 # The token goes in through the environment, never the command line, so it
 # does not show up in `ps`.
@@ -163,7 +186,7 @@ say "starting workspaced on $HOST:$DAEMON_PORT"
 serve() { # port, data dir
   HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
     WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
-    exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
+    exec ${BOX[@]+"${BOX[@]}"} "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
 }
 # What must not be in there: this computer's names, its addresses, the home path.
 real_facts() {
@@ -197,11 +220,21 @@ made_up() { # url
     fi
   done
 }
+# Every agent CLI a daemon finds has to be a stand-in, which says so in its version.
+stand_ins() { # url
+  local real
+  real="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
+    curl -fsS --max-time 60 -H @- "$1/api/agents/providers" |
+    node -p 'JSON.parse(fs.readFileSync(0)).filter((cli) => cli.installed && !/stand-in/.test(cli.version))
+      .map((cli) => cli.id).join(" ")')" || die "a daemon does not say which agent CLIs it finds."
+  [ -z "$real" ] || die "a daemon finds a real agent CLI, which a scenario could send a message to: $real"
+}
 real_machine="shows this computer's own name, address or VPN, which would end up in the screenshots."
 serve "$DAEMON_PORT" "$WORK/data" >"$WORK/daemon.log" 2>&1 &
 DAEMON_PID=$!
 wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
 made_up "http://$HOST:$DAEMON_PORT" || die "the daemon $real_machine"
+stand_ins "http://$HOST:$DAEMON_PORT"
 
 # The spare daemons: one per scenario that restarts its machine's daemon,
 # which the shared one cannot be. Each is stopped (SIGTERM, as a reboot does)
@@ -236,6 +269,7 @@ for n in "${SPARES[@]}"; do
   url="http://$HOST:$((DAEMON_PORT + n))"
   wait_for "$url/health" "Spare daemon $n" "$dir/daemon.log"
   made_up "$url" || die "spare daemon $n $real_machine"
+  stand_ins "$url"
   url="http://$MACHINE_HOST:$((DAEMON_PORT + n))"
   export "BDD_SPARE_${n}_URL=$url"
   SPARE_FACTS="$SPARE_FACTS${SPARE_FACTS:+,}\"spare-$n\":{\"url\":\"$url\",\"dir\":\"$dir\"}"
