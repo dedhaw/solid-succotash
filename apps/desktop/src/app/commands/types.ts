@@ -21,6 +21,11 @@ export interface Command {
   keywords?: string[];
   /** False hides it from the palette and turns its shortcut off. Default true. */
   enabled?: boolean;
+  /**
+   * Covers its keys still work over (see `covers.ts`). What is behind Settings,
+   * the palette or a dialog cannot be seen, so by default no key acts on it.
+   */
+  over?: ("settings" | "palette")[];
   run: () => void | Promise<void>;
 }
 

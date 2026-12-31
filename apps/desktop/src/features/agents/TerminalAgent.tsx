@@ -10,6 +10,8 @@ import { LoaderMark } from "../../app/ui/Loader";
 import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { useAgentData } from "./agentData";
 import { startLogin, startSession } from "./api";
+import { EffortPick } from "./EffortPick";
+import { effortLevels } from "./effort";
 import { beginStart } from "./starting";
 import type { Provider, Session } from "./types";
 
@@ -55,6 +57,11 @@ export function TerminalAgent({
   const loadSessions = useAgentData((state) => state.loadSessions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const models = useAgentData((state) => state.models);
+  const levels = effortLevels(models, provider.id, model ?? null);
+  const [picked, setPicked] = useState<string | null>(null);
+  // Another model may not have the level that was picked.
+  const effort = picked !== null && levels.includes(picked) ? picked : null;
 
   if (session) {
     return (
@@ -80,6 +87,7 @@ export function TerminalAgent({
         provider: provider.id,
         worktree,
         ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
       });
       await loadSessions();
       onStarted?.(started);
@@ -118,6 +126,7 @@ export function TerminalAgent({
             {busy || sessions === null ? <LoaderMark /> : null}
             Start {provider.name}
           </button>
+          <EffortPick levels={levels} current={effort} onPick={setPicked} />
           {provider.can_login && provider.auth === "signed_out" ? (
             <button type="button" className="ws-btn ws-btn-lg" onClick={signIn}>
               Sign in

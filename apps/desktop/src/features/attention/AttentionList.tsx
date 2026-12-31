@@ -20,7 +20,7 @@ import {
 import { DaemonError } from "../../lib/daemon";
 import { reveal } from "../../lib/unseen";
 import { AgentLogo } from "../agents/AgentLogo";
-import { answerPermission, type PermissionDecision } from "../agents/chat";
+import { answerPermission, markChatSeen, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
 import { type AttentionItem, ago, harnessName, useAttention, wants } from "./store";
 
@@ -168,7 +168,7 @@ function Row({
       data-session={item.sessionId}
     >
       <button type="button" className="at-body" title="Go to workspace" onClick={onGo}>
-        <span className="at-dot" aria-hidden="true" />
+        <span className="at-dot" data-finished={item.finished} aria-hidden="true" />
         <AgentLogo name={harness} />
         <span className="at-text">
           <span className="at-title">{item.title || `${harness} needs you`}</span>
@@ -223,11 +223,14 @@ function Row({
 
 export function AttentionList({
   items,
+  finished = [],
   open,
   onGo,
   onAnswered,
 }: {
   items: AttentionItem[];
+  /** Chats that finished and nobody has looked at (`finishedItems`). */
+  finished?: AttentionItem[];
   /** The popover is showing: only then does "3m ago" need to keep time. */
   open: boolean;
   /** A row was clicked: the workspace is on screen now. */
@@ -236,6 +239,7 @@ export function AttentionList({
   onAnswered: () => void;
 }) {
   const rows = useLingering(items);
+  const finishedRows = useLingering(finished);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -246,6 +250,19 @@ export function AttentionList({
   }, [open]);
 
   const count = items.length;
+  const draw = ({ item, leaving }: { item: AttentionItem; leaving: boolean }) => (
+    <Row
+      key={item.key}
+      item={item}
+      leaving={leaving}
+      now={now}
+      onGo={() => {
+        goToAgent(item);
+        onGo();
+      }}
+      onAnswered={onAnswered}
+    />
+  );
   return (
     <>
       {count > 0 ? (
@@ -254,23 +271,29 @@ export function AttentionList({
           <span className="at-count">{count === 1 ? "1 task" : `${count} tasks`}</span>
         </div>
       ) : null}
-      <div className="at-list">
-        {rows.map(({ item, leaving }) => (
-          <Row
-            key={item.key}
-            item={item}
-            leaving={leaving}
-            now={now}
-            onGo={() => {
-              goToAgent(item);
-              onGo();
+      <div className="at-list">{rows.map(draw)}</div>
+      {finished.length > 0 ? (
+        <div className="at-head">
+          <span className="at-heading">Finished, not looked at yet</span>
+          <button
+            type="button"
+            className="ws-btn"
+            onClick={() => {
+              onAnswered();
+              for (const item of finished) {
+                markChatSeen(item.sessionId).catch(() => toast("Could not mark that agent."));
+              }
             }}
-            onAnswered={onAnswered}
-          />
-        ))}
-      </div>
-      {count > 0 ? (
-        <div className="at-foot">Agents that are working or done don't show up here.</div>
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
+      <div className="at-list">{finishedRows.map(draw)}</div>
+      {count > 0 || finished.length > 0 ? (
+        <div className="at-foot">
+          Agents that are working, or done and looked at, don't show up here.
+        </div>
       ) : (
         <div className="at-empty">Nothing needs you</div>
       )}

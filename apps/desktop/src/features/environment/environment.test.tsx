@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useOverlays } from "../../app/overlays";
@@ -213,6 +213,24 @@ describe("Files", () => {
     await userEvent.click(folder);
     expect(folder).toHaveAttribute("aria-expanded", "false");
     expect(folder.parentElement?.querySelector(".env-kids")).toHaveAttribute("inert");
+  });
+
+  it("adds files dropped on a folder, and at the top of an empty worktree", async () => {
+    const drop = {
+      dataTransfer: { types: ["Files"], files: [new File(["x"], "a.png")], items: [] },
+    };
+    routes["POST /api/fs/add"] = (call) => ({ path: call.query.path, size: 1, modified_ms: 1 });
+    const { unmount } = render(<EnvTray shown />);
+    fireEvent.drop(await page("files").findByRole("button", { name: "app" }), drop);
+    expect(await page("files").findByRole("button", { name: "page.tsx" })).toBeInTheDocument();
+    const added = () => calls.filter((call) => call.path === "/api/fs/add").at(-1)?.query;
+    expect(added()).toEqual({ root: "/code/app", path: "app/a.png" });
+    unmount();
+
+    routes["GET /api/fs/tree"] = () => ({ path: "", entries: [], truncated: false });
+    render(<EnvTray shown />);
+    fireEvent.drop(await page("files").findByText("No files"), drop);
+    await waitFor(() => expect(added()).toEqual({ root: "/code/app", path: "a.png" }));
   });
 
   it("marks what is uncommitted: files, and the folders that hold them", async () => {

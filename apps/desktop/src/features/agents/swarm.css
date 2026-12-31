@@ -1,0 +1,272 @@
+/* What the agent has at work (SwarmPanel.tsx) and a workflow's view (Workflow.tsx).
+   Prefixes sw- and wf-. Motion is cut by the rule in app/shell.css. */
+.sw {
+  margin: 0 0 8px;
+  overflow: hidden;
+  container-type: inline-size;
+  border-radius: 12px;
+  background: var(--ag-bar);
+  color: var(--text-muted);
+  font: 12px var(--font-ui);
+  animation: ws-rise var(--med) var(--ease);
+}
+
+.sw-head,
+.sw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sw-head {
+  height: 32px;
+  padding: 0 12px;
+}
+
+.sw-title {
+  flex: none;
+  color: var(--text);
+}
+
+.sw-counts {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sw-chev {
+  flex: none;
+  opacity: 0.7;
+  transform: rotate(-90deg);
+  transition: transform var(--fast) ease;
+}
+
+.sw-head[aria-expanded="true"] .sw-chev {
+  transform: none;
+}
+
+.sw-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.sw-dot[data-state="running"] {
+  background: var(--pop);
+  animation: ws-pulse 1.2s ease-in-out infinite;
+}
+
+/* Not begun: a ring, so it is not only the colour that tells it apart. */
+.sw-dot[data-state="waiting"],
+.sw-dot[data-state="pending"],
+.sw-dot[data-state="skipped"] {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--dim);
+}
+
+.sw-dot[data-state="done"] {
+  background: var(--ok);
+}
+
+.sw-dot[data-state="failed"],
+.sw-dot[data-state="denied"] {
+  background: var(--danger);
+}
+
+.sw-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--med) var(--ease);
+}
+
+.sw-fold[data-open] {
+  grid-template-rows: 1fr;
+}
+
+/* However many there are, the chat keeps most of the pane. */
+.sw-list {
+  min-height: 0;
+  max-height: min(232px, 30vh);
+  margin: 0;
+  padding: 0 6px;
+  overflow: hidden auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.sw-list > li:last-child {
+  padding-bottom: 6px;
+}
+
+.sw-row {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+}
+
+.sw-head:focus-visible,
+.sw-row:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+.sw-row:hover,
+.sw-row[aria-current] {
+  background: var(--ag-chip);
+}
+
+.sw-row:disabled {
+  cursor: default;
+}
+
+.sw-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-soft);
+}
+
+.sw-row[data-state="waiting"] .sw-name {
+  color: var(--text-muted);
+}
+
+.sw-word {
+  flex: none;
+}
+
+.sw-row[data-state="failed"] .sw-word,
+.sw-row[data-state="denied"] .sw-word {
+  color: var(--danger);
+}
+
+/* What it does now: the first to give way. */
+.sw-now {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-faint);
+}
+
+.sw-figures {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.sw-time {
+  min-width: 26px;
+  text-align: right;
+}
+
+/* ---------- a workflow's view ---------- */
+.wf-sum {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text-muted);
+  font: 12px var(--font-ui);
+}
+
+.wf-what {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.wf-phase {
+  container-type: inline-size;
+  margin-top: 18px;
+  color: var(--text-muted);
+  font: 12px var(--font-ui);
+}
+
+.wf-phase-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  padding: 0 6px;
+  font: inherit;
+}
+
+.wf-phase-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.wf-phase-how {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.wf-agent {
+  padding-left: 14px;
+}
+
+.wf-detail {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 2px 6px 10px 20px;
+  line-height: 1.5;
+}
+
+.wf-detail dt {
+  color: var(--text-faint);
+}
+
+.wf-detail dd {
+  margin: 0;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.wf-none {
+  margin: 14px 0 0;
+  color: var(--text-faint);
+  font: 12px var(--font-ui);
+}
+
+/* A narrow pane or a phone: the time says most in the least room. All of it
+   is in the view a row opens. */
+@container (max-width: 560px) {
+  .sw-tokens {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .sw-tools {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .wf-sum {
+    flex-direction: column;
+    gap: 6px;
+  }
+}
