@@ -12,9 +12,11 @@
 @keyframes ld-glance{0%,100%{transform:translateX(-2px)}50%{transform:translateX(2px)}}
 @media (prefers-reduced-motion: reduce){.ld-box,.ld-eye,.ld-pupil,.ld-rise,.ld-glance{animation:none}}</style>
 <path d="M44.37 51V27.4a9.44 9.44 0 0 1 18.88 0v2.5a1.64 1.64 0 0 0 3.28 0v-2.5a9.44 9.44 0 0 1 18.88 0V51a5.300 5.300 0 0 1-5.300 5.300H49.670a5.300 5.300 0 0 1-5.300-5.300z" fill="#ecdcbd"/>
-<g class=""><ellipse cx="53.81" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
+<g class="ld-eye"><ellipse cx="53.81" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
 <rect class="ld-glance" x="49.45" y="27.47" width="8.73" height="3.94" rx="1.97" fill="#1b1917"/>
-</g><g class=""><ellipse cx="75.98" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
+</g><g class="ld-eye"><ellipse cx="75.98" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
 <rect class="ld-glance" x="71.61" y="27.47" width="8.73" height="3.94" rx="1.97" fill="#1b1917"/>
-</g>
+</g><path d="M57.500 47.200q7.400 -1.500 14.800 0" fill="none" stroke="#1b1917" stroke-width="2.400" stroke-linecap="round"/>
+<circle cx="62.700" cy="40.600" r="1.150" fill="#1b1917"/>
+<circle cx="67.100" cy="40.600" r="1.150" fill="#1b1917"/>
 </svg>
