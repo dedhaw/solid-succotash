@@ -40,7 +40,26 @@ expect pass "a comment starts nothing" $new '// not command.spawn()'
 expect pass "test files are not looked at" crates/daemon/tests/api.rs 'command.spawn()?;'
 expect pass "nor are tests inside a file" $new '#[cfg(all(test, unix))]' 'mod tests {' 'command.spawn()?;' '}'
 expect fail "but what follows a test file's name is" $new '#[cfg(test)]' 'mod tests;' 'command.spawn()?;'
-expect pass "a known place may have what it has" crates/core/src/agents/runner.rs 'command.spawn()?;'
-expect fail "but not one more" crates/core/src/agents/runner.rs 'command.spawn()?;' 'other.spawn()?;'
+expect fail "what follows an inline test module is" $new '#[cfg(test)]' 'mod tests {' '    fn a() {' \
+  '        command.spawn()?;' '    }' '}' 'fn b() {' '    command.spawn()?;' '}'
+
+for start in 'Command::new("x").status()?;' 'let status = cmd.status()?;' 'Command::spawn(&mut c)?;' \
+  'std::process::Command::output(&mut c)?;' 'let (reader, writer) = pipe()?;' \
+  'let ends = tokio::net::unix::pipe::pipe()?;' 'pub async fn go() { command.spawn()?; }'; do
+  expect fail "seen: $start" $new "$start"
+done
+for other in 'let status = self.status();' 'let runtime = spawn(work);' 'let status = output.status;' \
+  'let made = my_pipe();' 'let light = lamp.status(); // not a program'; do
+  expect pass "no start: $other" $new "$other"
+done
+
+runner=crates/core/src/agents/runner.rs
+expect pass "a known function may have what it has" $runner 'fn knows_flag() {' '    command.spawn()?;' '}'
+expect fail "but not one more" $runner 'fn knows_flag() {' '    command.spawn()?;' '    other.spawn()?;' '}'
+expect fail "nor may another function of the file" $runner 'fn knows_flag() {' '    command.spawn()?;' '}' \
+  '' '    pub(super) async fn new() {' '        command.spawn()?;' '    }'
+expect fail "nor the same function of another file" $new 'fn knows_flag() {' '    command.spawn()?;' '}'
+expect fail "fewer than listed is a list to shorten" $runner 'fn knows_flag() {' '    process::spawn(&mut command)?;' '}'
+expect pass "a listed function that is not there yet is fine" $runner 'fn other() {}'
 
 [ "$failures" -eq 0 ]
