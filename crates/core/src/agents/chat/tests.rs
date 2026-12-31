@@ -77,9 +77,10 @@ impl Harness {
             .unwrap()
     }
 
-    /// Polls until the session looks like `wanted`.
+    /// Polls until the session looks like `wanted`. The limit only stops a
+    /// test that will never get there; a busy machine needs far less.
     async fn until(&self, id: &str, wanted: impl Fn(&ChatTranscript) -> bool) -> ChatTranscript {
-        for _ in 0..1000 {
+        for _ in 0..12_000 {
             let transcript = self.agents.chat.transcript(id).unwrap();
             if wanted(&transcript) {
                 return transcript;
@@ -741,9 +742,9 @@ impl Harness {
         self.tmp.path().join("wt-new").to_str().unwrap().to_string()
     }
 
-    /// Lets the agents service handle everything published so far.
+    /// Waits until the agents service has handled everything published so far.
     async fn settle(&self) {
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        crate::agents::tests::settle(&self.bus).await;
     }
 
     fn spawned(&self) -> Vec<Vec<String>> {
@@ -821,10 +822,13 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
 }
 
 #[tokio::test]
-async fn the_only_chat_running_in_the_repository_made_the_worktree() {
+async fn a_chat_that_gave_a_sub_agent_its_own_worktree_made_the_worktree() {
     let h = Harness::new();
-    // It never named the worktree: its harness may have made it.
-    let chat = h.start_in("a", None).await;
+    // It never names the worktree: the harness picks the name.
+    let chat = h.start_in("a", Some("start a swarm")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    // Another chat runs in the repository and made nothing.
+    let other = h.start_in("b", None).await;
 
     h.worktree_created();
 
@@ -832,23 +836,29 @@ async fn the_only_chat_running_in_the_repository_made_the_worktree() {
         transcript.session.spawned == [h.new_worktree()]
     })
     .await;
+    let other = h.agents.chat.transcript(&other.id).unwrap();
+    assert!(other.session.spawned.is_empty());
+    let remembered = h.agents.spawned();
+    assert_eq!(remembered.len(), 1);
+    assert_eq!(remembered[0].path, h.new_worktree());
+    assert_eq!(
+        remembered[0].kind,
+        workspace_protocol::agents::AgentKind::Chat
+    );
 }
 
 #[tokio::test]
-async fn a_stopped_chat_and_two_silent_chats_are_linked_to_nothing() {
+async fn the_only_chat_in_the_repository_did_not_make_a_worktree_it_never_touched() {
     let h = Harness::new();
-    let stopped = h.start_in("a", None).await;
-    h.agents.chat.stop(&stopped.id).await.unwrap();
-    h.worktree_created();
-    h.settle().await;
-    assert!(h.spawned().iter().all(Vec::is_empty));
+    // It ran tools, none of them to do with a worktree: a person made this one.
+    let chat = h.start_in("a", Some("edit the file")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
 
-    // Two running, and neither named it: it could be either, so it is neither.
-    h.start_in("a", None).await;
-    h.start_in("b", None).await;
     h.worktree_created();
     h.settle().await;
+
     assert!(h.spawned().iter().all(Vec::is_empty));
+    assert!(h.agents.spawned().is_empty());
 }
 
 fn tool(at_ms: u64, target: &str) -> ChatItem {

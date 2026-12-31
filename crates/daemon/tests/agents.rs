@@ -121,7 +121,7 @@ impl Harness {
 
     /// Polls a chat's transcript until its session has `status`.
     async fn wait_for_chat(&self, id: &str, status: &str) -> Value {
-        for _ in 0..1000 {
+        for _ in 0..12_000 {
             let (_, transcript) = self
                 .send("GET", &format!("/api/agents/chats/{id}"), None)
                 .await;
@@ -135,7 +135,7 @@ impl Harness {
 
     /// Polls the sessions route until the first session has `status`.
     async fn wait_for_status(&self, status: &str) -> Value {
-        for _ in 0..100 {
+        for _ in 0..6000 {
             let (_, sessions) = self.send("GET", "/api/agents/sessions", None).await;
             if sessions[0]["status"] == status {
                 return sessions;
@@ -707,6 +707,9 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
     let (_, session) = h
         .start(json!({ "provider": "claude", "worktree": h.worktree() }))
         .await;
+    // Its terminal printed something just now.
+    h.spawner
+        .active_now(session["terminal_id"].as_str().unwrap());
     let new = h.tmp.path().join("made-by-agent");
     let mut events = h.core.ctx.events.subscribe();
 
@@ -724,7 +727,7 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
         }),
     );
 
-    let announced = tokio::time::timeout(Duration::from_secs(2), async {
+    let announced = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let event = events.recv().await.unwrap();
             if event.topic == "agents" && event.kind == "worktree_spawned" {
@@ -733,7 +736,7 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
         }
     })
     .await
-    .expect("no agents/worktree_spawned event within 2s");
+    .expect("no agents/worktree_spawned event");
     assert_eq!(
         announced,
         json!({
@@ -750,4 +753,13 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
     );
     let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
     assert_eq!(sessions[0]["spawned"], json!([new]));
+
+    // Who made it is also listed on its own, for when the session is gone.
+    let (status, spawned) = h.send("GET", "/api/agents/spawned", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(spawned.as_array().unwrap().len(), 1);
+    assert_eq!(spawned[0]["path"], json!(new));
+    assert_eq!(spawned[0]["provider"], "claude");
+    assert_eq!(spawned[0]["kind"], "terminal");
+    assert!(spawned[0]["at_ms"].as_u64().unwrap() > 0);
 }

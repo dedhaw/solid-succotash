@@ -1,15 +1,16 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "../../features/agents/types";
+import type { Session, SpawnedWorktree } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import { useOverlays } from "../overlays";
 import { Overlays } from "../overlays/Overlays";
 import { useShell } from "../store";
+import { focusedTab } from "./model";
 import { resetWorkspace, useWorkspace } from "./store";
-import { useWorkspaceSync } from "./sync";
+import { SPAWN_SETTLE_MS, useWorkspaceSync } from "./sync";
 
 const events = vi.hoisted(() => ({ handlers: new Set<(event: DaemonEvent) => void>() }));
 vi.mock("../../lib/events", () => ({
@@ -48,6 +49,7 @@ const CART = worktree("/code/app-cart", "fix/cart");
 /** What the fake daemon answers; a test changes it, then sends the event. */
 let listed: RepoWorktrees[] = [];
 let sessions: Session[] = [];
+let remembered: SpawnedWorktree[] = [];
 let asked: string[] = [];
 
 const app = (...worktrees: Worktree[]): RepoWorktrees => ({
@@ -84,6 +86,12 @@ const spawned = (path: string, branch: string | null, from = "/code/app") => ({
   agent: { kind: "terminal", id: "s1", provider: "claude", worktree: from },
 });
 
+/** As `spawned`, by the chat `c1` that runs in `from`. */
+const byChat = (path: string, branch: string | null, from: string) => ({
+  ...spawned(path, branch, from),
+  agent: { kind: "chat", id: "c1", provider: "claude", worktree: from },
+});
+
 function Window() {
   useWorkspaceSync();
   return <Overlays />;
@@ -107,6 +115,7 @@ beforeEach(() => {
   setDaemon({ url: "http://daemon.test" });
   listed = [app(MAIN, LOGIN)];
   sessions = [];
+  remembered = [];
   asked = [];
   vi.stubGlobal(
     "fetch",
@@ -118,7 +127,9 @@ beforeEach(() => {
           ? listed
           : pathname === "/api/agents/sessions"
             ? sessions
-            : [];
+            : pathname === "/api/agents/spawned"
+              ? remembered
+              : [];
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
@@ -127,6 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   events.handlers.clear();
   useOverlays.setState({ toasts: [], confirm: null });
   vi.unstubAllGlobals();
@@ -277,5 +289,83 @@ describe("an agent creating a worktree", () => {
     emit("agents", "worktree_spawned", null);
     emit("agents", "worktree_spawned", { path: "/code/app-cart" });
     expect(useOverlays.getState().toasts).toEqual([]);
+  });
+
+  it("brings the agent's tab to the front there on Show", async () => {
+    await openWindow();
+    act(() => store().openTab("term"));
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+  });
+
+  it("is still marked as the agent's when the daemon has forgotten the session", async () => {
+    listed = [app(MAIN, LOGIN, CART)];
+    remembered = [{ path: "/code/app-cart", provider: "codex", kind: "chat", at_ms: 4 }];
+    await openWindow();
+    await waitFor(() => expect(store().workspaces[2]).toMatchObject({ opener: "codex" }));
+
+    // Removed and made again by hand: nobody opened it.
+    remembered = [];
+    emit("worktrees", "removed", { repo: "/code/app", repo_id: "r1", path: "/code/app-cart" });
+    await waitFor(() => expect(store().workspaces[2]).toMatchObject({ opener: null }));
+  });
+});
+
+describe("the agent on screen creating a worktree", () => {
+  const settled = async () => {
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
+    vi.useRealTimers();
+  };
+
+  it("takes the window to the new workspace, with the agent's tab in front", async () => {
+    await openWindow();
+    act(() => store().openTab("term"));
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login/"));
+
+    // Not at once: more worktrees may follow.
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(useOverlays.getState().toasts).toEqual([]);
+
+    await settled();
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(useShell.getState().activeWorktree).toBe("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    // It says why the view changed; there is nothing left to show.
+    expect(screen.getByText("Claude Code opened fix/cart")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+  });
+
+  it("stays where it is when the agent creates several at once", async () => {
+    const DOCS = worktree("/code/app-docs", "docs");
+    await openWindow();
+    listed = [app(MAIN, LOGIN, CART, DOCS)];
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS / 2));
+    emit("agents", "worktree_spawned", byChat("/code/app-docs", "docs", "/code/app-login"));
+
+    await settled();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Show" })).toHaveLength(2));
+    expect(screen.getByText("Claude Code opened fix/cart")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code opened docs")).toBeInTheDocument();
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("stays where the user went in the meantime", async () => {
+    await openWindow();
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    act(() => store().selectWorkspace("/code/app"));
+
+    await settled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument());
+    expect(store().workspaceId).toBe("/code/app");
   });
 });

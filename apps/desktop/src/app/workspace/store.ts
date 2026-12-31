@@ -13,7 +13,7 @@
  */
 import { create } from "zustand";
 import type { ChatSession } from "../../features/agents/chat";
-import type { Session } from "../../features/agents/types";
+import type { Session, SpawnedWorktree } from "../../features/agents/types";
 import type { RepoWorktrees } from "../../features/worktrees/api";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { daemonKey, useShell, windowRole } from "../store";
@@ -63,7 +63,10 @@ export interface Workspace {
    * is working or waiting for a person; otherwise null. For "working 2m".
    */
   since?: number | null;
-  /** Provider id of the agent that created this worktree, if one did. */
+  /**
+   * Provider id of the agent that created this worktree, if one did. Still
+   * known after that agent's session is gone.
+   */
   opener?: string | null;
 }
 
@@ -157,6 +160,11 @@ export interface WorkspaceState extends PaneState {
    * by the attention feature's sync, the one watcher of chats for status.
    */
   syncChats: (chats: ChatSession[]) => void;
+  /**
+   * Feeds in the daemon's record of which agent created which worktree
+   * (`GET /api/agents/spawned`). Called by `useWorkspaceSync`.
+   */
+  syncOpeners: (spawned: SpawnedWorktree[]) => void;
 }
 
 /**
@@ -275,6 +283,8 @@ function baseName(path: string): string {
 let entries: RepoWorktrees[] = [];
 let sessions: Session[] = [];
 let chats: ChatSession[] = [];
+/** Who created which worktree, as the daemon remembers it. */
+let openers: SpawnedWorktree[] = [];
 /** When each chat that is working (or waiting on a person) began that turn, by chat id. */
 let chatSince: Record<string, number> = {};
 let statusOverrides: Record<string, WorkspaceStatus> = {};
@@ -296,7 +306,7 @@ const CHAT_STATUS: Record<ChatSession["status"], WorkspaceStatus> = {
 };
 
 /** The agent runs in this worktree: it started here, or it created the worktree. */
-function worksIn(agent: { worktree: string; spawned?: string[] }, path: string): boolean {
+export function worksIn(agent: { worktree: string; spawned?: string[] }, path: string): boolean {
   return samePath(agent.worktree, path) || madeBy(agent, path);
 }
 
@@ -304,12 +314,17 @@ function madeBy(agent: { spawned?: string[] }, path: string): boolean {
   return agent.spawned?.some((made) => samePath(made, path)) ?? false;
 }
 
-/** Provider id of the newest agent that created this worktree, or null. */
+/**
+ * Provider id of the agent that created this worktree, or null: the newest
+ * session that lists it, else what the daemon remembers of one that is gone.
+ */
 function openerOf(path: string): string | null {
   const makers = [...sessions, ...chats]
     .filter((agent) => madeBy(agent, path))
     .sort((a, b) => b.started_at_ms - a.started_at_ms);
-  return makers[0]?.provider ?? null;
+  const live = makers[0]?.provider;
+  if (live) return live;
+  return openers.find((made) => samePath(made.path, path))?.provider ?? null;
 }
 
 /** Every agent the daemon reported in a worktree, newest first. */
@@ -562,6 +577,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       chats = nextChats;
       chatSince = since;
+      refreshWorkspaces();
+    },
+    syncOpeners: (spawned) => {
+      openers = spawned;
       refreshWorkspaces();
     },
   };
@@ -922,6 +941,7 @@ export function forgetDaemon(): void {
   entries = [];
   sessions = [];
   chats = [];
+  openers = [];
   chatSince = {};
   statusOverrides = {};
   listKnown = false;
@@ -938,6 +958,7 @@ export function resetWorkspace(): void {
   entries = [];
   sessions = [];
   chats = [];
+  openers = [];
   chatSince = {};
   statusOverrides = {};
   listKnown = false;

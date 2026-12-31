@@ -123,6 +123,23 @@ impl Fixture {
         self.service.start(request).await.unwrap()
     }
 
+    /// Like `start_in`, with the agent's terminal printing something just now.
+    async fn start_active_in(&self, provider: &str, worktree: &str) -> Session {
+        let session = self.start_in(provider, worktree).await;
+        self.spawner.active_now(&session.terminal_id);
+        session
+    }
+
+    fn spawned_file(&self) -> PathBuf {
+        self.tmp.path().join("data/agents").join(SPAWNED_FILE)
+    }
+
+    /// What `GET /api/agents/spawned` answers, as (path, provider).
+    fn remembered(&self) -> Vec<(String, String)> {
+        let spawned = self.service.spawned();
+        spawned.into_iter().map(|w| (w.path, w.provider)).collect()
+    }
+
     async fn spawned(&self) -> Vec<Vec<String>> {
         let sessions = self.service.sessions().await;
         sessions.into_iter().map(|s| s.spawned).collect()
@@ -137,9 +154,11 @@ fn all_installed() -> FakeRunner {
         .with("agy", Some("1.6.6"), Some(0))
 }
 
-/// The next `agents` event of `kind`, or a panic after two seconds.
+/// The next `agents` event of `kind`. It comes at once; the limit only stops
+/// a test that will never get one, so it is far longer than a busy machine
+/// needs.
 async fn next_agents_event(events: &mut broadcast::Receiver<Event>, kind: &str) -> Event {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let event = events.recv().await.unwrap();
             if event.topic == "agents" && event.kind == kind {
@@ -148,15 +167,23 @@ async fn next_agents_event(events: &mut broadcast::Receiver<Event>, kind: &str) 
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("no agents/{kind} event within 2s"))
+    .unwrap_or_else(|_| panic!("no agents/{kind} event"))
 }
 
-/// Lets the listener task handle everything published so far.
-async fn settle() {
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
+/// Waits until the service has handled everything published on `events` so
+/// far. It answers a barrier event in turn, so this does not depend on how
+/// fast the machine is.
+pub(super) async fn settle(events: &EventBus) {
+    let mut answers = events.subscribe();
+    let id = uuid::Uuid::new_v4().to_string();
+    events.publish("test", "barrier", json!({ "id": id }));
+    loop {
+        match answers.recv().await {
+            Ok(event) if event.kind == "passed" && event.payload["id"] == id.as_str() => return,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => panic!("the event bus closed"),
+        }
     }
-    tokio::time::sleep(Duration::from_millis(20)).await;
 }
 
 #[tokio::test]
@@ -409,7 +436,7 @@ async fn exits_of_other_terminals_and_repeated_exits_are_ignored() {
         .publish("terminal", "exited", json!({ "exit_code": 0 }));
     fx.events
         .publish("terminal", "created", json!({ "id": "t1" }));
-    settle().await;
+    settle(&fx.events).await;
     assert_eq!(
         fx.service.sessions().await[0].status,
         SessionStatus::Running
@@ -418,7 +445,7 @@ async fn exits_of_other_terminals_and_repeated_exits_are_ignored() {
     fx.exit("t1", Some(0));
     next_agents_event(&mut events, "finished").await;
     fx.exit("t1", Some(9));
-    settle().await;
+    settle(&fx.events).await;
     assert_eq!(fx.service.sessions().await[0].exit_code, Some(0));
     while let Ok(event) = events.try_recv() {
         assert_ne!(
@@ -645,9 +672,9 @@ async fn logout_is_refused_when_impossible() {
 }
 
 #[tokio::test]
-async fn a_worktree_made_outside_the_app_is_linked_to_the_only_agent_running_there() {
+async fn a_worktree_made_outside_the_app_is_linked_to_the_only_agent_there_if_it_was_active() {
     let fx = Fixture::new(all_installed());
-    let session = fx.service.start(fx.request("claude")).await.unwrap();
+    let session = fx.start_active_in("claude", "wt-a").await;
     let mut events = fx.events.subscribe();
 
     fx.worktree_created("wt-new");
@@ -671,9 +698,39 @@ async fn a_worktree_made_outside_the_app_is_linked_to_the_only_agent_running_the
 }
 
 #[tokio::test]
+async fn a_worktree_made_while_the_only_agent_sat_idle_is_linked_to_nobody() {
+    let fx = Fixture::new(all_installed());
+    // Its terminal never printed anything: a person made the worktree by hand.
+    let session = fx.start_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+
+    // Nor does what it printed a while ago count.
+    fx.spawner.active_at(
+        &session.terminal_id,
+        now_ms() - TERMINAL_ACTIVE_WINDOW_MS - 1000,
+    );
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+    assert!(fx.remembered().is_empty());
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.topic, "agents");
+    }
+
+    // Once it is active, the next news of the worktree links it.
+    fx.spawner.active_now(&session.terminal_id);
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+#[tokio::test]
 async fn a_worktree_the_app_made_is_linked_to_nobody() {
     let fx = Fixture::new(all_installed());
-    fx.service.start(fx.request("claude")).await.unwrap();
+    fx.start_active_in("claude", "wt-a").await;
     let mut events = fx.events.subscribe();
 
     fx.events.publish(
@@ -688,7 +745,7 @@ async fn a_worktree_the_app_made_is_linked_to_nobody() {
             "worktrees": [fx.worktree("wt-a"), fx.worktree("wt-new")],
         }),
     );
-    settle().await;
+    settle(&fx.events).await;
 
     assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
     while let Ok(event) = events.try_recv() {
@@ -699,12 +756,12 @@ async fn a_worktree_the_app_made_is_linked_to_nobody() {
 #[tokio::test]
 async fn with_two_agents_running_in_the_repository_nobody_is_guessed() {
     let fx = Fixture::new(all_installed());
-    fx.start_in("claude", "wt-a").await;
-    fx.start_in("codex", "wt-b").await;
+    fx.start_active_in("claude", "wt-a").await;
+    fx.start_active_in("codex", "wt-b").await;
     let mut events = fx.events.subscribe();
 
     fx.worktree_created("wt-new");
-    settle().await;
+    settle(&fx.events).await;
 
     assert!(fx.spawned().await.iter().all(Vec::is_empty));
     while let Ok(event) = events.try_recv() {
@@ -716,35 +773,35 @@ async fn with_two_agents_running_in_the_repository_nobody_is_guessed() {
 async fn only_agents_still_running_in_that_repository_can_be_linked() {
     let fx = Fixture::new(all_installed());
     std::fs::create_dir_all(fx.tmp.path().join("elsewhere")).unwrap();
-    let ended = fx.start_in("claude", "wt-a").await;
-    fx.start_in("claude", "elsewhere").await;
+    let ended = fx.start_active_in("claude", "wt-a").await;
+    fx.start_active_in("claude", "elsewhere").await;
     fx.exit(&ended.terminal_id, Some(0));
-    settle().await;
+    settle(&fx.events).await;
 
     // Neither the agent that ended nor the one in another repository made it.
     fx.worktree_created("wt-new");
-    settle().await;
+    settle(&fx.events).await;
     assert!(fx.spawned().await.iter().all(Vec::is_empty));
 
     // An agent started inside the new worktree did not make it either.
     std::fs::create_dir_all(fx.tmp.path().join("wt-new")).unwrap();
-    fx.start_in("codex", "wt-new").await;
+    fx.start_active_in("codex", "wt-new").await;
     fx.worktree_created("wt-new");
-    settle().await;
+    settle(&fx.events).await;
     assert!(fx.spawned().await.iter().all(Vec::is_empty));
 }
 
 #[tokio::test]
 async fn a_worktree_is_linked_once_and_unlinked_when_it_is_removed() {
     let fx = Fixture::new(all_installed());
-    fx.service.start(fx.request("claude")).await.unwrap();
+    fx.start_active_in("claude", "wt-a").await;
     let mut events = fx.events.subscribe();
 
     // The same news twice, as when two watchers notice the same change.
     fx.worktree_created("wt-new");
     fx.worktree_created("wt-new");
     next_agents_event(&mut events, "worktree_spawned").await;
-    settle().await;
+    settle(&fx.events).await;
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
     while let Ok(event) = events.try_recv() {
         assert_ne!(event.kind, "worktree_spawned", "announced twice");
@@ -755,8 +812,9 @@ async fn a_worktree_is_linked_once_and_unlinked_when_it_is_removed() {
         "removed",
         json!({ "repo": fx.worktree("wt-a"), "repo_id": "r1", "path": fx.worktree("wt-new") }),
     );
-    settle().await;
+    settle(&fx.events).await;
     assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+    assert!(fx.remembered().is_empty());
 
     // Made again at the same path, it is linked again.
     fx.worktree_created("wt-new");
@@ -769,13 +827,75 @@ async fn two_spellings_of_a_worktree_path_are_the_same_worktree() {
     let fx = Fixture::new(all_installed());
     let mut request = fx.request("claude");
     request.worktree = format!("{}/", fx.worktree("wt-a"));
-    fx.service.start(request).await.unwrap();
+    let session = fx.service.start(request).await.unwrap();
+    fx.spawner.active_now(&session.terminal_id);
     let mut events = fx.events.subscribe();
 
     fx.worktree_created("wt-new");
 
     next_agents_event(&mut events, "worktree_spawned").await;
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+#[tokio::test]
+async fn who_created_a_worktree_is_remembered_after_the_session_is_forgotten() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.tmp.path().join("wt-new")).unwrap();
+    std::fs::create_dir_all(fx.tmp.path().join("wt-gone")).unwrap();
+    let session = fx.start_active_in("codex", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    fx.worktree_created("wt-gone");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    let made = fx.service.spawned();
+    assert_eq!(made[0].kind, AgentKind::Terminal);
+    assert!(made[0].at_ms > 0);
+
+    fx.exit(&session.terminal_id, Some(0));
+    next_agents_event(&mut events, "finished").await;
+    fx.service.forget(&session.id).await.unwrap();
+    let both = [
+        (fx.worktree("wt-new"), "codex".to_string()),
+        (fx.worktree("wt-gone"), "codex".to_string()),
+    ];
+    assert_eq!(fx.remembered(), both);
+
+    // Also after a restart, except for a worktree deleted in the meantime.
+    std::fs::remove_dir(fx.tmp.path().join("wt-gone")).unwrap();
+    let fx = fx.restart(all_installed());
+    assert!(fx.service.sessions().await.is_empty());
+    assert_eq!(fx.remembered(), both[..1]);
+    assert!(!std::fs::read_to_string(fx.spawned_file())
+        .unwrap()
+        .contains("wt-gone"));
+
+    // It is still known as that agent's: nobody else is linked to it now.
+    let later = fx.start_active_in("claude", "wt-b").await;
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+    assert_eq!(fx.remembered(), both[..1]);
+
+    // Until the worktree is removed.
+    fx.events.publish(
+        "worktrees",
+        "removed",
+        json!({ "repo": fx.worktree("wt-a"), "repo_id": "r1", "path": fx.worktree("wt-new") }),
+    );
+    settle(&fx.events).await;
+    assert!(fx.remembered().is_empty());
+    assert_eq!(std::fs::read_to_string(fx.spawned_file()).unwrap(), "[]");
+    drop(later);
+}
+
+#[tokio::test]
+async fn an_unreadable_record_of_created_worktrees_is_ignored() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.spawned_file().parent().unwrap()).unwrap();
+    std::fs::write(fx.spawned_file(), "{ not json").unwrap();
+    let fx = fx.restart(all_installed());
+    assert!(fx.remembered().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -861,7 +981,7 @@ async fn a_user_provider_is_started_again_with_its_own_resume_arguments() {
 #[tokio::test]
 async fn sessions_that_ended_come_back_ended_with_what_they_spawned() {
     let fx = Fixture::new(all_installed());
-    let finished = fx.start_in("claude", "wt-a").await;
+    let finished = fx.start_active_in("claude", "wt-a").await;
     let mut events = fx.events.subscribe();
     fx.worktree_created("wt-new");
     next_agents_event(&mut events, "worktree_spawned").await;
@@ -940,7 +1060,7 @@ async fn a_session_whose_agent_exits_as_soon_as_it_is_started_again_is_failed() 
     let fx = fx.restart_with(all_installed(), |events| {
         FakeSpawner::exiting_at_once(events, 1)
     });
-    settle().await;
+    settle(&fx.events).await;
 
     let sessions = fx.service.sessions().await;
     assert_eq!(sessions[0].id, session.id);

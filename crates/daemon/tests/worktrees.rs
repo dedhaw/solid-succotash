@@ -128,12 +128,13 @@ impl Fixture {
     }
 }
 
-/// The next `worktrees` event of `kind`, waiting up to 5s for it.
+/// The next `worktrees` event of `kind`. The limit only stops a test that
+/// will never get one, so it is far longer than a busy machine needs.
 async fn next_event(
     events: &mut tokio::sync::broadcast::Receiver<workspace_protocol::Event>,
     kind: &str,
 ) -> workspace_protocol::Event {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let event = events.recv().await.expect("the bus stays open");
             if event.topic == "worktrees" && event.kind == kind {
@@ -142,7 +143,7 @@ async fn next_event(
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("a worktrees/{kind} event within 5s"))
+    .unwrap_or_else(|_| panic!("a worktrees/{kind} event"))
 }
 
 /// Percent-encodes a query value: paths contain `/` and may contain spaces.

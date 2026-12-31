@@ -1,0 +1,107 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { useShell } from "../../app/store";
+import { focusedTab } from "../../app/workspace/model";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import type { RepoWorktrees, Worktree } from "../worktrees/api";
+import { resetAgentData, useAgentData } from "./agentData";
+import type { ChatSession } from "./chat";
+import { showAgentTab } from "./show";
+
+const worktree = (path: string, branch: string, main = false): Worktree => ({
+  repo: "r1",
+  path,
+  branch,
+  head: "abc1234def",
+  detached: false,
+  bare: false,
+  locked: false,
+  prunable: false,
+  main,
+  dirty: false,
+});
+
+const APP: RepoWorktrees = {
+  repo: { id: "r1", path: "/code/app", name: "app" },
+  worktrees: [worktree("/code/app", "main", true), worktree("/code/app-cart", "fix/cart")],
+  error: null,
+};
+
+const chat = (id: string, path: string, spawned: string[] = []): ChatSession => ({
+  id,
+  provider: "claude",
+  worktree: path,
+  title: "",
+  status: "working",
+  running: true,
+  model: null,
+  cost_usd: null,
+  pending: [],
+  subagents: [],
+  spawned,
+  started_at_ms: 1,
+  updated_at_ms: 1,
+  seq: 1,
+});
+
+const store = () => useWorkspace.getState();
+const tabs = () => store().panes.flatMap((pane) => pane.tabs);
+
+beforeEach(() => {
+  useShell.setState({ activeWorktree: null, welcomeDismissed: false });
+  resetWorkspace();
+  resetAgentData();
+  store().syncDaemon([APP], []);
+  store().openRepo("r1");
+  // The agent started in main and created fix/cart, which is now selected.
+  useAgentData.setState({ chats: [chat("c1", "/code/app", ["/code/app-cart"])] });
+  store().selectWorkspace("/code/app-cart");
+});
+
+describe("showing an agent's tab in a workspace", () => {
+  it("goes to the tab that already has the chat", () => {
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+    store().openTab("term");
+
+    showAgentTab("/code/app-cart", { kind: "chat", id: "c1" });
+
+    expect(tabs()).toHaveLength(2);
+    expect(focusedTab(store())).toMatchObject({ id: first?.id, ref: "c1" });
+  });
+
+  it("gives the chat to the workspace's agent tab when that has none of its own", () => {
+    const [first] = tabs();
+    // Still bound to a chat of the workspace the window came from.
+    useAgentData.setState({
+      chats: [chat("c1", "/code/app", ["/code/app-cart"]), chat("c2", "/code/app")],
+    });
+    store().updateTab(first?.id ?? "", { ref: "c2" });
+
+    showAgentTab("/code/app-cart", { kind: "chat", id: "c1" });
+
+    expect(tabs()).toHaveLength(1);
+    expect(focusedTab(store())).toMatchObject({ id: first?.id, ref: "c1" });
+  });
+
+  it("opens a tab beside one that shows a chat of this workspace", () => {
+    const [first] = tabs();
+    useAgentData.setState({
+      chats: [chat("c1", "/code/app", ["/code/app-cart"]), chat("c3", "/code/app-cart")],
+    });
+    store().updateTab(first?.id ?? "", { ref: "c3" });
+
+    showAgentTab("/code/app-cart", { kind: "chat", id: "c1" });
+
+    expect(tabs().map((tab) => tab.ref)).toEqual(["c3", "c1"]);
+    expect(focusedTab(store())).toMatchObject({ ref: "c1", ws: "/code/app-cart" });
+  });
+
+  it("sets the tab of a terminal agent to that agent's harness", () => {
+    showAgentTab("/code/app-cart", { kind: "terminal", id: "s1", provider: "codex" });
+
+    const tab = focusedTab(store());
+    expect(tabs()).toHaveLength(1);
+    expect(tab?.kind).toBe("agent");
+    expect(useAgentData.getState().picked[tab?.id ?? ""]).toBe("codex");
+  });
+});

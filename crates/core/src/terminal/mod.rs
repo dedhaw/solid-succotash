@@ -228,6 +228,9 @@ struct Shared {
     store: Arc<Store>,
     /// Set when output arrived that is not saved yet.
     dirty: Arc<AtomicBool>,
+    /// When the process last printed something or was sent input, in
+    /// milliseconds since the Unix epoch. 0: neither yet.
+    active_at_ms: AtomicU64,
 }
 
 struct State {
@@ -389,6 +392,7 @@ impl Service {
             events: self.ctx.events.clone(),
             store: self.store.clone(),
             dirty: Arc::new(AtomicBool::new(false)),
+            active_at_ms: AtomicU64::new(0),
         });
         // Not written back: the files already say all of this, and a command
         // that was cut off stays "running" on disk until something (an agent
@@ -423,6 +427,7 @@ impl Service {
     pub fn write(&self, id: &str, bytes: &[u8]) -> Result<()> {
         self.with(id, |terminal| {
             if let (Some(process), false) = (&terminal.process, bytes.is_empty()) {
+                terminal.shared.touch();
                 // Fails only when the writer thread is gone, i.e. the pty is closed.
                 let _ = lock(&process.input).send(bytes.to_vec());
             }
@@ -557,6 +562,7 @@ impl Service {
             events: self.ctx.events.clone(),
             store: self.store.clone(),
             dirty: Arc::new(AtomicBool::new(false)),
+            active_at_ms: AtomicU64::new(0),
         });
 
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
@@ -628,6 +634,16 @@ impl Spawner for Service {
     async fn spawn(&self, request: SpawnRequest) -> Result<String> {
         let info = self.start(spawn_spec(request), Place::New)?;
         Ok(info.id)
+    }
+
+    fn last_activity_ms(&self, id: &str) -> Option<u64> {
+        let terminals = lock(&self.terminals);
+        let at = terminals
+            .get(id)?
+            .shared
+            .active_at_ms
+            .load(Ordering::Relaxed);
+        (at > 0).then_some(at)
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
@@ -719,6 +735,14 @@ impl Terminal {
 }
 
 impl Shared {
+    /// Notes that the process printed something or was sent input just now.
+    fn touch(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        self.active_at_ms.store(now, Ordering::Relaxed);
+    }
+
     /// What the store keeps about this terminal. Whether it has ended is
     /// filled in from its state each time it is written.
     fn meta(&self) -> Meta {
@@ -864,6 +888,7 @@ fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc
                 let first_unsaved = {
                     let mut state = lock(&shared.state);
                     state.scrollback.push(&buffer[..read]);
+                    shared.touch();
                     // Marked unsaved under the same lock as the output itself
                     // and before anyone is told about it. A save that runs at
                     // any moment therefore either includes these bytes or

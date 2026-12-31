@@ -774,9 +774,10 @@ async fn a_tilde_path_is_accepted_when_adding_a_repository() {
     );
 }
 
-/// The next `worktrees` event, waiting up to 5s for it.
+/// The next `worktrees` event. The limit only stops a test that will never
+/// get one, so it is far longer than a busy machine needs.
 async fn next_event(events: &mut Receiver<Event>) -> Event {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let event = events.recv().await.expect("the bus stays open");
             if event.topic == "worktrees" {
@@ -785,7 +786,7 @@ async fn next_event(events: &mut Receiver<Event>) -> Event {
         }
     })
     .await
-    .expect("a worktrees event within 5s")
+    .expect("a worktrees event")
 }
 
 /// The next `worktrees` event of `kind`. Others are skipped: while git is

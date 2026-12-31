@@ -607,6 +607,21 @@ describe("the tab's chat", () => {
     expect(chatForTab({ id: "t", ws: WT }, WT, chats, none, false)).toBeUndefined();
     expect(chatForTab({ id: "t", ws: WT, ref: "c" }, WT, chats, none, false)).toBe("c");
   });
+
+  it("stays with its chat in a workspace that chat's agent created", () => {
+    const chats = [
+      chat({ id: "a", updated_at_ms: 1, spawned: [`${WT2}/`] }),
+      chat({ id: "b", updated_at_ms: 3 }),
+    ];
+    const none = new Set<string>();
+    // Bound to the agent: the same chat where it started and where it went.
+    expect(chatForTab({ id: "t", ref: "a" }, WT, chats, none, false)).toBe("a");
+    expect(chatForTab({ id: "t", ref: "a" }, WT2, chats, none, false)).toBe("a");
+    // Arriving there with another chat, or none: the agent that made the workspace.
+    expect(chatForTab({ id: "t", ref: "b" }, WT2, chats, none, false)).toBe("a");
+    expect(chatForTab({ id: "t" }, WT2, chats, none, false)).toBe("a");
+    expect(chatForTab({ id: "t" }, WT2, chats, new Set(["a"]), false)).toBeUndefined();
+  });
 });
 
 describe("the harness", () => {

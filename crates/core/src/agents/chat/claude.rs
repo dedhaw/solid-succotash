@@ -231,6 +231,9 @@ impl ClaudeCodec {
                         continue;
                     };
                     let input = &block["input"];
+                    if makes_worktree(name, input) {
+                        updates.push(Update::MakesWorktree);
+                    }
                     if name == "Agent" || name == "Task" {
                         self.subagents.insert(id.to_string());
                         updates.push(Update::Subagent {
@@ -479,6 +482,28 @@ impl ChatCodec for ClaudeCodec {
             .to_string(),
         )
     }
+}
+
+/// True for a tool call that creates a git worktree: Claude Code's own
+/// worktree tool, a sub-agent given a worktree of its own, or a shell command
+/// that runs `git worktree add`.
+fn makes_worktree(tool: &str, input: &Value) -> bool {
+    match tool {
+        "EnterWorktree" => true,
+        "Agent" | "Task" => input["isolation"].as_str() == Some("worktree"),
+        "Bash" => input["command"].as_str().is_some_and(adds_worktree),
+        _ => false,
+    }
+}
+
+/// True if a shell command runs `git worktree add`, with or without options
+/// between `git` and `worktree` (`git -C ../repo worktree add ...`).
+fn adds_worktree(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let is_git = |word: &str| word == "git" || word.ends_with("/git");
+    words.windows(2).enumerate().any(|(index, pair)| {
+        pair == ["worktree", "add"] && words[..index].iter().any(|word| is_git(word))
+    })
 }
 
 fn bounded_target(text: &str) -> String {
@@ -800,6 +825,44 @@ mod tests {
                 cost_usd: None,
             }]
         );
+    }
+
+    #[test]
+    fn calls_that_create_a_worktree_say_so() {
+        let mut codec = codec();
+        let mut call = |name: &str, input: Value| {
+            let updates = decode(
+                &mut codec,
+                json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [
+                    { "type": "tool_use", "id": uuid::Uuid::new_v4().to_string(),
+                      "name": name, "input": input }] } }),
+            );
+            // Said before the call itself, which is still reported as usual.
+            assert_eq!(
+                updates.len(),
+                1 + usize::from(updates[0] == Update::MakesWorktree)
+            );
+            updates[0] == Update::MakesWorktree
+        };
+
+        assert!(call("EnterWorktree", json!({ "name": "fix" })));
+        assert!(call(
+            "Agent",
+            json!({ "subagent_type": "general-purpose", "isolation": "worktree" })
+        ));
+        assert!(call(
+            "Bash",
+            json!({ "command": "git worktree add ../fix -b fix" })
+        ));
+        assert!(call(
+            "Bash",
+            json!({ "command": "cd .. &&  /usr/bin/git -C repo worktree  add ../fix" })
+        ));
+
+        assert!(!call("Agent", json!({ "subagent_type": "Explore" })));
+        assert!(!call("Bash", json!({ "command": "git worktree list" })));
+        assert!(!call("Bash", json!({ "command": "echo worktree add" })));
+        assert!(!call("Read", json!({ "file_path": "/w/git worktree add" })));
     }
 
     #[test]

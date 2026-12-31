@@ -145,6 +145,20 @@ pub struct WorktreeSpawned {
     pub agent: SpawningAgent,
 }
 
+/// One entry of `GET /api/agents/spawned`: a worktree an agent created, and
+/// which agent. Kept until the worktree is removed, so it outlasts the
+/// session that made it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnedWorktree {
+    /// The worktree. An absolute path.
+    pub path: String,
+    /// Provider id of the agent that created it.
+    pub provider: String,
+    pub kind: AgentKind,
+    /// When it was noticed, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
 // ---------------------------------------------------------------------------
 // Chat sessions: an agent run as a structured conversation instead of as a
 // program in a terminal. See "Chat sessions" in `docs/features/agents.md`.

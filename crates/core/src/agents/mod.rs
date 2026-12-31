@@ -10,6 +10,9 @@
 //!   `data_dir/agents/sessions.json` and come back when the daemon starts
 //!   again: one that was running is started again in its terminal, with the
 //!   provider's arguments for continuing its last conversation.
+//! - **Worktrees agents create** are linked to the agent that made them, when
+//!   there is evidence of which one did, and remembered in
+//!   `data_dir/agents/spawned.json` until the worktree is removed.
 //!
 //! - **Chat sessions** ([`chat`]) run a provider as a structured conversation
 //!   instead: a plain child process speaking JSON lines, with a transcript,
@@ -30,7 +33,7 @@ pub mod testing;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
@@ -38,7 +41,7 @@ use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
     AgentKind, AuthStatus, LoginStarted, Provider, Session, SessionFinished, SessionStarted,
-    SessionStatus, SpawningAgent, StartSession, WorktreeSpawned,
+    SessionStatus, SpawnedWorktree, SpawningAgent, StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
@@ -55,6 +58,12 @@ const MAX_TITLE_CHARS: usize = 120;
 const TITLE_FROM_PROMPT_CHARS: usize = 60;
 /// File name of the saved sessions, inside `data_dir/agents/`.
 pub const SESSIONS_FILE: &str = "sessions.json";
+/// File name of the record of who created which worktree, in the same place.
+pub const SPAWNED_FILE: &str = "spawned.json";
+/// An agent in a terminal is taken to have made a worktree only if its
+/// terminal printed something or was typed into this shortly before. Longer
+/// than the worktrees feature takes to notice a worktree when it has to poll.
+const TERMINAL_ACTIVE_WINDOW_MS: u64 = 15 * 1000;
 
 struct Shared {
     events: EventBus,
@@ -67,6 +76,13 @@ struct Shared {
     /// is recorded.
     sessions: Mutex<Vec<Session>>,
     chats: chat::Chats,
+    /// Tells when an agent's terminal was last active.
+    spawner: Arc<dyn Spawner>,
+    /// Where `spawned` is saved after every change.
+    spawned_file: PathBuf,
+    /// Who created which worktree. It outlasts the sessions, so the worktree
+    /// is still known as an agent's after its session has been forgotten.
+    spawned: StdMutex<Vec<SpawnedWorktree>>,
 }
 
 pub struct Service {
@@ -116,12 +132,16 @@ impl Service {
             spawner.as_ref(),
             runner.as_ref(),
         );
+        let spawned_file = agents_dir.join(SPAWNED_FILE);
         let shared = Arc::new(Shared {
             events: ctx.events.clone(),
             sessions_file,
             frozen: AtomicBool::new(false),
             sessions: Mutex::new(sessions.clone()),
             chats: chat.chats(),
+            spawner: spawner.clone(),
+            spawned: StdMutex::new(load_spawned(&spawned_file)),
+            spawned_file,
         });
         if resumed {
             shared.save(&sessions);
@@ -323,6 +343,12 @@ impl Service {
         self.shared.sessions.lock().await.clone()
     }
 
+    /// Every worktree an agent created that is still there, oldest first.
+    /// Unlike a session's `spawned`, this outlasts the session.
+    pub fn spawned(&self) -> Vec<SpawnedWorktree> {
+        self.shared.spawned.lock().unwrap().clone()
+    }
+
     /// Forgets a session that has ended. A running session must be stopped
     /// first, by closing its terminal (`DELETE /api/terminal/{id}`).
     pub async fn forget(&self, id: &str) -> Result<()> {
@@ -365,6 +391,10 @@ impl Shared {
             ("terminal", "exited") => self.on_terminal_exited(event).await,
             ("worktrees", "created") => self.on_worktree_created(event).await,
             ("worktrees", "removed") => self.on_worktree_removed(event).await,
+            // Answered in order, so a test can wait until everything it
+            // published before this has been handled, however slow the machine.
+            #[cfg(test)]
+            ("test", "barrier") => self.events.publish("test", "passed", event.payload.clone()),
             _ => {}
         }
     }
@@ -426,17 +456,23 @@ impl Shared {
         let already_known = sessions
             .iter()
             .any(|session| session.spawned.contains(&created.path))
-            || self.chats.has_spawned(&created.path);
+            || self.chats.has_spawned(&created.path)
+            || self.has_spawned(&created.path);
         if already_known {
             return;
         }
 
         // Agents that are running in another worktree of the same repository.
+        let now = now_ms();
         let mut candidates = Vec::new();
         for session in sessions.iter() {
             if session.status == SessionStatus::Running
                 && siblings.contains(&canonical(&session.worktree).await)
             {
+                let active = self
+                    .spawner
+                    .last_activity_ms(&session.terminal_id)
+                    .is_some_and(|at| now.saturating_sub(at) <= TERMINAL_ACTIVE_WINDOW_MS);
                 candidates.push(Candidate {
                     agent: SpawningAgent {
                         kind: AgentKind::Terminal,
@@ -444,7 +480,7 @@ impl Shared {
                         provider: session.provider.clone(),
                         worktree: session.worktree.clone(),
                     },
-                    named: false,
+                    evidence: active.then_some(Evidence::Active),
                 });
             }
         }
@@ -457,7 +493,13 @@ impl Shared {
                         provider: chat.provider,
                         worktree: chat.worktree,
                     },
-                    named: chat.named,
+                    evidence: if chat.named {
+                        Some(Evidence::Named)
+                    } else if chat.made {
+                        Some(Evidence::Made)
+                    } else {
+                        None
+                    },
                 });
             }
         }
@@ -475,6 +517,12 @@ impl Shared {
             // Publishes `agent_chat`/`session`, so chat lists refresh.
             AgentKind::Chat => self.chats.add_spawned(&agent.id, &created.path),
         }
+        self.remember_spawned(SpawnedWorktree {
+            path: created.path.clone(),
+            provider: agent.provider.clone(),
+            kind: agent.kind,
+            at_ms: now,
+        });
         self.events.publish(
             "agents",
             "worktree_spawned",
@@ -505,6 +553,37 @@ impl Shared {
         }
         drop(sessions);
         self.chats.remove_spawned(path);
+        self.forget_spawned(path);
+    }
+
+    fn has_spawned(&self, path: &str) -> bool {
+        let spawned = self.spawned.lock().unwrap();
+        spawned.iter().any(|worktree| worktree.path == path)
+    }
+
+    fn remember_spawned(&self, worktree: SpawnedWorktree) {
+        let mut spawned = self.spawned.lock().unwrap();
+        spawned.push(worktree);
+        self.save_spawned(&spawned);
+    }
+
+    fn forget_spawned(&self, path: &str) {
+        let mut spawned = self.spawned.lock().unwrap();
+        let before = spawned.len();
+        spawned.retain(|worktree| worktree.path != path);
+        if spawned.len() != before {
+            self.save_spawned(&spawned);
+        }
+    }
+
+    /// Like [`Shared::save`], for the record of who created which worktree.
+    fn save_spawned(&self, spawned: &[SpawnedWorktree]) {
+        if self.frozen.load(Ordering::Acquire) {
+            return;
+        }
+        if let Err(error) = save_json(&self.spawned_file, spawned) {
+            tracing::warn!(path = %self.spawned_file.display(), %error, "could not save which agents created which worktrees");
+        }
     }
 }
 
@@ -526,25 +605,42 @@ struct WorktreeCreated {
 /// An agent that could have made a new worktree.
 struct Candidate {
     agent: SpawningAgent,
-    /// One of its recent tool calls names the new worktree.
-    named: bool,
+    /// What says it did, if anything does.
+    evidence: Option<Evidence>,
 }
 
-/// The agent that made the worktree: the only one that named it, else the
-/// only one there is. With any doubt left, nobody.
+/// What says an agent made a new worktree, strongest first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    /// A chat: one of its recent tool calls names the worktree.
+    Named,
+    /// A chat: it started something that creates worktrees a moment ago.
+    Made,
+    /// An agent in a terminal: the terminal was active a moment ago. This
+    /// counts only when no other agent runs in the repository.
+    Active,
+}
+
+/// The agent that made the worktree: the only chat that named it, else the
+/// only chat that was creating worktrees, else an agent in a terminal that is
+/// the only agent there and was active. Running there is not enough, and with
+/// any doubt left it is nobody: a person may have made it by hand.
 fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
-    let named = candidates
-        .iter()
-        .filter(|candidate| candidate.named)
-        .count();
-    let mut likely: Vec<Candidate> = candidates
-        .into_iter()
-        .filter(|candidate| named == 0 || candidate.named)
-        .collect();
-    match likely.len() {
-        1 => likely.pop().map(|candidate| candidate.agent),
-        _ => None,
+    let alone = candidates.len() == 1;
+    for evidence in [Evidence::Named, Evidence::Made, Evidence::Active] {
+        let mut with: Vec<&Candidate> = candidates
+            .iter()
+            .filter(|candidate| candidate.evidence == Some(evidence))
+            .collect();
+        match with.len() {
+            0 => continue,
+            1 if evidence != Evidence::Active || alone => {
+                return with.pop().map(|candidate| candidate.agent.clone())
+            }
+            _ => return None,
+        }
     }
+    None
 }
 
 /// A path in the form two spellings of the same directory share, so `/tmp/w`
@@ -578,16 +674,49 @@ fn load_sessions(path: &Path) -> Vec<Session> {
     })
 }
 
+/// Who created which worktree, as saved in `path`, without the worktrees that
+/// are no longer there (removed while the daemon was not running). A missing
+/// file is normal; one that cannot be read is logged and ignored.
+fn load_spawned(path: &Path) -> Vec<SpawnedWorktree> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "cannot read which agents created which worktrees");
+            return Vec::new();
+        }
+    };
+    let saved: Vec<SpawnedWorktree> = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        tracing::warn!(path = %path.display(), %error, "ignoring an unreadable record of which agents created which worktrees");
+        Vec::new()
+    });
+    let before = saved.len();
+    let kept: Vec<SpawnedWorktree> = saved
+        .into_iter()
+        .filter(|worktree| Path::new(&worktree.path).is_dir())
+        .collect();
+    if kept.len() != before {
+        if let Err(error) = save_json(path, &kept) {
+            tracing::warn!(path = %path.display(), %error, "could not save which agents created which worktrees");
+        }
+    }
+    kept
+}
+
+fn save_sessions(path: &Path, sessions: &[Session]) -> Result<()> {
+    save_json(path, sessions)
+}
+
 /// Writes to a temporary file and renames it, so a crash never leaves a
 /// half-written list.
-fn save_sessions(path: &Path, sessions: &[Session]) -> Result<()> {
+fn save_json<T: serde::Serialize>(path: &Path, list: &[T]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let temporary = path.with_extension("json.tmp");
     std::fs::write(
         &temporary,
-        serde_json::to_vec_pretty(sessions).map_err(Error::other)?,
+        serde_json::to_vec_pretty(list).map_err(Error::other)?,
     )?;
     std::fs::rename(&temporary, path)?;
     Ok(())

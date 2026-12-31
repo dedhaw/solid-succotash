@@ -34,6 +34,15 @@ export interface Session {
   spawned?: string[];
 }
 
+/** One entry of `GET /api/agents/spawned`: a worktree an agent created. */
+export interface SpawnedWorktree {
+  path: string;
+  /** Provider id of the agent that created it. */
+  provider: string;
+  kind: "terminal" | "chat";
+  at_ms: number;
+}
+
 export interface StartSession {
   provider: string;
   worktree: string;
