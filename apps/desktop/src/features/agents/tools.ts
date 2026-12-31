@@ -209,13 +209,14 @@ export function fold(units: Unit[], active: boolean): { folded: Unit[]; shown: U
   return { folded, shown: units.slice(cut) };
 }
 
-type Counted = ToolKind | "agent";
+type Counted = ToolKind | "agent" | "delete";
 
 const PHRASES: Record<Counted, [verb: string, one: string, many: string]> = {
   command: ["ran", "command", "commands"],
   read: ["read", "file", "files"],
   edit: ["edited", "file", "files"],
   write: ["wrote", "file", "files"],
+  delete: ["deleted", "file", "files"],
   search: ["searched", "time", "times"],
   fetch: ["fetched", "page", "pages"],
   other: ["used", "tool", "tools"],
@@ -256,7 +257,8 @@ export function summarize(units: Unit[]): RunSummary {
   const counts = new Map<Counted, number>();
   for (const { item } of units) {
     if (item.type === "permission") continue;
-    const kind: Counted = item.type === "subagent" ? "agent" : item.kind;
+    const deletes = item.type === "tool" && item.kind === "edit" && item.tool === "Delete";
+    const kind: Counted = item.type === "subagent" ? "agent" : deletes ? "delete" : item.kind;
     // A kind a newer daemon added counts as a tool.
     const what = kind in PHRASES ? kind : "other";
     counts.set(what, (counts.get(what) ?? 0) + 1);

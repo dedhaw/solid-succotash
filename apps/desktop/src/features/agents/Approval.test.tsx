@@ -42,6 +42,26 @@ describe("what a request asks", () => {
     expect(card().querySelector(".ag-approval-wide")).toBeNull();
   });
 
+  it("does not play down what Codex asks for", () => {
+    const title = (more: Partial<PermissionItem>) => {
+      const { container, unmount } = render(
+        <ApprovalRow item={ask(more)} fresh={false} harness="Codex" root="/w" onAnswer={vi.fn()} />,
+      );
+      const name = container.querySelector(".ag-approval-title")?.textContent;
+      unmount();
+      return name;
+    };
+    expect(title({ tool: "Delete", kind: "edit", target: "a.ts" })).toBe(
+      "Codex wants to delete a file",
+    );
+    expect(title({ tool: "Network", kind: "fetch", target: "https://example.com" })).toBe(
+      "Codex wants to let a command use the network",
+    );
+    expect(title({ tool: "Edit", kind: "edit", target: "3 files", calls: ["1", "2", "3"] })).toBe(
+      "Codex wants to change files",
+    );
+  });
+
   it("is the whole of a command too long for the target, with what it is for", () => {
     const text = `${"echo a\n".repeat(600)}rm -rf build`;
     draw(

@@ -38,14 +38,24 @@ const ASKS: Record<ToolKind, string> = {
   other: "use a tool",
 };
 
+/** Requests of Codex that their kind would play down. */
+const ASKS_OF_TOOL: Record<string, string> = {
+  Delete: "delete a file",
+  Network: "let a command use the network",
+};
+
 const isPlan = (item: Pick<PermissionItem, "detail">) => item.detail?.type === "plan";
 
 /** "Codex wants to run a command". */
 export function permissionTitle(
   harness: string,
-  item: Pick<PermissionItem, "kind" | "detail">,
+  item: Pick<PermissionItem, "kind" | "detail" | "tool" | "calls">,
 ): string {
   if (isPlan(item)) return `${harness} wants to carry out this plan`;
+  // One request for a call on each of several files.
+  if (item.calls && item.calls.length > 1) return `${harness} wants to change files`;
+  const known = ASKS_OF_TOOL[item.tool];
+  if (known) return `${harness} wants to ${known}`;
   return `${harness} wants to ${ASKS[item.kind] ?? ASKS.other}`;
 }
 
