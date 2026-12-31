@@ -15,7 +15,11 @@ import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
+import { onConnectionLost } from "../../lib/events";
+import { focusForTyping, isTouchOnly } from "../../lib/touch";
 import { clearTerminal, terminalSocketUrl } from "./api";
+import { KeyRow } from "./KeyRow";
+import { type ExtraKey, keyBytes, withCtrl } from "./keys";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
 
@@ -97,6 +101,28 @@ export function TerminalView({
     current.send(bytes);
   }, []);
 
+  // Ctrl of the key row (KeyRow.tsx) goes with whatever is typed next. The ref
+  // is what counts: two keys can arrive before React draws again.
+  const ctrlHeld = useRef(false);
+  const [ctrl, setCtrl] = useState(false);
+  const holdCtrl = useCallback((held: boolean) => {
+    ctrlHeld.current = held;
+    setCtrl(held);
+  }, []);
+  const typed = useCallback(
+    (bytes: Uint8Array<ArrayBuffer>) => {
+      const held = ctrlHeld.current;
+      if (held) holdCtrl(false);
+      sendInput(held ? withCtrl(bytes) : bytes);
+    },
+    [sendInput, holdCtrl],
+  );
+  const onKey = (key: ExtraKey) => {
+    const bytes = keyBytes(key, ctrlHeld.current, xterm.current?.applicationCursor() ?? false);
+    holdCtrl(false);
+    sendInput(new TextEncoder().encode(bytes));
+  };
+
   useEffect(() => {
     if (typeof WebSocket === "undefined") return;
     let disposed = false;
@@ -141,17 +167,27 @@ export function TerminalView({
       };
       current.onerror = () => current.close();
       current.onclose = () => {
-        if (socket.current === current) socket.current = null;
-        if (disposed) return;
+        if (disposed || socket.current !== current) return;
+        socket.current = null;
         setConnected(false);
         disconnected.current?.();
         retry = setTimeout(connect, RECONNECT_MS);
       };
     };
     connect();
+    // Typing into a dead connection goes nowhere, and it can look open for
+    // many minutes. One that is already waiting to be dialled again is not here.
+    const stopWatching = onConnectionLost(() => {
+      const dead = socket.current;
+      if (!dead) return;
+      socket.current = null;
+      dead.close();
+      connect();
+    });
 
     return () => {
       disposed = true;
+      stopWatching();
       if (retry) clearTimeout(retry);
       const current = socket.current;
       socket.current = null;
@@ -167,7 +203,7 @@ export function TerminalView({
       now instanceof HTMLElement &&
       (now.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(now.tagName)) &&
       !now.closest(".tl-term");
-    if (!typing) xterm.current?.focus();
+    if (!typing) focusForTyping(xterm.current);
   }, [active]);
 
   useEffect(() => {
@@ -243,11 +279,14 @@ export function TerminalView({
       <Xterm
         ref={xterm}
         label={`Terminal: ${title}`}
-        onInput={sendInput}
+        onInput={typed}
         onResize={sendResize}
         onLink={openLink}
         onClear={() => clear(id)}
       />
+      {isTouchOnly() ? (
+        <KeyRow ctrl={ctrl} onCtrl={() => holdCtrl(!ctrlHeld.current)} onKey={onKey} />
+      ) : null}
       {connected === false ? (
         <p className="tl-notice" role="status">
           <LoaderMark />

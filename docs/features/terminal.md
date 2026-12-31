@@ -221,7 +221,9 @@ Client to daemon:
 
 The socket stays open after the process ends, and is closed by the daemon when
 the terminal is removed. A client that reconnects gets the scrollback again, so
-it should clear its screen first.
+it should clear its screen first. The app also dials again when the event
+stream was found dead, for example after sleep (`docs/architecture.md`, Event
+contract): a terminal's own connection says nothing when it is quiet.
 
 Several clients may be attached at once. They all see the same output; input
 from each is delivered in the order it arrives. There is one size per terminal:
@@ -401,6 +403,10 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   Command+Shift+P there. "Clear terminal" is also a command, on every
   platform; off the Mac it has no key, because Control+K is the shell's and
   Control+L already clears the screen there.
+- On a touch screen a row under the terminal has the keys the on-screen
+  keyboard lacks: Esc, Tab, Ctrl and the arrows (`KeyRow.tsx`). Ctrl goes with
+  the next key only, typed or from the row: Ctrl then `c` interrupts. Tapping
+  the row leaves the keyboard open.
 - Shift+Enter sends Escape then Return, which command-line agents read as a
   new line. A plain Return would send the prompt.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete

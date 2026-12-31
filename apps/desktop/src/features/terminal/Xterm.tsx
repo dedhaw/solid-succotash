@@ -26,6 +26,8 @@ export interface XtermHandle {
    * (only xterm's 80 x 24 placeholder), and must not impose one on the process.
    */
   size(): { cols: number; rows: number } | null;
+  /** The program asked for the application form of the arrow keys. */
+  applicationCursor(): boolean;
   /** Fits the terminal to its container now: for a tab that just came to the front. */
   fit(): void;
 }
@@ -173,6 +175,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermP
         const current = terminal.current;
         return current && fitted.current ? { cols: current.cols, rows: current.rows } : null;
       },
+      applicationCursor: () => terminal.current?.modes.applicationCursorKeysMode ?? false,
       fit: () => fitNow.current(),
     }),
     [],
