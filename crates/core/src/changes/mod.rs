@@ -1,6 +1,7 @@
 //! What is uncommitted in a worktree: every file that differs from HEAD
 //! (staged, unstaged and untracked together), with line counts, and the
-//! unified diff of one file.
+//! unified diff of one file. Or, for a branch, every file that differs from
+//! the commit where it left the default branch.
 //!
 //! Nothing is stored and nothing is watched: each call asks git. Only the
 //! root of a worktree of a registered repository is inspected; see
@@ -17,7 +18,9 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use workspace_protocol::changes::{ChangeStatus, Changes, FileChange, FileDiff, Totals};
+use workspace_protocol::changes::{
+    Against, Base, ChangeStatus, Changes, FileChange, FileDiff, Totals,
+};
 
 use crate::fs::paths;
 use crate::worktrees::{self, git};
@@ -56,10 +59,18 @@ impl Service {
         Self { ctx, worktrees }
     }
 
-    /// Every file in `worktree` that differs from HEAD, sorted by path.
-    pub async fn list(&self, worktree: &str) -> Result<Changes> {
+    /// Every file in `worktree` that differs from HEAD, or from where its
+    /// branch began, sorted by path.
+    pub async fn list(&self, worktree: &str, against: Against) -> Result<Changes> {
         let root = self.worktrees.worktree_root(worktree).await?;
-        let base = base(&root).await?;
+        let branch = match against {
+            Against::Head => None,
+            Against::Branch => branch_base(&root).await?,
+        };
+        let base = match &branch {
+            Some(branch) => branch.commit.clone(),
+            None => base(&root).await?,
+        };
 
         let (statuses, counts, untracked, unmerged) = tokio::try_join!(
             git::run(&root, ["diff", "--name-status", "-z", "-M", &base, "--"]),
@@ -137,16 +148,19 @@ impl Service {
             truncated: total > files.len(),
             files,
             totals,
+            base: branch,
         })
     }
 
-    /// The unified diff of one file against HEAD. Empty when the file has no
-    /// uncommitted change (or is ignored).
+    /// The unified diff of one file against HEAD, or against the commit
+    /// `since` ([`Base::commit`]). Empty when the file has no change (or is
+    /// ignored).
     pub async fn diff(
         &self,
         worktree: &str,
         path: &str,
         old_path: Option<&str>,
+        since: Option<&str>,
     ) -> Result<FileDiff> {
         let root = self.worktrees.worktree_root(worktree).await?;
         let rel = relative(path)?;
@@ -154,7 +168,10 @@ impl Service {
             .filter(|old| !old.is_empty())
             .map(relative)
             .transpose()?;
-        let base = base(&root).await?;
+        let base = match since.filter(|since| !since.is_empty()) {
+            Some(since) => commit(since)?.to_string(),
+            None => base(&root).await?,
+        };
 
         // Pathspecs are taken literally (`*` and `:(...)` are not patterns),
         // and everything after `--` is a path, never an option.
@@ -170,7 +187,7 @@ impl Service {
             return Ok(file_diff(rel, output.stdout, truncated));
         }
 
-        // Nothing against HEAD: unchanged, ignored, or untracked. Only an
+        // Nothing against the base: unchanged, ignored, or untracked. Only an
         // untracked file has something to show.
         let listed = git::run(
             &root,
@@ -233,6 +250,88 @@ async fn base(root: &Path) -> Result<String> {
         .await?
         .trim()
         .to_string())
+}
+
+/// Where the branch checked out in `root` left the repository's default
+/// branch, or None when there is no commit or no such branch.
+///
+/// The default branch is what `origin/HEAD` names, else `main`, else `master`.
+/// Both the local one and origin's are looked at and the later meeting point
+/// wins: either can be behind the other. The default branch itself is compared
+/// with origin's: what was not pushed.
+async fn branch_base(root: &Path) -> Result<Option<Base>> {
+    let named = git::output(
+        root,
+        ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )
+    .await?;
+    let named = named
+        .stdout
+        .trim()
+        .strip_prefix("refs/remotes/origin/")
+        .map(str::to_string);
+    let current = git::output(root, ["symbolic-ref", "--quiet", "HEAD"]).await?;
+    let current = current.stdout.trim().to_string();
+
+    let names = named
+        .into_iter()
+        .chain(["main".to_string(), "master".to_string()]);
+    for name in names {
+        let local = format!("refs/heads/{name}");
+        let remote = format!("refs/remotes/origin/{name}");
+        let mut found: Option<Base> = None;
+        for (reference, label) in [(&local, name.clone()), (&remote, format!("origin/{name}"))] {
+            if *reference == current {
+                continue;
+            }
+            // Fails when there is no such branch, or nothing in common with it.
+            let meeting = git::output(root, ["merge-base", "HEAD", reference]).await?;
+            if !meeting.success {
+                continue;
+            }
+            let commit = meeting.stdout.trim().to_string();
+            let later = match &found {
+                None => true,
+                Some(before) => {
+                    before.commit != commit
+                        && git::output(
+                            root,
+                            ["merge-base", "--is-ancestor", &before.commit, &commit],
+                        )
+                        .await?
+                        .success
+                }
+            };
+            if later {
+                found = Some(Base {
+                    name: label,
+                    commit,
+                });
+            }
+        }
+        if let Some(mut base) = found {
+            // For another branch it does not matter whose copy was nearer.
+            if current != local {
+                base.name = name;
+            }
+            return Ok(Some(base));
+        }
+        // Never pushed: there is nothing the default branch could be compared with.
+        if current == local {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+/// A full object id from a client. Nothing else is taken: a name or an
+/// expression could mean something to git that was not meant.
+fn commit(id: &str) -> Result<&str> {
+    if matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(Error::Invalid("base must be a full commit id".into()))
+    }
 }
 
 /// File system calls block, so they run off the async workers.

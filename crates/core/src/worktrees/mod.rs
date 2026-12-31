@@ -1042,6 +1042,8 @@ impl Inner {
         repo: &Repo,
         changes: Changes,
     ) -> Result<Option<(Repo, Vec<Worktree>, Vec<WorkspaceGroup>)>> {
+        // Before git is asked: what joins a workspace from here on may be missing below.
+        let asof = self.groups.moment();
         let entries = list_entries(Path::new(&repo.path)).await?;
         let Some(repo) = self.resolved(repo, &entries) else {
             return Ok(None);
@@ -1096,7 +1098,7 @@ impl Inner {
             .iter()
             .find(|worktree| worktree.main)
             .map_or(repo.path.clone(), |main| main.path.clone());
-        let assigned = self.groups.assign(&repo.id, &main_path, &listed);
+        let assigned = self.groups.assign(&repo.id, &main_path, &listed, asof);
         drop(listed);
         for worktree in worktrees.iter_mut().filter(|worktree| worktree.shown) {
             worktree.workspace = assigned

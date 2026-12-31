@@ -16,7 +16,9 @@ pub mod logging;
 pub mod routes;
 pub mod token_file;
 
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{middleware, routing::get, Json, Router};
 use tokio::net::TcpListener;
@@ -59,7 +61,42 @@ pub async fn serve(
     listener: TcpListener,
     token: Option<String>,
 ) -> std::io::Result<()> {
+    let _awake = KeepAwake::start();
     axum::serve(listener, app(core, token)).await
+}
+
+/// Keeps the daemon answering when a task gets stuck in a blocking call.
+///
+/// Of the runtime's threads one at a time waits for the network. When it wakes
+/// for a single task, a request on an idle connection say, it runs that task
+/// itself and wakes no other thread. If the task then blocks, nobody waits for
+/// the network any more: every request hangs, `/health` too, however many
+/// threads are idle. A task handed in from outside wakes one of those, and
+/// that one takes over the network before it sleeps again.
+///
+/// This limits the damage of such a call; it is no licence to make one:
+/// `crates/core/src/blocking.rs` is for those.
+struct KeepAwake(#[allow(dead_code, reason = "dropping it ends the thread")] mpsc::Sender<()>);
+
+/// How long the daemon can go without answering because of one stuck task.
+const WAKE_EVERY: Duration = Duration::from_secs(1);
+
+impl KeepAwake {
+    fn start() -> Self {
+        let (alive, ended) = mpsc::channel::<()>();
+        let runtime = tokio::runtime::Handle::current();
+        let started = std::thread::Builder::new()
+            .name("keep-awake".into())
+            .spawn(move || {
+                while ended.recv_timeout(WAKE_EVERY) == Err(RecvTimeoutError::Timeout) {
+                    runtime.spawn(async {});
+                }
+            });
+        if let Err(error) = started {
+            tracing::warn!(%error, "could not start the thread that keeps the daemon awake");
+        }
+        Self(alive)
+    }
 }
 
 async fn not_found() -> error::ApiFailure {

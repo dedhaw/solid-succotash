@@ -36,3 +36,14 @@ it("does not switch machine once it was closed during the check", async () => {
   expect(getDaemon().url).toBe(before);
   expect(onConnected).not.toHaveBeenCalled();
 });
+
+it("brings what went wrong into view, which a phone's keyboard would cover", async () => {
+  const shown = vi.fn();
+  Element.prototype.scrollIntoView = function (this: Element) {
+    shown(this.textContent);
+  };
+  render(<ConnectForm initialAddress={DAEMON} initialToken="wrong" />);
+  await userEvent.click(screen.getByRole("button", { name: /connect/i }));
+  await screen.findByRole("alert");
+  expect(shown).toHaveBeenCalledWith(expect.stringContaining("rejected that token"));
+});

@@ -235,7 +235,9 @@ other workspaces' stages wait in `parked`.
   worktree the stage becomes that workspace's; discarded, its tabs move to
   the main workspace (see "Workspaces without a worktree").
   **A workspace the daemon's fresh list no longer holds** loses its stage:
-  its tabs are then closed, as `everyTab` says. A worktree git calls
+  its tabs are then closed, as `everyTab` says, but for those with unsaved
+  changes (`tab.dirty`): they move to the workspace on screen, in front if
+  the person was on one, where the editor offers the text. A worktree git calls
   prunable is still held, and nothing is judged while the repository cannot
   be read. A saved stage of a worktree that was removed while the repository
   was not on screen is not brought back.
@@ -588,7 +590,7 @@ interface TabKindDef {
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name + the chat's title when it says more than the harness (`.ag-tab-chat`: dimmer, cut with an ellipsis, and the first to give way when the strip is narrow; the label's tooltip is "<harness>: <title>"), and the model menu's button ("Change model") on the tab in front. The sidebar's Agents rows show the same dot, name and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the model's name, or the harness's name when the model is its default; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + the agent's mark + harness name, on the tab in front the model it is on (`runningModel`: what its CLI reports; what was asked for until then; else `Default`) and the model menu's button ("Change model") right after it, then the chat's title when it says more than the harness (`.ag-tab-chat`: plain text, dimmer). In a narrow strip the title gives way first, then the worktree chip, then the model, each with an ellipsis; under 340px the title and the chip go, under 260px the mark stands for the harness (a name the user typed stays, and the model goes), and under 170px the status, the mark and the arrow are left. The tooltip has it all: "<harness>: <title>", the model and the worktree. The sidebar's Agents rows show the same dot, name and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the same mark, harness and model as the tab; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell in its own workspace's worktree and sets `ref`. It keeps `title` and `sub` current with `updateTab`, parked or not: the foreground command and the folder ("npm run dev" / "app"), or the folder and the shell at a prompt ("app" / "zsh"). Closing the tab, or its workspace going away, ends the shell; selecting another workspace does not. Find a terminal's tab with `openTerminalTab(id)`, which looks in every stage. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its document title (its host until the page has said one) and `sub` its host (`localhost:3000`); all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses its workspace's diagrams (list, header, banner, zoom strip around Excalidraw): the workspace whose stage holds the tab, so a hidden tab does not follow the selection. `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, and `title` that diagram's name, both kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
@@ -795,7 +797,8 @@ staggered rise.
   is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
   for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
   not listed here: they are in the Environment tray's Agents tab, with their
-  "New agent" button. Only a narrow screen, which has no tray, has an
+  "New agent" button. Only a narrow screen, where the tray is
+  a menu over the stage, has an
   **Agents** list too, above Terminals (`useNarrow()`; its `+` is
   `newAgentTab()`).
   The row of the tab in front in the focused pane is lit (`.sb-active`,
@@ -890,15 +893,28 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   Environment tray's Agents tab stay consistent with the bell by reading the
   same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
   of their own.
-- `AttentionList.tsx`: the popover's rows. A row names the workspace the chat
+- `AttentionList.tsx`: the popover's rows. A row has the whole command, over as
+  many lines as it takes, because it can be allowed there. It names the workspace the chat
   belongs in (`item.home`, the store's `homeOf`). `goToAgent(item)` shows the
   chat that asked: the workspace of the tab that already has it, else the
   draft it was started in, else its home (opening its repository if needed),
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is
@@ -949,7 +965,8 @@ too, and mounts `useEnvFeed(shown)`.
   `openTab("editor", { ref: path, wt: worktree })` with the worktree-relative path, and the
   `workspace:open-file` event with the absolute path for the editor panel
   that still keeps its own open files (docs/features/editor.md). The row of
-  the file the editor in front shows (`tab.ref`) is marked.
+  the file the editor in front shows (`tab.ref`) is marked. Files dropped on
+  it are added to the worktree (docs/features/editor.md, "Adding files").
 - `AgentsTab.tsx`: the selected workspace's current chats (alive or asleep, working or waiting, or shown in an open agent tab: an ended chat is history and is in the agent tab's resume list; provider name, status dot,
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
@@ -1070,7 +1087,60 @@ One confirm at a time; Escape, Cancel, a press on the scrim or a second
 `confirm()` resolve the first as `false`. The dialog stays in the DOM (`inert`
 and `aria-hidden` while closed, `.ov-open` while open) so it animates both
 ways. Focus starts on the confirm button, or on Cancel when `danger`; Tab
-stays inside; focus returns to where it was on close.
+stays inside; focus returns to where it was on close (`useCover`, below).
+
+### Covers: `app/covers.ts` (shared)
+
+Whatever covers a view must take the keyboard from it: what was typed over a
+terminal ran in it. A new dialog, menu or full-window screen calls one hook:
+
+```tsx
+useCover("dialog", open, element);
+```
+
+| Kind | Used by | What it makes `inert` |
+|---|---|---|
+| `dialog` | `confirm()`, New workspace, a picture shown large, the connect screen | all of `.shell-behind`: the top bar, stage, sidebar, tray and Settings |
+| `palette` | the command palette | the same; keys that change what it lists still work |
+| `settings` | Settings | the stage, the welcome screen, the sidebar, the tray |
+| `drawer` | the phone's sidebar | the stage and the welcome screen |
+| `opening` | the loader while a repository opens | the stage and the welcome screen |
+| `menu` | the bell's list, the repository menu, the Environment dropped down | nothing: a press outside closes it |
+
+- When it opens, the focus moves to the element, unless a field inside took it.
+- What is behind stays mounted and goes on updating: a terminal's output and
+  an agent's answer arrive as before. Nothing is unmounted or paused.
+- When it closes, the focus goes back to what had it. If that is gone, or
+  nothing had it, it goes to the terminal, text bar or editor in front (not on
+  a touch screen, where that would bring the keyboard up). Something that took
+  the focus as the cover closed keeps it.
+- Covers stack. Escape is for the one on top (`topCover()`); one that closes
+  under another leaves the way back to the view. `opening` is always at the
+  bottom, as it is drawn: a repository that opens behind Settings takes nothing
+  from it.
+- App shortcuts that act on what is hidden do nothing: see "Shortcuts" in
+  docs/features/commands.md.
+- Text that loses the focus loses the selection too: WebKit types into the
+  selected text of an editor even while a button has the focus.
+
+A small menu that opens at its own button and moves the focus in and out itself
+(a tab's **+**, the model menu, a row's "Move to…") needs none of this.
+
+### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
+
+A view with a large library in it (the terminal, the diagram editor) is fetched
+when it is first shown. That request can fail, and an error in React's root
+takes the whole window away. So never use `React.lazy` directly:
+
+```tsx
+const clock = lazySource<ClockProps>("The clock", () => import("./Clock").then((m) => m.Clock));
+<Lazy source={clock} props={{ zone }} fallback={<Loader label="Loading…" fill />} />
+```
+
+In place of a view that did not load, or stopped with an error, it says so and
+offers "Try again". If that does not help the button becomes "Reload window":
+WebKit remembers for as long as the page lives that a file failed, when it was
+one the view's code imports, and no request for it is made again.
 
 ### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
 
@@ -1198,7 +1268,8 @@ docs/features/commands.md.
   "Daemon offline".
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
-  menu is open over it.
+  menu is open over it. While it is open it has the keyboard, whatever is
+  behind it (see "Covers").
 - While Settings is open the top bar is its own (`.tb-in-settings`): the
   centre says "Settings" in place of the repository switcher, and there is no
   sidebar toggle, drawer button or Environment button. Their commands and keys
@@ -1208,7 +1279,9 @@ docs/features/commands.md.
   Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
   when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
-  Environment tray is hidden, panes keep their tab strips.
+  Environment tray is always the menu, as wide as the screen, and its button is
+  an icon; it closes when something chosen in it comes to the front
+  (`useTrayGivesWay`). Panes keep their tab strips.
 - The Environment tray goes over the right side of a full agent view, a single
   pane with an agent in front (`data-tray="shown"`: the view keeps clear of
   it). The top bar's **Environment** button, left of the bell, or
@@ -1218,7 +1291,9 @@ docs/features/commands.md.
   a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
-  is open; Escape, a press outside it, or the button closes it. It starts
+  is open; Escape, a press outside it, or the button closes it, and so does
+  opening something from it (a file, the review, an agent), which it would
+  cover (`app/shell/leaveTrayMenu.ts`). It starts
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Between the two the tray flies (`app/shell/trayFlight.ts`, run by
   `EnvTray`): an open tray shrinks up into the Environment button, which

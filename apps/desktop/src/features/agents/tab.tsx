@@ -5,23 +5,30 @@
  * docs/ui-shell.md.
  */
 import { ChevronDown } from "lucide-react";
+import type { ReactNode } from "react";
 import { SparkIcon } from "../../app/icons/ws";
 import { findTab } from "../../app/workspace/model";
 import { tabHome, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
 import { AgentLogo } from "./AgentLogo";
 import { AgentView } from "./AgentView";
-import { harnessFor, providerName, useAgentData } from "./agentData";
+import { harnessFor, modelFor, providerName, useAgentData } from "./agentData";
 import { chatTitle } from "./history";
+import { runningModel } from "./runningModel";
 
 /**
- * The harness a tab talks to, with its status dot, then the title of its
- * chat, which tells two tabs of one harness apart. The title is the first to
+ * The harness a tab talks to, with its status dot and mark, then the title of
+ * its chat, which tells two tabs of one harness apart. The title is the first to
  * give way in a narrow strip (`.ag-tab-chat`); pointing at the label says it
  * in full. No control inside, so it can sit in a button: the sidebar's Agents
- * rows show exactly this.
+ * rows show exactly this. A tab in the strip adds the model the agent is on
+ * and what opens the model menu (`menu`), both right after the harness.
  */
-export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
+export function AgentName({
+  tab,
+  worktree,
+  menu,
+}: Pick<TabLabelProps, "tab" | "worktree"> & { menu?: ReactNode }) {
   const fallback = useWorkspace((state) => tabWorkspace(state, tab)?.harness);
   const chat = useAgentData((state) =>
     tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref) : undefined,
@@ -50,6 +57,7 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   const providers = useAgentData((state) => state.providers);
   const models = useAgentData((state) => state.models);
   const picked = useAgentData((state) => state.picked);
+  const pickedModel = useAgentData((state) => state.pickedModel);
   const id =
     chat?.provider ??
     terminal?.provider ??
@@ -65,18 +73,36 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);
   const shown = tab.name ?? name;
+  const asked = chat
+    ? (chat.requested_model ?? null)
+    : terminal
+      ? (terminal.model ?? null)
+      : modelFor(tab.id, id, { models, picked, pickedModel });
+  const model = runningModel(models, id, chat, asked);
+  /** All of it, for whatever part of the label is cut short. */
+  const lines = [title ? `${shown}: ${title}` : shown];
+  if (menu) lines.push(`Model: ${model}`);
+  if (worktree) lines.push(`Worktree: ${worktree}`);
+  const full = title || lines.length > 1 ? lines.join("\n") : undefined;
   return (
     <>
       <span className="st-tab-icon">
-        <span className="st-dot" data-status={status} />
+        <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
+        {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
       <AgentLogo name={name} />
       {/* A name the user typed wins over the harness's. */}
-      <span className="st-tab-title" title={title ? `${shown}: ${title}` : undefined}>
+      <span className="st-tab-title" data-named={tab.name ? "" : undefined} title={full}>
         {shown}
       </span>
+      {menu ? (
+        <span className="ag-tab-model" title={full}>
+          {model}
+        </span>
+      ) : null}
+      {menu}
       {title ? (
-        <span className="ag-tab-chat" title={`${shown}: ${title}`}>
+        <span className="ag-tab-chat" title={full}>
           {title}
         </span>
       ) : null}
@@ -89,20 +115,20 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   );
 }
 
-/** The harness in the tab, with its status dot and, on the tab in front, the model menu's button. */
-function AgentLabel({ tab, active }: TabLabelProps) {
+/** The harness in the tab and, on the tab in front, its model and the model menu's button. */
+function AgentLabel({ tab, active, worktree }: TabLabelProps) {
   return (
-    <>
-      <AgentName tab={tab} />
-      <ModelButton tab={tab} active={active} />
-    </>
+    <AgentName
+      tab={tab}
+      worktree={worktree}
+      menu={active ? <ModelButton tab={tab} /> : undefined}
+    />
   );
 }
 
 /** Opens the model menu of the tab in front. */
-function ModelButton({ tab, active }: TabLabelProps) {
+function ModelButton({ tab }: Pick<TabLabelProps, "tab">) {
   const open = useAgentData((state) => state.menu === tab.id);
-  if (!active) return null;
   return (
     <button
       type="button"

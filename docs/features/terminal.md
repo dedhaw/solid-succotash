@@ -72,7 +72,8 @@ and `newTerminalTab(paneId?)` for a new shell in a new tab.
     <div style={{ height: 300 }}><TerminalEmbed id={terminalId} title="codex" active={focused} /></div>
 
 `TerminalEmbed` is one daemon terminal by id (`TerminalView` behind a lazy
-import, so xterm.js loads only when one is drawn). It fills its parent.
+import, so xterm.js loads only when one is drawn; if that fails it offers to try
+again, see `docs/ui-shell.md`). It fills its parent.
 
 | Prop | Meaning |
 |---|---|
@@ -100,11 +101,13 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 | topic | kind | payload |
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
-| `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `exited` | `{ id, exit_code, crashed? }` |
 | `terminal` | `activity` | `{ id, command, live_cwd }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
-  through this API, the terminal was removed, or a signal ended it.
+  through this API, the terminal was removed, or a signal ended it. In that
+  last case `crashed` is `true` (it is left out otherwise): the process
+  crashed or was killed from outside.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
@@ -197,7 +200,10 @@ scrollback, until it is deleted. A daemon holds at most 256 terminals.
 Daemon to client:
 
 1. One binary frame with the scrollback (the most recent 256 KiB of output),
-   if there is any.
+   if there is any. It starts with the modes that were set in output older than
+   that (bracketed paste, mouse reports, the alternate screen, a hidden cursor
+   and so on), so a client that attaches late behaves like one that was there
+   all along.
 2. Binary frames with live output. Each frame is everything printed since the
    previous one, so a burst arrives as a few large frames. Nothing is lost or
    repeated between the scrollback and the live stream.
@@ -217,7 +223,9 @@ Client to daemon:
 
 The socket stays open after the process ends, and is closed by the daemon when
 the terminal is removed. A client that reconnects gets the scrollback again, so
-it should clear its screen first.
+it should clear its screen first. The app also dials again when the event
+stream was found dead, for example after sleep (`docs/architecture.md`, Event
+contract): a terminal's own connection says nothing when it is quiet.
 
 Several clients may be attached at once. They all see the same output; input
 from each is delivered in the order it arrives. There is one size per terminal:
@@ -239,6 +247,11 @@ exactly what a client attaching at that moment would see.
 - Every byte of output has a position. An attached client (`LiveOutput`) keeps
   the position it has read up to and is woken when there is more; it then
   takes everything newer from the scrollback in one piece.
+- What the scrollback drops goes through `terminal/modes.rs`, a small parser
+  that only follows the modes a program turns on and off. A replay is those
+  modes, then the bytes kept. If the cut fell inside an escape sequence, its
+  start is put back too. A mode the parser does not list is lost once it has
+  scrolled out: add it to `FLAGS` there.
 - Killing sends a hang-up to the process group, waits briefly, then force-kills
   the group, so a process that ignores the hang-up still ends and takes the
   processes it started with it. The process is the leader of its own group
@@ -277,7 +290,8 @@ What is on disk, per terminal:
 
 - `<id>.json`: `id`, `title`, `cwd`, `shell`, `seq` (place in the list),
   `ended`, `exit_code`.
-- `<id>.log`: the scrollback, raw bytes, at most 256 KiB.
+- `<id>.log`: the scrollback as a client would get it: raw bytes, 256 KiB and
+  the modes before them.
 
 The program, its arguments and its environment are **not** saved: nothing
 could run them again, and an environment value may be a secret. A restored
@@ -308,8 +322,10 @@ come back. If the directory itself cannot be read, the daemon starts with no
 terminals. Neither stops it from starting.
 
 A full-screen program that was cut off may have left the screen in its own
-mode, so the old output is followed by a reset (normal screen, visible cursor,
-no mouse reporting, default colours) before anything new is printed.
+mode, so what it had turned on is turned off again, and the colours are reset,
+before anything new is printed (`Modes::undo`). Only what is on is turned off:
+leaving an alternate screen nobody entered would move the cursor to the top,
+and the new prompt would be written over the old output.
 
 `Service::with_options` replaces the 500 ms (with `None`, only
 `Service::flush()` writes output) and the environment of restored shells, so
@@ -380,11 +396,21 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - Rows are the font's own line height (`lineHeight: 1`). xterm multiplies
   that height, not the font size, so a larger value pulls the rows apart and
   breaks the boxes programs draw.
+- On a touch screen a row under the terminal has the keys the on-screen
+  keyboard lacks: Esc, Tab, Ctrl and the arrows (`KeyRow.tsx`). Ctrl goes with
+  the next key only, typed or from the row: Ctrl then `c` interrupts. Tapping
+  the row leaves the keyboard open.
 - Shift+Enter sends Escape then Return, which command-line agents read as a
   new line. A plain Return would send the prompt.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
   clears it, and Option+Left and Right move by a word. Off the Mac,
   Ctrl+Shift+C copies the selection (Ctrl+C interrupts).
+- **Option on a Mac types characters** (`#` on a UK layout, `@ [ ] { } | ~` on
+  a German one, accents on any), as in Terminal.app, iTerm2 and VS Code. It
+  used to be Meta always, which made those characters impossible to type.
+  Settings → Terminal → "Use Option as Meta" brings that back for shells and
+  agents that use Option+letter; the choice is kept per Mac
+  (`optionKey.ts`, localStorage) and open terminals follow it at once.
 - A file dropped on a terminal, or a picture pasted into it, is sent to the
   daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
   prompt, quoted for the shell. Pasted text is pasted as text.
@@ -392,7 +418,9 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 ## Limits, on purpose for now
 
 - Scrollback is raw bytes, trimmed from the front. A replay can start in the
-  middle of an escape sequence; terminal emulators recover within a few bytes.
+  middle of a character, which shows as one odd character. Modes are kept (see
+  "How it works"); colours, the cursor's place and scroll margins set before
+  the cut are not.
 - One size per terminal. Two windows of different sizes showing the same
   terminal will fight; the most recently resized one wins.
 - A restart keeps a terminal's output, not its process: a restored shell is a

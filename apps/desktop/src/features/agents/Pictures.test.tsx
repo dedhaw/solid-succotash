@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer } from "../../app/commands";
 import { Pictures, splitPath } from "./Pictures";
 
 const readImage = vi.hoisted(() => vi.fn());
@@ -42,7 +43,12 @@ describe("the pictures of a message", () => {
     const user = userEvent.setup();
     const outer = vi.fn();
     window.addEventListener("keydown", outer);
-    render(<Pictures images={[shot]} look="said" />);
+    render(
+      <>
+        <Pictures images={[shot]} look="said" />
+        <CommandLayer />
+      </>,
+    );
     await act(async () => {});
     const button = screen.getByRole("button", { name: "Show picture: shot.png" });
     await user.click(button);
