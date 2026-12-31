@@ -486,6 +486,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
 | `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
+| `POST /chats/{id}/seen` | | Says that a person looked at how the chat finished: `unseen` goes, and a `session` event says so. Nothing if it was not unseen | `204` |
 | `POST /chats/{id}/typing` | | Says that a person writes to the chat: its agent is not shut down for being idle now | `204` |
 | `GET /chat-settings` | | How the daemon looks after chats | `ChatSettings` |
 | `PATCH /chat-settings` | any of the fields of `ChatSettings` | Changes only what is given | The `ChatSettings` |
@@ -984,6 +985,39 @@ an agent with a `sleep 25` in the background, one with a `Monitor` and one
 with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
+
+### Keeping the Mac awake
+
+`ChatSettings.keep_awake` (Settings, Chats: "Keep the Mac awake while agents
+work"; off unless it is set) stops the daemon's Mac from going to sleep for
+want of use while an agent works: a chat is in a turn, or a sub-agent of its
+runs on after it. A turn that waits for a permission or an answer still runs,
+so a phone can reach the agent to give it. A shell command left in the
+background does not count, nor does an agent that runs in a terminal: the
+daemon cannot tell when that one is in a turn.
+
+The daemon runs `/usr/bin/caffeinate -i -w <its own process id>` for as long
+(`chat/awake.rs`). It ends it when the last turn ends, the last agent is
+stopped, the setting is turned off or the daemon shuts down; `-w` makes it end
+by itself if the daemon crashes or is killed. It works on battery too.
+
+- The display still turns off, and closing the lid, "Sleep" in the Apple menu
+  and an empty battery still put the Mac to sleep.
+- `awake_now` says whether the Mac is being kept awake at this moment. A change
+  is published as `agent_chat`/`settings`. `pmset -g assertions` shows the same
+  from outside.
+- Only macOS. On any other system both fields are absent, the page does not show
+  the setting, and `PATCH` with `keep_awake` is refused with `400`.
+
+### Finished and not looked at
+
+`ChatSession.unseen` is true from the moment a chat becomes `done` or `failed`
+until a person looks at it (`POST /chats/{id}/seen`), asks it something or stops
+it. The daemon keeps it with the chat, so it is the same in every window and
+device and is still there after a restart. Falling asleep does not change it, a
+turn that was interrupted does not set it, and `updated_at_ms` does not move.
+What counts as looking is the client's to say: `features/attention/seen.ts`.
+Agents that run in a terminal have no such mark.
 
 ### Deleting chats
 

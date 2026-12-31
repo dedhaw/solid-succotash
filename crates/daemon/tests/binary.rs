@@ -336,6 +336,29 @@ fn it_serves_with_a_token_from_the_environment_and_state_in_the_home_directory()
     assert_eq!(data_dirs(home.path()).len(), 1);
 }
 
+/// Whatever runs in a terminal could use it from anywhere the daemon can be
+/// reached.
+#[cfg(unix)]
+#[test]
+fn what_it_starts_does_not_get_its_token() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.env("WORKSPACE_TOKEN", TOKEN);
+        command.env("PASSED_ON", "yes");
+    });
+    let script = "echo \"${PASSED_ON-unset} ${WORKSPACE_TOKEN-unset}\" >new; mv new env";
+    let run = json!({ "cwd": home.path(), "program": "/bin/sh", "args": ["-c", script] });
+    let (status, _) = daemon.call("POST", "/api/terminal", TOKEN, &run.to_string());
+    assert!((200..300).contains(&status), "{status}");
+    let file = home.path().join("env");
+    let started = Instant::now();
+    while !file.exists() {
+        assert!(started.elapsed() < PATIENCE, "the terminal never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "yes unset\n");
+}
+
 /// Ctrl+C and `kill` end the program well, and what was running is remembered.
 #[cfg(unix)]
 #[test]
