@@ -158,15 +158,28 @@ export interface DiffHunk {
  *   names the text it replaces, not where it is.
  * - `content`: a file to be written whole (at most 8 KiB of it).
  * - `plan`: a plan the agent wants to carry out, in Markdown (24 KiB).
- * - `command`: a command too long for `target`, whole (16 KiB).
+ * - `command`: a command `target` does not say all of, whole (16 KiB): it is
+ *   too long for it, or has `notes`.
  * - `json`: anything else, the call's input as indented JSON (4 KiB).
  */
-export type PermissionDetail =
+export type PermissionDetail = { notes?: PermissionNote[] } & (
   | { type: "diff"; path: string; hunks: DiffHunk[]; truncated?: boolean }
   | { type: "content"; path: string; text: string; truncated?: boolean }
   | { type: "plan"; text: string; truncated?: boolean }
   | { type: "command"; text: string; truncated?: boolean }
-  | { type: "json"; text: string; truncated?: boolean };
+  | { type: "json"; text: string; truncated?: boolean }
+);
+
+/**
+ * Something a request asks for that the rest of its `detail` does not show: a
+ * sentence, or a field of the call as "`name`: value". Show it wherever the
+ * request can be allowed.
+ */
+export interface PermissionNote {
+  text: string;
+  /** It makes the request allow more than it seems to. */
+  warning?: boolean;
+}
 
 /**
  * A way to allow a request and not be asked again. It only ever covers this

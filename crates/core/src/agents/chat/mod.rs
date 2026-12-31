@@ -3716,13 +3716,17 @@ fn detail_size(body: &ChatItemBody) -> usize {
         ChatItemBody::Permission {
             detail: Some(detail),
             ..
-        } => match detail {
-            PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
-            PermissionDetail::Content { text, .. }
-            | PermissionDetail::Plan { text, .. }
-            | PermissionDetail::Command { text, .. }
-            | PermissionDetail::Json { text, .. } => text.len(),
-        },
+        } => {
+            let notes: usize = detail.notes().iter().map(|note| note.text.len()).sum();
+            notes
+                + match detail {
+                    PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
+                    PermissionDetail::Content { text, .. }
+                    | PermissionDetail::Plan { text, .. }
+                    | PermissionDetail::Command { text, .. }
+                    | PermissionDetail::Json { text, .. } => text.len(),
+                }
+        }
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
         ChatItemBody::Workflow { agents, .. } => workflow::previews_size(agents),
         ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
