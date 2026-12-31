@@ -5,6 +5,7 @@ import { CommandLayer, listCommands, runCommand, useCommandStore } from "../../a
 import { useShell } from "../../app/store";
 import { Browser } from "./Browser";
 import { BrowserView, type BrowserViewProps } from "./BrowserView";
+import { watch } from "./follow";
 import feature from "./index";
 
 const tauri = vi.hoisted(() => ({
@@ -524,6 +525,37 @@ describe("Browser view in the desktop app (native webviews)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reload" }));
     await waitFor(() => expect(calls("open")).toHaveLength(2));
     expect(screen.queryByText("This page could not be opened")).not.toBeInTheDocument();
+  });
+
+  it("does not open a page again between its failure and the next render", async () => {
+    let fail: (reason: string) => void = () => {};
+    tauri.invoke.mockImplementation((_command, payload) =>
+      payload.action === "open"
+        ? new Promise((_resolve, reject) => {
+            fail = reject;
+          })
+        : Promise.resolve(null),
+    );
+    // Frames come when this test says so.
+    const nextFrame: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((run) => nextFrame.push(run));
+    const drawFrame = () => {
+      for (const run of nextFrame.splice(0)) run(performance.now());
+    };
+    render(<View />);
+    await visit("localhost:5173");
+    await waitFor(() => expect(calls("open")).toHaveLength(1));
+
+    await act(async () => {
+      fail('browser: no window "main"');
+      // The failure arrives, but nothing is drawn yet: `act` holds that back.
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      watch();
+      expect(nextFrame).not.toHaveLength(0);
+      drawFrame();
+    });
+    expect(screen.getByText("This page could not be opened")).toBeInTheDocument();
+    expect(calls("open")).toHaveLength(1);
   });
 
   it("falls back to a frame where native webviews are not available", async () => {
