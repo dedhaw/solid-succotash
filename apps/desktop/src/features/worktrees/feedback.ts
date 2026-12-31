@@ -48,7 +48,7 @@ export interface Item {
   text: string;
   /** Its end says the most: that is what shows first. */
   fromEnd: boolean;
-  /** Someone who does not belong to the project wrote it: left out unless the person picks it. */
+  /** Someone who need not belong to the project wrote it: left out unless the person picks it. */
   outsider: boolean;
   /** For the message: what stands outside the quote, made only of what is known to be plain. */
   heading: string;
@@ -71,9 +71,10 @@ function shorten(text: string, keep: "start" | "end"): string {
     : `${LEFT_OUT}\n${text.slice(-ITEM_MAX)}`;
 }
 
-function checkItem(check: FailedCheck, index: number): Item {
+function checkItem(check: FailedCheck, index: number, fromFork: boolean): Item {
   const name = plain(check.workflow ? `${check.workflow} / ${check.name}` : check.name);
   const result = /^[a-z_]+$/.test(check.result) ? check.result.replaceAll("_", " ") : "failed";
+  const about = fromFork ? `${result}, from a fork` : result;
   const { log } = check;
   const text = log
     ? [
@@ -87,17 +88,18 @@ function checkItem(check: FailedCheck, index: number): Item {
   return {
     key: `check-${index}`,
     name: name || "A check with no name",
-    about: result,
+    about,
     place: "",
     text,
     fromEnd: log !== null,
-    outsider: false,
-    heading: `Failed check (${result}):`,
+    outsider: fromFork,
+    heading: `Failed check (${about}):`,
   };
 }
 
 /** Failed checks, to pick from. */
-export const checkItems = (failures: PullFailures): Item[] => failures.checks.map(checkItem);
+export const checkItems = (failures: PullFailures): Item[] =>
+  failures.checks.map((check, index) => checkItem(check, index, failures.from_fork));
 
 function commentItem(comment: PullComment, place: string, key: string): Item {
   // Outside the quote only what a GitHub login can be.

@@ -18,7 +18,7 @@ decided, why, and what enforces it.
 | [008](008-native-access-through-narrow-commands.md) | Native access goes through narrow Rust commands | Accepted | 2026-12-30 |
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
-| [015](015-outside-text-reaches-an-agent-only-through-a-person.md) | Outside text reaches an agent only through a person, quoted and named | Accepted | 2026-12-31 |
+| [015](015-outside-text-reaches-an-agent-only-through-a-person.md) | Outside text reaches an agent only through a person, quoted and named | Proposed | 2026-12-31 |
 
 ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
 from the docs, the code and merged pull requests, and their dates are when the

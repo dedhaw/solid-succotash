@@ -394,6 +394,7 @@ answer kept for `/pulls`.
 type PullFailures = {
   number: number; url: string;
   commit: string;         // the checks ran on this one, maybe not the worktree's
+  from_fork: boolean;     // its branch is in another repository, or GitHub did not say
   checks: {
     name: string; workflow: string | null;
     result: string;       // failure, timed_out, cancelled, action_required, error…
@@ -448,7 +449,9 @@ While a pull request is open, the menu of its button on a workspace's row has
 has both for the selected workspace. Each opens a dialog (`PullFeedback.tsx`)
 that asks GitHub, lists what it said, and lets the person tick what to pass on.
 Comments by somebody who does not belong to the project, apps included, start
-unticked. **Add to message** puts the ticked ones in the text bar of the agent
+unticked. So do all checks of a pull request from a fork, marked as such: a log
+holds whatever the fork's code printed. A text of more than one line has its
+number of lines under it, and says so when it scrolls. **Add to message** puts the ticked ones in the text bar of the agent
 that is picked there (docs/features/agents.md, "Text put in the text bar").
 Nothing is sent: the person reads it and does that. If no text bar can take it,
 the dialog stays open and says why.

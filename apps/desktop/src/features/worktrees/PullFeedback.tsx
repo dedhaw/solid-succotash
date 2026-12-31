@@ -64,6 +64,13 @@ const TITLE: Record<FeedbackKind, string> = {
   comments: "Comments on",
 };
 
+/** Why some are not ticked. */
+const OUTSIDE: Record<FeedbackKind, string> = {
+  checks:
+    "This pull request is from a fork, so its checks ran code from outside the project: they are not ticked.",
+  comments: "Comments from outside the project are not ticked.",
+};
+
 const NOTHING: Record<FeedbackKind, string> = {
   checks: "No check has failed.",
   comments: "There are no open comments.",
@@ -192,7 +199,7 @@ function Dialog({
           <p className="ov-modal-body">
             From GitHub, written by other people and programs. Read it before you send it to an
             agent: it could try to instruct it.
-            {outsiders ? " Comments from outside the project are not ticked." : ""}
+            {outsiders ? ` ${OUTSIDE[kind]}` : ""}
           </p>
           <div className="pf-body">
             {failed !== null ? (
@@ -268,11 +275,26 @@ function Row({ item, picked, onToggle }: { item: Item; picked: boolean; onToggle
   useLayoutEffect(() => {
     if (item.fromEnd && text.current) text.current.scrollTop = text.current.scrollHeight;
   }, [item.fromEnd]);
+  // A box that scrolls looks complete where scrollbars hide themselves, and
+  // empty lines can push the end of a text out of it. As in Approval.tsx.
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const box = text.current;
+    if (!box) return;
+    const measure = () => setScrolls(box.scrollHeight > box.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const lines = item.text.replace(/\n$/, "").split("\n").length;
+  const said = [lines > 1 ? `${lines} lines.` : "", scrolls ? "Scroll to see all of it." : ""];
   return (
     <li className="pf-item">
       <label className="pf-head">
         <input type="checkbox" checked={picked} onChange={onToggle} />
-        <span className="pf-name">{item.name}</span>
+        <span className="pf-name">{item.name}</span>{" "}
         <span className={item.outsider ? "pf-about pf-outsider" : "pf-about"}>{item.about}</span>
       </label>
       {item.place ? <p className="pf-place">{item.place}</p> : null}
@@ -280,6 +302,7 @@ function Row({ item, picked, onToggle }: { item: Item; picked: boolean; onToggle
       <pre className="pf-text" tabIndex={0} ref={text}>
         {item.text}
       </pre>
+      {lines > 1 || scrolls ? <p className="pf-more">{said.filter(Boolean).join(" ")}</p> : null}
     </li>
   );
 }

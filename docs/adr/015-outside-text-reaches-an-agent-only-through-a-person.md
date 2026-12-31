@@ -1,6 +1,6 @@
 # ADR-015: Outside text reaches an agent only through a person, quoted and named
 
-**Status:** Accepted
+**Status:** Proposed
 **Date:** 2026-12-31
 **Decision makers:** dedhaw
 **Related:** [ADR-007](007-logs-never-hold-what-people-or-agents-wrote.md)
@@ -13,6 +13,10 @@ commands and may have been allowed to do more without asking. On a public
 repository anybody can write a comment, and a log holds whatever a build
 printed. Such a text can try to instruct the agent ("prompt injection"), and
 characters that do not show can hide that from the person.
+
+Two things act on a message before the agent reads it. A text that starts with
+`!` is run in the person's shell, quotes and all. And Claude Code puts the file
+that `@path` names in the message, also when it stands in a fence.
 
 An agent cannot tell reliably who wrote a part of a message. No wording makes
 such a text safe.
@@ -41,6 +45,11 @@ where it comes from and who wrote it.
 ### Rules
 - Text from outside MUST go through `putInTextBar`
   (`apps/desktop/src/features/agents/textBar.ts`), which never sends.
+- It MUST NOT become part of a command. `putInTextBar` puts nothing in a text
+  bar that holds one, and a text with such a quote is not run or sent as one
+  later (`holdsQuote` in `apps/desktop/src/features/agents/composer.ts`).
+- It MUST NOT name a file for the agent's CLI to read: `putInTextBar` puts a
+  backslash before each `@` that could.
 - Each such text MUST be in a fence it cannot close (`fenced`). Outside the
   fence stand only the app's own words and values checked to be plain, such as
   a login; names of checks and files are inside.
@@ -49,14 +58,19 @@ where it comes from and who wrote it.
 - Characters that do not show MUST be written out (`reveal` in
   `apps/desktop/src/lib/unseen.ts`), where the person picks and in the message.
 - Its size MUST be limited, and what is left out said.
-- Comments by somebody who does not belong to the project MUST be left out
-  unless the person picks them.
+- Where the person picks, a text longer than its box MUST say so, with its
+  number of lines.
+- Comments by somebody who does not belong to the project, and checks of a pull
+  request from a fork, MUST be marked, and left out unless the person picks
+  them.
 
 ## Enforced by
 
 - `apps/desktop/src/features/worktrees/PullFeedback.test.tsx`: the quote, the
   names, the characters, the size, who is left out, and that nothing is sent.
-- `crates/core/src/worktrees/feedback_tests.rs`: sizes, authors, and that `gh`
+- `apps/desktop/src/features/agents/textBar.test.ts` and
+  `AgentView.shell.test.tsx`: commands and names of files.
+- `crates/core/src/worktrees/feedback_tests.rs`: sizes, authors, forks, and that `gh`
   is only asked to read.
 - Review only for another feature that hands over outside text.
 
@@ -66,6 +80,9 @@ where it comes from and who wrote it.
   instruct the agent.
 - **Only offer comments by people in the project.** Safer, but review apps are
   not members, and the person can judge. They are listed, not ticked.
+- **Know outside text by its place in the draft.** It would also hold when the
+  person takes the quote's first line away, but not when the message comes back
+  from the queue or with Up.
 - **Remove characters that do not show.** The person would not learn that
   somebody tried to hide something.
 

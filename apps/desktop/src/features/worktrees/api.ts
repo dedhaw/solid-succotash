@@ -196,6 +196,8 @@ export interface PullFailures {
   number: number;
   url: string;
   commit: string;
+  /** Its branch is in another repository: what the checks printed may be an outsider's. */
+  from_fork: boolean;
   checks: FailedCheck[];
   more: number;
   running: number;

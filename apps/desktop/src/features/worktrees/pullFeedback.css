@@ -109,6 +109,12 @@
   overflow-wrap: anywhere;
 }
 
+.pf-more {
+  margin: 4px 0 0 21px;
+  color: var(--text-muted);
+  font-size: var(--text-s);
+}
+
 .pf-text:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
