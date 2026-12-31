@@ -38,6 +38,7 @@ import {
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
+import { focusForTyping } from "../../lib/touch";
 import { rankPaths } from "../editor/quickOpen";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
@@ -532,7 +533,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** A copy of the chat is on its way: a second press does not make another. */
   const copying = useRef(false);
   // Typing goes on in the text bar after a press on anything else here.
-  const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
+  const focusInput = useCallback(() => focusForTyping(input.current), []);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
   const agentId = session?.id ?? terminal?.id;
