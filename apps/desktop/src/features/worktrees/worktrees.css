@@ -218,6 +218,7 @@
   margin: 0;
   overflow: auto;
   color: var(--text-muted);
+  resize: none;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
