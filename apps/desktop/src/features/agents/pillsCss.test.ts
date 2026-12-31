@@ -32,3 +32,12 @@ it("lets no menu keep a least width that its pane does not have", () => {
   // Two classes: `.ag-menu`, further down, says 220px.
   expect(rule(".ag-menu.ag-effort-menu")).toContain("min-width: 160px;");
 });
+
+it("hides the agent's name in a narrow chat list only from the eye, and nothing in the MCP list", () => {
+  const narrow = sheet.split("@container history (max-width: 300px) {")[1]?.split("\n}\n")[0] ?? "";
+  expect(narrow).toMatch(
+    /\n {2}\.ag-history-main \.ag-history-what \{[^}]*clip-path: inset\(50%\);/,
+  );
+  expect(narrow).not.toMatch(/\n {2}\.ag-history-what \{/);
+  expect(narrow).not.toContain("display: none");
+});

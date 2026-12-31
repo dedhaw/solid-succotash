@@ -2312,6 +2312,7 @@ label.ag-choice:hover {
 /* In a narrow split pane the title has a line of its own, over what is said about the chat. */
 @container history (max-width: 300px) {
   .ag-history-main {
+    position: relative;
     flex-wrap: wrap;
     gap: 2px 8px;
   }
@@ -2325,9 +2326,13 @@ label.ag-choice:hover {
     min-width: 0;
   }
 
-  /* Its logo says which agent it is. */
-  .ag-history-what {
-    display: none;
+  /* Its logo shows which agent it is; the name stays for a screen reader. The
+     list of MCP servers has no logo, and keeps what stands here. */
+  .ag-history-main .ag-history-what {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
   }
 }
 
