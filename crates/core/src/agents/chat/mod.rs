@@ -357,7 +357,8 @@ pub trait ChatAdapter: Send + Sync {
     /// which leaves that conversation as it is. The copy ends with the
     /// message the provider calls `at` (see [`Update::At`]); `None`: with the
     /// last one. `None` back: this provider cannot do that, and its chats
-    /// cannot be forked or rewound.
+    /// cannot be forked or rewound. A provider that is told in the
+    /// conversation has no arguments for it: see [`Beginning::copy`].
     fn fork_args(&self, _session_id: &str, _at: Option<&str>) -> Option<Vec<String>> {
         None
     }
@@ -413,11 +414,22 @@ pub trait ChatAdapter: Send + Sync {
     }
 }
 
+/// Where a copy of a conversation ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyUpTo {
+    /// Right after what the provider calls this ([`Update::At`]).
+    At(String),
+    End,
+}
+
 /// How the conversation of a process that was just started begins.
 #[derive(Debug, Clone, Default)]
 pub struct Beginning {
     /// The conversation to carry on, by the provider's id. `None`: a new one.
     pub session: Option<String>,
+    /// Begin on a copy of `session` instead, under an id of its own, as
+    /// [`ChatAdapter::fork_args`] says it.
+    pub copy: Option<CopyUpTo>,
     /// What was asked for. `None`: the provider's default.
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -2650,8 +2662,15 @@ impl State {
     /// Writes what the provider is asked once per process. Called when the
     /// agent has started, before anything is said to it.
     fn greet(&mut self) {
+        let source = self.lineage.start.as_ref();
+        let source = source.and_then(|start| Some((start.session.clone()?, start.at.clone())));
+        let (session, copy) = match source {
+            Some((session, at)) => (Some(session), Some(at.map_or(CopyUpTo::End, CopyUpTo::At))),
+            None => (self.provider_session.clone().filter(|_| self.used), None),
+        };
         self.codec.begin(Beginning {
-            session: self.provider_session.clone().filter(|_| self.used),
+            session,
+            copy,
             model: self.session.requested_model.clone(),
             effort: self.session.effort.clone(),
             mode: self.session.mode,
