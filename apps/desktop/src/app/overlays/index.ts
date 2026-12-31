@@ -11,6 +11,13 @@ import { create } from "zustand";
 export interface Toast {
   id: number;
   text: string;
+  /** Dismissed and animating out; removed `TOAST_LEAVE_MS` later. */
+  leaving?: boolean;
+}
+
+export interface ToastOptions {
+  /** How long it stays, in ms. Default `TOAST_MS`. */
+  duration?: number;
 }
 
 export interface ConfirmOptions {
@@ -20,7 +27,7 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   /** Default "Cancel". */
   cancelLabel?: string;
-  /** Draws the confirm button as destructive. */
+  /** Draws the confirm button as destructive, and puts the keyboard on Cancel. */
   danger?: boolean;
 }
 
@@ -37,18 +44,52 @@ export const useOverlays = create<OverlayState>(() => ({ toasts: [], confirm: nu
 
 /** How long a toast stays. */
 export const TOAST_MS = 3600;
+/** How long a dismissed toast takes to collapse out of the stack. */
+export const TOAST_LEAVE_MS = 340;
+/** The stack holds this many; a newer toast pushes the oldest out. */
+export const MAX_TOASTS = 4;
 
 let nextToast = 0;
 
-export function dismissToast(id: number): void {
+function reducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function removeToast(id: number): void {
   useOverlays.setState((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
 }
 
-/** Shows a short message at the bottom of the window for a few seconds. */
-export function toast(text: string): void {
+/** Sends a toast away: it collapses out of the stack, then is gone. */
+export function dismissToast(id: number): void {
+  const found = useOverlays.getState().toasts.find((toast) => toast.id === id);
+  if (!found || found.leaving) return;
+  if (reducedMotion()) {
+    removeToast(id);
+    return;
+  }
+  useOverlays.setState((state) => ({
+    toasts: state.toasts.map((toast) => (toast.id === id ? { ...toast, leaving: true } : toast)),
+  }));
+  setTimeout(() => removeToast(id), TOAST_LEAVE_MS);
+}
+
+/**
+ * Shows a short message at the bottom of the window for a few seconds. Toasts
+ * stack, newest lowest. Returns the toast's id (for `dismissToast`).
+ */
+export function toast(text: string, options: ToastOptions = {}): number {
   const id = ++nextToast;
   useOverlays.setState((state) => ({ toasts: [...state.toasts, { id, text }] }));
-  setTimeout(() => dismissToast(id), TOAST_MS);
+  const staying = useOverlays.getState().toasts.filter((each) => !each.leaving);
+  for (const extra of staying.slice(0, Math.max(0, staying.length - MAX_TOASTS))) {
+    dismissToast(extra.id);
+  }
+  setTimeout(() => dismissToast(id), options.duration ?? TOAST_MS);
+  return id;
 }
 
 /** Answers the open confirm dialog. The dialog's own buttons call this. */

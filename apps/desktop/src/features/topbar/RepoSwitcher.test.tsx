@@ -1,0 +1,253 @@
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TopBar } from "../../app/shell/TopBar";
+import { useShell } from "../../app/store";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { useRepoPrompt } from "../../app/workspace/sync";
+import type { RepoWorktrees, Worktree } from "../worktrees/api";
+import { BRANCH_SWAP_MS, MENU_LEAVE_MS } from "./RepoSwitcher";
+
+const native = vi.hoisted(() => ({ canPick: false, pickFolder: vi.fn() }));
+vi.mock("../../lib/native", async (original) => ({
+  ...(await original<typeof import("../../lib/native")>()),
+  canPickFolder: () => native.canPick,
+  pickFolder: native.pickFolder,
+}));
+
+const worktree = (repo: string, path: string, branch: string, main = false): Worktree => ({
+  repo,
+  path,
+  branch,
+  head: "abc1234def",
+  detached: false,
+  bare: false,
+  locked: false,
+  prunable: false,
+  main,
+  dirty: false,
+});
+
+const APP: RepoWorktrees = {
+  repo: { id: "r1", path: "/code/app", name: "app" },
+  worktrees: [
+    worktree("r1", "/code/app", "main", true),
+    worktree("r1", "/code/app-login", "feat/login"),
+  ],
+  error: null,
+};
+const SITE: RepoWorktrees = {
+  repo: { id: "r2", path: "/code/site", name: "site" },
+  worktrees: [worktree("r2", "/code/site", "main", true)],
+  error: null,
+};
+
+function openApp() {
+  act(() => {
+    useWorkspace.getState().syncDaemon([APP, SITE], []);
+    useWorkspace.getState().openRepo("r1");
+  });
+}
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]", { status: 200 })));
+  useShell.setState({ settings: null, activeWorktree: null, welcomeDismissed: false });
+  resetWorkspace();
+  useRepoPrompt.setState({ open: false });
+  native.canPick = false;
+  native.pickFolder.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const switcher = () => screen.getByRole("button", { name: "Switch repository" });
+
+describe("top bar centre", () => {
+  it("swaps the label for the switcher, keeping both drawn so they cross-slide", () => {
+    const { container } = render(<TopBar />);
+    const bar = container.querySelector("header") as HTMLElement;
+    const label = screen.getByText("Workspace");
+    const wrap = container.querySelector(".tb-switch-wrap") as HTMLElement;
+    expect(bar).not.toHaveClass("tb-has-repo");
+    expect(label).toHaveAttribute("aria-hidden", "false");
+    expect(wrap).toHaveAttribute("inert");
+    expect(screen.queryByRole("button", { name: "Switch repository" })).not.toBeInTheDocument();
+
+    openApp();
+    expect(bar).toHaveClass("tb-has-repo");
+    expect(label).toHaveAttribute("aria-hidden", "true");
+    expect(wrap).not.toHaveAttribute("inert");
+    expect(switcher()).toHaveTextContent("app");
+
+    // Closing keeps the name while it fades back to the label.
+    act(() => useWorkspace.getState().closeRepo());
+    expect(bar).not.toHaveClass("tb-has-repo");
+    expect(wrap).toHaveAttribute("inert");
+    expect(container.querySelector(".tb-switch-name")).toHaveTextContent("app");
+  });
+
+  it("hangs / branch beside the switcher only while the sidebar is closed", () => {
+    const { container } = render(<TopBar />);
+    openApp();
+    const branch = container.querySelector(".tb-branch") as HTMLElement;
+    expect(branch).not.toHaveClass("tb-on");
+    expect(branch).toHaveAttribute("aria-hidden", "true");
+
+    act(() => useWorkspace.getState().toggleSidebar());
+    expect(branch).toHaveClass("tb-on");
+    expect(branch).toHaveTextContent("/main");
+
+    act(() => useWorkspace.getState().toggleSidebar());
+    expect(branch).not.toHaveClass("tb-on");
+  });
+
+  it("fades the old branch name out before the new one comes in", () => {
+    vi.useFakeTimers();
+    const { container } = render(<TopBar />);
+    openApp();
+    act(() => useWorkspace.getState().toggleSidebar());
+    const name = container.querySelector(".tb-branch-name") as HTMLElement;
+    expect(name).toHaveTextContent("main");
+
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-login"));
+    expect(name).toHaveClass("tb-swap");
+    expect(name).toHaveTextContent("main");
+    act(() => vi.advanceTimersByTime(BRANCH_SWAP_MS));
+    expect(name).not.toHaveClass("tb-swap");
+    expect(name).toHaveTextContent("feat/login");
+  });
+
+  it("changes the branch name at once while it is hidden", () => {
+    const { container } = render(<TopBar />);
+    openApp();
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-login"));
+    act(() => useWorkspace.getState().toggleSidebar());
+    expect(container.querySelector(".tb-branch")).toHaveTextContent("/feat/login");
+    expect(container.querySelector(".tb-branch-name")).not.toHaveClass("tb-swap");
+  });
+});
+
+describe("sidebar toggle", () => {
+  it("opens and closes the sidebar, and exists only with a repository", async () => {
+    const { container } = render(<TopBar />);
+    const button = container.querySelector(".tb-side") as HTMLElement;
+    expect(button).toHaveAttribute("inert");
+
+    openApp();
+    expect(button).not.toHaveAttribute("inert");
+    const toggle = screen.getByRole("button", { name: "Toggle sidebar" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(toggle);
+    expect(useWorkspace.getState().sidebarOpen).toBe(false);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(toggle);
+    expect(useWorkspace.getState().sidebarOpen).toBe(true);
+  });
+});
+
+describe("repository menu", () => {
+  it("lists the repositories, marks the open one, and switches", async () => {
+    render(<TopBar />);
+    openApp();
+    await userEvent.click(switcher());
+    expect(switcher()).toHaveAttribute("aria-expanded", "true");
+    const menu = within(screen.getByRole("menu", { name: "Repositories" }));
+    const rows = menu.getAllByRole("menuitemradio");
+    expect(rows.map((row) => row.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    expect(rows[0]).toHaveFocus();
+    expect(rows[1]).toHaveTextContent("site/code/site");
+
+    await userEvent.click(rows[1] as HTMLElement);
+    expect(useWorkspace.getState().repo?.id).toBe("r2");
+    expect(switcher()).toHaveTextContent("site");
+    expect(switcher()).toHaveAttribute("aria-expanded", "false");
+    expect(switcher()).toHaveFocus();
+  });
+
+  it("stays drawn while it animates out, then unmounts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { container } = render(<TopBar />);
+    openApp();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(switcher());
+    await user.click(switcher());
+    const menu = container.querySelector(".tb-repo-menu") as HTMLElement;
+    expect(menu).toHaveClass("tb-closing");
+    expect(menu).toHaveAttribute("inert");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(MENU_LEAVE_MS));
+    expect(container.querySelector(".tb-repo-menu")).not.toBeInTheDocument();
+  });
+
+  it("is driven from the keyboard", async () => {
+    render(<TopBar />);
+    openApp();
+    switcher().focus();
+    await userEvent.keyboard("{ArrowDown}");
+    const menu = within(screen.getByRole("menu", { name: "Repositories" }));
+    const [app, site] = menu.getAllByRole("menuitemradio");
+    const path = menu.getByLabelText("Path of the repository to open");
+    const closeItem = menu.getByRole("menuitem", { name: "Close repository" });
+    expect(app).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(site).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(path).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(closeItem).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(app).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(closeItem).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    expect(app).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    expect(closeItem).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    expect(switcher()).toHaveAttribute("aria-expanded", "false");
+    expect(switcher()).toHaveFocus();
+  });
+
+  it("closes on a press outside", async () => {
+    render(
+      <>
+        <TopBar />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    openApp();
+    await userEvent.click(switcher());
+    await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(switcher()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes the repository", async () => {
+    render(<TopBar />);
+    openApp();
+    await userEvent.click(switcher());
+    await userEvent.click(screen.getByRole("menuitem", { name: "Close repository" }));
+    expect(useWorkspace.getState().repo).toBeNull();
+  });
+
+  it("opens with the path field focused when Mod+O asks for it", () => {
+    render(<TopBar />);
+    openApp();
+    act(() => useRepoPrompt.getState().setOpen(true));
+    expect(screen.getByLabelText("Path of the repository to open")).toHaveFocus();
+  });
+
+  it("opens another repository through the system folder dialog where there is one", async () => {
+    native.canPick = true;
+    native.pickFolder.mockResolvedValue(null);
+    render(<TopBar />);
+    openApp();
+    await userEvent.click(switcher());
+    expect(screen.queryByLabelText("Path of the repository to open")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: /Open a repository/ }));
+    expect(native.pickFolder).toHaveBeenCalledWith({ title: "Open a repository" });
+    expect(switcher()).toHaveAttribute("aria-expanded", "false");
+  });
+});
