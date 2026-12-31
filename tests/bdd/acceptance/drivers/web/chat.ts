@@ -3,8 +3,7 @@ import { fill, press, read, see } from "./page.js";
 import { showTab, tabView } from "./shell.js";
 
 // An agent's chat in the agent tab (apps/desktop/src/features/agents). The
-// agent is a stand-in for the `claude` CLI (tests/bdd/fakes/claude.mjs), which
-// only the spare daemons have: put `works on the machine "spare-N"` first.
+// agent is a stand-in for the `claude` CLI (tests/bdd/fakes/claude.mjs).
 
 const VIEW = tabView("Agent");
 const FIELD = `${VIEW} textarea[aria-label="Message"]`;

@@ -104,7 +104,7 @@ export function spareDir(ctx: VerbContext): string {
 /** Absolute path, on the daemon's machine, of a fixture repository such as `repo-07`. */
 export function repoPath(ctx: VerbContext, repo: string): string {
   if (!/^repo-\d{2}$/.test(repo)) {
-    throw new Error(`"${repo}" is not a fixture repository name; use repo-01 .. repo-50.`);
+    throw new Error(`"${repo}" is not a fixture repository name; use repo-01 .. repo-65.`);
   }
   return `${daemonFacts(ctx).fixtures}/${repo}`;
 }
