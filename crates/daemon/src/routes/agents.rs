@@ -9,7 +9,7 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
-    SendChatMessage, Session, StartChat, StartSession,
+    SendChatMessage, Session, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -21,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .route("/providers/{id}/logout", post(logout))
         .route("/sessions", get(sessions).post(start))
         .route("/sessions/{id}", delete(forget))
+        .route("/spawned", get(spawned))
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
         .route("/chats/{id}/messages", post(send_message))
@@ -58,6 +59,10 @@ async fn logout(
 
 async fn sessions(State(core): State<AppState>) -> Json<Vec<Session>> {
     Json(core.agents.sessions().await)
+}
+
+async fn spawned(State(core): State<AppState>) -> Json<Vec<SpawnedWorktree>> {
+    Json(core.agents.spawned())
 }
 
 async fn start(

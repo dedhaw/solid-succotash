@@ -210,6 +210,32 @@ async fn input_reaches_the_process_and_kill_ends_it_with_a_null_exit_code() {
 }
 
 #[tokio::test]
+async fn a_terminal_says_when_it_last_printed_or_was_typed_into() {
+    let fx = fixture();
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // Waits for a line without printing anything, then prints.
+    let quiet = fx
+        .service
+        .create(fx.sh("stty -echo; read line; echo done; read line"))
+        .unwrap();
+    assert_eq!(fx.service.last_activity_ms(&quiet.id), None);
+    assert_eq!(fx.service.last_activity_ms("no-such-terminal"), None);
+
+    // Typing counts, at once.
+    fx.service.write(&quiet.id, b"go\n").unwrap();
+    let typed = fx.service.last_activity_ms(&quiet.id).unwrap();
+    assert!(typed >= started);
+
+    // So does what the process prints.
+    let mut attachment = fx.service.attach(&quiet.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("done")).await;
+    assert!(fx.service.last_activity_ms(&quiet.id).unwrap() >= typed);
+}
+
+#[tokio::test]
 async fn kill_ends_a_process_that_ignores_hang_up() {
     let mut fx = fixture();
     let created = fx

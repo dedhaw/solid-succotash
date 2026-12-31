@@ -54,6 +54,8 @@ unchanged.
 
 - **Starting a process**: `core::Spawner::spawn(SpawnRequest)` returns a
   terminal id. `terminal::Service` implements it; `agents::Service` receives it.
+  `Spawner::last_activity_ms(id)` says when that terminal last printed
+  something or was typed into.
   (Agent chats are the exception: they are plain child processes of the agents
   service, with no terminal. See [features/agents.md](features/agents.md).)
 - **Stopping a process**: `POST /api/terminal/{id}/kill` ends it and keeps the

@@ -4,18 +4,20 @@
  */
 import { useEffect } from "react";
 import { create } from "zustand";
-import { fetchSessions } from "../../features/agents/api";
+import { fetchSessions, fetchSpawned } from "../../features/agents/api";
+import { showAgentTab } from "../../features/agents/show";
 import { harnessName, useAttention } from "../../features/attention/store";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
 import { toast } from "../overlays";
-import { useShell } from "../store";
+import { useShell, windowRole } from "../store";
 import { describeWorktree, forgetDaemon, useWorkspace } from "./store";
 
 let latestWorktrees = 0;
 let latestSessions = 0;
+let latestOpeners = 0;
 
 /** Asks the daemon for its repositories and worktrees again. */
 export async function refreshWorktrees(): Promise<void> {
@@ -47,45 +49,155 @@ export async function refreshSessions(): Promise<void> {
   }
 }
 
+/**
+ * Asks the daemon which agent created which worktree again. It remembers
+ * that after the agent's session is gone.
+ */
+export async function refreshOpeners(): Promise<void> {
+  const request = ++latestOpeners;
+  try {
+    const list = await fetchSpawned();
+    if (request !== latestOpeners) return;
+    useWorkspace.getState().syncOpeners(list);
+  } catch {
+    // An older daemon: only an agent that is still listed is known as the opener.
+  }
+}
+
+/** The agent named in `agents`/`worktree_spawned`. */
+interface SpawningAgent {
+  kind: "terminal" | "chat";
+  id: string;
+  provider: string;
+  /** The worktree the agent itself runs in. */
+  worktree: string;
+}
+
 /** Payload of `agents`/`worktree_spawned`: an agent created a worktree. */
 interface WorktreeSpawned {
   repo: string;
   path: string;
   branch: string | null;
-  agent: { kind: "terminal" | "chat"; id: string; provider: string; worktree: string };
+  agent: SpawningAgent;
 }
 
 /** How long the "opened" toast stays: long enough to reach its button. */
 export const SPAWNED_TOAST_MS = 8000;
+/**
+ * How long the window waits, after the agent on screen created a worktree,
+ * before it follows the agent there. A second worktree from the same agent
+ * within this time means a swarm: the window stays where it is.
+ */
+export const SPAWN_SETTLE_MS = 1200;
 
 function trimSlash(path: string): string {
   return path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
 }
 
-/** Selects the workspace of a worktree, opening its repository if another one is open. */
-async function showWorktree(path: string): Promise<void> {
-  await refreshWorktrees();
-  const store = useWorkspace.getState();
-  const here = store.workspaces.find((workspace) => trimSlash(workspace.id) === trimSlash(path));
-  if (here) store.selectWorkspace(here.id);
-  else if (describeWorktree(path)) useShell.getState().setActiveWorktree(path);
-  else toast("That workspace is gone.");
+function samePath(a: string, b: string): boolean {
+  return trimSlash(a) === trimSlash(b);
 }
 
 /**
- * An agent created a worktree: its row appears, and a toast offers to show
- * it. The selected workspace stays: the user may be typing in it.
+ * Selects the workspace of a worktree, opening its repository if another one
+ * is open, and brings the tab of the agent that created it to the front
+ * there. Returns false when the workspace is gone.
+ */
+async function showWorktree(path: string, agent: SpawningAgent): Promise<boolean> {
+  await refreshWorktrees();
+  const store = useWorkspace.getState();
+  const here = store.workspaces.find((workspace) => samePath(workspace.id, path));
+  if (here) store.selectWorkspace(here.id);
+  else if (describeWorktree(path)) useShell.getState().setActiveWorktree(path);
+  else return false;
+  const shown = useWorkspace.getState().workspaceId;
+  if (shown !== null && samePath(shown, path)) showAgentTab(shown, agent);
+  return true;
+}
+
+/** True if the selected workspace is the one this agent started in. */
+function watching(agent: SpawningAgent): boolean {
+  const selected = useWorkspace.getState().workspaceId;
+  return selected !== null && samePath(selected, agent.worktree);
+}
+
+function sayOpened(made: WorktreeSpawned, show: boolean): void {
+  const name = harnessName(made.agent.provider, useAttention.getState().names);
+  const branch = made.branch || trimSlash(made.path).split(/[\\/]/).pop() || made.path;
+  const run = async () => {
+    if (!(await showWorktree(made.path, made.agent))) toast("That workspace is gone.");
+  };
+  toast(`${name} opened ${branch}`, {
+    duration: SPAWNED_TOAST_MS,
+    ...(show ? { action: { label: "Show", run: () => void run() } } : {}),
+  });
+}
+
+/** Worktrees the agent on screen just created, by agent id, until the window decides. */
+const settling = new Map<
+  string,
+  { made: WorktreeSpawned[]; timer: ReturnType<typeof setTimeout> }
+>();
+
+/**
+ * The wait is over. One worktree, and the user still watches the agent that
+ * made it: the window goes there with the agent's tab. Several (a swarm), or
+ * the user has moved on: it stays, and each worktree gets its toast.
+ */
+async function settle(agentId: string): Promise<void> {
+  const batch = settling.get(agentId);
+  settling.delete(agentId);
+  if (!batch) return;
+  const [only] = batch.made;
+  if (
+    only &&
+    batch.made.length === 1 &&
+    watching(only.agent) &&
+    (await showWorktree(only.path, only.agent))
+  ) {
+    sayOpened(only, false);
+    return;
+  }
+  for (const made of batch.made) sayOpened(made, true);
+}
+
+/**
+ * An agent created a worktree: its row appears. If the user is watching that
+ * agent (its workspace is the selected one), the window follows it into the
+ * new workspace, unless more worktrees follow at once. Otherwise the selected
+ * workspace stays, as the user may be typing in it, and a toast offers to
+ * show the new one.
  */
 function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
   void refreshWorktrees();
   const path = payload?.path;
-  const provider = payload?.agent?.provider;
-  if (typeof path !== "string" || typeof provider !== "string") return;
-  const name = harnessName(provider, useAttention.getState().names);
-  const branch = payload?.branch || trimSlash(path).split(/[\\/]/).pop() || path;
-  toast(`${name} opened ${branch}`, {
-    duration: SPAWNED_TOAST_MS,
-    action: { label: "Show", run: () => void showWorktree(path) },
+  const agent = payload?.agent;
+  if (typeof path !== "string" || typeof agent?.provider !== "string") return;
+  const made: WorktreeSpawned = {
+    repo: payload?.repo ?? "",
+    path,
+    branch: payload?.branch ?? null,
+    agent: {
+      kind: agent.kind === "chat" ? "chat" : "terminal",
+      id: typeof agent.id === "string" ? agent.id : "",
+      provider: agent.provider,
+      worktree: typeof agent.worktree === "string" ? agent.worktree : "",
+    },
+  };
+  const waiting = settling.get(made.agent.id);
+  if (waiting) {
+    waiting.made.push(made);
+    return;
+  }
+  // A pop-out follows the first window; it never picks a workspace itself.
+  if (windowRole() === "pop-out" || !watching(made.agent)) {
+    sayOpened(made, true);
+    return;
+  }
+  const agentId = made.agent.id;
+  settling.set(agentId, {
+    made: [made],
+    timer: setTimeout(() => void settle(agentId), SPAWN_SETTLE_MS),
   });
 }
 
@@ -164,30 +276,41 @@ export function useWorkspaceSync(): void {
     if (daemonStatus === "offline") return;
     void refreshWorktrees();
     void refreshSessions();
+    void refreshOpeners();
   }, [daemonStatus]);
 
   useEffect(() => {
     const stops = [
-      subscribe(() => void refreshWorktrees(), "worktrees"),
+      subscribe((event: DaemonEvent) => {
+        void refreshWorktrees();
+        // The daemon forgets who created a worktree when it is removed.
+        if (event.kind === "removed") void refreshOpeners();
+      }, "worktrees"),
       subscribe((event: DaemonEvent) => {
         void refreshSessions();
         if (event.kind === "worktree_spawned") {
+          void refreshOpeners();
           worktreeSpawned(event.payload as Partial<WorktreeSpawned> | null);
         }
       }, "agents"),
       subscribe(() => {
         void refreshWorktrees();
         void refreshSessions();
+        void refreshOpeners();
       }, "connection"),
       onDaemonChange(() => {
         forgetDaemon();
         void refreshWorktrees();
         void refreshSessions();
+        void refreshOpeners();
       }),
     ];
     return () => {
       latestWorktrees++;
       latestSessions++;
+      latestOpeners++;
+      for (const batch of settling.values()) clearTimeout(batch.timer);
+      settling.clear();
       for (const stop of stops) stop();
     };
   }, []);

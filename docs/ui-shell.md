@@ -83,7 +83,7 @@ stylesheet with its component, `mobile.css` last.
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `openRepos` | `string[]` | Paths of the repositories that are *open* in this window, most recently used first: `repo` and the ones a switch away, each with its tabs and its last workspace. See "Open repositories" below. Remembered. |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null. |
+| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
@@ -110,6 +110,7 @@ stylesheet with its component, `mobile.css` last.
 | `setTrayTab(tab)` | |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
+| `syncOpeners(spawned)` | Called by `useWorkspaceSync` with `GET /api/agents/spawned`: which agent created which worktree, as the daemon remembers it. Features do not call it. |
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it. `fresh: false` marks a list that was asked for before the active worktree was selected: it cannot say that worktree is gone. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayVisible`,
@@ -118,7 +119,8 @@ hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
 `needs`; returns a new array, so do not use it as a selector) and
 `tabWorkspace(state, tab)` (the workspace an agent tab shows: its `ws`, else
-the selected one) and `describeWorktree(path)` (repository and branch of a
+the selected one), `worksIn(agent, path)` (the agent started in that worktree
+or created it: it belongs in both) and `describeWorktree(path)` (repository and branch of a
 worktree in any listed repository; not reactive). `forgetDaemon()` is called by the sync when the window
 switches daemon; `resetWorkspace()` is for tests. `leaveWorktree(path)` and
 `leaveRepo(path, worktrees?)` are for code that has just removed a worktree
@@ -189,8 +191,9 @@ has agreed, so the switch does not wait for the next list. Both apply the
 rule above when the thing removed is on screen, and otherwise only forget it.
 
 `app/workspace/sync.ts`: `useWorkspaceSync()` (mounted by the shell: loads
-`/api/worktrees` and `/api/agents/sessions`, refetches on the `worktrees`,
-`agents` and `connection` events), `refreshWorktrees()`, `refreshSessions()`,
+`/api/worktrees`, `/api/agents/sessions` and `/api/agents/spawned`, refetches
+on the `worktrees`, `agents` and `connection` events), `refreshWorktrees()`,
+`refreshSessions()`, `refreshOpeners()`,
 `openRepoByPath(path)` (registers a repository and opens it; rejects with the
 daemon's message), `askForRepository()` (what "Open a repository" and Mod+O
 do: the system folder dialog where `lib/native.ts` has one, else it asks for
@@ -200,6 +203,28 @@ otherwise) and `useRepoOpening` (`{ opening: { name } | null }`: set by
 `openRepoByPath` from the moment a repository is picked until its workspace
 is on screen or the daemon refused it; the shell draws the stage loader,
 `.shell-opening`, while it is set, and the caller shows the error).
+
+### When an agent creates a worktree
+
+`useWorkspaceSync` handles `agents`/`worktree_spawned` in each workspace
+window, by that window's own selection:
+
+- The new workspace's row appears, marked as opened by that agent, and the
+  agent is listed there as well as where it started (the sidebar status, the
+  Environment tray's Agents tab, its agent tab).
+- **The selected workspace is not the one the agent started in**: nothing
+  moves. A toast says "<Harness> opened <branch>" with a **Show** button,
+  which selects the new workspace (opening its repository if another one is
+  on screen) and brings that agent's tab to the front there
+  (`showAgentTab`, features/agents/show.ts).
+- **The selected workspace is the one the agent started in** (the user is
+  watching that agent): the window waits `SPAWN_SETTLE_MS` (1.2 s), then
+  selects the new workspace with the agent's tab in front, and the toast has
+  no button. If the same agent creates another worktree within that time (a
+  swarm), or the user selects another workspace meanwhile, nothing moves and
+  each worktree gets its toast with Show.
+
+A pop-out never picks a workspace: it follows the first window.
 
 ### How this relates to `useShell`
 
@@ -249,7 +274,7 @@ interface TabKindDef {
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the harness menu button on the tab in front. See docs/features/agents.md, "UI". |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id; a chat belongs in the workspace it started in and in those its agent created), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the harness menu button on the tab in front. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its host (`localhost:3000`) and `sub` its document title; all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
@@ -455,7 +480,8 @@ too, and mounts `useEnvFeed(shown)`.
   `sessions`, `providers`) and its feed: `watchChats`, `/api/agents/sessions`
   on `agents` events, and `/api/changes` for the selected worktree while the
   tray shows (docs/features/changes.md says when). `agentRows(state,
-  worktree)` and `busyCount(rows)` are what the Agents tab and its badge show.
+  worktree)` and `busyCount(rows)` are what the Agents tab and its badge show:
+  the agents that started in the worktree and the one that created it.
 - `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
   listed when first opened, listed again when files appear or go), change dots
   from `changeMarks` (amber; green for a new file; a folder's dot shows while

@@ -47,4 +47,12 @@ pub trait Spawner: Send + Sync {
             "this spawner cannot start terminal {id} again"
         )))
     }
+
+    /// When the terminal `id` last printed something or was typed into, in
+    /// milliseconds since the Unix epoch. `None` when the terminal is not
+    /// known or has done neither since it started.
+    fn last_activity_ms(&self, id: &str) -> Option<u64> {
+        let _ = id;
+        None
+    }
 }

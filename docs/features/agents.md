@@ -47,6 +47,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /sessions` | Lists sessions, oldest first | `Session[]` |
 | `POST /sessions` | Starts an agent | `201` and the `Session` |
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
+| `GET /spawned` | Lists the worktrees agents created that are still there, oldest first | `SpawnedWorktree[]` |
 
     Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat }
       auth: "signed_in" | "signed_out" | "unknown"
@@ -56,6 +57,10 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned }
       status: "running" | "finished" | "failed"
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
+
+    SpawnedWorktree { path, provider, kind, at_ms }
+      kind: "terminal" | "chat": what the agent that created it was
+      (see "Worktrees an agent creates")
 
     POST /sessions body: { provider, worktree, prompt?, title? }
 
@@ -147,22 +152,41 @@ The worktrees feature notices and publishes `worktrees`/`created` with
 
 1. The candidates are the running terminal sessions and the chats whose agent
    is alive, whose `worktree` is another worktree of the same repository.
+   Running there is not enough: a candidate needs evidence.
 2. If exactly one chat ran a tool call in the last five minutes that names the
    new worktree (its path, its directory name or its branch), that chat made
-   it.
-3. Otherwise, if there is exactly one candidate, that one made it.
-4. Otherwise nobody did. The service never guesses.
+   it. If several did, nobody did.
+3. Otherwise, if exactly one chat started a tool call in the last minute that
+   creates worktrees, that chat made it. If several did, nobody did. Such a
+   call is a shell command that runs `git worktree add`, Claude Code's
+   `EnterWorktree` tool, or a sub-agent started with `isolation: "worktree"`
+   (the harness picks that worktree's name, so no call names it).
+4. Otherwise, if there is exactly one candidate, it is a terminal session, and
+   its terminal printed something or was typed into in the last 15 seconds,
+   that session made it. (A terminal's agent cannot be asked what it ran;
+   15 seconds is longer than the worktrees feature takes to notice a worktree
+   when it has to poll.)
+5. Otherwise nobody did. The service never guesses: a worktree a person makes
+   by hand while an agent sits idle in the repository is nobody's.
 
 The winner's `spawned` gains the path, and `agents`/`worktree_spawned` says so:
 `agent.kind` is `terminal` (a `Session`) or `chat` (a `ChatSession`),
 `agent.worktree` is where the agent itself runs, `branch` is null for a
 worktree with no branch. A chat also publishes `agent_chat`/`session`.
 
-A worktree is linked once, however often it is announced. On
-`worktrees`/`removed` its path leaves every `spawned`.
+Who made it is also written to `<data dir>/agents/spawned.json` (path,
+provider, kind, time) and listed by `GET /spawned`. That record outlasts the
+session: a session can be forgotten and a chat removed, and the worktree is
+still known as that agent's. It is read again when the daemon starts, without
+the worktrees whose directory is gone.
 
-Rule 3 means a worktree a person makes by hand while one agent runs in that
-repository is taken to be the agent's.
+A worktree is linked once, however often it is announced; one that is in the
+record is never linked to another agent. On `worktrees`/`removed` its path
+leaves every `spawned` and the record.
+
+What can still go wrong: a person who makes a worktree by hand within a minute
+of a chat's own worktree call, or while the only agent's terminal is printing,
+has it credited to that agent.
 
 ## Chat sessions
 
@@ -536,6 +560,15 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 
 - **Which workspace**: the tab's `ws`, else the selected workspace. A tab
   that follows the selection shows each workspace's own chat.
+- **An agent belongs in every workspace it created**, as well as the one it
+  started in (`worksIn`: the session's `worktree`, or a path in its
+  `spawned`). Wherever "of that worktree" is said below, such a chat or
+  terminal session counts. So a tab keeps its chat when the selection moves
+  into a workspace that chat's agent opened, and `showAgentTab(workspaceId,
+  agent)` (`show.ts`) brings an agent's tab to the front in a workspace: the
+  tab that has the chat, else an agent tab there with no chat of that
+  workspace, else a new tab. The Environment tray's Agents tab and the
+  "opened" toast's Show use it.
 - **Which chat**: `tab.ref` holds the chat's id, so the chat survives moving
   or splitting the tab and a reload. If the tab has no chat for its worktree
   (nothing bound, the daemon forgot it, or the tab moved to another
@@ -640,14 +673,16 @@ Installed, sign-in unknown, Not installed) and offers:
 service with `agents::Service::with_runner(ctx, spawner, runner)` so a test
 never runs a real CLI. `FakeSpawner::respawns()` lists the terminals started
 again after a restart; building a second service on the same data directory is
-the restart. `crates/daemon/tests/agents.rs` shows how to assemble a
+the restart. A fake terminal has never been active until the test says so
+with `FakeSpawner::active_now(id)` or `active_at(id, at_ms)`, which is what
+lets a terminal session be linked to a worktree it "created". `crates/daemon/tests/agents.rs` shows how to assemble a
 `Core` around it.
 
 For chats there is `ScriptedClaude`: `sh` running a script
 (`FAKE_CLAUDE_SCRIPT`) that prints what Claude Code prints, decoded by the
 real Claude codec. A word in the user message picks what it does (`hello`,
-`edit`, `permission`, `subagent`, `hang`, `garbage`, `fail`, `crash`, `quit`,
-and `which`, answered with "resumed <id>" or "fresh" depending on how it was
+`edit`, `permission`, `subagent`, `worktree`, `swarm`, `hang`, `garbage`,
+`fail`, `crash`, `quit`, and `which`, answered with "resumed <id>" or "fresh" depending on how it was
 started).
 Build the service with
 

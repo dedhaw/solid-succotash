@@ -111,6 +111,9 @@ pub enum Update {
         name: String,
         description: Option<String>,
     },
+    /// The agent started something that creates a git worktree: a shell
+    /// command with `git worktree add`, or the harness's own worktree tool.
+    MakesWorktree,
     /// A tool call or a sub-agent ended.
     ToolEnd {
         key: String,
@@ -267,6 +270,8 @@ pub(super) struct RunningChat {
     pub worktree: String,
     /// One of its recent tool calls names the worktree asked about.
     pub named: bool,
+    /// It started something that creates a worktree a moment ago.
+    pub made: bool,
 }
 
 struct Entry {
@@ -294,6 +299,8 @@ struct State {
     store: Arc<Store>,
     /// The provider's own id for the conversation, once it has said it.
     provider_session: Option<String>,
+    /// When the agent last started something that creates a worktree.
+    worktree_call_at_ms: Option<u64>,
     /// True while a saved chat is put back together: nothing is announced.
     quiet: bool,
     /// Lines for the agent's standard input. `None` once it is closed.
@@ -481,6 +488,7 @@ impl Service {
                 codec: adapter.codec(Path::new(&worktree)),
                 store: self.store.clone(),
                 provider_session: None,
+                worktree_call_at_ms: None,
                 quiet: false,
                 stdin: Some(lines),
                 turn_active: false,
@@ -628,8 +636,9 @@ impl Chats {
         self.0.lock().unwrap().clone()
     }
 
-    /// Every chat whose agent is alive, and whether a tool call it made
-    /// lately names the worktree at `path` or its `branch`.
+    /// Every chat whose agent is alive, with what says it made the worktree
+    /// at `path` on `branch`: a tool call that names it, or one that creates
+    /// worktrees.
     pub(super) fn running(&self, path: &str, branch: Option<&str>) -> Vec<RunningChat> {
         let now = now_ms();
         self.entries()
@@ -641,6 +650,9 @@ impl Chats {
                     provider: state.session.provider.clone(),
                     worktree: state.session.worktree.clone(),
                     named: recently_named(&state.items, now, path, branch),
+                    made: state
+                        .worktree_call_at_ms
+                        .is_some_and(|at| now.saturating_sub(at) <= WORKTREE_CALL_WINDOW_MS),
                 })
             })
             .collect()
@@ -678,6 +690,9 @@ impl Chats {
 
 /// How far back a tool call still counts as what created a new worktree.
 const SPAWN_WINDOW_MS: u64 = 5 * 60 * 1000;
+/// How far back a tool call that creates worktrees, without naming this one,
+/// still counts. Short: the worktree appears as the call runs.
+const WORKTREE_CALL_WINDOW_MS: u64 = 60 * 1000;
 /// How many of the latest transcript items are looked at for it.
 const SPAWN_WINDOW_ITEMS: usize = 200;
 
@@ -990,6 +1005,7 @@ impl State {
                     status: ToolStatus::Running,
                 });
             }
+            Update::MakesWorktree => self.worktree_call_at_ms = Some(now_ms()),
             Update::ToolEnd {
                 key,
                 status,
@@ -1268,6 +1284,7 @@ fn restore(
         codec,
         store: store.clone(),
         provider_session: saved.provider_session,
+        worktree_call_at_ms: None,
         quiet: true,
         // Messages sent before the agent is up again wait here.
         stdin: alive.then_some(lines),

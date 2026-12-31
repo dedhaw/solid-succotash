@@ -18,7 +18,7 @@ import {
 } from "react";
 import { useUnderTray } from "../../app/shell/useUnderTray";
 import { paneRects, type Tab } from "../../app/workspace/model";
-import { tabWorkspace, useSolo, useWorkspace } from "../../app/workspace/store";
+import { tabWorkspace, useSolo, useWorkspace, worksIn } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
@@ -65,6 +65,10 @@ function takenChats(exceptTabId: string): Set<string> {
  * that no other tab shows (so going back to a workspace goes back to its
  * chat); else none. A tab opened for one workspace (`ws`) starts empty: it
  * never takes up an older chat nobody asked it to show.
+ *
+ * A chat is of the worktree it started in and of every worktree it created,
+ * so the tab keeps its chat when the selection moves to a workspace that
+ * agent opened.
  */
 export function chatForTab(
   tab: Pick<Tab, "id" | "ref" | "ws">,
@@ -74,10 +78,10 @@ export function chatForTab(
   fresh: boolean,
 ): string | undefined {
   const bound = tab.ref ? chats.find((chat) => chat.id === tab.ref) : undefined;
-  if (bound?.worktree === worktree) return bound.id;
+  if (bound && worksIn(bound, worktree)) return bound.id;
   if (fresh || tab.ws) return undefined;
   return chats
-    .filter((chat) => chat.worktree === worktree && !taken.has(chat.id))
+    .filter((chat) => worksIn(chat, worktree) && !taken.has(chat.id))
     .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
 }
 
@@ -114,11 +118,9 @@ function useTabChat(tab: Tab, worktree: string | null) {
     );
   }, [chatId, dropChat]);
 
-  const transcript =
-    loaded && loaded.session.id === chatId && loaded.session.worktree === worktree ? loaded : null;
-  const listed = chatId
-    ? chats?.find((chat) => chat.id === chatId && chat.worktree === worktree)
-    : undefined;
+  const here = (session: ChatSession) => worktree !== null && worksIn(session, worktree);
+  const transcript = loaded && loaded.session.id === chatId && here(loaded.session) ? loaded : null;
+  const listed = chatId ? chats?.find((chat) => chat.id === chatId && here(chat)) : undefined;
   return {
     transcript,
     /** The session as far as it is known: from the transcript, else from the list. */

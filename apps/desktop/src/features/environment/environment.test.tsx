@@ -583,6 +583,31 @@ describe("helpers", () => {
     expect(busyCount(rows)).toBe(2);
   });
 
+  it("lists an agent in a worktree it created as well as the one it started in", () => {
+    const state = {
+      chats: [chat({ worktree: "/code/app", spawned: ["/code/app-cart/"] })],
+      sessions: [
+        {
+          id: "s1",
+          provider: "codex",
+          worktree: "/code/app",
+          terminal_id: "t",
+          title: "",
+          status: "running" as const,
+          exit_code: null,
+          started_at_ms: 1,
+          spawned: ["/code/app-cart"],
+        },
+      ],
+      providers: {},
+    };
+    const keys = (worktree: string) => agentRows(state, worktree).map((row) => row.key);
+    expect(keys("/code/app")).toEqual(["chat:c1", "term:s1"]);
+    expect(keys("/code/app-cart")).toEqual(["chat:c1", "term:s1"]);
+    expect(keys("/code/app-login")).toEqual([]);
+    expect(agentRows(state, "/code/app-cart")[1]).toMatchObject({ provider: "codex" });
+  });
+
   it("picks an icon by the file's extension", () => {
     expect(fileLook("app/page.tsx")[1]).toBe("var(--info)");
     expect(fileLook("package.json")[1]).toBe("var(--warn)");

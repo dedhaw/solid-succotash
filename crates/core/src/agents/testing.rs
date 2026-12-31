@@ -96,6 +96,8 @@ pub struct FakeSpawner {
     fail: bool,
     /// When set, the "process" exits with this code before `spawn` returns.
     exits_at_once: Option<(EventBus, i32)>,
+    /// terminal id -> when it last printed or was typed into.
+    activity: StdMutex<HashMap<String, u64>>,
 }
 
 impl FakeSpawner {
@@ -118,6 +120,17 @@ impl FakeSpawner {
 
     pub fn requests(&self) -> Vec<SpawnRequest> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// Says the terminal `id` printed something or was typed into at
+    /// `at_ms`. Until this is called a terminal has done neither.
+    pub fn active_at(&self, id: &str, at_ms: u64) {
+        self.activity.lock().unwrap().insert(id.to_string(), at_ms);
+    }
+
+    /// Says the terminal `id` printed something or was typed into just now.
+    pub fn active_now(&self, id: &str) {
+        self.active_at(id, super::now_ms());
     }
 
     /// Every terminal started again so far, as (terminal id, request).
@@ -146,6 +159,10 @@ impl Spawner for FakeSpawner {
             tokio::task::yield_now().await;
         }
         Ok(id)
+    }
+
+    fn last_activity_ms(&self, id: &str) -> Option<u64> {
+        self.activity.lock().unwrap().get(id).copied()
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
@@ -206,6 +223,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
 /// | `subagent` | starts an Explore sub-agent that runs `ls`, ends the turn |
 /// | `worktree` | runs `git worktree add ../wt-new -b feat/new`, ends the turn |
+/// | `swarm` | starts a sub-agent in a worktree of its own (`isolation: worktree`), ends the turn |
 /// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
 /// | `garbage` | prints lines that are not messages, then answers "Still here" |
 /// | `fail` | ends the turn with an error |
@@ -271,6 +289,10 @@ while IFS= read -r line; do
       say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"a.txt"}]}]},"tool_use_result":{"status":"completed","agentType":"Explore"}}'
       text_start; delta 'One file'; text_end 'One file'; ok ;;
+    *swarm*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"general-purpose","description":"Build it","prompt":"...","isolation":"worktree"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"built"}]}]},"tool_use_result":{"status":"completed","agentType":"general-purpose"}}'
+      text_start; delta 'Sent'; text_end 'Sent'; ok ;;
     *worktree*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git worktree add ../wt-new -b feat/new"}}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Preparing worktree","is_error":false}]}}'

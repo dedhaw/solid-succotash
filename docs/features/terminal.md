@@ -41,6 +41,15 @@ output. Tabs bound to the id keep working.
   has that id, one is started under it.
 - `terminal` / `created` is published, as for any started process.
 
+### When a terminal was last active (Rust)
+
+    spawner.last_activity_ms(&terminal_id)   // Option<u64>, ms since the Unix epoch
+
+When the terminal's process last printed something or was sent input. `None`
+for an unknown terminal and for one that has done neither since it started.
+The agents feature uses it to tell an agent that is doing something from one
+sitting idle.
+
 ### Show a terminal (UI)
 
     window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id } }));

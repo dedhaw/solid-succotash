@@ -621,6 +621,24 @@ describe("a worktree an agent created", () => {
     expect(cart()).toMatchObject({ status: "done", since: null, opener: "codex" });
   });
 
+  it("is still known as that agent's once its session is gone", () => {
+    workspace().syncDaemon([SPAWNED, SITE], []);
+    workspace().syncOpeners([
+      { path: "/code/app-cart/", provider: "claude", kind: "terminal", at_ms: 3 },
+    ]);
+    expect(cart()).toMatchObject({ harness: null, status: "idle", opener: "claude" });
+    expect(workspace().workspaces[0]).toMatchObject({ opener: null });
+
+    // An agent that is still listed says it first.
+    workspace().syncChats([chat("/code/app", "done", { spawned: ["/code/app-cart"] })]);
+    expect(cart()).toMatchObject({ opener: "codex" });
+
+    // The daemon drops the record with the worktree.
+    workspace().syncChats([]);
+    workspace().syncOpeners([]);
+    expect(cart()).toMatchObject({ opener: null });
+  });
+
   it("does not move the selection", () => {
     workspace().selectWorkspace("/code/app-login");
     workspace().syncDaemon(

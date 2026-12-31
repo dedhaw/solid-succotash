@@ -10,7 +10,7 @@
  */
 import { useEffect } from "react";
 import { create } from "zustand";
-import { useSelectedWorkspace } from "../../app/workspace/store";
+import { useSelectedWorkspace, worksIn } from "../../app/workspace/store";
 import { subscribe } from "../../lib/events";
 import { fetchProviders, fetchSessions } from "../agents/api";
 import { CHAT_TOPIC, type ChatSession, type PendingPermission, watchChats } from "../agents/chat";
@@ -98,6 +98,8 @@ export interface AgentRow {
   id: string;
   /** "chat": a conversation. "terminal": the agent's own program in a terminal. */
   kind: "chat" | "terminal";
+  /** Provider id. */
+  provider: string;
   name: string;
   status: AgentStatus;
   subs: SubRow[];
@@ -105,18 +107,23 @@ export interface AgentRow {
   pending: PendingPermission | null;
 }
 
-/** The agents of one worktree: its chats, oldest first, then its terminal sessions. */
+/**
+ * The agents of one worktree: its chats, oldest first, then its terminal
+ * sessions. An agent is listed in the worktree it started in and in every
+ * worktree it created.
+ */
 export function agentRows(
   state: Pick<EnvState, "chats" | "sessions" | "providers">,
   worktree: string,
 ): AgentRow[] {
   const name = (provider: string) => state.providers[provider] ?? provider;
   const chats = state.chats
-    .filter((chat) => samePath(chat.worktree, worktree))
+    .filter((chat) => worksIn(chat, worktree))
     .map<AgentRow>((chat) => ({
       key: `chat:${chat.id}`,
       id: chat.id,
       kind: "chat",
+      provider: chat.provider,
       name: name(chat.provider),
       status: chat.status,
       subs: (chat.subagents ?? []).map((sub) => ({
@@ -127,11 +134,12 @@ export function agentRows(
       pending: chat.pending?.[0] ?? null,
     }));
   const terminals = state.sessions
-    .filter((session) => samePath(session.worktree, worktree))
+    .filter((session) => worksIn(session, worktree))
     .map<AgentRow>((session) => ({
       key: `term:${session.id}`,
       id: session.id,
       kind: "terminal",
+      provider: session.provider,
       name: name(session.provider),
       status:
         session.status === "running" ? "working" : session.status === "failed" ? "failed" : "done",

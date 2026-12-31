@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
+import { worksIn } from "../../app/workspace/store";
 import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { useAgentData } from "./agentData";
 import { startLogin, startSession } from "./api";
@@ -15,7 +16,10 @@ function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
 }
 
-/** The provider's running session in the worktree, newest first. */
+/**
+ * The provider's running session in the worktree, newest first. An agent is
+ * in the worktree it started in and in every worktree it created.
+ */
 export function runningSession(
   sessions: Session[] | null,
   providerId: string,
@@ -26,7 +30,8 @@ export function runningSession(
       (session) =>
         session.status === "running" &&
         session.provider === providerId &&
-        session.worktree === worktree,
+        worktree !== null &&
+        worksIn(session, worktree),
     )
     .sort((a, b) => b.started_at_ms - a.started_at_ms)[0];
 }

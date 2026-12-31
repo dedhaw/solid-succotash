@@ -1,5 +1,5 @@
 import { api } from "../../lib/daemon";
-import type { LoginStarted, Provider, Session, StartSession } from "./types";
+import type { LoginStarted, Provider, Session, SpawnedWorktree, StartSession } from "./types";
 
 /** Anything that is not a list (an older daemon, a proxy's error page) counts as empty. */
 function list<T>(value: unknown): T[] {
@@ -12,6 +12,14 @@ export async function fetchProviders(): Promise<Provider[]> {
 
 export async function fetchSessions(): Promise<Session[]> {
   return list<Session>(await api("/api/agents/sessions"));
+}
+
+/**
+ * Every worktree an agent created that is still there. The daemon keeps this
+ * after the agent's session is gone.
+ */
+export async function fetchSpawned(): Promise<SpawnedWorktree[]> {
+  return list<SpawnedWorktree>(await api("/api/agents/spawned"));
 }
 
 export function startSession(request: StartSession): Promise<Session> {
