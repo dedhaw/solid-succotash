@@ -153,6 +153,35 @@ describe("VoiceInput", () => {
     );
   });
 
+  it("says a plain http page cannot record, instead of blaming permissions", async () => {
+    // What a browser gives a page on http://<some-ip>: no mediaDevices at all.
+    Reflect.deleteProperty(navigator, "mediaDevices");
+    vi.stubGlobal("isSecureContext", false);
+    const onError = vi.fn();
+    render(<VoiceInput onText={vi.fn()} onError={onError} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The browser only allows recording on a secure page.");
+    expect(alert).toHaveTextContent("https");
+    expect(alert).not.toHaveTextContent("denied");
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("secure page"));
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Dictate" })).toBeEnabled();
+  });
+
+  it("tells the failure modes apart", async () => {
+    const shown = new Set<string>();
+    for (const name of ["NotAllowedError", "NotFoundError", "NotReadableError"]) {
+      getUserMedia.mockRejectedValueOnce(named(name));
+      const { unmount } = render(<VoiceInput onText={vi.fn()} />);
+      await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+      shown.add((await screen.findByRole("alert")).textContent ?? "");
+      unmount();
+    }
+    expect(shown.size).toBe(3);
+  });
+
   it("clears an earlier error when recording starts again", async () => {
     getUserMedia.mockRejectedValueOnce(named("NotAllowedError"));
     render(<VoiceInput onText={vi.fn()} />);

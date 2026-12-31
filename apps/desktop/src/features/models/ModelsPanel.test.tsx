@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setDaemon } from "../../lib/daemon";
 import feature from "./index";
-import { ModelsPanel } from "./ModelsPanel";
+import { joinedArgLines, ModelsPanel, splitJoinedArgs } from "./ModelsPanel";
 import type { Backend, ModelsConfig } from "./types";
 
 const WHISPER: Backend = {
@@ -129,6 +129,10 @@ describe("Local models panel", () => {
 
     const form = within(screen.getByRole("form", { name: "Add backend" }));
     expect(form.getByText(/For whisper\.cpp/)).toBeInTheDocument();
+    // The example is laid out the way the box must be filled in.
+    expect(screen.getByRole("form").querySelector("pre")?.textContent).toBe(
+      "-m\n/path/to/model.bin\n-f\n{input}\n-nt\n-np",
+    );
     await userEvent.type(form.getByLabelText("Name"), "my whisper");
     await userEvent.type(form.getByLabelText("Program"), "/opt/bin/whisper-cli");
     await userEvent.type(
@@ -205,6 +209,52 @@ describe("Local models panel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Fill in an example" }));
     expect(screen.getByLabelText("Program")).toHaveValue("whisper-cli");
     expect((screen.getByLabelText("Arguments") as HTMLTextAreaElement).value).toContain("{input}");
+  });
+
+  it("warns about a command line typed on one line and splits it on request", async () => {
+    const state = daemon(config(undefined));
+    render(<ModelsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a backend" }));
+    const form = within(screen.getByRole("form", { name: "Add backend" }));
+    expect(form.queryByRole("button", { name: "Split into one per line" })).toBeNull();
+
+    await userEvent.type(form.getByLabelText("Name"), "w");
+    await userEvent.type(form.getByLabelText("Program"), "whisper-cli");
+    await userEvent.type(
+      form.getByLabelText("Arguments"),
+      '-m "/models/my base.bin" -f {{input} -nt -np',
+    );
+    expect(form.getByRole("status")).toHaveTextContent("single argument");
+
+    await userEvent.click(form.getByRole("button", { name: "Split into one per line" }));
+    expect(form.getByLabelText("Arguments")).toHaveValue(
+      "-m\n/models/my base.bin\n-f\n{input}\n-nt\n-np",
+    );
+    expect(form.queryByRole("status")).toBeNull();
+
+    await userEvent.click(form.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saves(state)).toHaveLength(1));
+    expect(saves(state)[0]).toMatchObject({
+      speech_to_text: {
+        backends: [{ args: ["-m", "/models/my base.bin", "-f", "{input}", "-nt", "-np"] }],
+      },
+    });
+  });
+
+  it("only flags lines that look like several arguments", () => {
+    // One argument per line, including a path with a space: nothing to fix.
+    const good = "-m\n/models/base with space.bin\n-f\n{input}";
+    expect(joinedArgLines(good)).toEqual([]);
+    expect(splitJoinedArgs(good)).toBe(good);
+    expect(joinedArgLines("{input}")).toEqual([]);
+    expect(joinedArgLines("")).toEqual([]);
+
+    // An option and its value sharing a line, among correct lines.
+    expect(joinedArgLines("-m model.bin\n-f\n{input}")).toEqual(["-m model.bin"]);
+    expect(splitJoinedArgs("-m model.bin\n-f\n{input}")).toBe("-m\nmodel.bin\n-f\n{input}");
+    // A whole command on the only line, even when it does not start with "-".
+    expect(joinedArgLines("{input} --language en")).toEqual(["{input} --language en"]);
+    expect(splitJoinedArgs("--file='a b.wav' {input}")).toBe("--file=a b.wav\n{input}");
   });
 
   it("keeps the form open and shows the daemon's reason when a save is refused", async () => {
