@@ -154,6 +154,25 @@ fn nothing_is_sent_if_it_cannot_be_made_to_ask() {
 }
 
 #[test]
+fn nothing_is_sent_if_the_persons_settings_have_it_never_ask() {
+    let mut codec = codec();
+    codec.never_asks = true;
+    codec.hello();
+    codec.user_message("Go");
+    let updates = codec.decode(&reply(1, json!({ "protocolVersion": 1 })));
+    let (ok, error) = ended(&updates).unwrap();
+    assert!(!ok && error.unwrap().contains("always-proceed"));
+    assert!(lines(&updates).is_empty());
+    let again = sent(&codec.user_message("Again"));
+    assert_eq!(again["method"], "initialize");
+    let updates = codec.decode(&reply(
+        again["id"].as_u64().unwrap(),
+        json!({ "protocolVersion": 1 }),
+    ));
+    assert!(lines(&updates).is_empty() && ended(&updates).is_some());
+}
+
+#[test]
 fn it_is_made_to_ask_again_when_that_has_changed() {
     let (mut codec, id) = working();
     codec.decode(&news(

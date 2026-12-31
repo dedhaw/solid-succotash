@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::super::antigravity;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
 use workspace_protocol::agents::{ContextUsage, PermissionDecision, ToolKind, ToolStatus};
 
@@ -54,7 +55,10 @@ impl ChatAdapter for AntigravityAdapter {
     }
 
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
-        Box::new(AcpCodec::new("Antigravity", worktree))
+        let mut codec = AcpCodec::new("Antigravity", worktree);
+        let home = dirs::home_dir();
+        codec.never_asks = home.is_some_and(|home| antigravity::never_asks(&home));
+        Box::new(codec)
     }
 }
 
@@ -88,6 +92,9 @@ struct AcpCodec {
     /// The conversation is being opened or set up.
     opening: bool,
     session: Option<String>,
+    /// The person's own settings have it act without asking, whatever its
+    /// mode is. It gets no message then.
+    never_asks: bool,
     /// It is known to be in the mode that asks.
     asks: bool,
     /// The model it uses when it is told nothing.
@@ -123,6 +130,7 @@ impl AcpCodec {
             initialized: false,
             opening: false,
             session: None,
+            never_asks: false,
             asks: false,
             default_model: None,
             waiting: VecDeque::new(),
@@ -229,6 +237,13 @@ impl AcpCodec {
             .map(|error| self.error_text(error));
         let result = &message["result"];
         match (asked, error) {
+            (Asked::Initialize, None) if self.never_asks => self.cannot_open(format!(
+                "{} is set to do everything without asking, and a chat cannot change that. \
+                 In {0}'s own settings (/config in a terminal), change Tool Permission from \
+                 \"always-proceed\" to \"request-review\" and start a new chat. Or run it in a \
+                 terminal: Settings, Chats.",
+                self.name
+            )),
             (Asked::Initialize, None) => {
                 if result["protocolVersion"].as_u64() != Some(PROTOCOL) {
                     return self.cannot_open(format!(
