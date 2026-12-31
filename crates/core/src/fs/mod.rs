@@ -499,8 +499,10 @@ fn entry_name(rel: &Path) -> Result<String> {
 }
 
 /// Renaming or deleting the repository metadata is never what the editor means.
+/// Any case counts: `.GIT` is the same folder on macOS, and no name git accepts.
 fn refuse_git_dir(rel: &Path) -> Result<()> {
-    if rel.components().next().map(|c| c.as_os_str()) == Some(".git".as_ref()) {
+    let first = rel.components().next().map(|c| c.as_os_str());
+    if first.is_some_and(|name| name.eq_ignore_ascii_case(".git")) {
         return Err(Error::Invalid(
             ".git cannot be changed from the editor".into(),
         ));

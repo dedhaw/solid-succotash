@@ -56,3 +56,33 @@ pub trait Spawner: Send + Sync {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A spawner that can only do what every spawner must.
+    struct OnlySpawns;
+
+    #[async_trait]
+    impl Spawner for OnlySpawns {
+        async fn spawn(&self, _request: SpawnRequest) -> Result<String> {
+            Ok("t1".into())
+        }
+    }
+
+    #[test]
+    fn a_spawner_that_cannot_restart_terminals_says_so_and_knows_no_activity() {
+        let request = SpawnRequest {
+            cwd: "/".into(),
+            program: "sh".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            title: None,
+        };
+        // An error, not silence: the caller must not believe it was started.
+        let error = OnlySpawns.respawn("t7", request).unwrap_err();
+        assert!(error.to_string().contains("t7"), "{error}");
+        assert_eq!(OnlySpawns.last_activity_ms("t7"), None);
+    }
+}

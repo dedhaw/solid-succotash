@@ -42,6 +42,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// Makes every later git command in the repository at `dir` hang: its config
+/// includes a pipe that nobody writes to. Stands in for a dead network mount.
+pub(super) fn get_git_stuck(dir: &Path) {
+    let pipe = dir.join(".git/stuck");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    git(dir, &["config", "include.path", pipe.to_str().unwrap()]);
+}
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     /// Canonical, because git reports canonical paths.
@@ -977,13 +986,15 @@ async fn repositories_registered_earlier_are_watched_from_the_start() {
     );
     // Its first look: what is already there is not news.
     let seen = restarted.inner.seen(&repo.id);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // The limit only stops a test that will never get there: starting to
+    // watch folders can take seconds on a busy Mac.
+    tokio::time::timeout(Duration::from_secs(60), async {
         while seen.lock().await.is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("a first look within 5s");
+    .expect("a first look");
     // Only the list itself is published, for whoever remembers paths.
     let listed = events.try_recv().unwrap();
     assert_eq!(listed.kind, "listed");
@@ -1488,11 +1499,11 @@ async fn a_stuck_gh_is_stopped_and_is_a_reason_not_an_error() {
 #[tokio::test]
 async fn a_repository_git_is_stuck_in_is_unavailable_without_asking_gh() {
     let mut fx = Fixture::new();
-    let (_dir, repo) = fx.registered("alpha").await;
-    // No time at all stands in for a `git worktree list` that hangs.
+    let (dir, repo) = fx.registered("alpha").await;
     let gh = FakeGh::install_with(&mut fx, "[]", "[]", |options| {
-        options.git_timeout = Duration::ZERO;
+        options.git_timeout = Duration::from_millis(50);
     });
+    get_git_stuck(&dir);
     let found = pulls_of(&fx, &repo, false).await;
     assert!(found.pulls.is_empty());
     assert_eq!(
@@ -1703,8 +1714,8 @@ async fn a_worktree_whose_changes_cannot_be_read_in_time_counts_as_clean() {
     let dir = fx.repo("alpha");
     std::fs::write(dir.join("untracked.txt"), "new\n").unwrap();
     assert!(is_dirty(&dir, DIRTY_LIMIT).await);
-    // No time at all stands in for a `git status` that hangs.
-    assert!(!is_dirty(&dir, Duration::ZERO).await);
+    get_git_stuck(&dir);
+    assert!(!is_dirty(&dir, Duration::from_millis(50)).await);
 }
 
 // ---------------------------------------------------------------------------
@@ -2265,4 +2276,294 @@ async fn a_lock_is_noticed_without_waiting_for_the_regular_look() {
     tokio::time::timeout(Duration::from_secs(3), next_of(&mut events, "changed"))
         .await
         .expect("worktrees/changed within 3s of the lock");
+}
+
+// ---------------------------------------------------------------------------
+// What is on disk cannot be read or written, and repositories that turn out
+// to be the same one.
+
+/// Makes saving `data/worktrees/<file>` fail until the returned path is
+/// removed: a folder is where the list is written before it is renamed.
+fn block_saving(fx: &Fixture, file: &str) -> PathBuf {
+    let in_the_way = fx.ctx.data_dir.join(format!("worktrees/{file}.tmp"));
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    in_the_way
+}
+
+/// A second daemon start over the fixture's data, which looks only once.
+fn restarted(fx: &Fixture) -> (Service, Context) {
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: fx.ctx.data_dir.clone(),
+    };
+    let options = watch::Options {
+        quiet: Duration::from_millis(20),
+        poll: Duration::from_secs(3600),
+        watch: false,
+    };
+    (Service::with_options(ctx.clone(), options), ctx)
+}
+
+#[tokio::test]
+async fn repositories_stay_as_they_were_when_the_list_cannot_be_saved() {
+    let fx = manual();
+    let (_, alpha) = fx.registered("alpha").await;
+    let (_, beta) = fx.registered("beta").await;
+    let gamma = fx.repo("gamma");
+    let in_the_way = block_saving(&fx, "repos.json");
+    let mut events = fx.ctx.events.subscribe();
+
+    let added = fx.service.add_repo(gamma.to_str().unwrap()).await;
+    assert!(matches!(added, Err(Error::Io(_))), "{added:?}");
+    let removed = fx.service.remove_repo(&alpha.id);
+    assert!(matches!(removed, Err(Error::Io(_))), "{removed:?}");
+
+    // As before and in the same order, and nobody was told otherwise.
+    assert_eq!(fx.service.repos(), vec![alpha.clone(), beta.clone()]);
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    fx.service.remove_repo(&alpha.id).unwrap();
+    let gamma = fx.service.add_repo(gamma.to_str().unwrap()).await.unwrap();
+    assert_eq!(fx.service.repos(), vec![beta, gamma]);
+}
+
+#[tokio::test]
+async fn a_repository_named_twice_is_one_even_when_that_cannot_be_saved() {
+    let fx = manual();
+    let (_, repo) = fx.registered("alpha").await;
+    let twice = json!([repo, { "id": "two", "path": repo.path, "name": "alpha" }]).to_string();
+    std::fs::write(store_path(&fx.ctx), &twice).unwrap();
+    block_saving(&fx, "repos.json");
+
+    let (service, ctx) = restarted(&fx);
+    assert_eq!(service.repos(), vec![repo]);
+    assert_eq!(std::fs::read_to_string(store_path(&ctx)).unwrap(), twice);
+}
+
+#[tokio::test]
+async fn a_store_that_cannot_be_opened_starts_empty_too() {
+    let fx = manual();
+    std::fs::create_dir_all(store_path(&fx.ctx)).unwrap();
+    let (service, _) = restarted(&fx);
+    assert!(service.repos().is_empty());
+}
+
+/// Without a Tokio runtime nothing can be watched, but the service works.
+#[test]
+fn a_service_made_outside_a_runtime_still_lists() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (fx, repo) = runtime.block_on(async {
+        let fx = manual();
+        let (_, repo) = fx.registered("alpha").await;
+        (fx, repo)
+    });
+    let (service, _) = restarted(&fx);
+    assert_eq!(service.repos(), vec![repo.clone()]);
+    let worktrees = runtime.block_on(service.worktrees(&repo.id)).unwrap();
+    assert_eq!(worktrees.len(), 1);
+    service.remove_repo(&repo.id).unwrap();
+    assert!(service.repos().is_empty());
+}
+
+/// Two entries for one repository: registered at `code/alpha`, then again at
+/// `volume/alpha` after `code` was moved there, and only then was a link left
+/// in its place. Returns both entries, the older one first.
+async fn registered_twice(fx: &Fixture) -> (Repo, Repo) {
+    let (_, old) = fx.registered("code/alpha").await;
+    std::fs::rename(fx.root.join("code"), fx.root.join("volume")).unwrap();
+    let moved = fx.root.join("volume/alpha");
+    let new = fx.service.add_repo(moved.to_str().unwrap()).await.unwrap();
+    assert_ne!(old.id, new.id);
+    std::os::unix::fs::symlink(fx.root.join("volume"), fx.root.join("code")).unwrap();
+    (old, new)
+}
+
+#[tokio::test]
+async fn an_entry_that_turns_out_to_be_another_repository_is_dropped() {
+    let fx = manual();
+    let (old, new) = registered_twice(&fx).await;
+    let mut events = fx.ctx.events.subscribe();
+
+    let listed = fx.service.list(None).await.unwrap();
+    let repos: Vec<&Repo> = listed.iter().map(|listed| &listed.repo).collect();
+    assert_eq!(repos, [&new], "the same worktrees are not listed twice");
+    assert_eq!(fx.service.repos(), vec![new.clone()]);
+    // Whoever shows either path hears that it changed.
+    let changed: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    let paths: Vec<&str> = changed
+        .iter()
+        .map(|event| event.payload["repo"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [&old.path, &new.path]);
+
+    let (reloaded, _) = restarted(&fx);
+    assert_eq!(reloaded.repos(), vec![new]);
+}
+
+#[tokio::test]
+async fn asking_for_a_dropped_entry_by_id_says_it_is_unknown() {
+    let fx = manual();
+    let (old, new) = registered_twice(&fx).await;
+    let asked = fx.service.worktrees(&old.id).await;
+    assert!(matches!(asked, Err(Error::NotFound(_))), "{asked:?}");
+    assert_eq!(fx.service.worktrees(&new.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn adding_a_repository_that_has_two_entries_returns_the_one_that_stays() {
+    let fx = manual();
+    let (_, new) = registered_twice(&fx).await;
+    let again = fx.service.add_repo(&new.path).await.unwrap();
+    assert_eq!(again, new);
+    assert_eq!(fx.service.repos(), vec![new]);
+}
+
+#[tokio::test]
+async fn a_repository_keeps_its_path_until_a_new_one_can_be_saved() {
+    let fx = manual();
+    let (_, repo) = fx.registered("code/alpha").await;
+    let made = fx.service.create(create(&repo, "feature")).await.unwrap();
+    std::fs::rename(fx.root.join("code"), fx.root.join("volume")).unwrap();
+    std::os::unix::fs::symlink(fx.root.join("volume"), fx.root.join("code")).unwrap();
+    let in_the_way = block_saving(&fx, "repos.json");
+
+    // It is listed all the same.
+    let listed = fx.service.list(None).await.unwrap();
+    assert_eq!(listed[0].repo, repo);
+    assert_eq!(listed[0].worktrees.len(), 2);
+    assert_eq!(fx.service.repos(), vec![repo.clone()]);
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    fx.service.list(None).await.unwrap();
+    let now = fx.service.repos().remove(0);
+    assert_eq!(now.id, repo.id);
+    assert_eq!(now.path, fx.root.join("volume/alpha").to_str().unwrap());
+    // What was a workspace before the move still is one.
+    let worktrees = fx.service.worktrees(&repo.id).await.unwrap();
+    assert!(worktrees[1].shown, "{} is not shown", made.path);
+}
+
+#[tokio::test]
+async fn a_worktree_is_shown_and_hidden_past_a_repository_that_disappeared() {
+    let fx = manual();
+    let (gone_dir, _) = fx.registered("gone").await;
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("outside");
+    let path = path.to_str().unwrap();
+    git(&dir, &["worktree", "add", "--detach", path]);
+    std::fs::remove_dir_all(&gone_dir).unwrap();
+
+    assert!(fx.service.show(path).await.unwrap().shown);
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("outside", true)])
+    );
+    assert!(!fx.service.hide(path).await.unwrap().shown);
+}
+
+/// The app can be asked for a worktree before the repository had its first
+/// look. Those already there are then not mistaken for new ones.
+#[tokio::test]
+async fn creating_a_worktree_before_the_first_look_announces_only_that_one() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let earlier = fx.root.join("earlier");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", earlier.to_str().unwrap()],
+    );
+    fx.service.inner.lock_seen().clear();
+    let mut events = fx.ctx.events.subscribe();
+
+    let made = fx.service.create(create(&repo, "mine")).await.unwrap();
+
+    let listed = events.try_recv().unwrap();
+    assert_eq!(listed.kind, "listed");
+    assert_eq!(listed.payload["worktrees"], json!([dir, earlier]));
+    let created = events.try_recv().unwrap();
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["path"], json!(made.path));
+    assert_eq!(kinds(&mut events), ["changed"]);
+}
+
+/// Git locks a worktree with the reason `initializing` while it sets it up.
+/// Nothing is watched and there is no regular look here, so only coming back
+/// for it can notice that it is ready.
+#[tokio::test]
+async fn a_worktree_that_was_not_ready_at_the_first_look_is_come_back_for() {
+    let fx = manual();
+    let (dir, _) = fx.registered("alpha").await;
+    let path = fx.root.join("half");
+    let path_text = path.to_str().unwrap();
+    git(&dir, &["worktree", "add", "-b", "half", path_text]);
+    git(
+        &dir,
+        &["worktree", "lock", "--reason", "initializing", path_text],
+    );
+
+    let (_service, ctx) = restarted(&fx);
+    let mut events = ctx.events.subscribe();
+    let listed = next_event(&mut events).await;
+    assert_eq!(listed.kind, "listed");
+    assert_eq!(listed.payload["worktrees"], json!([dir]));
+
+    git(&dir, &["worktree", "unlock", path_text]);
+    let created = next_event(&mut events).await;
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["path"], json!(path));
+    assert_eq!(created.payload["branch"], "half");
+}
+
+/// One repository whose folder is gone does not stop the regular look at the
+/// others.
+#[tokio::test]
+async fn a_repository_that_disappeared_does_not_hide_news_of_the_others() {
+    let fx = Fixture::polling();
+    let (gone_dir, _) = fx.registered("gone").await;
+    let (dir, repo) = fx.registered("alpha").await;
+    std::fs::remove_dir_all(&gone_dir).unwrap();
+    let mut events = fx.ctx.events.subscribe();
+
+    let path = fx.root.join("elsewhere");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", path.to_str().unwrap()],
+    );
+    // A look while the folder was being deleted may have seen it change.
+    let created = next_of(&mut events, "created").await;
+    assert_eq!(created.payload["repo_id"], repo.id);
+    assert_eq!(fx.service.repos().len(), 2, "it stays registered");
+}
+
+/// The bus keeps a limited number of events for a slow listener. Falling
+/// behind loses some of them, not the ones after.
+#[tokio::test]
+async fn an_agents_worktree_is_shown_even_after_a_flood_of_other_events() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("agents");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", path.to_str().unwrap()],
+    );
+    // This test's task does not yield in between, so the service cannot read.
+    for _ in 0..3000 {
+        fx.ctx.events.publish("terminal", "output", ());
+    }
+    // News that names no worktree is passed over as well.
+    let events = &fx.ctx.events;
+    events.publish("agents", "worktree_spawned", json!({ "repo": repo.path }));
+    events.publish(
+        "agents",
+        "worktree_spawned",
+        json!({ "repo": repo.path, "path": path }),
+    );
+    let mut heard = fx.ctx.events.subscribe();
+
+    assert_eq!(next_event(&mut heard).await.kind, "changed");
+    assert_eq!(
+        shown(&fx.service, &repo).await,
+        flags(&[("alpha", true), ("agents", true)])
+    );
 }
