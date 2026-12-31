@@ -64,7 +64,8 @@ export function AgentName({
     terminal?.provider ??
     harnessFor(tab.id, { providers, models, picked }, fallback);
   const state = chat?.status ?? (terminal ? sessionState(terminal) : "idle");
-  const status = state === "failed" ? "done" : state;
+  const goesOn = chat?.still_working === true && state !== "needs";
+  const status = goesOn ? "working" : state === "failed" ? "done" : state;
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);
   const shown = tab.name ?? name;
