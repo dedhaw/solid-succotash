@@ -165,15 +165,19 @@ serve() { # port, data dir
     WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
     exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
 }
-# What must not be in there: this computer's name, its addresses, the home path.
+# What must not be in there: this computer's names, its addresses, the home path.
 real_facts() {
   hostname
   hostname -s
+  # The name macOS shows, and the one it gives the network.
+  scutil --get ComputerName 2>/dev/null
+  scutil --get LocalHostName 2>/dev/null
   printf '%s\n' "$HOME" "$HOST"
   { ifconfig 2>/dev/null || ip addr; } |
     awk '$1 ~ /^inet6?$/ {sub(/[%\/].*/, "", $2); print $2}' | grep -vE '^(127\.|::1$|fe80::1$)'
 }
-REAL_FACTS="$(real_facts | sort -u)"
+# No empty line: grep would find it in everything.
+REAL_FACTS="$(real_facts | grep . | sort -u)"
 # Settings is a picture in a run's report, where nothing could find a real name
 # or address afterwards. The token goes in through stdin.
 made_up() { # url
@@ -181,9 +185,16 @@ made_up() { # url
   for what in self providers peers; do
     facts="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
       curl -fsS --max-time 20 -H @- "$1/api/network/$what")" || return 1
-    grep -qF -- "$REAL_FACTS" <<<"$facts" && return 1
-    # The peers are the other machines.
-    [ "$what" = peers ] || grep -qF "\"$MACHINE\"" <<<"$facts" || return 1
+    grep -qiF -- "$REAL_FACTS" <<<"$facts" && return 1
+    # A whole word: a short user name can be a part of any other.
+    grep -qiwF -- "$(id -un)" <<<"$facts" && return 1
+    # The peers are the other machines: those of fakes/vpn.sh and no more.
+    if [ "$what" = peers ]; then
+      [ "$(node -p 'JSON.parse(fs.readFileSync(0)).peers.map((peer) => peer.name).sort().join()' \
+        <<<"$facts")" = "build-box,danas-phone" ] || return 1
+    else
+      grep -qF "\"$MACHINE\"" <<<"$facts" || return 1
+    fi
   done
 }
 real_machine="shows this computer's own name, address or VPN, which would end up in the screenshots."
