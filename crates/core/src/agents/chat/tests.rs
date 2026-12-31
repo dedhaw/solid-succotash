@@ -1526,6 +1526,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 tool: "Bash".into(),
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
+                calls: vec![],
                 status: PermissionStatus::Cancelled,
                 description: Some("Install the packages".into()),
                 detail: None,

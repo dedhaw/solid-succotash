@@ -239,6 +239,12 @@ pub enum Update {
         /// each stands for and takes its id in [`ChatCodec::answer`].
         suggestions: Vec<PermissionSuggestion>,
     },
+    /// A [`Update::Permission`] whose provider names the calls it is about, by
+    /// their keys. One update, so that the two cannot come apart.
+    PermissionAbout {
+        about: Vec<String>,
+        permission: Box<Update>,
+    },
     /// The agent withdrew a permission request.
     PermissionCancelled {
         request_id: String,
@@ -2597,6 +2603,55 @@ impl State {
         }
     }
 
+    /// The agent asks to be allowed `asked`, an [`Update::Permission`]. `about`:
+    /// the keys of the calls it names, of which some may have no row.
+    fn permission_asked(&mut self, asked: Update, about: &[String]) {
+        let Update::Permission {
+            request_id,
+            call,
+            description,
+            detail,
+            suggestions,
+        } = asked
+        else {
+            return;
+        };
+        let known = |pending: &PendingPermission| pending.request_id == request_id;
+        if self.session.pending.iter().any(known) {
+            return;
+        }
+        let calls = about
+            .iter()
+            .filter_map(|key| self.index_of_key(key))
+            .map(|index| self.items[index].id.clone())
+            .collect();
+        let number = self.push(ChatItemBody::Permission {
+            calls,
+            request_id: request_id.clone(),
+            tool: call.tool.clone(),
+            kind: call.kind,
+            target: call.target.clone(),
+            status: PermissionStatus::Pending,
+            description: description.clone(),
+            detail: detail.clone(),
+            suggestions: suggestions.clone(),
+        });
+        if let Some(index) = self.index_of(number) {
+            self.detail_added(index);
+        }
+        self.session.pending.push(PendingPermission {
+            request_id,
+            item_id: format!("i{number}"),
+            tool: call.tool,
+            kind: call.kind,
+            target: call.target,
+            at_ms: now_ms(),
+            description,
+            detail,
+            suggestions,
+        });
+    }
+
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
@@ -3012,45 +3067,9 @@ impl State {
                     self.end_subagent_summary(&item_id, status);
                 }
             }
-            Update::Permission {
-                request_id,
-                call,
-                description,
-                detail,
-                suggestions,
-            } => {
-                if self
-                    .session
-                    .pending
-                    .iter()
-                    .any(|pending| pending.request_id == request_id)
-                {
-                    return;
-                }
-                let number = self.push(ChatItemBody::Permission {
-                    request_id: request_id.clone(),
-                    tool: call.tool.clone(),
-                    kind: call.kind,
-                    target: call.target.clone(),
-                    status: PermissionStatus::Pending,
-                    description: description.clone(),
-                    detail: detail.clone(),
-                    suggestions: suggestions.clone(),
-                });
-                if let Some(index) = self.index_of(number) {
-                    self.detail_added(index);
-                }
-                self.session.pending.push(PendingPermission {
-                    request_id,
-                    item_id: format!("i{number}"),
-                    tool: call.tool,
-                    kind: call.kind,
-                    target: call.target,
-                    at_ms: now_ms(),
-                    description,
-                    detail,
-                    suggestions,
-                });
+            asked @ Update::Permission { .. } => self.permission_asked(asked, &[]),
+            Update::PermissionAbout { about, permission } => {
+                self.permission_asked(*permission, &about)
             }
             Update::PermissionCancelled { request_id } => {
                 self.resolve_question(&request_id, None);
