@@ -35,7 +35,7 @@ vi.mock("../../features/tabKinds", async () => {
       <>
         <span className="st-tab-title">Claude Code</span>
         {active ? (
-          <button type="button" aria-label="Change harness">
+          <button type="button" aria-label="Change model">
             v
           </button>
         ) : null}
@@ -221,9 +221,9 @@ describe("a pane's tab strip", () => {
     act(() => state().openTab("term"));
     expect(screen.getByRole("tab", { name: "Terminal" })).toBeInTheDocument();
     // The agent's label shows its control only while its tab is the visible one.
-    expect(screen.queryByRole("button", { name: "Change harness" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change model" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
-    expect(screen.getByRole("button", { name: "Change harness" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change model" })).toBeInTheDocument();
   });
 
   it("names an editor tab after its file", () => {
@@ -590,9 +590,9 @@ describe("dragging a tab", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     drag(/Claude Code/, [[400, 300]], false);
     expect(container.querySelector(".st-ghost")).toHaveTextContent("Claude Code");
-    expect(screen.getAllByRole("button", { name: "Change harness" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Change model" })).toHaveLength(1);
     pointer(window, "pointerup", 400, 300);
-    expect(screen.getByRole("button", { name: "Change harness" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change model" })).toBeInTheDocument();
   });
 
   it("is cancelled by Escape, and by letting go over nothing", () => {

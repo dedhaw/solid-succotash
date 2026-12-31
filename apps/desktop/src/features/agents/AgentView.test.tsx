@@ -7,10 +7,10 @@ import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
-import { resetAgentData } from "./agentData";
+import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import tabKind from "./tab";
-import type { Provider, Session } from "./types";
+import type { AgentModel, Provider, ProviderModels, Session } from "./types";
 
 // The event stream is replaced so tests deliver daemon events by hand.
 const handlers = vi.hoisted(() => new Set<(event: DaemonEvent) => void>());
@@ -101,6 +101,28 @@ const gemini = {
   chat: false,
 } as Provider;
 
+const model = (id: string, name: string, description: string | null = null): AgentModel => ({
+  id,
+  name,
+  description,
+});
+const FABLE = model("claude-fable-5-2", "Fable 5.2", "Most capable");
+const OPUS = model("claude-opus-5-5", "Opus 5.5");
+const GPT = model("gpt-5.2-codex", "GPT-5.2 Codex");
+
+/** A provider's entry in the daemon's models answer. */
+const listed = (
+  provider: Provider,
+  models: AgentModel[] = [],
+  default_label: string | null = null,
+): ProviderModels => ({
+  provider: provider.id,
+  name: provider.name,
+  chat: (provider as Provider & { chat?: boolean }).chat === true,
+  default_label,
+  models,
+});
+
 function chat(overrides: Partial<ChatSession> = {}): ChatSession {
   return {
     id: "c1",
@@ -125,8 +147,12 @@ const said = (id: string, text: string): ChatItem => ({ id, at_ms: 1, type: "use
 /** What the stand-in daemon holds. Tests change it, then act. */
 let daemon: {
   providers: Provider[];
+  /** Null: a daemon from before models, which answers 404. */
+  models: ProviderModels[] | null;
   sessions: Session[];
   chats: Map<string, ChatTranscript>;
+  /** Changing a chat's model fails with this. */
+  modelError?: string;
 };
 
 const calls = (method: string, path: string) =>
@@ -139,6 +165,10 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
   const method = options.method ?? "GET";
   const body = options.body as Record<string, string> | undefined;
   if (path === "/api/agents/providers") return daemon.providers;
+  if (path === "/api/agents/models") {
+    if (daemon.models === null) throw new DaemonError(404, "not_found", "Not Found");
+    return daemon.models;
+  }
   if (path === "/api/agents/sessions" && method === "GET") return daemon.sessions;
   if (path === "/api/agents/sessions" && method === "POST") {
     const started: Session = {
@@ -150,6 +180,7 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
       status: "running",
       exit_code: null,
       started_at_ms: 9,
+      model: body?.model ?? null,
     };
     daemon.sessions = [...daemon.sessions, started];
     return started;
@@ -162,6 +193,7 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
       id: `new${daemon.chats.size + 1}`,
       provider: body?.provider ?? "",
       worktree: body?.worktree ?? "",
+      requested_model: body?.model ?? null,
     });
     daemon.chats.set(session.id, { session, items: [said("u1", body?.prompt ?? "")] });
     return session;
@@ -174,6 +206,16 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     if (rest === "/messages") return said("u-next", body?.text ?? "");
     if (rest === "/mode") {
       const session = { ...transcript.session, mode: body?.mode as ChatMode };
+      daemon.chats.set(id, { ...transcript, session });
+      return session;
+    }
+    if (rest === "/model") {
+      if (daemon.modelError) throw new DaemonError(400, "invalid", daemon.modelError);
+      const session = {
+        ...transcript.session,
+        requested_model: (options.body as { model: string | null }).model,
+        seq: transcript.session.seq + 1,
+      };
       daemon.chats.set(id, { ...transcript, session });
       return session;
     }
@@ -225,7 +267,13 @@ beforeEach(() => {
   handlers.clear();
   api.mockReset();
   pills.mockReset();
-  daemon = { providers: [claude, codex, gemini], sessions: [], chats: new Map() };
+  localStorage.clear();
+  daemon = {
+    providers: [claude, codex, gemini],
+    models: [listed(claude, [FABLE, OPUS], "Opus 5.5")],
+    sessions: [],
+    chats: new Map(),
+  };
   api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
     route(path, options),
   );
@@ -740,116 +788,369 @@ describe("the tab's chat", () => {
   });
 });
 
-describe("the harness", () => {
-  it("is on the text bar when the tab is alone, and lists the providers", async () => {
+/** A second provider that is signed in: Codex, which runs in a terminal unless `chat`. */
+function withCodex(chat = false) {
+  const signedIn = { ...codex, auth: "signed_in", chat } as Provider;
+  daemon.providers = [claude, signedIn, gemini];
+  daemon.models = [listed(claude, [FABLE, OPUS], "Opus 5.5"), listed(signedIn, [GPT])];
+}
+
+const selector = (name: string) => screen.getByRole("button", { name: `Agent model: ${name}` });
+const section = (name: string) => within(screen.getByRole("group", { name }));
+const row = (provider: string, name: string) =>
+  section(provider).getByRole("menuitemradio", { name });
+
+describe("the model", () => {
+  it("is on the text bar when the tab is alone: a section for each provider, its default first", async () => {
+    const user = userEvent.setup();
+    withCodex();
+    await show();
+
+    const button = selector("Claude Code, Default");
+    expect(button).toHaveTextContent("Claude Code");
+    await user.click(button);
+
+    const menu = screen.getByRole("menu", { name: "Agent model" });
+    expect(within(menu).getAllByRole("group")).toHaveLength(2);
+    expect(
+      section("Claude Code")
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent),
+    ).toEqual(["DefaultOpus 5.5", "Fable 5.2", "Opus 5.5"]);
+    expect(
+      section("Codex")
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent),
+    ).toEqual(["Default", "GPT-5.2 Codex"]);
+    // The provider's name is a heading, not a choice.
+    expect(within(menu).queryByRole("menuitemradio", { name: "Claude Code" })).toBeNull();
+    expect(row("Claude Code", "Default, Opus 5.5")).toHaveAttribute("aria-checked", "true");
+    expect(within(menu).getAllByRole("menuitemradio", { checked: true })).toHaveLength(1);
+    expect(row("Claude Code", "Fable 5.2")).toHaveAttribute("title", "Most capable");
+
+    await user.keyboard("{Escape}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    // Focus is back on a button that opens the menu.
+    expect(document.activeElement).toHaveAttribute("data-ag-menu", onlyTab().id);
+  });
+
+  it("leaves out a provider that is signed out or not installed", async () => {
     const user = userEvent.setup();
     await show();
 
-    const selector = screen.getByRole("button", { name: "Agent harness: Claude Code" });
-    await user.click(selector);
-
-    const menu = screen.getByRole("menu", { name: "Agent harness" });
-    const rows = within(menu).getAllByRole("menuitemradio");
-    expect(rows.map((row) => row.textContent)).toEqual([
-      "Claude Code",
-      "CodexSigned out",
-      "Gemini CLINot installed",
-    ]);
-    expect(rows[0]).toHaveAttribute("aria-checked", "true");
-    expect(rows[2]).toBeDisabled();
-
-    await user.keyboard("{Escape}");
-    expect(selector).toHaveAttribute("aria-expanded", "false");
+    await user.click(selector("Claude Code, Default"));
+    const menu = screen.getByRole("menu", { name: "Agent model" });
+    expect(within(menu).getAllByRole("group")).toHaveLength(1);
+    expect(menu).not.toHaveTextContent("Codex");
+    expect(menu).not.toHaveTextContent("Gemini CLI");
   });
 
-  it("shows on the tab too: the harness, never the branch", async () => {
+  it("waits for the models, and says so when there is no agent to use", async () => {
+    const user = userEvent.setup();
+    let answer: (models: ProviderModels[]) => void = () => {};
+    api.mockImplementation(async (path: string, options?: { method?: string }) =>
+      path === "/api/agents/models"
+        ? new Promise<ProviderModels[]>((resolve) => {
+            answer = resolve;
+          })
+        : route(path, options),
+    );
+    await show();
+
+    await user.click(selector("Claude Code, Default"));
+    const menu = screen.getByRole("menu", { name: "Agent model" });
+    expect(within(menu).getByRole("status")).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitemradio")).toBeNull();
+
+    await act(async () => answer([]));
+    expect(menu).toHaveTextContent("No agents available");
+    await user.click(within(menu).getByRole("menuitem", { name: /Settings > Accounts/ }));
+    expect(useShell.getState().settings).toBe("accounts");
+  });
+
+  it("shows on the tab too: the harness, never the model or the branch", async () => {
+    localStorage.setItem("agents.harness", "claude");
+    localStorage.setItem("agents.model", FABLE.id);
     await show();
     const tab = screen.getByTestId(`view-${onlyTab().id}`);
     expect(tab.querySelector(".st-tab-title")).toHaveTextContent("Claude Code");
     expect(tab).not.toHaveTextContent("main");
-    expect(screen.getByRole("button", { name: "Change harness" })).toHaveAttribute(
+    expect(selector("Claude Code, Fable 5.2")).toHaveTextContent("Fable 5.2");
+    expect(screen.getByRole("button", { name: "Change model" })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
   });
 
-  it("changes for an empty chat, and a terminal agent has no text bar", async () => {
+  it("starts the chat with the model picked, and remembers the pick", async () => {
     const user = userEvent.setup();
     await show();
 
-    await user.click(screen.getByRole("button", { name: "Change harness" }));
-    await user.click(screen.getByRole("menuitemradio", { name: /Codex/ }));
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    await user.click(row("Claude Code", "Fable 5.2"));
 
-    expect(screen.getByRole("button", { name: "Agent harness: Codex" })).toBeInTheDocument();
+    expect(selector("Claude Code, Fable 5.2")).toHaveTextContent("Fable 5.2");
+    expect(localStorage.getItem("agents.harness")).toBe("claude");
+    expect(localStorage.getItem("agents.model")).toBe(FABLE.id);
+
+    await user.type(box(), "Hi{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "claude", worktree: WT, prompt: "Hi", model: FABLE.id },
+    });
+    expect(calls("POST", "/api/agents/chats/new1/model")).toHaveLength(0);
+  });
+
+  it("starts a chat on the default without a model", async () => {
+    const user = userEvent.setup();
+    await show();
+
+    await user.type(box(), "Hi{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    const started = calls("POST", "/api/agents/chats")[0]?.[1] as { body?: object } | undefined;
+    expect(started?.body).toMatchObject({ provider: "claude" });
+    expect(started?.body).not.toHaveProperty("model");
+  });
+
+  it("offers the last pick in the next empty chat", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("agents.harness", "claude");
+    localStorage.setItem("agents.model", OPUS.id);
+    await show();
+
+    await user.click(selector("Claude Code, Opus 5.5"));
+    expect(row("Claude Code", "Opus 5.5")).toHaveAttribute("aria-checked", "true");
+    expect(row("Claude Code", "Opus 5.5")).toHaveFocus();
+  });
+
+  it("goes back to the default when the remembered model is gone", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("agents.harness", "claude");
+    localStorage.setItem("agents.model", "claude-old-1");
+    await show();
+
+    expect(selector("Claude Code, Default")).toBeInTheDocument();
+    await user.type(box(), "Hi{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    const started = calls("POST", "/api/agents/chats")[0]?.[1] as { body?: object } | undefined;
+    expect(started?.body).toMatchObject({ provider: "claude" });
+    expect(started?.body).not.toHaveProperty("model");
+  });
+
+  it("goes to another provider when the remembered one is signed out", async () => {
+    localStorage.setItem("agents.harness", "codex");
+    localStorage.setItem("agents.model", GPT.id);
+    await show();
+
+    expect(selector("Claude Code, Default")).toBeInTheDocument();
+  });
+
+  it("changes the model of the chat that runs, in place", async () => {
+    const user = userEvent.setup();
+    hold({
+      session: chat({ status: "idle", requested_model: OPUS.id }),
+      items: [said("i1", "Earlier")],
+    });
+    await show();
+    await screen.findByText("Earlier");
+
+    // The chat's own model, whatever was picked last.
+    await user.click(selector("Claude Code, Opus 5.5"));
+    expect(row("Claude Code", "Opus 5.5")).toHaveAttribute("aria-checked", "true");
+    await user.click(row("Claude Code", "Fable 5.2"));
+
+    expect(selector("Claude Code, Fable 5.2")).toBeInTheDocument();
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: FABLE.id },
+    });
+    // The same chat: nothing was started and the transcript stays.
+    expect(onlyTab().ref).toBe("c1");
+    expect(screen.getByText("Earlier")).toBeInTheDocument();
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+
+    // Back to the default: no model.
+    await user.click(selector("Claude Code, Fable 5.2"));
+    await user.click(row("Claude Code", "Default, Opus 5.5"));
+    expect(calls("POST", "/api/agents/chats/c1/model")[1]?.[1]).toMatchObject({
+      body: { model: null },
+    });
+    expect(selector("Claude Code, Default")).toBeInTheDocument();
+  });
+
+  it("follows a model changed in another window", async () => {
+    const session = chat({ status: "idle", requested_model: null, seq: 1 });
+    hold({ session, items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    emit("session", { ...session, requested_model: FABLE.id, seq: 2 });
+    expect(selector("Claude Code, Fable 5.2")).toBeInTheDocument();
+  });
+
+  it("goes back and says why when the chat's model cannot change", async () => {
+    const user = userEvent.setup();
+    hold({
+      session: chat({ status: "idle", requested_model: null }),
+      items: [said("i1", "Earlier")],
+    });
+    daemon.modelError = "The agent refused the model";
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Claude Code", "Fable 5.2"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The agent refused the model");
+    expect(selector("Claude Code, Default")).toBeInTheDocument();
+    expect(localStorage.getItem("agents.model")).toBeNull();
+  });
+
+  it("keeps a pick on a chat that has ended for the chat after it", async () => {
+    const user = userEvent.setup();
+    hold({
+      session: chat({ status: "done", running: false, requested_model: null }),
+      items: [said("i1", "Earlier")],
+    });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Claude Code", "Fable 5.2"));
+    expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+    expect(onlyTab().ref).toBe("c1");
+
+    await user.type(box(), "Again{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "claude", prompt: "Again", model: FABLE.id },
+    });
+  });
+
+  it("gives a chat a new, empty chat when a model of another provider is picked", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    withCodex(true);
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "GPT-5.2 Codex"));
+
+    expect(screen.queryByText("Earlier")).toBeNull();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+    expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
+    await user.type(box(), "Hi{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "codex", worktree: WT, prompt: "Hi", model: GPT.id },
+    });
+  });
+
+  it("starts a terminal agent with the model picked; it has no text bar", async () => {
+    const user = userEvent.setup();
+    withCodex();
+    await show();
+
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    await user.click(row("Codex", "GPT-5.2 Codex"));
+
+    expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Start Codex" }));
     expect(calls("POST", "/api/agents/sessions")[0]?.[1]).toMatchObject({
-      body: { provider: "codex", worktree: WT },
+      body: { provider: "codex", worktree: WT, model: GPT.id },
     });
     expect(await screen.findByTestId("terminal")).toHaveTextContent("t9");
   });
 
-  it("shows a terminal agent's running session", async () => {
+  it("shows a terminal agent's running session, and the model it started with", async () => {
     const user = userEvent.setup();
-    daemon.sessions = [
-      {
-        id: "s1",
-        provider: "codex",
-        worktree: WT,
-        terminal_id: "t1",
-        title: "Codex",
-        status: "running",
-        exit_code: null,
-        started_at_ms: 1,
-      },
-      {
-        id: "s2",
-        provider: "codex",
-        worktree: WT2,
-        terminal_id: "t2",
-        title: "Codex",
-        status: "running",
-        exit_code: null,
-        started_at_ms: 2,
-      },
-    ];
+    withCodex();
+    const running = (id: string, path: string, started: number): Session => ({
+      id,
+      provider: "codex",
+      worktree: path,
+      terminal_id: id.replace("s", "t"),
+      title: "Codex",
+      status: "running",
+      exit_code: null,
+      started_at_ms: started,
+      model: GPT.id,
+    });
+    daemon.sessions = [running("s1", WT, 1), running("s2", WT2, 2)];
     await show();
 
-    await user.click(screen.getByRole("button", { name: "Agent harness: Claude Code" }));
-    await user.click(screen.getByRole("menuitemradio", { name: /Codex/ }));
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
 
     expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+    // The session keeps the model it has, whatever is picked for the next one.
+    expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
   });
 
-  it("gives a chat that has one a new, empty chat when another is picked", async () => {
-    const user = userEvent.setup();
-    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
-    daemon.providers = [claude, { ...codex, chat: true } as Provider];
+  it("still offers the sign-in of a tab's provider that was signed out since", async () => {
     await show();
-    await screen.findByText("Earlier");
+    // Not in the menu any more, but the tab was on it.
+    act(() => useAgentData.getState().pick(onlyTab().id, "codex"));
 
-    await user.click(screen.getByRole("button", { name: "Agent harness: Claude Code" }));
-    await user.click(screen.getByRole("menuitemradio", { name: /Codex/ }));
+    expect(selector("Codex, Default")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
 
-    expect(screen.queryByText("Earlier")).toBeNull();
-    expect(onlyTab().ref).toBeUndefined();
-    await user.type(box(), "Hi{Enter}");
-    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
-    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
-      body: { provider: "codex", worktree: WT, prompt: "Hi" },
-    });
+  it("lists the installed providers with their default on a daemon from before models", async () => {
+    const user = userEvent.setup();
+    const other = { ...codex, id: "other", name: "Other", auth: "unknown" } as Provider;
+    daemon.models = null;
+    // Codex is signed out and Gemini CLI is not installed: neither is listed.
+    daemon.providers = [claude, codex, gemini, other];
+    await show();
+
+    await user.click(selector("Claude Code, Default"));
+    const menu = screen.getByRole("menu", { name: "Agent model" });
+    expect(within(menu).getAllByRole("group")).toHaveLength(2);
+    expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(2);
+    expect(row("Claude Code", "Default")).toHaveAttribute("aria-checked", "true");
+
+    await user.click(row("Other", "Default"));
+    expect(selector("Other, Default")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Start Other" }));
+    const started = calls("POST", "/api/agents/sessions")[0]?.[1] as { body?: object } | undefined;
+    expect(started?.body).toMatchObject({ provider: "other", worktree: WT });
+    expect(started?.body).not.toHaveProperty("model");
+  });
+
+  it("moves with the arrow keys through every section", async () => {
+    const user = userEvent.setup();
+    withCodex();
+    await show();
+
+    await user.click(selector("Claude Code, Default"));
+    expect(row("Claude Code", "Default, Opus 5.5")).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(row("Claude Code", "Opus 5.5")).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(row("Codex", "Default")).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(row("Codex", "GPT-5.2 Codex")).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(row("Claude Code", "Default, Opus 5.5")).toHaveFocus();
+    await user.keyboard("{ArrowUp}{Home}{ArrowDown}{Enter}");
+    expect(selector("Claude Code, Fable 5.2")).toBeInTheDocument();
   });
 
   it("cannot change while a turn runs", async () => {
     const user = userEvent.setup();
     hold({ session: chat({ status: "working" }), items: [said("i1", "Go")] });
+    withCodex();
     await show();
     await screen.findByText("Go");
 
-    await user.click(screen.getByRole("button", { name: "Agent harness: Claude Code" }));
-    expect(screen.getByRole("menuitemradio", { name: /Codex/ })).toBeDisabled();
+    await user.click(selector("Claude Code, Default"));
+    expect(row("Codex", "Default")).toBeDisabled();
+    expect(row("Claude Code", "Fable 5.2")).toBeDisabled();
+    expect(row("Claude Code", "Default, Opus 5.5")).toBeEnabled();
   });
 });
 

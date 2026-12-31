@@ -76,6 +76,7 @@ export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
   // Its terminal shows in a tab whose harness is the agent's.
   if (hit && agent.provider) {
     const { picked } = useAgentData.getState();
+    // Its model is its session's own, which the view shows while it runs.
     if (picked[hit.tab.id] !== agent.provider) {
       useAgentData.setState({ picked: { ...picked, [hit.tab.id]: agent.provider } });
     }
