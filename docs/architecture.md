@@ -19,6 +19,14 @@ The daemon is the product; windows are views of it.
 
 The daemon listens on loopback by default and refuses any other address
 without a token. Everything under `/api` requires the token.
+The token goes in `Authorization: Bearer <token>`, or in a `?token=` query
+parameter (percent-encoded) for WebSockets, where a browser cannot set headers.
+
+A client does not know which daemon it talks to until `initDaemon()` has
+picked one (a remembered choice, else the embedded daemon, else the default
+port). Nothing is sent before that: `main.tsx` waits for `daemonReady()`
+before rendering, and `api()`, `pingDaemon()` and the event stream wait for it
+too.
 
 ## A feature is one slot in each layer
 
@@ -67,16 +75,31 @@ unchanged.
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
 | `worktrees` | `changed` | `{ repo }` |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
+| `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `notify` | `history` | `{ unread }` (marked read, cleared, or recorded without announcing) |
 
 A feature that adds an event adds a row here.
+
+`connection`/`open` is delivered every time the events WebSocket opens: the
+first connect, each reconnect, and after switching daemons. Events published
+while the socket was down are not replayed, so a panel that mirrors daemon
+state subscribes to topic `connection` and refetches.
 
 ## Tests
 
 - Rust: unit tests beside the code; daemon route tests in
   `crates/daemon/tests/<feature>.rs`, driving `workspace_daemon::app()`.
 - UI: Vitest + Testing Library, beside the component (`*.test.tsx`).
-- `make check` runs everything CI runs on a pull request.
+- Desktop shell: unit tests beside the code in `apps/desktop/src-tauri`. Plain
+  `cargo test` skips that crate (it is not a default workspace member), and CI
+  only checks it on macOS after a merge. If you touch it, run
+  `make test-desktop`, which builds the UI first.
+- `make check` runs everything CI runs on a pull request. `make check-all`
+  adds the slow tests and the desktop shell: everything CI runs anywhere.
+- `make ci-guard` (`scripts/ci-guard.sh`) fails if a workflow runs a `cargo`
+  or `npm` command that neither `make check` nor `make check-all` does. To add
+  a CI step, add the command to a make target one of them reaches (and to the
+  justfile).
 
 ### Fast and slow tests
 
