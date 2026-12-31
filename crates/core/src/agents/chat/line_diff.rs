@@ -18,6 +18,8 @@ pub(super) fn hunks(old: &str, new: &str) -> (Vec<Hunk>, u32, u32) {
     let changed: Vec<usize> = (0..lines.len()).filter(|at| lines[*at].0 != ' ').collect();
     let count = |sign: char| lines.iter().filter(|(one, _)| *one == sign).count() as u32;
     let mut hunks = Vec::new();
+    // How many lines of each version come before `seen`.
+    let (mut seen, mut before, mut after) = (0, 0, 0);
     let mut at = 0;
     while at < changed.len() {
         let first = changed[at].saturating_sub(CONTEXT);
@@ -25,10 +27,14 @@ pub(super) fn hunks(old: &str, new: &str) -> (Vec<Hunk>, u32, u32) {
             at += 1;
         }
         let end = (changed[at] + CONTEXT + 1).min(lines.len());
-        let before = |not: char| lines[..first].iter().filter(|(one, _)| *one != not).count();
+        for (sign, _) in &lines[seen..first] {
+            before += u32::from(*sign != '+');
+            after += u32::from(*sign != '-');
+        }
+        seen = first;
         hunks.push((
-            before('+') as u32 + 1,
-            before('-') as u32 + 1,
+            before + 1,
+            after + 1,
             lines[first..end]
                 .iter()
                 .map(|(sign, line)| format!("{sign}{line}"))

@@ -218,18 +218,42 @@ fn nothing_is_sent_if_the_persons_settings_have_it_never_ask() {
     assert!(lines(&updates).is_empty() && ended(&updates).is_some());
 }
 
+/// agy says that it is in another mode now.
+fn moved_to(mode: &str) -> String {
+    news(json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }))
+}
+
 #[test]
 fn it_is_made_to_ask_again_when_that_has_changed() {
-    let (mut codec, id) = working();
-    codec.decode(&news(
-        json!({ "sessionUpdate": "current_mode_update", "currentModeId": "accept-edits" }),
-    ));
-    codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
-    let line = sent(&codec.user_message("Next"));
+    let (mut codec, turn) = working();
+    // At once, for the rest of the turn.
+    let line = lines(&codec.decode(&moved_to("accept-edits"))).remove(0);
     assert_eq!(line["method"], "session/set_mode");
-    let id = line["id"].as_u64().unwrap();
-    let prompt = &lines(&codec.decode(&reply(id, json!({}))))[0];
-    assert_eq!(prompt["params"]["prompt"][0]["text"], "Next");
+    assert_eq!(line["params"]["modeId"], "default");
+    // And no message goes out before that is done.
+    let updates = codec.decode(&reply(turn, json!({ "stopReason": "end_turn" })));
+    assert!(ended(&updates).unwrap().0);
+    assert_eq!(codec.user_message("Next"), "");
+    // It moves once more while the first try is under way.
+    assert!(codec.decode(&moved_to("accept-edits")).is_empty());
+    let again = lines(&codec.decode(&reply(line["id"].as_u64().unwrap(), json!({})))).remove(0);
+    assert_eq!(again["method"], "session/set_mode");
+    let sent = lines(&codec.decode(&reply(again["id"].as_u64().unwrap(), json!({}))));
+    assert_eq!(sent[0]["params"]["prompt"][0]["text"], "Next");
+}
+
+#[test]
+fn a_turn_in_which_it_cannot_be_made_to_ask_is_stopped() {
+    let (mut codec, turn) = working();
+    let line = lines(&codec.decode(&moved_to("accept-edits"))).remove(0);
+    let updates = codec.decode(&failure(line["id"].as_u64().unwrap(), -32603, "no"));
+    assert!(matches!(&updates[0], Update::Notice { .. }));
+    assert_eq!(lines(&updates)[0]["method"], "session/cancel");
+    codec.decode(&reply(turn, json!({ "stopReason": "cancelled" })));
+    assert_eq!(
+        sent(&codec.user_message("Next"))["method"],
+        "session/set_mode"
+    );
 }
 
 #[test]
