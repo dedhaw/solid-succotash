@@ -20,6 +20,7 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+mod awake;
 pub mod claude;
 mod commands;
 mod fork;
@@ -54,7 +55,7 @@ use super::{
 use crate::{Context, Error, EventBus, Result};
 use commands::CommandLists;
 use fork::{Lineage, Point};
-use housekeeping::{keep_house, Housekeeper};
+use housekeeping::{keep_house, stay_awake, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
 
@@ -856,6 +857,7 @@ impl Service {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
+                runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -910,6 +912,7 @@ impl Service {
     pub fn shutdown(&self) {
         save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
         self.commands.save();
+        self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
             entry.kill_shell();

@@ -4262,5 +4262,8 @@ mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
 
+#[path = "awake_tests.rs"]
+mod awake;
+
 #[path = "seen_tests.rs"]
 mod seen;
