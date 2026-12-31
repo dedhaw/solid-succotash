@@ -11,7 +11,8 @@
  */
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
-import type { Command } from "./types";
+import { shortcutsOf } from "./shortcuts";
+import type { Command, PaletteMode } from "./types";
 
 /** One `useCommands` call: a box holding its latest commands. */
 interface Source {
@@ -23,17 +24,35 @@ interface CommandState {
   /** Bumped when the set of commands changes, so the palette redraws. */
   version: number;
   paletteOpen: boolean;
+  /** Opens the palette on its commands, or closes it. */
   setPaletteOpen: (open: boolean) => void;
+  /** What the palette's input held when it was last opened: picks its mode. */
+  paletteText: string;
+  /** Bumped by every `openPalette`, so an open palette starts over. */
+  paletteOpened: number;
+  /** The modes features added (the commands mode is built in). */
+  modes: PaletteMode[];
   /** Why the last command failed, shown briefly by the command layer. */
   failure: string | null;
   setFailure: (failure: string | null) => void;
 }
 
+/** What the palette's input starts with while it lists commands. */
+export const COMMANDS_PREFIX = ">";
+
 export const useCommandStore = create<CommandState>((set) => ({
   sources: [],
   version: 0,
   paletteOpen: false,
-  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setPaletteOpen: (paletteOpen) =>
+    set((state) =>
+      paletteOpen
+        ? { paletteOpen, paletteText: COMMANDS_PREFIX, paletteOpened: state.paletteOpened + 1 }
+        : { paletteOpen },
+    ),
+  paletteText: COMMANDS_PREFIX,
+  paletteOpened: 0,
+  modes: [],
   failure: null,
   setFailure: (failure) => set({ failure }),
 }));
@@ -66,6 +85,32 @@ export function listCommands(): Command[] {
   return commands;
 }
 
+/**
+ * Opens the palette with `text` in its input: `">"` (the default) lists the
+ * commands, `""` is the mode with no prefix (files), `"%"` another mode's
+ * prefix. An open palette starts over with the new text.
+ */
+export function openPalette(text: string = COMMANDS_PREFIX): void {
+  useCommandStore.setState((state) => ({
+    paletteOpen: true,
+    paletteText: text,
+    paletteOpened: state.paletteOpened + 1,
+  }));
+}
+
+/** Adds a palette mode while the calling component is mounted. Keep `mode` stable (a module constant). */
+export function usePaletteMode(mode: PaletteMode): void {
+  useEffect(() => {
+    useCommandStore.setState((state) => ({
+      modes: [...state.modes.filter((other) => other.id !== mode.id), mode],
+    }));
+    return () =>
+      useCommandStore.setState((state) => ({
+        modes: state.modes.filter((other) => other !== mode),
+      }));
+  }, [mode]);
+}
+
 /** Runs a command by id. False when there is no such enabled command. */
 export function runCommand(id: string): boolean {
   const command = listCommands().find((candidate) => candidate.id === id);
@@ -78,9 +123,13 @@ export function runCommand(id: string): boolean {
 function signature(commands: Command[]): string {
   return commands
     .map((command) =>
-      [command.id, command.title, command.group, command.shortcut, command.enabled !== false].join(
-        "\u0001",
-      ),
+      [
+        command.id,
+        command.title,
+        command.group,
+        shortcutsOf(command).join(" "),
+        command.enabled !== false,
+      ].join("\u0001"),
     )
     .join("\u0002");
 }
