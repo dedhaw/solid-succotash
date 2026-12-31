@@ -231,16 +231,17 @@ describe("Transcript", () => {
     expect(screen.getByText("go").closest(".ag-msg")).not.toHaveAttribute("title");
   });
 
-  it("says what the agent is doing in place of the dots, when it says so", () => {
+  it("keeps the dots while the agent thinks, with its count, and says that it compacts in their place", () => {
     const at = { ...props, items: [user("u1")], onAnswer: () => {}, thinking: true };
     const { rerender } = render(<Transcript {...at} />);
     const line = document.querySelector(".ag-thinking") as HTMLElement;
     expect(line.querySelectorAll("i")).toHaveLength(3);
     rerender(<Transcript {...at} activity={{ kind: "thinking", tokens: 269 }} />);
-    expect(line).toHaveTextContent("Thinking… ~269 tokens");
-    expect(line.querySelector("i")).toBeNull();
+    expect(line.querySelectorAll("i")).toHaveLength(3);
+    expect(line.textContent).toBe("~269 tokens");
     rerender(<Transcript {...at} activity={{ kind: "compacting", tokens: null }} />);
     expect(line).toHaveTextContent("Compacting the conversation…");
+    expect(line.querySelector("i")).toBeNull();
   });
 
   it("folds a very long message of the reader's, and opens it", async () => {

@@ -789,13 +789,14 @@ describe("a running chat", () => {
     expect(screen.getByText("Approved")).toBeInTheDocument();
   });
 
-  it("says what the agent is doing while it says so, also beside a running sub-agent", async () => {
+  it("shows the dots while the agent says it thinks, also beside a running sub-agent", async () => {
     await show();
     await screen.findByText("Fix the redirect after login.");
     const line = document.querySelector(".ag-thinking") as HTMLElement;
     emit("session", chat({ seq: 9, activity: { kind: "thinking", tokens: 269 } }));
     expect(line).toHaveClass("ag-on");
-    expect(line).toHaveTextContent("Thinking… ~269 tokens");
+    expect(line.querySelectorAll("i")).toHaveLength(3);
+    expect(line.textContent).toBe("~269 tokens");
     // A sub-agent's row still says that it works: no dots under it.
     emit("session", chat({ seq: 10 }));
     expect(line).not.toHaveClass("ag-on");

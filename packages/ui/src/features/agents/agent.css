@@ -1685,6 +1685,11 @@ label.ag-choice:hover {
   white-space: nowrap;
 }
 
+/* The count, clear of the dots. */
+.ag-thinking i + .ag-activity {
+  margin-left: 4px;
+}
+
 .ag-thinking i {
   width: 5px;
   height: 5px;
