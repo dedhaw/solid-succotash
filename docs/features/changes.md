@@ -280,6 +280,23 @@ what is uncommitted or for the whole branch:
   sideways and the numbers and signs stay put. Numbers and signs are not selected
   when text is copied. `parseDiff` in `features/environment/diff.ts` reads the
   diff for both the tab and the tray's preview (`diffLines`).
+- **Comments** (`notes.ts`, `NoteBox.tsx`): a press on a line's numbers or sign
+  opens a text box under it; a drag takes several lines, of one hunk. By
+  keyboard, with the diff focused: arrow keys choose a line, Shift takes
+  several, Enter writes. ⌘/Ctrl+Enter saves, Escape drops the change. A bar
+  under the page counts the comments and names the agent tab that gets them:
+  one that works in the worktree and has a text bar (the one in front first), or
+  a new one. **Add to message** puts them all in that tab's text bar
+  (`drafts.ts`), after what is there, as one message with each comment's file,
+  lines and up to 12 quoted lines of the diff, and shows the tab. Nothing is sent: the person
+  does that. The comments then leave the review.
+  - A comment keeps the lines it was written on. While the diff still has the
+    last of them, at the same number and with the same text, it is under it;
+    otherwise it is over the file's diff, or at the top of the page when the
+    file is no longer listed. A folded file's comments are folded with it, and
+    still counted.
+  - Comments are kept by worktree until the window closes or reloads, also
+    while the tab is closed. Text not saved yet is handed over too.
 - **Instead of a diff**: "Binary file…" for a file with `binary` set and "A
   folder with a repository of its own…" for a path ending in `/` (neither is
   asked for); "Empty file.", "Moved without changes." or "No text changes." for an empty
@@ -313,7 +330,8 @@ what is uncommitted or for the whole branch:
 ## Not built yet
 
 - The review tab has no side-by-side view, no way to see the lines a diff
-  leaves out, and no way to stage, discard or comment on a change.
+  leaves out, and no way to stage or discard a change. Its comments are lost
+  when the window reloads.
 - No staged/unstaged split, and no way to choose the commit or branch to
   compare with.
 - No whole-worktree diff in one call: **Review changes** asks per file.
