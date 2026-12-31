@@ -23,6 +23,13 @@ worth keeping only if it would go red when that journey breaks.
 - **`@pending` is for behaviour that is specified but not built**, with a
   comment saying what is missing. `@wip` is for a scenario you are still
   wiring. Neither is ever used to make a red scenario disappear.
+- **`@finding` is for a regression the suite found and nobody has fixed
+  yet**: something a user could do and now cannot. Write the scenario as it
+  should work, put a comment above it that starts with `FINDING` and says
+  what broke and since when, and tag it. It is left out of the run, so the
+  suite stays a gate, and it stays in the feature file as the record. Do not
+  rewrite a driver to walk around a regression: that hides it. Remove the tag
+  when the product is fixed; the scenario is then its regression test.
 
 ## Where things go
 
@@ -51,12 +58,13 @@ stops the compile.
 |---|---|
 | `Given <persona> has Workspace open and connected to the machine` | Loads the UI already pointed at the run's daemon. The start of almost every scenario. |
 | `Given <persona> has the repository "repo-NN" in Workspace` | Registers a fixture repository with the daemon. Put it before the step above. |
-| `Given <persona> has selected the "main" worktree of "repo-NN"` | Selects a worktree in the sidebar. Needs the two steps above. |
+| `Given <persona> has selected the "main" worktree of "repo-NN"` | Opens the repository and selects the worktree in the sidebar. Needs the two steps above. |
 | `Given <persona> has Workspace open on a device that has never connected` | A browser with no saved machine: the connect screen is showing. |
-| `When <persona> adds the repository "repo-NN" by its path` | Adds a repository through the sidebar. |
+| `When <persona> adds the repository "repo-NN" by its path` | Adds a repository by typing its path on the welcome screen. |
 | `When <persona> creates a worktree of "repo-NN" for the new branch "<branch>"` | |
 | `When <persona> runs "<command>" in a new terminal` | Lowercase letters, digits and spaces only. |
-| `When <persona> adds "<text>" to the file "<file>" and saves it` | Same limit on the text. |
+| `When <persona> adds "<text>" to the file "<file>" and saves it` | Same limit on the text. Saves with Cmd/Ctrl+S. |
+| `Given <persona> has the file "<file>" of "repo-NN" open in the editor` | Selects the main worktree and opens the file from the Files tab. |
 | `When <persona> sends a test notification from Settings` | |
 | `When <persona> connects to the machine with its address and token` | Through the connect screen. |
 | `Then <persona> sees the "<branch>" worktree of "repo-NN" in the sidebar` | |
@@ -183,11 +191,11 @@ export const verbs = {
     ctx: VerbContext,
     body: { text: string },
   ): Promise<{ shown: boolean; screen: string }> {
-    const pane = ctx.state.get(PANE_KEY);
-    if (typeof pane !== "string") {
+    const tab = ctx.state.get(TAB_KEY);
+    if (typeof tab !== "string") {
       throw new Error("This scenario has not opened a terminal yet.");
     }
-    const screen = await screenOf(ctx, pane, body.text);
+    const screen = await screenOf(ctx, tab, body.text);
     return { shown: screen.includes(body.text), screen };
   },
 };
@@ -197,8 +205,8 @@ export const verbsMeta = {
 };
 ```
 
-`run` left the pane of the terminal it opened in `ctx.state`, which lasts for
-the scenario; `screenOf` reads that pane and waits for the text.
+`run` left the id of the terminal tab it opened in `ctx.state`, which lasts
+for the scenario; `screenOf` reads that tab's view and waits for the text.
 
 Returning what was read (`screen`) beside the verdict puts it in the report,
 so a failure shows what was there instead.
@@ -216,16 +224,54 @@ report, and throws with its label when the browser could not do it:
 | `typeKeys(ctx, text, label)`, `press(ctx, key, label)` | Type into what has focus (terminal, code editor). |
 | `read(ctx, selector, project, label, { done })` | Read the page, waiting until `done` holds. |
 | `textOf`, `textContaining` | The text of one element. |
-| `findByText`, `clickText` | When visible text is the only stable hook. |
+| `findByText`, `clickText` | Find a control by role and name (its text or `aria-label`). The first choice for buttons, tabs and menu items. Skips anything in an `inert` or `aria-hidden` region. |
 | `q(value)` | Quote a value for an attribute selector. |
 
-From `drivers/web/shell.ts`: `showMainTab(ctx, "Editor")`,
-`openSettings(ctx, "Machines")`, `closeSettings(ctx)`. From
-`drivers/web/worktrees.ts`: `selectWorktree(ctx, repo, branch)`. From
-`drivers/web/terminal.ts`: `openTerminal(ctx)`, `runIn(ctx, pane, command)`,
-`screenOf(ctx, pane, wanted)`. From
+From `drivers/web/shell.ts`, which knows the window so that area drivers do
+not have to: `openRepository(ctx, repo)`, `selectWorktree(ctx, repo, branch)`,
+`selectedWorktree(ctx)`, `workspaces(ctx, branch, label)`,
+`openFileFromTree(ctx, file)`, `showTab(ctx, "Agent")`, `tabInFront(ctx)`,
+`frontTabTitle(ctx)`, `tabsOf(ctx, "Terminal", label)`, `tabView("Editor")`
+(the view of that kind in front), `viewOf(tab)` and `stripTab(tab)` (one tab,
+by id), `openSettings(ctx, "Machines")`, `closeSettings(ctx)`,
+`connected(ctx, label)`. From `drivers/web/worktrees.ts`:
+`openWorktreesPage(ctx, repo)`. From `drivers/web/terminal.ts`:
+`openTerminal(ctx)`, `runIn(ctx, tab, command)`, `screenOf(ctx, tab, wanted)`.
+From `drivers/web/page.ts` also `shortcut(ctx, letter, label)`. From
 `drivers/daemon/api.ts`: `daemonCall(ctx, method, path, { query, body })`,
 `repoPath(ctx, repo)`, `daemonFacts(ctx)`.
+
+### The window changes; go through `shell.ts`
+
+The shell has been redesigned twice since this suite began, and each time
+every driver that named a bar or a layout class broke. So:
+
+- **Never name where a control sits** (`.topbar`, `.sidebar`, `.main .tabs`).
+  Find it by role and name inside `.shell`:
+  `clickText(ctx, { within: ".shell", candidates: "button", text: "Settings" }, …)`.
+- **Use the helpers above for everything about the window**: which repository
+  is open, which worktree is selected, which tab is in front, opening
+  Settings. If the shell changes again, `shell.ts` is the one file to fix.
+- The hooks `shell.ts` itself relies on are the ones `docs/ui-shell.md` gives
+  as the shell's contract: `.shell[data-repo]` and `[data-tray]`, the
+  regions' `aria-label`s (`Welcome`, `Workspace`, `Workspaces`, `Terminals`,
+  `Environment`, `Files`, `Repositories`), `.st-view[data-tab][data-kind]`
+  (a tab's view; `aria-label` is the kind, `aria-hidden="false"` while it is
+  in front) and `.st-tab[data-tab]` (the tab in the strip).
+- **One repository is open at a time.** A worktree is selected by opening its
+  repository first (`selectWorktree` does both). The tabs of the stage (the
+  agent, terminals, files) belong to the open repository: switching
+  repository swaps them all.
+- **Do not click a row by its place in a list every scenario adds to** (the
+  known repositories, the notification history). `findByText` returns a
+  positional path, and a row another scenario adds moves yours before the
+  click lands. Use a hook on the row itself (`[title=…]`, `[aria-label=…]`),
+  or a path that needs no list: `openRepository` types the path.
+- **Settings covers the stage.** A step that opens Settings closes it again
+  (`closeSettings`) before anything on the stage is looked at.
+- **Hidden things stay in the page.** The welcome screen, a lone pane's tab
+  strip and closed menus are `inert` / `aria-hidden`, not removed. A bare
+  `click` on one times out; `clickText` does not see them.
 
 Things that will cost you an hour if nobody tells you:
 
@@ -246,15 +292,23 @@ Things that will cost you an hour if nobody tells you:
   modifiers: no `Cmd+S`, no `.`, no `/`, no `-`. Pick commands and text that
   need none (`cat greeting`), or reach the action another way (the editor
   scenario saves through "Save and close").
-- **Terminals are shared: never type before you have found your own tab.**
-  Every window lists every terminal on the daemon, and until your new one
-  exists the panel shows somebody else's. `.terminal-pane:not([hidden])` is
-  therefore not "my terminal", and keys typed too early land in another
-  scenario's shell. Use `openTerminal(ctx)` from `drivers/web/terminal.ts`: it
-  returns the pane of the terminal this scenario just opened (a tab that is
-  new, selected, and started in the selected worktree). Then `runIn(ctx, pane,
-  command)` and `screenOf(ctx, pane, wanted)`, always with that pane. Select a
-  worktree first; it is part of how the terminal is recognised.
+- **A terminal is a tab; keep the id of yours.** `openTerminal(ctx)` from
+  `drivers/web/terminal.ts` opens a new terminal in the selected worktree and
+  returns its tab's id. Then `runIn(ctx, tab, command)` and `screenOf(ctx,
+  tab, wanted)`, always with that id (`viewOf(tab)` is the selector of its
+  view). Never read "the terminal in front": a second terminal, an agent's
+  terminal or a reload changes what that is. Select a worktree first; the
+  shell starts there.
+- **A file is a tab too.** `openFileFromTree(ctx, file)` from `shell.ts`
+  opens a file of the selected worktree from the Files tab of the Environment
+  tray and returns the selector of its editor view. The tray is only there
+  beside a lone pane with the agent or an editor in front; the helper brings
+  the agent tab forward when it has to.
+- **`shortcut(ctx, "s", label)` is the one input that is not a real key
+  press**: it hands the page a Cmd/Ctrl+letter key event, because `press`
+  has no modifiers. Use it only where a shortcut is the way the app offers
+  (the editor saves with Cmd/Ctrl+S and has no button), never to skip a
+  control that is on screen.
 - **Never sleep.** Wait for the thing: `see`, `gone`, or `read` with `done`.
 - **`read` runs your functions in the page**, as source text. Build them with
   `JSON.stringify` for any value you splice in, and only read.

@@ -1,15 +1,35 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
-import { click, q, read, see, textContaining, textOf } from "./page.js";
+import { click, clickText, q, read, see, textContaining } from "./page.js";
+import { closeSettings, frontTabTitle, openSettings, tabView } from "./shell.js";
+import { SCREEN_TEXT } from "./terminal.js";
 
-// The Agents section of the sidebar (apps/desktop/src/features/agents). Each
+// Agents that run in a terminal (apps/desktop/src/features/agents/AgentsPanel.tsx):
+// the "Terminal agents" page of Settings lists them, by worktree. Each
 // scenario has one agent, in its own repository, so a session is found by the
-// group of the worktree it runs in.
+// group of the worktree it runs in. An agent's terminal opens as a terminal
+// tab of the stage, which carries the session's title.
+
+const SETTINGS = '[role="dialog"][aria-label="Settings"]';
 
 /** The one agent session of a fixture repository's main worktree. */
 function sessionRow(ctx: VerbContext, repo: string): string {
-  const group = `.agents-group[aria-label=${q(`Agents in ${repoPath(ctx, repo)}`)}]`;
+  const group = `${SETTINGS} section[aria-label=${q(`Agents in ${repoPath(ctx, repo)}`)}]`;
   return `${group} .agents-session`;
+}
+
+/** Opens the Terminal agents page of Settings, unless it is open already. */
+async function showAgents(ctx: VerbContext): Promise<void> {
+  const open = await see(
+    ctx,
+    `${SETTINGS} section[aria-label="Agent providers"]`,
+    "The agents list is open",
+    {
+      optional: true,
+      timeoutMs: 1_000,
+    },
+  );
+  if (!open) await openSettings(ctx, "Terminal agents");
 }
 
 /** The text of an agent's row, once it contains `wanted`. */
@@ -22,56 +42,51 @@ async function rowSaying(
   return textContaining(ctx, `${sessionRow(ctx, repo)} .agents-session-meta`, wanted, label);
 }
 
-/** The agent's tab in the Terminal tab: it carries the session's title. */
-async function agentTab(ctx: VerbContext, repo: string): Promise<string> {
-  const project = `(tabs) => ({
-    index: Array.from(tabs.children).findIndex(
-      (tab) => (tab.querySelector(".terminal-tab-title")?.textContent ?? "") === ${JSON.stringify(`Tidy ${repo}`)},
-    ),
-  })`;
-  const found = await read<{ index: number }>(
+/**
+ * Opens a stopped agent's terminal from its row and leaves Settings, which
+ * covers the stage. Returns the name of the tab that came to the front.
+ */
+async function openTerminalOf(ctx: VerbContext, repo: string): Promise<string> {
+  await showAgents(ctx);
+  await click(
     ctx,
-    ".terminal-tabs",
-    project,
-    "Find the agent's tab",
-    {
-      done: "(value) => value.index >= 0",
-      highlight: false,
-    },
+    `${sessionRow(ctx, repo)} button.agents-session-main`,
+    "Open the agent's terminal",
   );
-  if (!found || found.index < 0) throw new Error(`No terminal tab for the agent in ${repo}.`);
-  return `.terminal-tabs > .terminal-tab:nth-child(${found.index + 1})`;
+  await closeSettings(ctx);
+  await see(ctx, `${tabView("Terminal")} .xterm-rows`, "A terminal is in front");
+  return frontTabTitle(ctx);
 }
 
 export const verbs = {
   /** Stops the running agent of a repository with the Stop button on its row. */
   async stop(ctx: VerbContext, body: { repo: string }): Promise<{ stopped: boolean; row: string }> {
-    const row = sessionRow(ctx, body.repo);
+    await showAgents(ctx);
     await rowSaying(ctx, body.repo, "Running", "The agent is listed as running");
-    // A running session's only icon button is Stop.
-    await click(ctx, `${row} > .icon-button`, "Stop the agent");
+    await clickText(
+      ctx,
+      { within: sessionRow(ctx, body.repo), candidates: "button", text: `Stop Tidy ${body.repo}` },
+      "Stop the agent",
+    );
     const text = await rowSaying(ctx, body.repo, "Stopped", "The agent is listed as stopped");
     return { stopped: text.includes("Stopped"), row: text };
   },
 
-  /** Stops the agent, then closes its tab in the Terminal tab. */
+  /** Stops the agent, opens its terminal from the list, and closes that terminal's tab. */
   async stopAndCloseTerminal(
     ctx: VerbContext,
     body: { repo: string },
-  ): Promise<{ closed: boolean }> {
+  ): Promise<{ closed: boolean; front: string }> {
     const stopped = await verbs.stop(ctx, body);
-    if (!stopped.stopped) return { closed: false };
-    // The way a user gets there: the agent's row opens its terminal, also
-    // from the welcome screen, where the main tabs are not on screen.
-    await click(
+    if (!stopped.stopped) return { closed: false, front: "" };
+    const front = await openTerminalOf(ctx, body.repo);
+    if (front !== `Tidy ${body.repo}`) return { closed: false, front };
+    await clickText(
       ctx,
-      `${sessionRow(ctx, body.repo)} button.agents-session-main`,
-      "Open the agent's terminal",
+      { within: ".shell .st-pane.st-focused", candidates: "button", text: `Close ${front} tab` },
+      "Close the agent's terminal tab",
     );
-    await see(ctx, ".terminal-pane:not([hidden]) .xterm-rows", "A terminal is in front");
-    const tab = await agentTab(ctx, body.repo);
-    await click(ctx, `${tab} .terminal-tab-close`, "Close the agent's terminal tab");
-    return { closed: true };
+    return { closed: true, front };
   },
 
   /**
@@ -82,35 +97,24 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; text: string },
   ): Promise<{ readable: boolean; row: string; front: string; screen: string }> {
+    await showAgents(ctx);
     const row = await rowSaying(ctx, body.repo, "Stopped", "The agent is listed as stopped");
-    await click(
-      ctx,
-      `${sessionRow(ctx, body.repo)} button.agents-session-main`,
-      "Open the agent's terminal",
-    );
-    await see(ctx, ".terminal-pane:not([hidden]) .xterm-rows", "A terminal is in front");
     // Which terminal came to the front: the agent's own carries its title.
-    const front =
-      (await textOf(ctx, ".terminal-tab.selected .terminal-tab-title", "Read the tab in front")) ??
-      "";
-    // Read the terminal in front here: the shared `shows` verb only knows a
-    // terminal the scenario opened itself with the shared `run` verb.
+    const front = await openTerminalOf(ctx, body.repo);
     const found = await read<{ text: string }>(
       ctx,
-      ".terminal-pane:not([hidden]) .xterm-rows",
-      `(screen) => ({
-        text: Array.from(screen.children).map((line) => line.textContent ?? "").join("\\n").replace(/\\u00a0/g, " "),
-      })`,
+      `${tabView("Terminal")} .xterm-rows`,
+      SCREEN_TEXT,
       "Read the terminal in front",
       { done: `(value) => value.text.includes(${JSON.stringify(body.text)})` },
     );
     const screen = (found?.text ?? "").trimEnd();
-    const shown = { shown: screen.includes(body.text), screen };
     return {
-      readable: row.includes("Stopped") && front === `Tidy ${body.repo}` && shown.shown,
+      readable:
+        row.includes("Stopped") && front === `Tidy ${body.repo}` && screen.includes(body.text),
       row,
       front,
-      screen: shown.screen,
+      screen,
     };
   },
 
@@ -122,6 +126,7 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string },
   ): Promise<{ closed: boolean; link: boolean; row: string }> {
+    await showAgents(ctx);
     const row = sessionRow(ctx, body.repo);
     const link = `${row} button.agents-session-main`;
     if (

@@ -514,7 +514,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         pruneOpen();
         const { repo, workspaceId } = get();
         const active = useShell.getState().activeWorktree;
-        if (repo && !repo.provisional) {
+        if (windowRole() === "pop-out") {
+          // What shows when something is gone is the first window's to say
+          // (the Worktrees pop-out feeds its list in here too).
+        } else if (repo && !repo.provisional) {
           const entry = entries.find((candidate) => candidate.repo.id === repo.id);
           if (!entry) {
             // The open repository was removed: on to another open one, else welcome.
@@ -688,6 +691,8 @@ function landingOf(candidate: OpenRepo, except: string | null): string | null {
  * repository is open. `except`: a worktree that is gone.
  */
 function showNextOpen(except: string | null = null): void {
+  // A pop-out follows its window: it has no open repositories of its own to go to.
+  if (windowRole() === "pop-out") return;
   for (const candidate of openSet()) {
     const path = landingOf(candidate, except);
     if (path === null) continue;

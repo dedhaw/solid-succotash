@@ -36,10 +36,15 @@ async function stateOf(
 }
 
 export const verbs = {
-  /** Opens the history and waits for the entry to be listed as unread. */
-  async openOnUnread(ctx: VerbContext, body: { title: string }): Promise<{ state: State }> {
+  /** Opens the notification history: Settings, Notifications. */
+  async openHistory(ctx: VerbContext): Promise<{ open: boolean }> {
     await openSettings(ctx, "Notifications");
     await see(ctx, `${PANEL} .notify-actions`, "The Notifications panel loads");
+    return { open: true };
+  },
+
+  /** Waits for the entry to turn up in the open history, listed as unread. */
+  async shownAsUnread(ctx: VerbContext, body: { title: string }): Promise<{ state: State }> {
     return { state: await stateOf(ctx, body.title, "unread", "Find the unread notification") };
   },
 
@@ -54,6 +59,7 @@ export const verbs = {
 };
 
 export const verbsMeta = {
-  openOnUnread: { title: "Open the notification history on an unread notification" },
+  openHistory: { title: "Open the notification history" },
+  shownAsUnread: { title: "Find a notification listed as unread in the history" },
   shownAsRead: { title: "Look at how a notification is shown in the history" },
 };

@@ -7,7 +7,7 @@ aliases:
 # Given: a repository is already in Workspace
 
 Registers one of the run's fixture repositories (`repo-01` .. `repo-40`) with
-the daemon over its API, so the scenario starts with it in the sidebar. Put
+the daemon over its API, so the scenario starts with Workspace knowing it. Put
 this step before the one that opens Workspace.
 
 ```yaml runspec=fast

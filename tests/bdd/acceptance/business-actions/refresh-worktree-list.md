@@ -6,7 +6,8 @@ aliases:
 
 # When: refresh the worktree list
 
-The user asks the Worktrees section of the sidebar to read the list again.
+The user presses Refresh on the Worktrees page of Settings, then closes
+Settings. What was read has to reach the sidebar too.
 
 ```yaml runspec=primary
 version: 2

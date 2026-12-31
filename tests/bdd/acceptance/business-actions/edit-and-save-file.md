@@ -6,8 +6,9 @@ aliases:
 
 # When: edit a file and save it
 
-The user opens a file of the selected worktree from the file tree, types into
-it and saves. The text is typed one key at a time, so it may use lowercase
+The user opens a file of the selected worktree from the Files tab of the
+Environment tray, types into it and saves with Cmd/Ctrl+S (the editor's only
+way to save). The text is typed one key at a time, so it may use lowercase
 letters, digits and spaces only.
 
 ```yaml runspec=primary

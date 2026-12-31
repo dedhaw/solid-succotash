@@ -312,4 +312,20 @@ describe("a pop-out", () => {
     expect(popOut.shell().activeWorktree).toBe("/code/app-login");
     expect(localStorage.getItem("workspace.layout")).toBe(saved);
   });
+
+  it("does not send its window to the welcome screen over a list it read itself", async () => {
+    const main = await workedInBoth();
+    const popOut = await openWindow({ url: A }, "?view=worktrees");
+    // The Worktrees pop-out feeds what it reads into its own workspace store.
+    popOut.list(without(APP, "/code/app-login"), SITE);
+    expect(popOut.shell().activeWorktree).toBe("/code/app-login");
+    popOut.list();
+    expect(popOut.shell().activeWorktree).toBe("/code/app-login");
+    expect(main.shell().activeWorktree).toBe("/code/app-login");
+
+    // The first window answers from its own list, and the pop-out follows.
+    main.list(without(APP, "/code/app-login"), SITE);
+    expect(main.shell().activeWorktree).toBe("/code/app-cart");
+    expect(popOut.shell().activeWorktree).toBe("/code/app-cart");
+  });
 });

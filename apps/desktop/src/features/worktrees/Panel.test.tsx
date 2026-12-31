@@ -619,6 +619,30 @@ describe("Worktrees panel", () => {
       expect(lists()).toBe(before + 1);
     });
 
+    it("hands a refreshed list to the sidebar, which lists the same worktrees", async () => {
+      const { state } = changing();
+      resetWorkspace();
+      useShell.setState({ daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      // The repository is open: the sidebar lists its one worktree.
+      act(() => useShell.getState().setActiveWorktree(MAIN.path));
+      expect(useWorkspace.getState().workspaces.map((workspace) => workspace.branch)).toEqual([
+        "main",
+      ]);
+
+      // `git worktree add` ran in a terminal; the daemon sent no event for it.
+      state.worktrees = [MAIN, FEATURE];
+      await userEvent.click(screen.getByRole("button", { name: "Refresh worktrees" }));
+
+      await screen.findByRole("button", { name: "feature" });
+      expect(useWorkspace.getState().workspaces.map((workspace) => workspace.branch)).toEqual([
+        "main",
+        "feature",
+      ]);
+      act(() => useShell.getState().setActiveWorktree(null));
+    });
+
     it("does not reload the list for events that leave git alone", async () => {
       const { lists } = changing();
       render(<WorktreesPanel />);
@@ -694,7 +718,7 @@ describe("Worktrees panel", () => {
       localStorage.clear();
     });
 
-    it("is cleared when a reload no longer lists it", async () => {
+    it("gives way to the repository's main worktree when a reload no longer lists it", async () => {
       let worktrees = [MAIN, FEATURE];
       daemon({ "GET /api/worktrees": () => ({ body: [repo(worktrees)] }) });
       useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
@@ -707,10 +731,12 @@ describe("Worktrees panel", () => {
       act(() => emit("worktrees", "changed", { repo: "/code/app" }));
 
       await waitFor(() => expect(screen.queryByRole("button", { name: "feature" })).toBeNull());
-      expect(useShell.getState().activeWorktree).toBeNull();
+      // Not the welcome screen: the repository is still there.
+      expect(useShell.getState().activeWorktree).toBe(MAIN.path);
+      expect(useWorkspace.getState().repo?.id).toBe("r1");
     });
 
-    it("is cleared when its directory is gone or its repository was removed elsewhere", async () => {
+    it("gives way when its directory is gone, and is cleared when its repository was removed elsewhere", async () => {
       let body: RepoWorktrees[] = [repo([MAIN, FEATURE])];
       daemon({ "GET /api/worktrees": () => ({ body }) });
       useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" });
@@ -719,12 +745,12 @@ describe("Worktrees panel", () => {
 
       body = [repo([MAIN, { ...FEATURE, prunable: true }])];
       act(() => emit("worktrees", "changed"));
-      await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
+      await waitFor(() => expect(useShell.getState().activeWorktree).toBe(MAIN.path));
 
       body = [repo([MAIN])];
       act(() => emit("worktrees", "changed"));
       await screen.findByRole("button", { name: "main" });
-      act(() => useShell.setState({ activeWorktree: MAIN.path }));
+      // No repository is left open: the welcome screen.
       body = [];
       act(() => emit("worktrees", "changed"));
       await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
