@@ -1672,6 +1672,7 @@ label.ag-choice:hover {
 }
 
 .ag-term-empty {
+  container-type: size;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1687,10 +1688,12 @@ label.ag-choice:hover {
   gap: 8px;
 }
 
-/* Over Start and not past the pill: the pane, or the Environment tray, may end there. */
+/* Over Start, to the left, and no larger than the pane has room for: it is cut at the pane's edge. */
 .ag-term-actions .ag-effort-menu {
   right: 0;
   left: auto;
+  min-width: 160px;
+  max-height: min(420px, calc(50cqh - 40px));
   transform-origin: bottom right;
 }
 
