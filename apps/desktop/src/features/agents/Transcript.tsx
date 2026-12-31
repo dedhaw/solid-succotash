@@ -4,6 +4,7 @@
  * agent writes, unless the reader has scrolled up.
  */
 import {
+  type KeyboardEvent,
   memo,
   type ReactNode,
   useCallback,
@@ -11,8 +12,10 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { Loader } from "../../app/ui/Loader";
+import { CopyButton } from "./Copy";
 import type { ChatItem, PermissionDecision, PermissionItem, ToolKind } from "./chat";
 import { Markdown } from "./Markdown";
 import { rowClass, runRows } from "./ToolRows";
@@ -55,6 +58,24 @@ const ANSWERED: Record<Exclude<PermissionItem["status"], "pending">, string> = {
   cancelled: "Not answered",
 };
 
+/** How a request is answered. `message` goes with a denial: what to do instead. */
+export type Answer = (item: PermissionItem, decision: PermissionDecision, message?: string) => void;
+
+/** What the field under Deny asks for. */
+const REASON_LABEL = "Tell the agent what to do instead";
+
+/**
+ * A request to allow a tool call. Pending, it is a card: what is asked, then
+ * Deny and Allow. Deny opens a field for what the agent should do instead
+ * (Enter sends the denial, with or without words; Escape goes back). With the
+ * keyboard on one of its buttons, A or Y allows and D or N opens the field.
+ * The card itself does not take the keyboard: a click on its text followed by
+ * typing must never answer. Answered, it is one quiet line.
+ *
+ * To move the keyboard to a waiting request from outside:
+ *
+ *     document.querySelector<HTMLElement>('[data-approval="pending"] .ag-btn-primary')?.focus()
+ */
 function ApprovalRow({
   item,
   fresh,
@@ -64,21 +85,31 @@ function ApprovalRow({
   item: PermissionItem;
   fresh: boolean;
   harness: string;
-  onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
+  onAnswer: Answer;
 }) {
   const element = useRef<HTMLDivElement>(null);
-  const before = useRef<{ status: string; height: number } | null>(null);
+  /** The card's height as last drawn: where the collapse starts from. */
+  const measured = useRef(0);
+  const status = useRef(item.status);
+  const [denying, setDenying] = useState(false);
+  const [reason, setReason] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const denyButton = useRef<HTMLButtonElement>(null);
+  /** The field was opened or closed by the reader: the keyboard follows. */
+  const moved = useRef(false);
   const what = item.target ?? item.tool;
+  const title = permissionTitle(harness, item);
 
   // Answered: the card collapses to its one-line summary.
   useLayoutEffect(() => {
     const node = element.current;
     if (!node) return;
-    const last = before.current;
+    const changed = status.current !== item.status;
+    status.current = item.status;
+    const from = measured.current;
+    if (!changed || from === 0 || reducedMotion()) return;
     const height = node.getBoundingClientRect().height;
-    before.current = { status: item.status, height };
-    if (!last || last.status === item.status || last.height === 0 || reducedMotion()) return;
-    node.style.height = `${last.height}px`;
+    node.style.height = `${from}px`;
     void node.offsetHeight;
     node.style.height = `${height}px`;
     const timer = setTimeout(() => {
@@ -90,29 +121,110 @@ function ApprovalRow({
     };
   }, [item.status]);
 
+  // After every draw of the card: its height changes when the field opens.
+  useLayoutEffect(() => {
+    const node = element.current;
+    if (node && item.status === "pending" && node.style.height === "") {
+      measured.current = node.getBoundingClientRect().height;
+    }
+  });
+
+  useEffect(() => {
+    if (!moved.current) return;
+    moved.current = false;
+    (denying ? field.current : denyButton.current)?.focus();
+  }, [denying]);
+
+  const openField = (open: boolean) => {
+    moved.current = true;
+    setDenying(open);
+  };
+  const deny = () => onAnswer(item, "deny", reason.trim() || undefined);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    // Typing in the field is typing.
+    if (!(event.target instanceof HTMLButtonElement)) return;
+    const key = event.key.toLowerCase();
+    if (key === "a" || key === "y") {
+      event.preventDefault();
+      onAnswer(item, "allow");
+    } else if (key === "d" || key === "n") {
+      event.preventDefault();
+      openField(true);
+    }
+  };
+
   return (
     <div
       ref={element}
       className={rowClass("ag-approval", fresh, item.status !== "pending" && "ag-done")}
     >
       {item.status === "pending" ? (
-        <div className="ag-approval-card">
+        // biome-ignore lint/a11y/useSemanticElements: a fieldset would bring its own box and legend
+        <div
+          className="ag-approval-card"
+          role="group"
+          aria-label={title}
+          data-approval="pending"
+          onKeyDown={onKeyDown}
+        >
           <div className="ag-approval-text">
-            <span className="ag-approval-title">{permissionTitle(harness, item)}</span>
+            <span className="ag-approval-title">{title}</span>
             <span className="ag-approval-cmd">{what}</span>
           </div>
-          <div className="ag-approval-btns">
-            <button type="button" className="ag-btn" onClick={() => onAnswer(item, "deny")}>
-              Deny
-            </button>
-            <button
-              type="button"
-              className="ag-btn ag-btn-primary"
-              onClick={() => onAnswer(item, "allow")}
+          {denying ? (
+            <form
+              className="ag-approval-deny"
+              onSubmit={(event) => {
+                event.preventDefault();
+                deny();
+              }}
             >
-              Allow
-            </button>
-          </div>
+              <input
+                ref={field}
+                className="ag-approval-reason"
+                type="text"
+                value={reason}
+                placeholder={REASON_LABEL}
+                aria-label={REASON_LABEL}
+                autoComplete="off"
+                onChange={(event) => setReason(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openField(false);
+                }}
+              />
+              <button type="button" className="ag-btn" onClick={() => openField(false)}>
+                Back
+              </button>
+              <button type="submit" className="ag-btn ag-btn-primary">
+                Deny
+              </button>
+            </form>
+          ) : (
+            <div className="ag-approval-btns">
+              <button
+                ref={denyButton}
+                type="button"
+                className="ag-btn"
+                aria-keyshortcuts="D"
+                onClick={() => openField(true)}
+              >
+                Deny
+              </button>
+              <button
+                type="button"
+                className="ag-btn ag-btn-primary"
+                aria-keyshortcuts="A"
+                onClick={() => onAnswer(item, "allow")}
+              >
+                Allow
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="ag-answered" data-state={item.status}>
@@ -126,6 +238,43 @@ function ApprovalRow({
     </div>
   );
 }
+
+/** A user's message longer than this, in lines or in characters, starts folded. */
+const LONG_LINES = 14;
+const LONG_CHARS = 1400;
+
+/** True for a message that is shown folded, with "Show more". */
+export function isLong(text: string): boolean {
+  if (text.length > LONG_CHARS) return true;
+  let lines = 1;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines += 1;
+  return lines > LONG_LINES;
+}
+
+/**
+ * A message the reader sent. A very long one (a pasted log, say) shows its
+ * first twelve lines or so, and "Show more". Copy shows when it is pointed at.
+ */
+const UserBubble = memo(function UserBubble({ text, fresh }: { text: string; fresh: boolean }) {
+  const long = useMemo(() => isLong(text), [text]);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={rowClass("ag-user-box", fresh)}>
+      <div className={long && !open ? "ag-user ag-clamp" : "ag-user"}>{text}</div>
+      {long ? (
+        <button
+          type="button"
+          className="ag-user-more"
+          aria-expanded={open}
+          onClick={() => setOpen((was) => !was)}
+        >
+          {open ? "Show less" : "Show more"}
+        </button>
+      ) : null}
+      <CopyButton text={text} what="message" className="ag-user-copy" />
+    </div>
+  );
+});
 
 /**
  * The items in the order they are drawn. The daemon lists a tool call before
@@ -163,7 +312,7 @@ interface RowProps {
   item: ChatItem;
   fresh: boolean;
   harness: string;
-  onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
+  onAnswer: Answer;
   root: string | null;
 }
 
@@ -175,13 +324,19 @@ interface RowProps {
 const Row = memo(function Row({ item, fresh, harness, onAnswer, root }: RowProps): ReactNode {
   switch (item.type) {
     case "user":
-      return <div className={rowClass("ag-user", fresh)}>{item.text}</div>;
+      return <UserBubble text={item.text} fresh={fresh} />;
     case "assistant":
       // Nothing to show until the first words arrive: the thinking dots cover that.
       if (item.text === "") return null;
       return (
         <div className={rowClass("ag-say", fresh)}>
           <Markdown text={item.text} streaming={item.streaming} root={root} />
+          {item.streaming ? null : (
+            // Under the text, and seen only when the message is pointed at.
+            <div className="ag-say-actions">
+              <CopyButton text={item.text} what="message" />
+            </div>
+          )}
         </div>
       );
     case "permission":
@@ -253,7 +408,8 @@ export interface TranscriptProps {
   entering: boolean;
   /** The folder the agent works in: where the files its messages name are. */
   root?: string | null;
-  onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
+  /** `message` comes with a denial that says what to do instead. */
+  onAnswer: Answer;
   /** Shows a sub-agent: its rows are then buttons. */
   onAgent?: (id: string) => void;
   /** What the log is called, when it is not the chat itself. */
@@ -283,6 +439,10 @@ export function Transcript({
   const scroller = useRef<HTMLDivElement>(null);
   /** The reader is at the end, so new content keeps it in view. */
   const stick = useRef(true);
+  /** The reader has scrolled away from the end: "Jump to latest" shows. */
+  const [away, setAway] = useState(false);
+  /** Away, and a request waits for an answer further down than what is on screen. */
+  const [asking, setAsking] = useState(false);
   /** Where the reader is, for when the view is moved to another pane. */
   const lastTop = useRef(0);
   /** Whether each item rises in: decided once, when it is first drawn. */
@@ -308,8 +468,8 @@ export function Transcript({
   // (there is one after every event) does not draw every row again.
   const answerNow = useRef(onAnswer);
   answerNow.current = onAnswer;
-  const answer = useCallback(
-    (item: PermissionItem, decision: PermissionDecision) => answerNow.current(item, decision),
+  const answer = useCallback<Answer>(
+    (item, decision, message) => answerNow.current(item, decision, message),
     [],
   );
   const agentNow = useRef(onAgent);
@@ -334,6 +494,23 @@ export function Transcript({
   );
   // Arranged once for each transcript, not on every render.
   const arranged = useMemo(() => blocks(arrange(items)), [items]);
+  const waits = useMemo(
+    () => items.some((item) => item.type === "permission" && item.status === "pending"),
+    [items],
+  );
+
+  /** True when a pending request's card ends below the part that is on screen. */
+  const askBelow = useCallback(() => {
+    const node = scroller.current;
+    const card = node?.querySelector('[data-approval="pending"]');
+    if (!node || !card) return false;
+    return card.getBoundingClientRect().bottom > node.getBoundingClientRect().bottom;
+  }, []);
+  // A request came, or was answered, while the reader is somewhere else.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arranged` is the trigger
+  useLayoutEffect(() => {
+    setAsking(waits && !stick.current && askBelow());
+  }, [waits, arranged, askBelow]);
 
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
@@ -363,6 +540,7 @@ export function Transcript({
   useLayoutEffect(() => {
     if (sent === 0) return;
     stick.current = true;
+    setAway(false);
     toEnd(true);
   }, [sent]);
 
@@ -406,6 +584,8 @@ export function Transcript({
         // moved up means the content grew, or a smooth scroll is on its way.
         if (node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX) stick.current = true;
         else if (up) stick.current = false;
+        setAway(!stick.current);
+        setAsking(waits && !stick.current && askBelow());
       }}
     >
       {loading ? <Loader label="Loading conversation…" fill /> : null}
@@ -430,9 +610,10 @@ export function Transcript({
                 isFresh,
                 permission,
                 onAgent: showAgent,
+                root,
               }),
         )}
-        {pending !== null ? <div className="ag-msg ag-user ag-new">{pending}</div> : null}
+        {pending !== null ? <UserBubble text={pending} fresh /> : null}
         {error ? (
           <div className="ag-msg ag-error" role="alert">
             {error}
@@ -444,6 +625,23 @@ export function Transcript({
           <i />
         </div>
       </div>
+      {away ? (
+        // Stays at the bottom of what is on screen while the transcript scrolls under it.
+        <div className="ag-latest-dock">
+          <button
+            type="button"
+            className="ag-latest"
+            data-asking={asking || undefined}
+            onClick={() => {
+              stick.current = true;
+              setAway(false);
+              toEnd(true);
+            }}
+          >
+            {asking ? "Needs your answer" : "Jump to latest"}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

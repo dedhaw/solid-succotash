@@ -1,6 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Markdown, parseBlocks } from "./Markdown";
+import { fileTarget, Markdown, parseBlocks } from "./Markdown";
+
+const openInEditor = vi.fn();
+vi.mock("./files", async (original) => ({
+  ...(await original<typeof import("./files")>()),
+  openInEditor: (...args: unknown[]) => openInEditor(...args),
+}));
 
 const item = (text: string, checked: boolean | null = null) => ({
   checked,
@@ -436,5 +442,96 @@ describe("Markdown", () => {
       "",
     ]);
     expect(screen.getByText("a").tagName).toBe("STRONG");
+  });
+
+  it("gives a code block a bar with its language and a Copy button", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { container } = render(
+      <Markdown text={'```ts title="a.ts"\nconst a = 1;\n```\n\n```\nplain\n```'} />,
+    );
+    const names = [...container.querySelectorAll(".ag-codeblock-lang")].map((n) => n.textContent);
+    expect(names).toEqual(["ts", "text"]);
+    const [copy] = screen.getAllByRole("button", { name: "Copy code" });
+    fireEvent.click(copy as HTMLElement);
+    expect(writeText).toHaveBeenCalledWith("const a = 1;");
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+    // The code's own text is the code alone.
+    expect(container.querySelector("pre")?.textContent).toBe("const a = 1;");
+  });
+
+  it("says so when the clipboard cannot be written", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+    render(<Markdown text={"```\nx\n```"} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(await screen.findByText("Could not copy")).toBeInTheDocument();
+  });
+
+  it("opens the files the agent names, at the line it gives", () => {
+    openInEditor.mockClear();
+    render(
+      <Markdown
+        root="/repo/wt"
+        text={
+          "Fixed `lib/auth.ts:42` and src/app/main.rs:10:4, see ./docs/notes.md and `/repo/wt/a/b.py`."
+        }
+      />,
+    );
+    for (const name of [
+      "lib/auth.ts:42",
+      "src/app/main.rs:10:4",
+      "./docs/notes.md",
+      "/repo/wt/a/b.py",
+    ]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+    }
+    expect(openInEditor.mock.calls).toEqual([
+      ["/repo/wt", "lib/auth.ts", { line: 42 }],
+      ["/repo/wt", "src/app/main.rs", { line: 10, column: 4 }],
+      ["/repo/wt", "docs/notes.md", undefined],
+      ["/repo/wt", "a/b.py", undefined],
+    ]);
+  });
+
+  it("does not take words with a slash for files", () => {
+    const text =
+      "Use and/or, 1/2, v1.2/3.4, node/v18.x, example.com/docs/a.html, w/o.it, `and/or`, `origin/main` and `text/plain`.";
+    const { container } = render(<Markdown root="/repo/wt" text={text} />);
+    expect(container.querySelector("button")).toBeNull();
+  });
+});
+
+describe("fileTarget", () => {
+  it("reads a path with its line and column", () => {
+    expect(fileTarget("lib/auth.ts")).toEqual({ path: "lib/auth.ts" });
+    expect(fileTarget("./a/b.rs:12")).toEqual({ path: "./a/b.rs", position: { line: 12 } });
+    expect(fileTarget("/abs/a/b.rs:12:5")).toEqual({
+      path: "/abs/a/b.rs",
+      position: { line: 12, column: 5 },
+    });
+    expect(fileTarget("src/.env.local")).toEqual({ path: "src/.env.local" });
+  });
+
+  it("wants a folder and an extension, and no scheme or domain", () => {
+    for (const not of [
+      "auth.ts",
+      "and/or",
+      "1/2",
+      "a/b.",
+      "github.com/a/b.md",
+      "www.x.y/a.md",
+      "a b/c.ts",
+      "https://x.y/a.ts",
+      "a/b.ts:x",
+    ]) {
+      expect(fileTarget(not)).toBeNull();
+    }
+    // Text that is not marked as code needs an ending that is known.
+    expect(fileTarget("node/v18.x")).not.toBeNull();
+    expect(fileTarget("node/v18.x", true)).toBeNull();
+    expect(fileTarget("crates/core/Cargo.toml", true)).not.toBeNull();
   });
 });

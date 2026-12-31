@@ -11,11 +11,13 @@
  * it stands.
  */
 import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
-import { openFile } from "../editor/open";
+import { CopyButton } from "./Copy";
+import { openInEditor } from "./files";
 import { FilePreview, HtmlPreview } from "./HtmlPreview";
 import {
   decodeEntity,
   element,
+  type FilePosition,
   headingTag,
   INLINE_TAGS,
   isHtmlPath,
@@ -368,6 +370,14 @@ function closingTagEnds(text: string, at: number): boolean {
   return /^<\/details\s*>/i.test(text.slice(at));
 }
 
+/**
+ * Endings that make a bare path in running text a link to a file. A path in
+ * backticks may end in anything: the agent marked it as code.
+ */
+const FILE_EXTENSIONS =
+  "bash|cc|cfg|cjs|conf|cpp|cs|css|csv|c|dart|diff|env|exs|ex|go|gradle|graphql|hpp|html?|h|ini|java|jsonc?|jsx?|kt|less|lock|log|lua|mdx?|mjs|nix|patch|php|plist|proto|py|rb|rs|scala|scss|sh|sql|svelte|svg|swift|tf|toml|tsx?|txt|vue|xml|ya?ml|zig|zsh";
+const KNOWN_FILE = new RegExp(`\\.(?:${FILE_EXTENSIONS})$`, "i");
+
 // Code first, so nothing inside backticks is read as anything else.
 const INLINE = [
   /(?<tick>`+)(?<code>[^`]|[^`][\s\S]*?[^`])\k<tick>(?!`)/,
@@ -387,10 +397,42 @@ const INLINE = [
   /<(?<close>\/)?(?<tag>[a-zA-Z][a-zA-Z0-9]*)(?<attrs>(?:\s[^<>]*)?)>/,
   /(?<entity>&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});)/,
   /\\(?<escaped>[!-/:-@[-`{-~])/,
-  /(?<file>(?:\.{0,2}\/)?(?:[\w@+.-]+\/)+[\w@+.-]+\.html?)(?![\w/])/,
+  new RegExp(
+    `(?<file>(?:\\.{0,2}\\/)?(?:[\\w@+.-]+\\/)+[\\w@+.-]+\\.(?:${FILE_EXTENSIONS})(?::\\d+(?::\\d+)?)?)(?![\\w/])`,
+  ),
 ]
   .map((part) => part.source)
   .join("|");
+
+/** What may be a file when the agent writes it in backticks: `src/a.ts`, `./a/b.rs:12:5`. */
+const CODE_PATH =
+  /^(?:\.{0,2}\/)?(?:[\w@+.-]+\/)+[\w@+.-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?::\d+)?)?$/;
+/** `example.com/docs/a.html` is an address without its scheme, not a file. */
+const DOMAIN = /^(?:www\.|[\w-]+\.(?:com|org|net|io|dev|ai|app|co|sh|edu|gov)\/)/i;
+
+export interface FileTarget {
+  path: string;
+  /** The `:line` or `:line:column` written after the path, if any. */
+  position?: FilePosition;
+}
+
+/**
+ * The file a piece of text names, or null if it does not look like a path:
+ * it needs a `/` and an extension (`and/or` and `1/2` are not files), and may
+ * end in `:line` or `:line:column`. `known`: the extension must be one of a
+ * list of common ones too, for text that is not marked as code.
+ */
+export function fileTarget(text: string, known = false): FileTarget | null {
+  if (!CODE_PATH.test(text) || DOMAIN.test(text)) return null;
+  const [, name = "", line, column] = /^(.*?)(?::(\d+)(?::(\d+))?)?$/.exec(text) ?? [];
+  if (known && !KNOWN_FILE.test(name)) return null;
+  const path = localPath(name);
+  if (!path) return null;
+  if (line === undefined) return { path };
+  const position: FilePosition = { line: Number(line) };
+  if (column !== undefined) position.column = Number(column);
+  return { path, position };
+}
 
 /** What a real tag's attributes look like. `a<b && c>d` is not a tag. */
 const ATTRIBUTES = /^(?:\s+[a-zA-Z_:][-\w:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?$/;
@@ -422,13 +464,19 @@ function trimUrl(url: string): string {
   return url.slice(0, end);
 }
 
-function fileLink(path: string, children: ReactNode, context: RichContext, key: string) {
+function fileLink(
+  path: string,
+  children: ReactNode,
+  context: RichContext,
+  key: string,
+  position?: FilePosition,
+) {
   return (
     <button
       key={key}
       type="button"
       className="ag-link ag-file"
-      onClick={() => context.openFile(path)}
+      onClick={() => context.openFile(path, position)}
     >
       {children}
     </button>
@@ -459,9 +507,9 @@ function inline(text: string, keyBase: string, context: RichContext, depth = 0):
           {groups.code}
         </code>
       );
-      // A page the agent names in backticks can be opened from there.
-      const path = isHtmlPath(groups.code) ? localPath(groups.code) : null;
-      out.push(path ? fileLink(path, code, context, key) : code);
+      // A file the agent names in backticks can be opened from there.
+      const file = fileTarget(groups.code);
+      out.push(file ? fileLink(file.path, code, context, key, file.position) : code);
     } else if (groups.src !== undefined) {
       const src = groups.src;
       const drawn = element(
@@ -554,8 +602,8 @@ function inline(text: string, keyBase: string, context: RichContext, depth = 0):
       out.push(groups.escaped);
     } else if (groups.file !== undefined) {
       const before = match.index > 0 ? (text[match.index - 1] ?? "") : "";
-      const path = /[\w/.:@~-]/.test(before) ? null : localPath(groups.file);
-      out.push(path ? fileLink(path, groups.file, context, key) : match[0]);
+      const file = /[\w/.:@~-]/.test(before) ? null : fileTarget(groups.file, true);
+      out.push(file ? fileLink(file.path, groups.file, context, key, file.position) : match[0]);
     }
     at = end;
   }
@@ -574,6 +622,24 @@ function withoutOpenTag(text: string): string {
   return open && INLINE_TAGS.has((open[1] ?? "").toLowerCase()) ? text.slice(0, open.index) : text;
 }
 
+/**
+ * A block of code: a bar with the language's name and a Copy button, over
+ * the code. One box, so the Environment tray moves it as a whole.
+ */
+export function CodeBlock({ lang, text }: { lang: string; text: string }) {
+  return (
+    <div className="ag-codeblock" data-tray-whole="">
+      <div className="ag-codeblock-bar">
+        <span className="ag-codeblock-lang">{lang || "text"}</span>
+        <CopyButton text={text} what="code" />
+      </div>
+      <pre className="ag-pre">
+        <code>{text}</code>
+      </pre>
+    </div>
+  );
+}
+
 function blocksOf(blocks: Block[], keyBase: string, context: RichContext): ReactNode[] {
   return blocks.map((block, index) => {
     // Blocks only ever grow at the end while text streams in, so the index is a stable key.
@@ -584,18 +650,10 @@ function blocksOf(blocks: Block[], keyBase: string, context: RichContext): React
         if (block.closed && /^html?$/i.test(block.lang) && block.text.trim() !== "") {
           return <HtmlPreview key={key} html={block.text} label="HTML" />;
         }
-        return (
-          <pre key={key} className="ag-pre">
-            <code>{block.text}</code>
-          </pre>
-        );
+        return <CodeBlock key={key} lang={block.lang} text={block.text} />;
       case "page":
         if (block.closed) return <HtmlPreview key={key} html={block.text} label="HTML" />;
-        return (
-          <pre key={key} className="ag-pre">
-            <code>{block.text}</code>
-          </pre>
-        );
+        return <CodeBlock key={key} lang="html" text={block.text} />;
       case "h": {
         const Heading = headingTag(block.level);
         return (
@@ -713,11 +771,11 @@ export const Markdown = memo(function Markdown({
   /** The pages the reader opened from this message, shown under it. */
   const [previews, setPreviews] = useState<{ root: string; path: string }[]>([]);
   const openLocal = useCallback(
-    (path: string) => {
+    (path: string, position?: FilePosition) => {
       const file = locateFile(path, root);
       if (!file) return;
       if (!isHtmlPath(file.path)) {
-        openFile(file.root, file.path);
+        openInEditor(file.root, file.path, position);
         return;
       }
       setPreviews((open) =>
