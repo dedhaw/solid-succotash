@@ -137,6 +137,32 @@ mod tests {
         assert!(name_status("").is_empty());
         assert!(name_status("M\0").is_empty());
         assert!(name_status("R100\0only-old\0").is_empty());
+        // What came before the cut is kept.
+        let entries = name_status("M\0kept\0R100\0only-old");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "kept");
+        let counts = numstat("1\t0\tkept\x002\t0\t\0only-old");
+        assert_eq!(counts.keys().collect::<Vec<_>>(), ["kept"]);
+    }
+
+    #[test]
+    fn a_copy_is_a_new_file_without_an_old_path() {
+        let entries = name_status("C100\0original\0copy\0M\0next\0");
+        assert_eq!(
+            entries,
+            vec![
+                StatusEntry {
+                    path: "copy".into(),
+                    old_path: None,
+                    status: ChangeStatus::Added,
+                },
+                StatusEntry {
+                    path: "next".into(),
+                    old_path: None,
+                    status: ChangeStatus::Modified,
+                },
+            ]
+        );
     }
 
     #[test]

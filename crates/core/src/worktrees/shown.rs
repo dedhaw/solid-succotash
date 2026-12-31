@@ -144,3 +144,62 @@ fn write(file: &Path, list: &[Shown]) -> std::io::Result<()> {
     std::fs::write(&temporary, serde_json::to_vec_pretty(list)?)?;
     std::fs::rename(&temporary, file)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_cannot_be_read_shows_nothing_and_is_replaced_by_the_next_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("shown.json");
+        std::fs::write(&file, "{ not a list").unwrap();
+        let store = Store::load(file.clone());
+        assert!(!store.is_shown("/code/a", None));
+
+        assert!(store.show("/code/a", "/code/repo", None));
+        assert!(Store::load(file).is_shown("/code/a", None));
+
+        // Something that is no file at all is no reason to fail either.
+        assert!(!Store::load(tmp.path().to_path_buf()).is_shown("/code/a", None));
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_saved_still_counts_until_the_daemon_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("shown.json");
+        let store = Store::load(file.clone());
+        // Where the list is written before it is renamed into place.
+        let in_the_way = tmp.path().join("shown.json.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+
+        assert!(store.show("/code/a", "/code/repo", None));
+        assert!(store.is_shown("/code/a", None));
+        assert!(!file.exists());
+
+        // The next change that can be saved saves this one too.
+        std::fs::remove_dir(&in_the_way).unwrap();
+        assert!(store.show("/code/b", "/code/repo", None));
+        let reloaded = Store::load(file);
+        assert!(reloaded.is_shown("/code/a", None) && reloaded.is_shown("/code/b", None));
+    }
+
+    #[test]
+    fn worktrees_follow_their_repository_to_its_new_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("shown.json");
+        let store = Store::load(file.clone());
+        store.show("/code/a", "/old", None);
+        store.show("/code/other", "/elsewhere", None);
+        store.moved("/old", "/new");
+
+        // What is no longer listed for the repository at its new path is
+        // forgotten, also after a restart; another repository's is not.
+        let reloaded = Store::load(file);
+        reloaded.keep_only("/old", &[]);
+        assert!(reloaded.is_shown("/code/a", None));
+        reloaded.keep_only("/new", &[]);
+        assert!(!reloaded.is_shown("/code/a", None));
+        assert!(reloaded.is_shown("/code/other", None));
+    }
+}

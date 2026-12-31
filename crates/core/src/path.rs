@@ -71,4 +71,11 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_home_that_cannot_be_part_of_a_path_leaves_path_as_it_was() {
+        // `:` separates the entries of PATH, so this home cannot be one.
+        let joined = search_path(Some("/usr/bin:/bin".into()), Some("/home/a:b".into()));
+        assert_eq!(joined, OsString::from("/usr/bin:/bin"));
+    }
 }

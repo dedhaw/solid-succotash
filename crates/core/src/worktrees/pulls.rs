@@ -991,6 +991,19 @@ mod tests {
                 PullChecks::Failing
             );
         }
+        // A state this code does not know says nothing either way.
+        assert_eq!(
+            rollup(&format!("[{}]", context("SOMETHING_NEW"))),
+            PullChecks::None
+        );
+        assert_eq!(
+            rollup(&format!(
+                "[{},{}]",
+                context("SOMETHING_NEW"),
+                context("SUCCESS")
+            )),
+            PullChecks::Passing
+        );
         // Told apart by their fields when gh does not say which kind it is.
         assert_eq!(rollup(r#"[{"state":"FAILURE"}]"#), PullChecks::Failing);
         assert_eq!(rollup(r#"[{"status":"QUEUED"}]"#), PullChecks::Pending);
@@ -1502,5 +1515,38 @@ mod tests {
             refreshing: false,
         };
         assert!(stale.answer(&options).is_none() && stale.due(&options));
+    }
+
+    #[tokio::test]
+    async fn why_gh_could_not_be_started_is_told_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let why = |program: OsString, dir: PathBuf| async move {
+            let options = Options {
+                program,
+                ..Options::default()
+            };
+            run(&options, &dir, "open", OPEN_FIELDS).await.unwrap_err()
+        };
+
+        // A file that is not a program.
+        let plain = tmp.path().join("gh");
+        std::fs::write(&plain, "not a program").unwrap();
+        let reason = why(plain.into(), tmp.path().to_path_buf()).await;
+        assert!(reason.starts_with("could not run gh: "), "{reason}");
+
+        // The repository's directory is gone. gh itself is there, so saying
+        // it is not installed would send the user the wrong way.
+        let gone = tmp.path().join("gone");
+        assert_eq!(
+            why("/bin/sh".into(), gone.clone()).await,
+            format!("{} is not a directory", gone.display())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_config_that_cannot_be_read_in_time_says_nothing_about_a_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config::read(tmp.path(), Duration::ZERO).await;
+        assert_eq!(config.pushes("main"), Pushes::default());
     }
 }
