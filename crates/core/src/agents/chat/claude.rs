@@ -1737,6 +1737,19 @@ impl ChatCodec for ClaudeCodec {
         updates
     }
 
+    /// A `result` has its `type` after the long part, what the agent said, but
+    /// what the turn cost and whether it failed before it (2.1.352). No other
+    /// line names the cost.
+    fn decode_cut(&mut self, start: &str) -> Vec<Update> {
+        let mut fields = whole_fields(start);
+        if !fields.contains_key("total_cost_usd") && fields.get("type") != Some(&json!("result")) {
+            return Vec::new();
+        }
+        fields.insert("type".into(), "result".into());
+        fields.entry("is_error").or_insert(false.into());
+        self.decode(&Value::Object(fields).to_string())
+    }
+
     fn hello(&mut self) -> Vec<String> {
         let ask = |id: &str, request: Value| {
             json!({ "type": "control_request", "request_id": id, "request": request }).to_string()
@@ -2592,6 +2605,31 @@ fn line_counts(result: &Value) -> (Option<u32>, Option<u32>) {
         }
     }
     (Some(added), Some(removed))
+}
+
+/// The fields of a JSON object that is cut off, up to the one it is cut in.
+fn whole_fields(start: &str) -> serde_json::Map<String, Value> {
+    struct Fields<'a>(&'a mut serde_json::Map<String, Value>);
+    impl<'de> serde::de::Visitor<'de> for Fields<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<(), A::Error> {
+            while let Some((name, value)) = map.next_entry()? {
+                self.0.insert(name, value);
+            }
+            Ok(())
+        }
+    }
+    let mut found = serde_json::Map::new();
+    let mut json = serde_json::Deserializer::from_str(start);
+    // It ends in an error, where the text does.
+    let _ = serde::Deserializer::deserialize_map(&mut json, Fields(&mut found));
+    found
 }
 
 #[cfg(test)]

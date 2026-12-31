@@ -485,7 +485,7 @@ async fn split(text: &str, step: usize) -> Vec<String> {
     while let Some(line) = lines.next().await {
         found.push(match line {
             Line::Whole(line) => String::from_utf8(line.to_vec()).unwrap(),
-            Line::TooLong => "TOO LONG".into(),
+            Line::TooLong(_) => "TOO LONG".into(),
         });
         assert!(lines.line.capacity() <= KEPT_LINE_BYTES);
     }
@@ -515,14 +515,14 @@ async fn a_line_over_the_limit_is_skipped_and_the_ones_around_it_are_not() {
 
 #[tokio::test]
 async fn a_chat_goes_on_after_a_line_too_long_to_read_and_says_so() {
-    // More than the limit of 64 MB, twice.
+    // More than the limit of 64 MB, three times.
     let bench = Bench::new(plain(
         "long() { /usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' x; echo; }; \
-         read -r line; echo Before; long; long; echo After; read -r line",
+         read -r line; echo Before; long; long; echo After; long; echo End; read -r line",
     ));
     let id = bench.start(Some("go")).await;
-    let transcript = bench.until(&id, |it| said(it).len() == 2).await;
-    assert_eq!(said(&transcript), ["Before", "After"]);
+    let transcript = bench.until(&id, |it| said(it).len() == 3).await;
+    assert_eq!(said(&transcript), ["Before", "After", "End"]);
     let notices: Vec<_> = transcript
         .items
         .iter()
@@ -531,13 +531,37 @@ async fn a_chat_goes_on_after_a_line_too_long_to_read_and_says_so() {
             _ => None,
         })
         .collect();
-    let [(text, NoticeLevel::Warning)] = notices[..] else {
+    // Something is missing in two places.
+    let [(text, NoticeLevel::Warning), (_, NoticeLevel::Warning)] = notices[..] else {
         panic!("{notices:?}");
     };
     assert!(
         text.contains("more than 64 MB, which was skipped"),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_line_too_long_to_read_can_still_end_the_turn() {
+    // Its fields in the order of Claude Code 2.1.352, the type after the text.
+    let bench = Bench::new(like_claude(
+        r#"turn() {
+            while IFS= read -r line; do case "$line" in *'"type":"user"'*) break;; esac; done
+            printf '{"duration_api_ms":7,"session_id":"s1","total_cost_usd":0.25,"permission_denials":[],'
+            printf '"is_error":%s,"num_turns":1,"subtype":"success","result":"' "$1"
+            /usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\0' x
+            printf '","type":"result"}\n'
+        }
+        turn false; turn true; read -r line"#,
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_done(&id).await;
+    assert_eq!(transcript.session.cost_usd, Some(0.25));
+    bench.chat.send(&id, "again").await.unwrap();
+    let transcript = bench
+        .until(&id, |it| it.session.status == ChatStatus::Failed)
+        .await;
+    assert!(transcript.session.running, "the agent is there for more");
 }
 
 #[tokio::test]
