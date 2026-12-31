@@ -6,6 +6,8 @@ import { useShell } from "../store";
 import {
   attention,
   describeWorktree,
+  draftBecame,
+  draftOfChat,
   forgetDaemon,
   leaveRepo,
   leaveWorktree,
@@ -787,5 +789,179 @@ describe("the tab that has the Environment tray", () => {
 
   it("is nothing with no repository open", () => {
     expect(selectTrayHost(workspace())).toBeUndefined();
+  });
+});
+
+describe("a workspace with no worktree yet (a draft)", () => {
+  const draft = () => workspace().workspaces.find((candidate) => candidate.draft);
+
+  beforeEach(() => {
+    workspace().openRepo("r1");
+    localStorage.removeItem("workspace.layout");
+  });
+
+  it("is added after the worktrees, selected, on the main worktree, with an agent tab in front", () => {
+    workspace().openTab("term", { fresh: true });
+    const id = workspace().newDraft();
+    expect(id).toBe("draft:1");
+    expect(workspace().workspaces.map((ws) => ws.id)).toEqual([
+      "/code/app",
+      "/code/app-login",
+      "draft:1",
+    ]);
+    expect(draft()).toMatchObject({
+      branch: "New workspace",
+      path: "/code/app",
+      main: false,
+      status: "idle",
+      harness: null,
+      draft: { chats: [] },
+    });
+    expect(workspace().workspaceId).toBe("draft:1");
+    // Terminals and files have somewhere real to be.
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+    const front = workspace().panes[0]?.tabs.find((tab) => tab.id === workspace().panes[0]?.active);
+    expect(front?.kind).toBe("agent");
+    expect(tabWorkspace(workspace(), front ?? {})?.id).toBe("draft:1");
+  });
+
+  it("is not there without a confirmed repository", () => {
+    workspace().closeRepo();
+    expect(workspace().newDraft()).toBeNull();
+    useShell.getState().setActiveWorktree("/somewhere/unlisted");
+    expect(workspace().repo?.provisional).toBe(true);
+    expect(workspace().newDraft()).toBeNull();
+  });
+
+  it("stays selected through what the daemon says, until another workspace is picked", () => {
+    workspace().newDraft();
+    workspace().syncDaemon([APP, SITE], []);
+    workspace().syncChats([]);
+    expect(workspace().workspaceId).toBe("draft:1");
+    expect(draft()).toBeDefined();
+
+    // The main worktree has the same path: picking it is still a change.
+    workspace().selectWorkspace("/code/app");
+    expect(workspace().workspaceId).toBe("/code/app");
+    workspace().syncDaemon([APP, SITE], []);
+    expect(workspace().workspaceId).toBe("/code/app");
+    workspace().selectWorkspace("draft:1");
+    expect(workspace().workspaceId).toBe("draft:1");
+    workspace().selectWorkspace("/code/app-login");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+  });
+
+  it("is never somewhere to come back to after a restart, nor a place a layout adds a pane for", () => {
+    workspace().newDraft();
+    const saved = JSON.parse(localStorage.getItem("workspace.layout") ?? "{}");
+    expect(JSON.stringify(saved.open ?? {})).not.toContain("draft:");
+    workspace().setLayout("grid");
+    const pinned = workspace().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ws));
+    expect(pinned).not.toContain("draft:1");
+  });
+
+  it("says what the chats started in it do, and only those", () => {
+    workspace().newDraft();
+    workspace().syncChats([
+      chat("/code/app", "working", { id: "c1", started_at_ms: 20 }),
+      chat("/code/app", "needs", { id: "c2", started_at_ms: 30 }),
+    ]);
+    // Both run in the main worktree; neither was started in the draft.
+    expect(draft()).toMatchObject({ status: "idle", harness: null });
+    expect(workspace().workspaces[0]).toMatchObject({ status: "needs" });
+
+    workspace().noteDraftChat("draft:1", "c1");
+    expect(draft()).toMatchObject({
+      status: "working",
+      harness: "codex",
+      draft: { chats: ["c1"] },
+    });
+    expect(draftOfChat("c1")).toBe("draft:1");
+    expect(draftOfChat("c2")).toBeUndefined();
+  });
+
+  it("discarded, gives way to the workspace used before it and lets go of its tabs", () => {
+    workspace().selectWorkspace("/code/app-login");
+    workspace().newDraft();
+    workspace().openTab("agent", { ws: "draft:1", fresh: true });
+    workspace().discardDraft("draft:1");
+    expect(draft()).toBeUndefined();
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+    const pinned = workspace().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ws ?? null));
+    expect(pinned).toEqual([null, null]);
+  });
+
+  it("discarded while another workspace is selected, changes nothing else", () => {
+    workspace().newDraft();
+    workspace().selectWorkspace("/code/app-login");
+    workspace().discardDraft("draft:1");
+    expect(workspace().workspaces.map((ws) => ws.id)).toEqual(["/code/app", "/code/app-login"]);
+    expect(workspace().workspaceId).toBe("/code/app-login");
+  });
+
+  it("becomes the worktree made for it: same selection, its tabs and its chats go along", () => {
+    workspace().newDraft();
+    workspace().openTab("agent", { ws: "draft:1", fresh: true });
+    workspace().noteDraftChat("draft:1", "c1");
+    const CART = { ...APP, worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")] };
+
+    // Not before the daemon lists the worktree.
+    expect(workspace().resolveDraft("draft:1", "/code/app-cart")).toBe(false);
+    expect(draft()).toBeDefined();
+
+    workspace().syncDaemon([CART, SITE], []);
+    expect(workspace().workspaceId).toBe("draft:1");
+    expect(workspace().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    expect(workspace().workspaces.map((ws) => [ws.id, ws.branch])).toEqual([
+      ["/code/app", "main"],
+      ["/code/app-login", "feat/login"],
+      ["/code/app-cart", "fix/cart"],
+    ]);
+    expect(workspace().workspaceId).toBe("/code/app-cart");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-cart");
+    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+    expect(draftOfChat("c1")).toBeUndefined();
+    const pinned = workspace().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ws ?? null));
+    expect(pinned).toEqual([null, "/code/app-cart"]);
+    // Once.
+    expect(workspace().resolveDraft("draft:1", "/code/app-login")).toBe(false);
+  });
+
+  it("resolved while another workspace is selected, leaves the selection alone", () => {
+    workspace().newDraft();
+    workspace().selectWorkspace("/code/app-login");
+    const CART = { ...APP, worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")] };
+    workspace().syncDaemon([CART, SITE], []);
+    expect(workspace().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().workspaces.some((ws) => ws.draft)).toBe(false);
+  });
+
+  it("a tab pinned to a draft that is gone shows the worktree it became, else the selection", () => {
+    workspace().newDraft();
+    const CART = { ...APP, worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")] };
+    workspace().syncDaemon([CART, SITE], []);
+    workspace().resolveDraft("draft:1", "/code/app-cart");
+    workspace().selectWorkspace("/code/app");
+    expect(tabWorkspace(workspace(), { ws: "draft:1" })?.id).toBe("/code/app-cart");
+    // A draft of an earlier launch: nothing is known of it.
+    expect(tabWorkspace(workspace(), { ws: "draft:99" })?.id).toBe("/code/app");
+  });
+
+  it("goes with its repository", () => {
+    workspace().newDraft();
+    workspace().syncDaemon([SITE], []);
+    expect(workspace().workspaces.some((ws) => ws.draft)).toBe(false);
+    expect(draftOfChat("c1")).toBeUndefined();
+  });
+
+  it("is kept while another repository is on screen", () => {
+    workspace().newDraft();
+    workspace().openRepo("r2");
+    expect(workspace().workspaces.map((ws) => ws.id)).toEqual(["/code/site"]);
+    workspace().openRepo("r1");
+    expect(workspace().workspaces.map((ws) => ws.id)).toContain("draft:1");
   });
 });

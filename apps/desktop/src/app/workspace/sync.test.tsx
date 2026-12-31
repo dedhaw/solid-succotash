@@ -369,3 +369,57 @@ describe("the agent on screen creating a worktree", () => {
     expect(store().workspaceId).toBe("/code/app");
   });
 });
+
+describe("the agent of a workspace with no worktree yet creating one", () => {
+  /** A window on the app repository with a draft selected, whose chat is `c1`. */
+  async function openDraft() {
+    await openWindow();
+    act(() => {
+      store().newDraft();
+      store().noteDraftChat("draft:1", "c1");
+      const tab = focusedTab(store());
+      if (tab) store().updateTab(tab.id, { ref: "c1" });
+    });
+  }
+
+  it("turns the draft into that workspace at once, under the agent's name for it", async () => {
+    await openDraft();
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "draft:1"]);
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
+
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart"]);
+    expect(store().workspaces[2]).toMatchObject({ branch: "fix/cart" });
+    expect(useShell.getState().activeWorktree).toBe("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    expect(await screen.findByText("Claude Code opened fix/cart")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+  });
+
+  it("does so without moving the window when another workspace is selected", async () => {
+    await openDraft();
+    act(() => store().selectWorkspace("/code/app-login"));
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
+
+    await waitFor(() => expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart"]));
+    expect(store().workspaceId).toBe("/code/app-login");
+    await userEvent.click(await screen.findByRole("button", { name: "Show" }));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+  });
+
+  it("leaves a second worktree of the same agent to the usual rules", async () => {
+    const DOCS = worktree("/code/app-docs", "docs");
+    await openDraft();
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+
+    listed = [app(MAIN, LOGIN, CART, DOCS)];
+    emit("agents", "worktree_spawned", byChat("/code/app-docs", "docs", "/code/app"));
+    // The user is in fix/cart, not where that agent started: a toast with Show.
+    expect(await screen.findByText("Claude Code opened docs")).toBeInTheDocument();
+    expect(store().workspaceId).toBe("/code/app-cart");
+  });
+});

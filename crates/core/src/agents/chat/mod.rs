@@ -385,6 +385,9 @@ struct State {
     settled_model: Option<String>,
     /// When the agent last started something that creates a worktree.
     worktree_call_at_ms: Option<u64>,
+    /// Something the app has to tell the agent: it goes with the next user
+    /// message, after the user's own words, and is not in the transcript.
+    note: Option<String>,
     /// True while a saved chat is put back together: nothing is announced.
     quiet: bool,
     /// Lines for the agent's standard input. `None` once it is closed.
@@ -600,6 +603,7 @@ impl Service {
                 provider_session: None,
                 settled_model: model,
                 worktree_call_at_ms: None,
+                note: request.make_worktree.then(make_worktree_note),
                 quiet: false,
                 stdin: Some(lines),
                 turn_active: false,
@@ -651,6 +655,24 @@ impl Service {
             ));
         }
         Ok(state.say(&text))
+    }
+
+    /// The worktree at `path` was created for this chat's work by someone
+    /// else (the app, when the user names a workspace that had no worktree
+    /// yet). The chat lists it among its worktrees from now on, and an agent
+    /// that is alive is told, with its next message, to work there.
+    pub async fn adopt(&self, id: &str, path: &str) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let path = validate_worktree(path).await?;
+        let mut state = entry.state.lock().unwrap();
+        if state.session.worktree != path && !state.session.spawned.contains(&path) {
+            state.session.spawned.push(path.clone());
+            if state.session.running {
+                state.note = Some(adopted_note(&path, &state.session.worktree));
+            }
+            state.publish_session();
+        }
+        Ok(state.session.clone())
     }
 
     /// Asks the agent to stop the current turn. The process stays alive. Does
@@ -845,6 +867,31 @@ impl Chats {
             }
         }
     }
+}
+
+/// What every note from the app to the agent starts with.
+const NOTE_PREFIX: &str = "[Note from the Workspace app, not from the user]";
+
+/// Told to the agent with the first message of a chat that was started in a
+/// workspace with no worktree yet ([`StartChat::make_worktree`]).
+fn make_worktree_note() -> String {
+    format!(
+        "{NOTE_PREFIX} This conversation was started in a new workspace that has no worktree yet: \
+         you are in the repository's main checkout. If this task changes files, first create a \
+         git worktree for it on a new branch with a short descriptive name (for example \
+         `git worktree add ../<repository>-<branch> -b <branch>`), then do all of the work \
+         inside that worktree and leave the main checkout as it is. The app names the workspace \
+         after your branch. If the task changes nothing (a question, a review), do not create one."
+    )
+}
+
+/// Told to the agent with its next message once the work was given a
+/// worktree it did not make itself ([`Service::adopt`]).
+fn adopted_note(path: &str, from: &str) -> String {
+    format!(
+        "{NOTE_PREFIX} This work now has its own worktree: {path}. It is already created. Do the \
+         rest of the work there, not in {from}, and do not create another worktree for it."
+    )
 }
 
 /// How far back a tool call still counts as what created a new worktree.
@@ -1050,7 +1097,11 @@ impl State {
         let number = self.push(ChatItemBody::User {
             text: text.to_string(),
         });
-        let line = self.codec.user_message(text);
+        // The transcript keeps the user's words; the agent also reads the note.
+        let line = match self.note.take() {
+            Some(note) => self.codec.user_message(&format!("{text}\n\n{note}")),
+            None => self.codec.user_message(text),
+        };
         self.write(line);
         self.turn_active = true;
         self.interrupting = false;
@@ -1475,6 +1526,7 @@ fn restore(
         provider_session: saved.provider_session,
         settled_model,
         worktree_call_at_ms: None,
+        note: None,
         quiet: true,
         // Messages sent before the agent is up again wait here.
         stdin: alive.then_some(lines),

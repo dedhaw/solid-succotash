@@ -312,6 +312,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 ///
 /// | word | behaviour |
 /// |---|---|
+/// | `has no worktree yet` | answers "Asked to make a worktree" (the note of a chat started with `make_worktree`) |
+/// | `now has its own worktree` | answers "Told where to work" (the note after `adopt`) |
 /// | `hello` | streams "Hello", ends the turn |
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
 /// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
@@ -388,6 +390,10 @@ while IFS= read -r line; do
   esac
   init
   case "$line" in
+    *'has no worktree yet'*)
+      text_start; text_end 'Asked to make a worktree'; ok ;;
+    *'now has its own worktree'*)
+      text_start; text_end 'Told where to work'; ok ;;
     *hello*)
       text_start; delta 'Hel'; delta 'lo'; text_end 'Hello'; ok ;;
     *edit*)

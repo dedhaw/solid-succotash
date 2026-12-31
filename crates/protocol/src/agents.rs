@@ -438,6 +438,12 @@ pub struct StartChat {
     /// Defaults to `auto`. Ignored by a provider that has no modes.
     #[serde(default)]
     pub mode: Option<ChatMode>,
+    /// True for a chat started in a workspace that has no worktree yet:
+    /// `worktree` is the repository's main worktree, and the agent is asked,
+    /// with its first message, to create a worktree for the work and do it
+    /// there. The request is not part of the transcript.
+    #[serde(default)]
+    pub make_worktree: bool,
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
@@ -486,6 +492,15 @@ pub struct SetChatMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendChatMessage {
     pub text: String,
+}
+
+/// Body of `POST /api/agents/chats/{id}/worktrees`: a worktree that was
+/// created for this chat's work by someone else (the app, when the user names
+/// a workspace that had no worktree yet).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptWorktree {
+    /// Absolute path of the worktree.
+    pub path: String,
 }
 
 /// Body of `POST /api/agents/chats/{id}/permissions/{request_id}`.

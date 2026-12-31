@@ -988,6 +988,89 @@ describe("the tab's chat", () => {
   });
 });
 
+describe("in a workspace with no worktree yet", () => {
+  const CART = "/code/app-cart";
+  const withCart: RepoWorktrees = {
+    ...APP,
+    worktrees: [...APP.worktrees, worktree(CART, "fix/cart")],
+  };
+
+  it("is an empty chat, whatever the main worktree's chat is", async () => {
+    hold({ session: chat({ status: "done" }), items: [said("i1", "In main")] });
+    await show();
+    expect(await screen.findByText("In main")).toBeInTheDocument();
+
+    act(() => void workspace().newDraft());
+    await waitFor(() => expect(screen.queryByText("In main")).toBeNull());
+    expect(onlyTab().ref).toBeUndefined();
+    expect(box()).toHaveAttribute("placeholder", "Ask anything");
+
+    // Back in the main workspace its chat is there again.
+    act(() => workspace().selectWorkspace(WT));
+    expect(await screen.findByText("In main")).toBeInTheDocument();
+  });
+
+  it("starts the chat in the main worktree and has the agent asked to make one", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "In main")] });
+    await show();
+    act(() => void workspace().newDraft());
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+
+    await user.type(box(), "Fix the cart{Enter}");
+
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "claude", worktree: WT, prompt: "Fix the cart", make_worktree: true },
+    });
+    expect(workspace().workspaces.find((ws) => ws.draft)?.draft).toEqual({ chats: ["new2"] });
+    expect(await screen.findByText("Fix the cart")).toHaveClass("ag-user");
+    // It stays this draft's chat: the list of chats coming again does not take it away.
+    emit("session", daemon.chats.get("new2")?.session);
+    expect(onlyTab().ref).toBe("new2");
+  });
+
+  it("does not ask an agent in a real workspace to make a worktree", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "Hello{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    const request = calls("POST", "/api/agents/chats")[0]?.[1] as { body: object } | undefined;
+    expect(request?.body).toMatchObject({ prompt: "Hello" });
+    expect(request?.body).not.toHaveProperty("make_worktree");
+  });
+
+  it("keeps the chat, and what was being typed, when the draft becomes its worktree", async () => {
+    const user = userEvent.setup();
+    await show();
+    act(() => void workspace().newDraft());
+    await user.type(box(), "Fix the cart{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    await screen.findByText("Fix the cart");
+    await user.type(box(), "and the totals");
+
+    // The agent made the worktree: its session lists it, the daemon lists it, the draft resolves.
+    const session = {
+      ...(daemon.chats.get("new1") as ChatTranscript).session,
+      spawned: [CART],
+      seq: 5,
+    };
+    hold({ session, items: [said("u1", "Fix the cart")] });
+    emit("session", session);
+    act(() => {
+      workspace().syncDaemon([withCart], null);
+      expect(workspace().resolveDraft("draft:1", CART)).toBe(true);
+    });
+    await act(async () => {});
+
+    expect(workspace().workspaceId).toBe(CART);
+    expect(onlyTab().ref).toBe("new1");
+    expect(screen.getByText("Fix the cart")).toBeInTheDocument();
+    expect(box()).toHaveValue("and the totals");
+    expect(pills).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: CART }));
+  });
+});
+
 /** A second provider that is signed in: Codex, which runs in a terminal unless `chat`. */
 function withCodex(chat = false) {
   const signedIn = { ...codex, auth: "signed_in", chat } as Provider;

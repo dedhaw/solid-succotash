@@ -31,7 +31,9 @@ its worktrees underneath.
 - The sidebar does the everyday part without opening Settings: a workspace
   row's **Close** removes its worktree (confirm first; a second confirm before
   forcing when git refuses), and the palette's **New workspace** creates one
-  from a branch name. See [../ui-shell.md](../ui-shell.md).
+  from a branch name. The **+** beside "Workspaces" adds a workspace with no
+  worktree yet: it gets one when it is given a name, or when the agent asked
+  there creates one. See [../ui-shell.md](../ui-shell.md).
 - The circular-arrow button beside **Add** reloads the list. It is rarely
   needed: see "Keeping the list current" below.
 - **x** beside a repository removes it from the list. Nothing on disk changes.

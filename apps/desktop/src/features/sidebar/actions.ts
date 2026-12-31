@@ -1,10 +1,12 @@
 /** What a workspace row's hover buttons do: show its folder, and close it. */
 import { confirm, toast } from "../../app/overlays";
 import { leaveWorktree, useWorkspace, type Workspace } from "../../app/workspace/store";
-import { refreshWorktrees } from "../../app/workspace/sync";
+import { refreshWorktrees, worktreeListed } from "../../app/workspace/sync";
 import { DaemonError } from "../../lib/daemon";
 import { fileManagerName, revealInFileManager } from "../../lib/native";
-import { removeWorktree } from "../worktrees/api";
+import { useAgentData } from "../agents/agentData";
+import { adoptWorktree } from "../agents/chat";
+import { createWorktree, removeWorktree } from "../worktrees/api";
 
 function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
@@ -59,4 +61,40 @@ export async function closeWorkspace(workspace: Workspace): Promise<void> {
   // Straight to the workspace used before it, without waiting for the list.
   leaveWorktree(workspace.path);
   await refreshWorktrees();
+}
+
+/** A name as typed, as a branch name: no spaces around it, dashes for those inside. */
+export function branchName(typed: string): string {
+  return typed.trim().replace(/\s+/g, "-");
+}
+
+/**
+ * Gives a draft workspace its name: a worktree is created for that branch
+ * (an existing branch is checked out, as "New workspace" does), and the draft
+ * becomes that workspace, selected if it was. Chats that began in the draft
+ * go with it: each is handed the worktree, and its agent is told to work
+ * there. Rejects with the daemon's message when the worktree cannot be made;
+ * the draft is then as it was.
+ */
+export async function nameDraft(draft: Workspace, typed: string): Promise<void> {
+  const { repo, workspaces } = useWorkspace.getState();
+  const name = branchName(typed);
+  if (!draft.draft || !repo || repo.provisional || name === "") return;
+  // Already named, or discarded: there is nothing to make a worktree for.
+  if (!workspaces.some((workspace) => workspace.id === draft.id)) return;
+  const created = await createWorktree({ repo: repo.id, branch: name });
+  // The draft may have got a chat while the worktree was being made.
+  const now = useWorkspace.getState().workspaces.find((workspace) => workspace.id === draft.id);
+  for (const chat of now?.draft?.chats ?? draft.draft.chats) {
+    try {
+      useAgentData.getState().noteChat(await adoptWorktree(chat, created.path));
+    } catch {
+      // The chat is gone, or the daemon is older: it stays in the main worktree.
+    }
+  }
+  if (!(await worktreeListed(created.path))) {
+    throw new Error(`${name} was created at ${created.path}, but the daemon does not list it yet.`);
+  }
+  // False when the draft was closed, or its agent made a worktree, meanwhile.
+  useWorkspace.getState().resolveDraft(draft.id, created.path);
 }

@@ -74,6 +74,7 @@ impl Harness {
                 title: None,
                 mode: None,
                 model: None,
+                make_worktree: false,
             })
             .await
             .unwrap()
@@ -87,6 +88,7 @@ impl Harness {
             title: None,
             mode: None,
             model: Some(model.into()),
+            make_worktree: false,
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -704,6 +706,7 @@ async fn bad_requests_are_refused_with_a_reason() {
         title: None,
         mode: None,
         model: None,
+        make_worktree: false,
     };
     let unknown = h.agents.chat.start(start("nope", h.worktree())).await;
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
@@ -798,6 +801,7 @@ impl Harness {
             title: None,
             mode: None,
             model: None,
+            make_worktree: false,
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -1481,6 +1485,7 @@ async fn a_chat_starts_in_auto_mode_unless_another_is_asked_for() {
         title: None,
         mode: Some(ChatMode::Plan),
         model: None,
+        make_worktree: false,
     };
     let session = h.agents.chat.start(request).await.unwrap();
     assert_eq!(session.mode, Some(ChatMode::Plan));
@@ -1694,6 +1699,7 @@ async fn a_change_of_model_is_refused_for_a_bad_model_or_an_ended_chat() {
         title: None,
         mode: None,
         model: Some("--dangerously-skip-permissions".into()),
+        make_worktree: false,
     };
     let refused = h.agents.chat.start(request).await;
     assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
@@ -1725,4 +1731,98 @@ async fn a_chat_saved_before_there_were_models_comes_back_without_one() {
         })
         .await;
     assert_eq!(transcript.session.model.as_deref(), Some("claude-test-1"));
+}
+
+fn said(transcript: &ChatTranscript) -> Vec<&str> {
+    transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chat_of_a_workspace_without_a_worktree_is_asked_to_make_one() {
+    let h = Harness::new();
+    let request = StartChat {
+        provider: "claude".into(),
+        worktree: h.worktree(),
+        prompt: Some("hello".into()),
+        title: None,
+        mode: None,
+        make_worktree: true,
+        model: None,
+    };
+    let session = h.agents.chat.start(request).await.unwrap();
+    assert_eq!(session.title, "hello");
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    // The agent read the request with the first message; the transcript keeps
+    // the user's own words only.
+    assert_eq!(texts(&transcript), vec!["Asked to make a worktree"]);
+    assert_eq!(said(&transcript), vec!["hello"]);
+
+    // Once: the next message goes as it is.
+    h.agents.chat.send(&session.id, "hello").unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(
+        texts(&transcript),
+        vec!["Asked to make a worktree", "Hello"]
+    );
+}
+
+#[tokio::test]
+async fn the_request_to_make_a_worktree_waits_for_the_first_message() {
+    let h = Harness::new();
+    let request = StartChat {
+        provider: "claude".into(),
+        worktree: h.worktree(),
+        prompt: None,
+        title: None,
+        mode: None,
+        make_worktree: true,
+        model: None,
+    };
+    let session = h.agents.chat.start(request).await.unwrap();
+    assert_eq!(session.status, ChatStatus::Idle);
+    h.agents.chat.send(&session.id, "hello").unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Asked to make a worktree"]);
+    assert_eq!(said(&transcript), vec!["hello"]);
+}
+
+#[tokio::test]
+async fn a_chat_is_given_a_worktree_and_told_to_work_there() {
+    let h = Harness::new();
+    let session = h.start(Some("hello")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    let made = h.tmp.path().join("wt-named");
+    std::fs::create_dir_all(&made).unwrap();
+    let made = made.to_str().unwrap().to_string();
+
+    let adopted = h.agents.chat.adopt(&session.id, &made).await.unwrap();
+    assert_eq!(adopted.spawned, vec![made.clone()]);
+    // Again changes nothing, and neither does the worktree it started in.
+    let again = h.agents.chat.adopt(&session.id, &made).await.unwrap();
+    assert_eq!(again.spawned, vec![made.clone()]);
+    let own = h.agents.chat.adopt(&session.id, &h.worktree()).await;
+    assert_eq!(own.unwrap().spawned, vec![made.clone()]);
+
+    h.agents.chat.send(&session.id, "hello").unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&transcript), vec!["Hello", "Told where to work"]);
+    assert_eq!(said(&transcript), vec!["hello", "hello"]);
+
+    let unknown = h.agents.chat.adopt("nope", &made).await;
+    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+    let missing = h.agents.chat.adopt(&session.id, "/no/such/worktree").await;
+    assert!(matches!(missing, Err(Error::Invalid(_))), "{missing:?}");
+    let relative = h.agents.chat.adopt(&session.id, "wt-named").await;
+    assert!(matches!(relative, Err(Error::Invalid(_))), "{relative:?}");
 }

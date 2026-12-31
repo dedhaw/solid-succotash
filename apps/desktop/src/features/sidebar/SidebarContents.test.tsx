@@ -406,6 +406,184 @@ describe("New workspace", () => {
   });
 });
 
+describe("A workspace with no worktree yet", () => {
+  const chatSession = (over: Record<string, unknown> = {}) => ({
+    id: "c1",
+    provider: "claude",
+    worktree: "/code/app",
+    title: "",
+    status: "working",
+    running: true,
+    model: null,
+    cost_usd: null,
+    pending: [],
+    subagents: [],
+    spawned: [],
+    started_at_ms: 10,
+    updated_at_ms: 10,
+    seq: 1,
+    ...over,
+  });
+
+  it("is added with +: a row with a name field, selected, and nothing asked of the daemon", async () => {
+    const calls = daemon();
+    open();
+    render(<SidebarContents />);
+    await userEvent.click(screen.getByRole("button", { name: "New workspace" }));
+
+    const [, , draft] = rows("Workspaces");
+    expect(rows("Workspaces")).toHaveLength(3);
+    const name = within(draft as HTMLElement).getByRole("textbox", { name: "Workspace name" });
+    expect(name).toHaveValue("");
+    expect(draft).toHaveTextContent("no worktree yet");
+    expect(store().workspaceId).toBe("draft:1");
+    expect(
+      within(draft as HTMLElement)
+        .getByText("no worktree yet")
+        .closest(".sb-row"),
+    ).toHaveClass("sb-sel");
+    // The chat bar is where the next keys go, not the name.
+    expect(name).not.toHaveFocus();
+    expect(calls.filter((call) => !call.startsWith("GET"))).toEqual([]);
+  });
+
+  it("is also a command, and neither is there without a listed repository", async () => {
+    render(<SidebarContents />);
+    expect(screen.getByRole("button", { name: "New workspace" })).toBeDisabled();
+    expect(runCommand("workspace.draft")).toBe(false);
+    act(() => open());
+    expect(runCommand("workspace.draft")).toBe(true);
+    await waitFor(() => expect(rows("Workspaces")).toHaveLength(3));
+  });
+
+  it("named: the worktree is created for that branch and the row becomes that workspace", async () => {
+    let made = false;
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({ repo: "r1", branch: "fix-the-cart" });
+        made = true;
+        return json(worktree("/code/app-fix-the-cart", "fix-the-cart"));
+      }
+      return json(
+        listing(
+          ...(made
+            ? [MAIN, LOGIN, worktree("/code/app-fix-the-cart", "fix-the-cart")]
+            : [MAIN, LOGIN]),
+        ),
+      );
+    });
+    open();
+    render(<SidebarContents />);
+    await userEvent.click(screen.getByRole("button", { name: "New workspace" }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Workspace name" }),
+      " fix the cart{Enter}",
+    );
+
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-fix-the-cart"));
+    expect(store().workspaces.map((workspace) => workspace.branch)).toEqual([
+      "main",
+      "feat/login",
+      "fix-the-cart",
+    ]);
+    expect(useShell.getState().activeWorktree).toBe("/code/app-fix-the-cart");
+    expect(calls.filter((call) => call.startsWith("POST"))).toEqual(["POST /api/worktrees"]);
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "Workspace name" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("named after its agent began: the chat is handed the worktree and goes along", async () => {
+    let made = false;
+    const calls = daemon((url, init) => {
+      if (url.pathname === "/api/agents/chats/c1/worktrees") {
+        expect(JSON.parse(String(init?.body))).toEqual({ path: "/code/app-cart" });
+        return json(chatSession({ spawned: ["/code/app-cart"], seq: 2 }));
+      }
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "POST") {
+        made = true;
+        return json(CART);
+      }
+      return json(listing(...(made ? [MAIN, LOGIN, CART] : [MAIN, LOGIN])));
+    });
+    open();
+    render(<SidebarContents />);
+    act(() => {
+      store().newDraft();
+      store().noteDraftChat("draft:1", "c1");
+      useAgentData.setState({ chats: [chatSession()] as never });
+    });
+    await userEvent.type(screen.getByRole("textbox", { name: "Workspace name" }), "fix/cart");
+    // Leaving the field names it too.
+    await userEvent.tab();
+
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(calls.filter((call) => call.startsWith("POST"))).toEqual([
+      "POST /api/worktrees",
+      "POST /api/agents/chats/c1/worktrees",
+    ]);
+    expect(useAgentData.getState().chats?.[0]).toMatchObject({ spawned: ["/code/app-cart"] });
+  });
+
+  it("says why a name was refused and stays a draft", async () => {
+    daemon((url, init) =>
+      url.pathname === "/api/worktrees" && init?.method === "POST"
+        ? json({ code: "invalid", message: "'a..b' is not a valid branch name" }, 400)
+        : url.pathname === "/api/worktrees"
+          ? json(listing(MAIN, LOGIN))
+          : undefined,
+    );
+    open();
+    render(<SidebarContents />);
+    await userEvent.click(screen.getByRole("button", { name: "New workspace" }));
+    const name = screen.getByRole("textbox", { name: "Workspace name" });
+    await userEvent.type(name, "a..b{Enter}");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("not a valid branch name");
+    expect(store().workspaceId).toBe("draft:1");
+    expect(name).toHaveValue("a..b");
+    expect(name).toBeEnabled();
+    // Escape clears the name; an empty name creates nothing.
+    await userEvent.type(name, "{Escape}");
+    expect(name).toHaveValue("");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("discarded: the row goes, nothing is deleted, and the workspace before it shows", async () => {
+    const calls = daemon();
+    open();
+    render(<SidebarContents />);
+    act(() => store().selectWorkspace("/code/app-login"));
+    await userEvent.click(screen.getByRole("button", { name: "New workspace" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Workspace name" }), "half a na");
+    await userEvent.click(screen.getByRole("button", { name: "Discard the new workspace" }));
+
+    expect(store().workspaces.some((workspace) => workspace.draft)).toBe(false);
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(useOverlays.getState().confirm).toBeNull();
+    // Not named on the way out either.
+    expect(calls.filter((call) => !call.startsWith("GET"))).toEqual([]);
+  });
+
+  it("says what its agent is doing once one was asked", () => {
+    const draft: Workspace = {
+      id: "draft:1",
+      branch: "New workspace",
+      path: "/code/app",
+      harness: null,
+      status: "idle",
+      main: false,
+      draft: { chats: [] },
+    };
+    expect(subtitle(draft, null, 0)).toBe("no worktree yet");
+    expect(subtitle({ ...draft, harness: "claude", status: "working" }, "Claude Code", 0)).toBe(
+      "Claude Code · working",
+    );
+  });
+});
+
 describe("Agents", () => {
   const rowButtons = () =>
     rows("Agents").map((row) => within(row as HTMLElement).getByRole("button"));

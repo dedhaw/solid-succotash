@@ -91,6 +91,11 @@
   padding: 13px 2px 1px 10px;
 }
 
+/* The first heading has no list above it to keep clear of. */
+.sb-head-first {
+  padding-top: 0;
+}
+
 /* The highlight that slides behind the selected workspace. */
 .sb-hl {
   position: absolute;
@@ -320,6 +325,48 @@
 
 .sb-act-close:hover {
   color: var(--danger);
+}
+
+/* A draft: a workspace with no worktree yet. Its name is a field in the row. */
+.sb-draft {
+  cursor: default;
+}
+
+.sb-draft .sb-ico {
+  color: var(--text-faint);
+}
+
+.sb-name {
+  width: 100%;
+  min-width: 0;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  line-height: 18px;
+  outline: none;
+}
+
+.sb-name::placeholder {
+  color: var(--text-faint);
+  font-family: var(--font-ui);
+  font-style: italic;
+}
+
+.sb-name:focus-visible {
+  box-shadow: 0 1px 0 var(--border-strong);
+}
+
+.sb-name:disabled {
+  opacity: 0.6;
+}
+
+.sb-name-error {
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* "New workspace": the branch field, where the command palette was. */

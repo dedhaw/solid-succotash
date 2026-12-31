@@ -11,9 +11,9 @@ use axum::{
     Json, Router,
 };
 use workspace_protocol::agents::{
-    AnswerPermission, ChatCommand, ChatCommandsQuery, ChatItem, ChatSession, ChatTranscript,
-    LoginStarted, Provider, ProviderModels, SendChatMessage, Session, SetChatMode, SetChatModel,
-    SpawnedWorktree, StartChat, StartSession,
+    AdoptWorktree, AnswerPermission, ChatCommand, ChatCommandsQuery, ChatItem, ChatSession,
+    ChatTranscript, LoginStarted, Provider, ProviderModels, SendChatMessage, Session, SetChatMode,
+    SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/interrupt", post(interrupt_chat))
         .route("/chats/{id}/stop", post(stop_chat))
         .route("/chats/{id}/mode", post(set_chat_mode))
+        .route("/chats/{id}/worktrees", post(adopt_worktree))
         .route("/chats/{id}/model", post(set_chat_model))
         .route(
             "/chats/{id}/permissions/{request_id}",
@@ -165,6 +166,14 @@ async fn set_chat_model(
     body: Result<Json<SetChatModel>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
     Ok(Json(core.agents.chat.set_model(&id, json(body)?.model)?))
+}
+
+async fn adopt_worktree(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<AdoptWorktree>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    Ok(Json(core.agents.chat.adopt(&id, &json(body)?.path).await?))
 }
 
 async fn stop_chat(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
