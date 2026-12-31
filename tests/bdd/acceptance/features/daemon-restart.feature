@@ -46,3 +46,17 @@ Feature: The daemon restarts
     And Dana's machine has restarted the daemon
     When Dana asks the agent "what did i say first"
     Then Dana sees the agent say "You first said: the kettle is blue"
+
+  # Two test runs or two migrations at once: the command must end with the daemon.
+  @critical
+  Scenario: Dana's agent does not run its command twice at once after the daemon restarts
+    Given Dana works on the machine "spare-5"
+    And Dana has the repository "repo-77" in Workspace
+    And Dana has Workspace open and connected to the machine
+    And Dana has selected the "main" worktree of "repo-77"
+    And Dana has allowed the agent to run the slow job of "repo-77" and it is running
+    When Dana's machine restarts the daemon
+    Then Dana sees the agent say "The slow job is done"
+    And the slow job of "repo-77" was started twice and finished once
+    And the agent of "repo-77" was told once to carry on
+    And Dana sees her message "please run the slow job" once in the conversation

@@ -2,7 +2,8 @@
 // A stand-in for the `claude` CLI, for scenarios about an agent chat. It is
 // put on the PATH of the suite's daemons (scripts/bdd.sh), speaks the few
 // messages of the stream-json protocol a chat needs, asks no model, runs no
-// command and touches no account. The files it says it changes it does change.
+// command but the one that only waits, and touches no account. The files it
+// says it changes it does change.
 //
 // What it answers depends on the conversation, which it keeps by id under its
 // home, as the CLI does. So an answer shows whether a chat was resumed:
@@ -16,6 +17,11 @@
 //   "... outside the sandbox" the same, for a command that leaves the sandbox
 //   "please run the long      the same, for a command too long for the app to
 //   script"                   show at once; its last line is `echo the very end`
+//   "please run the slow job" asks to run a command that takes a while and
+//                             really runs it: it writes "started" and at the end
+//                             "finished" to the file `slow-job.log`. Told to
+//                             carry on after a restart, it runs it again. Says
+//                             "The slow job is done"
 //   "please ask which kettle" asks one question, then says "You chose: <the
 //                             answer>" or "You chose nothing"
 //   "please ask what to       asks two, the second with any number of answers:
@@ -38,6 +44,7 @@
 //
 // Every message it is sent is kept word for word, by the folder it works in:
 // ~/.fake-claude/heard-<the folder's name>.json.
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -201,6 +208,32 @@ async function plan() {
   return approved ? "Carrying out the plan" : `Planning again: ${answer.message}`;
 }
 
+/** The command that runs, with its shell, while it runs. */
+let job = null;
+const SLOW_JOB = "echo started >> slow-job.log; sleep 12; echo finished >> slow-job.log";
+
+/** Really runs a command that takes a while. Null: it was ended. */
+function runSlowJob() {
+  // A group of its own, as the CLI gives its commands: it does not go with the agent.
+  job = spawn("/bin/sh", ["-c", SLOW_JOB], { detached: true, stdio: "ignore" });
+  return new Promise((over) =>
+    job.on("exit", (code) => {
+      job = null;
+      over(code === 0 ? "The slow job is done" : null);
+    }),
+  );
+}
+
+/** Leaves as the CLI does: it ends its command first, which takes it a moment. */
+async function leave() {
+  if (job) {
+    await new Promise((later) => setTimeout(later, 100));
+    if (job) process.kill(-job.pid, "SIGTERM");
+  }
+  process.exit(0);
+}
+process.on("SIGTERM", leave);
+
 /** Runs a command, as far as the chat can tell. Returns what to say of it; null when stopped. */
 async function run(input) {
   const id = `toolu_${randomUUID()}`;
@@ -262,6 +295,7 @@ function writeList() {
 
 async function answerTo(text) {
   if (text.startsWith("The app was closed during this turn")) {
+    if (said.at(-1) === "please run the slow job") return runSlowJob();
     return `Carrying on with: ${said.at(-1)}`;
   }
   said.push(text);
@@ -279,6 +313,9 @@ async function answerTo(text) {
     return changeGreeting("good morning", "greetings");
   }
   if (text === "please write a list") return writeList();
+  if (text === "please run the slow job") {
+    return (await run({ command: SLOW_JOB }))?.startsWith("Ran") ? runSlowJob() : null;
+  }
   const input = commandIn(text);
   return input ? run(input) : `Noted: ${text}`;
 }
@@ -367,4 +404,4 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }
 // The app let go: a turn that still waits must not keep this alive.
-process.exit(0);
+await leave();
