@@ -2,6 +2,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+use tokio::sync::broadcast::Receiver;
+use workspace_protocol::Event;
 
 use super::*;
 use crate::EventBus;
@@ -47,6 +51,28 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with(watch::Options::default())
+    }
+
+    /// Watches folders, with a short wait and no regular look.
+    fn watching() -> Self {
+        Self::with(watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_secs(3600),
+            watch: true,
+        })
+    }
+
+    /// Watches nothing and looks at every repository often.
+    fn polling() -> Self {
+        Self::with(watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_millis(30),
+            watch: false,
+        })
+    }
+
+    fn with(options: watch::Options) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let ctx = Context {
@@ -54,7 +80,7 @@ impl Fixture {
             data_dir: root.join("data"),
         };
         Self {
-            service: Service::new(ctx.clone()),
+            service: Service::with_options(ctx.clone(), options),
             ctx,
             root,
             _tmp: tmp,
@@ -746,4 +772,258 @@ async fn a_tilde_path_is_accepted_when_adding_a_repository() {
             home.join(&name).display()
         )
     );
+}
+
+/// The next `worktrees` event, waiting up to 5s for it.
+async fn next_event(events: &mut Receiver<Event>) -> Event {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("the bus stays open");
+            if event.topic == "worktrees" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("a worktrees event within 5s")
+}
+
+/// The next `worktrees` event of `kind`. Others are skipped: while git is
+/// part way through removing a worktree, a look can see it changed first.
+async fn next_of(events: &mut Receiver<Event>, kind: &str) -> Event {
+    loop {
+        let event = next_event(events).await;
+        if event.kind == kind {
+            return event;
+        }
+    }
+}
+
+/// The kinds of the `worktrees` events published so far.
+fn kinds(events: &mut Receiver<Event>) -> Vec<String> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| event.topic == "worktrees")
+        .map(|event| event.kind)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_worktree_made_outside_the_service_is_announced() {
+    let fx = Fixture::watching();
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    let mut events = fx.ctx.events.subscribe();
+
+    git(
+        &dir,
+        &["worktree", "add", "-b", "feature", path.to_str().unwrap()],
+    );
+
+    let created = next_event(&mut events).await;
+    assert_eq!(created.kind, "created");
+    assert_eq!(
+        created.payload,
+        json!({
+            "repo": repo.path,
+            "repo_id": repo.id,
+            "path": path,
+            "branch": "feature",
+            "origin": "external",
+            "worktrees": [dir, path],
+        })
+    );
+    let changed = next_event(&mut events).await;
+    assert_eq!(changed.kind, "changed");
+    assert_eq!(changed.payload, json!({ "repo": repo.path }));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_worktree_removed_outside_the_service_is_announced() {
+    let fx = Fixture::watching();
+    let (dir, repo) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    git(
+        &dir,
+        &["worktree", "add", "-b", "feature", path.to_str().unwrap()],
+    );
+    let mut events = fx.ctx.events.subscribe();
+    assert_eq!(next_event(&mut events).await.kind, "created");
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+
+    git(&dir, &["worktree", "remove", path.to_str().unwrap()]);
+
+    let removed = next_of(&mut events, "removed").await;
+    assert_eq!(
+        removed.payload,
+        json!({ "repo": repo.path, "repo_id": repo.id, "path": path })
+    );
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+
+    // The folder git keeps worktrees in went away with the last one. A
+    // worktree made after that is still noticed.
+    let again = fx.root.join("again");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", again.to_str().unwrap()],
+    );
+    let created = next_event(&mut events).await;
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["path"], json!(again));
+    assert_eq!(created.payload["branch"], json!(null));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_worktree_made_through_the_service_is_announced_once_as_the_apps() {
+    let fx = Fixture::watching();
+    let (dir, repo) = fx.registered("alpha").await;
+    let mut events = fx.ctx.events.subscribe();
+
+    let made = fx.service.create(create(&repo, "feature")).await.unwrap();
+
+    let created = events.try_recv().unwrap();
+    assert_eq!(created.kind, "created");
+    assert_eq!(
+        created.payload,
+        json!({
+            "repo": repo.path,
+            "repo_id": repo.id,
+            "path": made.path,
+            "branch": "feature",
+            "origin": "app",
+            "worktrees": [dir, made.path],
+        })
+    );
+    assert_eq!(events.try_recv().unwrap().kind, "changed");
+
+    // The watcher sees the same change and says nothing more.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+
+    fx.service
+        .remove(remove(&repo, &made.path, false))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(kinds(&mut events), ["removed", "changed"]);
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn worktrees_are_noticed_by_looking_regularly_when_nothing_is_watched() {
+    let fx = Fixture::polling();
+    let (dir, _repo) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    let mut events = fx.ctx.events.subscribe();
+
+    git(
+        &dir,
+        &["worktree", "add", "-b", "feature", path.to_str().unwrap()],
+    );
+    let created = next_event(&mut events).await;
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["origin"], "external");
+    assert_eq!(created.payload["branch"], "feature");
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+
+    // Deleting the folder leaves the worktree listed, as prunable: that is
+    // a change, not a removal.
+    std::fs::remove_dir_all(&path).unwrap();
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+
+    git(&dir, &["worktree", "prune"]);
+    let removed = next_of(&mut events, "removed").await;
+    assert_eq!(removed.payload["path"], json!(path));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn repositories_registered_earlier_are_watched_from_the_start() {
+    let fx = Fixture::watching();
+    let (dir, repo) = fx.registered("alpha").await;
+    let before = fx.root.join("before");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", before.to_str().unwrap()],
+    );
+
+    // A second daemon start: same saved repositories, its own bus.
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: fx.ctx.data_dir.clone(),
+    };
+    let mut events = ctx.events.subscribe();
+    let restarted = Service::with_options(
+        ctx.clone(),
+        watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_secs(3600),
+            watch: true,
+        },
+    );
+    // Its first look: what is already there is not news.
+    let seen = restarted.inner.seen(&repo.id);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while seen.lock().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a first look within 5s");
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+
+    let after = fx.root.join("after");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", after.to_str().unwrap()],
+    );
+    let created = next_event(&mut events).await;
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["repo_id"], repo.id);
+    assert_eq!(created.payload["path"], json!(after));
+    // Git lists linked worktrees by name.
+    assert_eq!(created.payload["worktrees"], json!([dir, after, before]));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_removed_repository_is_no_longer_watched() {
+    let fx = Fixture::watching();
+    let (kept_dir, kept) = fx.registered("kept").await;
+    let (gone_dir, gone) = fx.registered("gone").await;
+    fx.service.remove_repo(&gone.id).unwrap();
+    let mut events = fx.ctx.events.subscribe();
+
+    let unseen = fx.root.join("unseen");
+    git(
+        &gone_dir,
+        &["worktree", "add", "--detach", unseen.to_str().unwrap()],
+    );
+    let seen = fx.root.join("seen");
+    git(
+        &kept_dir,
+        &["worktree", "add", "--detach", seen.to_str().unwrap()],
+    );
+
+    let created = next_event(&mut events).await;
+    assert_eq!(created.kind, "created");
+    assert_eq!(created.payload["repo_id"], kept.id);
+    assert_eq!(next_event(&mut events).await.kind, "changed");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+}
+
+#[test]
+fn a_worktree_git_is_still_creating_is_not_remembered_yet() {
+    let entries = porcelain::parse(
+        "worktree /repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\n\
+         worktree /half\nHEAD 1111111111111111111111111111111111111111\ndetached\nlocked initializing\n\n\
+         worktree /kept\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/a\nlocked on purpose\n\n",
+    );
+    let paths: Vec<String> = known(&entries)
+        .into_iter()
+        .map(|worktree| worktree.path)
+        .collect();
+    assert_eq!(paths, ["/repo", "/kept"]);
 }
