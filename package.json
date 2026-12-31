@@ -1,18 +1,18 @@
 {
   "name": "workspace",
   "private": true,
-  "workspaces": ["apps/*"],
+  "workspaces": ["apps/*", "packages/*"],
   "scripts": {
     "dev": "npm run dev -w @workspace/desktop",
     "tauri": "npm run tauri -w @workspace/desktop --",
-    "build": "npm run build --workspaces",
-    "test": "npm run test -w @workspace/desktop",
-    "test:slow": "npm run test:slow -w @workspace/desktop",
-    "test:all": "npm run test:all -w @workspace/desktop",
-    "test:coverage": "npm run test:coverage -w @workspace/desktop",
-    "typecheck": "npm run typecheck --workspaces",
-    "lint": "npm run lint --workspaces",
-    "fmt": "npm run fmt --workspaces"
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test -w @workspace/ui",
+    "test:slow": "npm run test:slow -w @workspace/ui",
+    "test:all": "npm run test:all -w @workspace/ui",
+    "test:coverage": "npm run test:coverage -w @workspace/ui",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "fmt": "npm run fmt --workspaces --if-present"
   },
   "overrides": {
     "react": "^19.3.1",

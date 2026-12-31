@@ -4,7 +4,7 @@ import { click, clickText, fill, press, read, see, textContaining } from "./page
 import { SHELL, tabView } from "./shell.js";
 
 // What an agent has to be allowed: the card in its chat
-// (apps/desktop/src/features/agents/Approval.tsx) and its row behind the bell
+// (packages/ui/src/features/agents/Approval.tsx) and its row behind the bell
 // (features/attention/AttentionList.tsx). The stand-in agent asks when it is
 // told "please run <command>" (tests/bdd/fakes/claude.mjs).
 

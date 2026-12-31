@@ -3,7 +3,7 @@ import { repoPath } from "../daemon/api.js";
 import { click, open, q, read, see, textContaining, textOf } from "./page.js";
 import { connected, tabInFront, tabsOf, WORKSPACE_ROW, WORKSPACES } from "./shell.js";
 
-// What the window itself remembers and shares (apps/desktop/src/app/store.ts):
+// What the window itself remembers and shares (packages/ui/src/app/store.ts):
 // the selected worktree and the tab in front across a reload, and the selected
 // worktree in a panel opened in a window of its own (`?view=<feature>`).
 

@@ -2,7 +2,7 @@
 //! of the user's own Claude Code status line command, as text and as parsed
 //! pieces a client can draw as pills.
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/statusline/api.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/statusline/api.ts`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

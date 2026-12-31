@@ -1,7 +1,7 @@
 /**
  * The operating system's own folder UI: a "choose a folder" dialog and "show
  * this folder in the file manager" (Finder, Explorer, ...). The native side is
- * `native_cmd` in `src-tauri/src/features/native.rs`.
+ * `native_cmd` in `apps/desktop/src-tauri/src/features/native.rs`.
  *
  * Both act on the machine this window is on, so they are only offered when
  * that is also the machine the daemon runs on: the desktop app talking to its

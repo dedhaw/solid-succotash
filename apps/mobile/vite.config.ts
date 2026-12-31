@@ -1,6 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
-import { excalidrawAssets } from "../desktop/vite-excalidraw-assets";
+import { excalidrawAssets } from "../../packages/ui/vite-excalidraw-assets";
 
 // Tauri expects a fixed port and fails if it is taken.
 const host = process.env.TAURI_DEV_HOST;

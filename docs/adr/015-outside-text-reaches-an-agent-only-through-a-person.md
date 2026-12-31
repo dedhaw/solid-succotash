@@ -44,10 +44,10 @@ where it comes from and who wrote it.
 
 ### Rules
 - Text from outside MUST go through `putInTextBar`
-  (`apps/desktop/src/features/agents/textBar.ts`), which never sends.
+  (`packages/ui/src/features/agents/textBar.ts`), which never sends.
 - It MUST NOT become part of a command. `putInTextBar` puts nothing in a text
   bar that holds one, and a text with such a quote is not run or sent as one
-  later (`holdsQuote` in `apps/desktop/src/features/agents/composer.ts`).
+  later (`holdsQuote` in `packages/ui/src/features/agents/composer.ts`).
 - It MUST NOT name a file for the agent's CLI to read: `putInTextBar` puts a
   backslash before each `@` that could.
 - Each such text MUST be in a fence it cannot close (`fenced`). Outside the
@@ -56,7 +56,7 @@ where it comes from and who wrote it.
 - The message MUST say that the quoted text is from GitHub, that others wrote
   it, and, for a comment, who.
 - Characters that do not show MUST be written out (`reveal` in
-  `apps/desktop/src/lib/unseen.ts`), where the person picks and in the message.
+  `packages/ui/src/lib/unseen.ts`), where the person picks and in the message.
 - Its size MUST be limited, and what is left out said.
 - Where the person picks, a text longer than its box MUST say so, with its
   number of lines.
@@ -66,9 +66,9 @@ where it comes from and who wrote it.
 
 ## Enforced by
 
-- `apps/desktop/src/features/worktrees/PullFeedback.test.tsx`: the quote, the
+- `packages/ui/src/features/worktrees/PullFeedback.test.tsx`: the quote, the
   names, the characters, the size, who is left out, and that nothing is sent.
-- `apps/desktop/src/features/agents/textBar.test.ts` and
+- `packages/ui/src/features/agents/textBar.test.ts` and
   `AgentView.shell.test.tsx`: commands and names of files.
 - `crates/core/src/worktrees/feedback_tests.rs`: sizes, authors, forks, and that `gh`
   is only asked to read.

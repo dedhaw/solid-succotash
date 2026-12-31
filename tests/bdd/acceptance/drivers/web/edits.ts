@@ -6,7 +6,7 @@ import { tabView } from "./shell.js";
 
 // A change to a file that an agent has to be allowed: the card in its chat
 // shows the lines that go and come, or all of a new file
-// (apps/desktop/src/features/agents/Approval.tsx).
+// (packages/ui/src/features/agents/Approval.tsx).
 
 const CARD = `${tabView("Agent")} .ag-approval-card[data-approval="pending"]`;
 

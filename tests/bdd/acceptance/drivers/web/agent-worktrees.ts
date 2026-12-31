@@ -4,7 +4,7 @@ import { selectWorktree, showTab, tabView, WORKSPACE_ROW, WORKSPACES } from "./s
 import { SCREEN_TEXT } from "./terminal.js";
 
 // An agent that creates a worktree moves to it (docs/ui-shell.md, "When an
-// agent creates a worktree"; apps/desktop/src/app/workspace/sync.ts). What a
+// agent creates a worktree"; packages/ui/src/app/workspace/sync.ts). What a
 // person sees of that:
 //
 // - the sidebar's Workspaces: which one is selected, and under each branch

@@ -12,7 +12,7 @@ import {
 // Repositories and worktrees. A repository is opened from the welcome screen
 // or the top bar, and its worktrees are the Workspaces of the sidebar (both
 // in ./shell.ts). Managing them (a new worktree, refresh, removal) is the
-// Settings -> Worktrees page (apps/desktop/src/features/worktrees/Panel.tsx).
+// Settings -> Worktrees page (packages/ui/src/features/worktrees/Panel.tsx).
 
 /** The entry of one repository on the Worktrees page: its name carries the path as its title. */
 export function repoEntry(ctx: VerbContext, repo: string): string {

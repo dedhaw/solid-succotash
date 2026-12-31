@@ -1,7 +1,7 @@
 //! Wire types for the `network` feature: mesh VPN discovery and finding other
 //! machines that run the Workspace daemon.
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/network/types.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/network/types.ts`.
 
 use serde::{Deserialize, Serialize};
 

@@ -30,7 +30,7 @@ daemon, and its worktrees are not on this disk.
 
 ## UI API
 
-`apps/desktop/src/lib/native.ts`:
+`packages/ui/src/lib/native.ts`:
 
 | Export | Behaviour |
 |---|---|

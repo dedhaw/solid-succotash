@@ -14,7 +14,7 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
   It runs headless on a remote machine, or embedded in the desktop app on a
   random loopback port with a per-launch token.
 - **Core** (`crates/core`): the logic. `Core` holds one `Service` per feature.
-- **Clients** (`apps/desktop`, `apps/mobile`): talk to a daemon only through
+- **Clients** (`apps/desktop`, `apps/mobile`, both showing `packages/ui`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
   (`subscribe()`). A client behaves the same whether the daemon is embedded or
   on another machine, which is what makes mobile and remote work. A request
@@ -70,7 +70,7 @@ are on stderr only; the file is opened before the embedded daemon starts.
 | Wire types | `crates/protocol/src/<feature>.rs` | serde structs |
 | Logic | `crates/core/src/<feature>/` | `Service::new(ctx)`, held by `Core` |
 | HTTP | `crates/daemon/src/routes/<feature>.rs` | `router()`, mounted at `/api/<feature>` |
-| UI | `apps/desktop/src/features/<feature>/` | default-exports a `FeatureDef` (or array) |
+| UI | `packages/ui/src/features/<feature>/` | default-exports a `FeatureDef` (or array) |
 | Native | `apps/desktop/src-tauri/src/features/<feature>.rs` | `<feature>_cmd(action, args)` |
 | Native, phone only | `apps/mobile/src-tauri/src/features/<feature>.rs` | the same |
 
@@ -244,8 +244,8 @@ at the files changed and picks:
 | A route file (`crates/daemon/src/routes/`) | Also the daemon's `api` tests: every route wants the token, listed in a test or not |
 | Agents or worktrees; the terminal | Also the daemon's `attach` tests; its `binary` tests |
 | Shared Rust code (`lib.rs`, events, errors, auth, the route table), any `Cargo.toml`, `Cargo.lock` | Every Rust test |
-| UI source under `apps/desktop/src/` | The UI tests that import the changed files |
-| UI config, dependencies or test setup; `apps/mobile` outside its `src-tauri` | Every UI test |
+| UI source under `packages/ui/src/` | The UI tests that import the changed files |
+| UI config, dependencies or test setup; an app outside its `src-tauri` | Every UI test |
 | CI workflows or `scripts/` | Everything |
 | BDD scenarios and their runner (`tests/bdd/`, `scripts/bdd*.sh`) | Nothing: they are not unit tests and CI cannot run them. Run `make bdd` |
 | Docs, `Makefile`, `justfile` | Nothing |

@@ -13,7 +13,7 @@ editor tab with the cursor on the match.
 | Wire types | `crates/protocol/src/search.rs` |
 | Logic | `crates/core/src/search/` |
 | HTTP | `crates/daemon/src/routes/search.rs` |
-| UI | `apps/desktop/src/features/search/`: `api.ts` (client, mirrors the wire types), `mode.ts` (the palette mode), `Background.tsx` (registers the mode and the command) |
+| UI | `packages/ui/src/features/search/`: `api.ts` (client, mirrors the wire types), `mode.ts` (the palette mode), `Background.tsx` (registers the mode and the command) |
 
 Nothing is stored and there is no index: every search reads the files.
 

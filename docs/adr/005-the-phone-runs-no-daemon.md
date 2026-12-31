@@ -46,7 +46,7 @@ phones.
   the target is neither iOS nor Android.
 - `apps/desktop/src-tauri/src/lib.rs`: the daemon starts under
   `#[cfg(desktop)]`, and `daemon_info` fails when there is none.
-- `apps/desktop/src/features/mobile/ConnectScreen.test.tsx`.
+- `packages/ui/src/features/mobile/ConnectScreen.test.tsx`.
 - CI does not build for iOS or Android, so nothing there catches a mobile build
   that breaks.
 

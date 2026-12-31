@@ -56,7 +56,7 @@ coverage-rust: ## Rust line coverage (needs cargo-llvm-cov)
 	cargo llvm-cov --html -- --include-ignored
 	cargo llvm-cov report
 
-coverage-web: ## UI line coverage (report in apps/desktop/coverage)
+coverage-web: ## UI line coverage (report in packages/ui/coverage)
 	npm run test:coverage
 
 # The Tauri crates (the Mac app, the iPhone app) are not default workspace
