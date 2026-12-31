@@ -662,7 +662,12 @@ impl Service {
                 self.inner.changed(&repo);
             }
             // Not waited for: the agent is at work in it already.
-            self.inner.prepare(&repo, &worktree.path);
+            // Asked first: that an agent made it is worked out, not known.
+            let start = run::Start {
+                ask: true,
+                credited: true,
+            };
+            self.inner.prepare(&repo, &worktree.path, start);
             return Ok(group.id);
         }
         Err(Error::NotFound(format!(
@@ -1144,7 +1149,11 @@ fn listen(inner: &Arc<Inner>) {
         loop {
             let event = match events.recv().await {
                 Ok(event) => event,
-                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => {
+                    let Some(inner) = inner.upgrade() else { break };
+                    inner.check_terminals().await;
+                    continue;
+                }
                 Err(RecvError::Closed) => break,
             };
             let Some(inner) = inner.upgrade() else { break };
@@ -1469,7 +1478,21 @@ fn identity(path: &str) -> Option<String> {
     let path = Path::new(path);
     // A linked worktree's `.git` is a file: `gitdir: <folder>`.
     let text = std::fs::read_to_string(path.join(".git")).ok()?;
-    let folder = path.join(text.strip_prefix("gitdir:")?.trim());
+    stamp(&path.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+/// The same for the main worktree at `path`: another repository put there
+/// later has a git folder of its own.
+fn main_identity(path: &str) -> Option<String> {
+    let folder = Path::new(path).join(".git");
+    match folder.symlink_metadata().ok()?.is_dir() {
+        true => stamp(&folder),
+        false => identity(path),
+    }
+}
+
+/// Tells a folder from another made later at the same path.
+fn stamp(folder: &Path) -> Option<String> {
     let metadata = std::fs::metadata(folder).ok()?;
     let born = metadata
         .created()

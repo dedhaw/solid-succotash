@@ -4,7 +4,7 @@
  * repository has one that must be read and approved before it runs. One that
  * went well says nothing. Agents work on underneath.
  */
-import { useEffect } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type Command, useCommands } from "../../app/commands";
 import { XIcon } from "../../app/icons/ws";
@@ -22,6 +22,100 @@ import {
 } from "./setups";
 import "./setup.css";
 
+/** How long a command has to be on screen before it can be approved. */
+const READ_MS = 1000;
+
+/**
+ * A command to read and allow. It can be run only once its end has been on
+ * screen and it has stood there for a moment: a click meant for something else,
+ * or the second of a double click, must not allow a text that just appeared.
+ */
+function Question({ path, setup, name }: { path: string; setup: WorktreeSetup; name: string }) {
+  const { command } = setup;
+  const box = useRef<HTMLPreElement>(null);
+  const hintId = useId();
+  const [busy, setBusy] = useState(false);
+  // The command each is true of: another one starts over.
+  const [readable, setReadable] = useState<string | null>(null);
+  const [ended, setEnded] = useState<string | null>(null);
+
+  const look = useCallback(() => {
+    const it = box.current;
+    if (it && it.clientHeight > 0 && it.scrollTop + it.clientHeight >= it.scrollHeight - 2) {
+      setEnded(command);
+    }
+  }, [command]);
+
+  useLayoutEffect(() => {
+    const it = box.current;
+    if (!it) return;
+    it.scrollTop = 0;
+    look();
+    // It may be drawn later, or have more room then.
+    const observer = new ResizeObserver(look);
+    observer.observe(it);
+    return () => observer.disconnect();
+  }, [look]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setReadable(command), READ_MS);
+    return () => clearTimeout(timer);
+  }, [command]);
+
+  const lines = command.replace(/\n+$/, "").split("\n").length;
+  const read = ended === command;
+  const ready = !busy && read && readable === command;
+  const run = async () => {
+    if (!ready) return;
+    setBusy(true);
+    await startSetup(path, command);
+    setBusy(false);
+  };
+
+  const theirs = setup.source === "repository";
+  return (
+    <section className="su-notice su-ask" aria-label={`Setup of ${name}`}>
+      <p className="su-title">
+        {theirs
+          ? `This repository wants to run a command to set up ${name}`
+          : `Run your setup command in ${name}?`}
+      </p>
+      <p className="su-hint">
+        {theirs
+          ? "It comes from the file .worktreesetup and can do anything you can. The files it runs are not checked. Run it only if you trust them. You are asked again if its text changes."
+          : "The files it runs are not checked."}
+        {setup.credited
+          ? " An agent seems to have made this worktree. That can be wrong, so you are asked each time."
+          : null}
+      </p>
+      {/* Reachable with the keyboard, since it scrolls. */}
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the focus. */}
+      <pre ref={box} className="su-command" tabIndex={0} onScroll={look}>
+        {command}
+      </pre>
+      <p className="su-hint" id={hintId}>
+        {lines === 1 ? "1 line" : `${lines} lines`}
+        {read ? null : ". Scroll to the end to run it."}
+      </p>
+      <div className="su-actions">
+        {/* Not `disabled`, which would take the focus away. */}
+        <button
+          type="button"
+          className="ws-btn ws-btn-primary"
+          aria-disabled={!ready}
+          aria-describedby={hintId}
+          onClick={() => void run()}
+        >
+          {theirs ? "Approve and run" : "Run"}
+        </button>
+        <button type="button" className="ws-btn" onClick={() => void forgetSetup(path)}>
+          Not now
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function Notice({ path, setup }: { path: string; setup: WorktreeSetup }) {
   const name = setupName(path);
   const output = setup.terminal_id ? (
@@ -30,34 +124,7 @@ function Notice({ path, setup }: { path: string; setup: WorktreeSetup }) {
     </button>
   ) : null;
 
-  if (setup.state === "waiting") {
-    return (
-      <section className="su-notice su-ask" aria-label={`Setup of ${name}`}>
-        <p className="su-title">This repository wants to run a command to set up {name}</p>
-        <p className="su-hint">
-          It comes from the file .worktreesetup and can do anything you can. Run it only if you
-          trust it. You are asked again if its text changes.
-        </p>
-        {/* Reachable with the keyboard, since it scrolls. */}
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the focus. */}
-        <pre className="su-command" tabIndex={0}>
-          {setup.command}
-        </pre>
-        <div className="su-actions">
-          <button
-            type="button"
-            className="ws-btn ws-btn-primary"
-            onClick={() => void startSetup(path, setup.command)}
-          >
-            Approve and run
-          </button>
-          <button type="button" className="ws-btn" onClick={() => void forgetSetup(path)}>
-            Not now
-          </button>
-        </div>
-      </section>
-    );
-  }
+  if (setup.state === "waiting") return <Question path={path} setup={setup} name={name} />;
   const running = setup.state === "running";
   const how =
     setup.error ?? (setup.exit_code === null ? "it was stopped" : `exit code ${setup.exit_code}`);

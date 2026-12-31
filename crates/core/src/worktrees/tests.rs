@@ -3169,6 +3169,10 @@ struct FakeSpawner {
     started: std::sync::Mutex<Vec<(String, crate::SpawnRequest)>>,
     /// Something else runs in the terminals there are.
     taken: std::sync::atomic::AtomicBool,
+    /// Terminals that were asked to end.
+    stopped: std::sync::Mutex<Vec<String>>,
+    /// Terminals that ended, and how.
+    over: std::sync::Mutex<HashMap<String, Option<i32>>>,
 }
 
 impl FakeSpawner {
@@ -3202,6 +3206,14 @@ impl crate::Spawner for FakeSpawner {
         let mut started = self.started.lock().unwrap();
         started.push((id.to_string(), request));
         Ok(())
+    }
+
+    fn end(&self, id: &str) {
+        self.stopped.lock().unwrap().push(id.to_string());
+    }
+
+    fn ended(&self, id: &str) -> Option<Option<i32>> {
+        self.over.lock().unwrap().get(id).copied()
     }
 }
 
@@ -3290,7 +3302,11 @@ async fn a_repositorys_command_that_hides_what_it_does_is_not_offered() {
     let made = fx.service.create(create(&repo, "one")).await.unwrap();
     let setup = made.setup.unwrap();
     assert_eq!(setup.state, SetupState::Failed);
-    assert!(setup.error.unwrap().contains("do not show"));
+    let error = setup.error.unwrap();
+    assert!(
+        error.contains("does not show (U+202E) in line 1"),
+        "{error}"
+    );
     let approve = run_setup(&made.path, Some("echo ok\u{202e}"));
     invalid(fx.service.run_setup(approve).await.unwrap_err());
 
@@ -3409,8 +3425,19 @@ async fn setup_runs_for_agents_worktrees_and_not_for_those_made_outside() {
     })
     .await
     .unwrap();
+    // That an agent made it is worked out and can be wrong: asked first, even
+    // for the user's own command.
+    let asked = setup_of(&fx, &repo, &agents).await.unwrap();
+    assert_eq!((asked.state, asked.credited), (SetupState::Waiting, true));
+    assert_eq!(asked.command, "mine");
+    for approve in [None, Some("other")] {
+        let answer = fx.service.run_setup(run_setup(&agents, approve)).await;
+        assert_eq!(answer.unwrap().state, SetupState::Waiting);
+    }
+    assert!(spawner.commands().is_empty());
+    let answer = fx.service.run_setup(run_setup(&agents, Some("mine"))).await;
+    assert_eq!(answer.unwrap().state, SetupState::Running);
     assert_eq!(spawner.commands().len(), 1);
-    assert!(setup_of(&fx, &repo, &agents).await.is_some());
     assert_eq!(setup_of(&fx, &repo, &theirs).await, None);
     // Where the others come from is never set up, not even when asked.
     invalid(
@@ -3418,5 +3445,159 @@ async fn setup_runs_for_agents_worktrees_and_not_for_those_made_outside() {
             .run_setup(run_setup(main, None))
             .await
             .unwrap_err(),
+    );
+}
+
+#[tokio::test]
+async fn an_approved_command_is_asked_about_in_a_worktree_put_down_to_an_agent() {
+    let fx = Fixture::new();
+    let (dir, repo, spawner) = with_script(&fx, "npm ci\n").await;
+    let one = fx.service.create(create(&repo, "one")).await.unwrap();
+    let approve = run_setup(&one.path, Some("npm ci\n"));
+    fx.service.run_setup(approve).await.unwrap();
+    let agents = fx.root.join("agents").to_string_lossy().into_owned();
+    git(&dir, &["worktree", "add", "-b", "agents", &agents]);
+    look_now(&fx, &repo).await;
+    let mut events = fx.ctx.events.subscribe();
+    let main = dir.to_str().unwrap();
+    fx.service
+        .show_joining(&agents, main, "terminal:t9")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while events.recv().await.unwrap().kind != "setup" {}
+    })
+    .await
+    .unwrap();
+    let asked = setup_of(&fx, &repo, &agents).await.unwrap();
+    assert_eq!((asked.state, asked.credited), (SetupState::Waiting, true));
+    assert_eq!(spawner.commands().len(), 1);
+}
+
+#[test]
+fn a_script_with_anything_that_does_not_show_is_refused() {
+    for fine in ["npm ci\n", "\techo \"héllo → 世界 ✓\"\n\nmake\n"] {
+        assert_eq!(setup::usable_script(fine), Ok(()), "{fine:?}");
+    }
+    for hidden in [
+        '\r',
+        '\u{1b}',
+        '\u{7f}',
+        '\u{a0}',
+        '\u{ad}',
+        '\u{34f}',
+        '\u{115f}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{2003}',
+        '\u{200b}',
+        '\u{2028}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{2800}',
+        '\u{3000}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{ffa0}',
+        '\u{e000}',
+        '\u{e0041}',
+        '\u{e0100}',
+    ] {
+        let script = format!("npm ci\nnpm ci --ignore-scripts{hidden}\n");
+        let error = setup::usable_script(&script).expect_err(&format!("{hidden:?}"));
+        assert!(error.contains("line 2"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn another_repository_at_the_same_path_gets_nothing_that_was_set_for_the_first() {
+    let fx = Fixture::new();
+    let (dir, repo, spawner) = with_script(&fx, "sh ./setup.sh\n").await;
+    let one = fx.service.create(create(&repo, "one")).await.unwrap();
+    let approve = run_setup(&one.path, Some("sh ./setup.sh\n"));
+    fx.service.run_setup(approve).await.unwrap();
+    let copy = ChangeRepoSetup {
+        copy: Some(".env".into()),
+        command: None,
+    };
+    fx.service.change_setup(&repo.id, copy).await.unwrap();
+    assert!(
+        fx.service
+            .repo_setup(&repo.id)
+            .await
+            .unwrap()
+            .script_approved
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    git(&dir, &["config", "user.name", "Test"]);
+    std::fs::write(dir.join(".worktreesetup"), "sh ./setup.sh\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "another"]);
+    let again = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    assert_eq!(again.id, repo.id, "the list keeps the entry");
+    let now = fx.service.repo_setup(&repo.id).await.unwrap();
+    assert!(!now.script_approved);
+    assert_eq!(now.copy, "");
+    let two = fx.service.create(create(&again, "two")).await.unwrap();
+    assert_eq!(two.setup.unwrap().state, SetupState::Waiting);
+    assert_eq!(spawner.commands().len(), 1);
+}
+
+/// A worktree with the user's own command running in terminal `t1`.
+async fn with_running_setup(fx: &Fixture) -> (Repo, Worktree, Arc<FakeSpawner>) {
+    let (_, repo, spawner) = with_script(fx, "").await;
+    let change = ChangeRepoSetup {
+        copy: None,
+        command: Some("npm ci".into()),
+    };
+    fx.service.change_setup(&repo.id, change).await.unwrap();
+    let made = fx.service.create(create(&repo, "one")).await.unwrap();
+    assert_eq!(made.setup.as_ref().unwrap().state, SetupState::Running);
+    (repo, made, spawner)
+}
+
+#[tokio::test]
+async fn a_setup_ends_with_its_worktree() {
+    let fx = Fixture::new();
+    let (repo, made, spawner) = with_running_setup(&fx).await;
+    let remove = RemoveWorktree {
+        repo: repo.id.clone(),
+        path: made.path.clone(),
+        force: true,
+    };
+    fx.service.remove(remove).await.unwrap();
+    assert_eq!(*spawner.stopped.lock().unwrap(), ["t1"]);
+}
+
+#[tokio::test]
+async fn a_setup_whose_end_was_missed_is_not_running_for_ever() {
+    let fx = Fixture::new();
+    let (repo, made, spawner) = with_running_setup(&fx).await;
+    spawner.over.lock().unwrap().insert("t1".into(), Some(3));
+    let mut events = fx.ctx.events.subscribe();
+    // More than the bus keeps, before anybody gets to read one.
+    let end = json!({ "id": "t1", "exit_code": 3 });
+    fx.ctx.events.publish("terminal", "exited", end);
+    for _ in 0..5000 {
+        fx.ctx.events.publish("test", "noise", json!({}));
+    }
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if events.recv().await.is_ok_and(|event| event.kind == "setup") {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the end is found out");
+    let setup = setup_of(&fx, &repo, &made.path).await.unwrap();
+    assert_eq!(
+        (setup.state, setup.exit_code),
+        (SetupState::Failed, Some(3))
     );
 }

@@ -356,7 +356,8 @@ pub enum SetupSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupState {
-    /// The repository's command is not approved. Nothing runs until it is.
+    /// The person is asked first: the repository's command is not approved, or
+    /// the worktree is `credited`. Nothing runs until they say so.
     Waiting,
     Running,
     /// It ended with exit code 0.
@@ -378,6 +379,11 @@ pub struct WorktreeSetup {
     pub exit_code: Option<i32>,
     /// Why it could not be started, in words for the user.
     pub error: Option<String>,
+    /// The worktree was put down to an agent, which is worked out and can be
+    /// wrong: no command runs in it, approved or not, before the person was
+    /// asked.
+    #[serde(default)]
+    pub credited: bool,
 }
 
 /// Body of `POST /api/worktrees/setup/run`.
@@ -385,8 +391,9 @@ pub struct WorktreeSetup {
 pub struct RunSetup {
     /// Absolute path of a linked worktree of a registered repository.
     pub path: String,
-    /// The repository's command exactly as the user was shown it, when they
-    /// approve it. It is approved only if it still reads the same.
+    /// The command exactly as the user was shown it. Only that runs: if it
+    /// reads differently by now, nothing does. For the repository's command
+    /// it is also the approval.
     #[serde(default)]
     pub approve: Option<String>,
 }

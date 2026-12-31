@@ -39,6 +39,15 @@ pub(super) struct Runs {
     runs: tokio::sync::Mutex<HashMap<String, Run>>,
 }
 
+/// How a setup is started.
+#[derive(Default)]
+pub(super) struct Start {
+    /// Ask the person first, whatever is approved.
+    pub ask: bool,
+    /// See [`WorktreeSetup::credited`].
+    pub credited: bool,
+}
+
 /// The command for a worktree.
 struct Found {
     command: String,
@@ -83,12 +92,26 @@ impl Runs {
         }
     }
 
-    /// The worktree at `path` went away.
+    /// The worktree at `path` went away: a command still at work there is
+    /// ended, since nobody would be told of it any more.
     pub async fn forget(&self, path: &str) {
         let mut runs = self.runs.lock().await;
-        if runs.remove(path).is_some() {
-            self.save(&runs);
+        let Some(run) = runs.remove(path) else { return };
+        self.save(&runs);
+        if let (SetupState::Running, Some(terminal), Some(spawner)) =
+            (run.setup.state, &run.setup.terminal_id, self.spawner.get())
+        {
+            spawner.end(terminal);
         }
+    }
+
+    /// Whether the setup at `path` waits for the person, and
+    /// [`WorktreeSetup::credited`].
+    async fn asked(&self, path: &str) -> (bool, bool) {
+        let runs = self.runs.lock().await;
+        runs.get(path).map_or((false, false), |run| {
+            (run.setup.state == SetupState::Waiting, run.setup.credited)
+        })
     }
 
     /// How setting up each of these worktrees went (path and identity).
@@ -125,12 +148,19 @@ impl Service {
             .inner
             .command_for(&repo, &path)?
             .ok_or_else(|| Error::Invalid("this repository has no setup command".into()))?;
-        if found.source == SetupSource::Repository
-            && request.approve.as_deref() == Some(&found.command)
-        {
-            self.inner.setup.approve(&repo.id, &found.command)?;
+        let shown = request.approve.as_deref();
+        // They were shown something else: they have not said yes to this.
+        let stale = shown.is_some_and(|shown| shown != found.command);
+        let (waiting, credited) = self.inner.runs.asked(&path).await;
+        if found.source == SetupSource::Repository && shown.is_some() && !stale {
+            self.inner.setup.approve(&repo, &found.command)?;
         }
-        self.inner.start_setup(&repo, &path, found).await
+        let start = Start {
+            // A question is answered by who was shown the command.
+            ask: stale || (waiting && shown.is_none()),
+            credited,
+        };
+        self.inner.start_setup(&repo, &path, found, start).await
     }
 
     /// Drops what is known of a worktree's setup: a question not to be asked
@@ -172,10 +202,15 @@ impl Service {
 
 impl Inner {
     /// Runs the setup command in a new worktree, or asks about it.
-    pub(super) async fn set_up(&self, repo: &Repo, path: &str) {
+    pub(super) async fn set_up(&self, repo: &Repo, path: &str, start: Start) {
+        // Removed while its files were copied.
+        if !Path::new(path).exists() {
+            return;
+        }
+        let credited = start.credited;
         let error = match self.command_for(repo, path) {
             Ok(None) => return,
-            Ok(Some(found)) => match self.start_setup(repo, path, found).await {
+            Ok(Some(found)) => match self.start_setup(repo, path, found, start).await {
                 Ok(_) => return,
                 Err(error) => error,
             },
@@ -188,13 +223,14 @@ impl Inner {
             terminal_id: None,
             exit_code: None,
             error: Some(message(error)),
+            credited,
         };
         let mut runs = self.runs.runs.lock().await;
         self.record(&mut runs, repo, path, setup);
     }
 
     fn command_for(&self, repo: &Repo, path: &str) -> Result<Option<Found>> {
-        let own = self.setup.get(&repo.id).command;
+        let own = self.setup.get(repo).command;
         if !own.trim().is_empty() {
             return Ok(Some(Found {
                 command: own,
@@ -216,7 +252,13 @@ impl Inner {
         }))
     }
 
-    async fn start_setup(&self, repo: &Repo, path: &str, found: Found) -> Result<WorktreeSetup> {
+    async fn start_setup(
+        &self,
+        repo: &Repo,
+        path: &str,
+        found: Found,
+        start: Start,
+    ) -> Result<WorktreeSetup> {
         let mut runs = self.runs.runs.lock().await;
         let before = runs
             .get(path)
@@ -235,13 +277,14 @@ impl Inner {
             terminal_id: before.and_then(|run| run.terminal_id),
             exit_code: None,
             error: None,
+            credited: start.credited,
         };
-        // The one place that decides whether a repository's command may run.
+        // The one place that decides whether a command may run.
         let allowed = match setup.source {
             SetupSource::Settings => true,
-            SetupSource::Repository => self.setup.is_approved(&repo.id, &setup.command),
+            SetupSource::Repository => self.setup.is_approved(repo, &setup.command),
         };
-        if !allowed {
+        if start.ask || !allowed {
             setup.state = SetupState::Waiting;
             self.record(&mut runs, repo, path, setup.clone());
             return Ok(setup);
@@ -295,6 +338,25 @@ impl Inner {
             },
         );
         self.changed(repo);
+    }
+
+    /// News of terminals was missed: asks after those that setups run in.
+    pub(super) async fn check_terminals(&self) {
+        let Some(spawner) = self.runs.spawner.get() else {
+            return;
+        };
+        let running: Vec<String> = {
+            let runs = self.runs.runs.lock().await;
+            runs.values()
+                .filter(|run| run.setup.state == SetupState::Running)
+                .filter_map(|run| run.setup.terminal_id.clone())
+                .collect()
+        };
+        for terminal in running {
+            if let Some(exit_code) = spawner.ended(&terminal) {
+                self.terminal_exited(&terminal, exit_code).await;
+            }
+        }
     }
 
     /// A terminal's process ended: perhaps a setup command's.

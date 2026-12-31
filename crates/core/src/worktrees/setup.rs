@@ -12,14 +12,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use workspace_protocol::worktrees::{ChangeRepoSetup, CopyMatch, Repo, RepoSetup, WorktreeCopied};
 
 use super::copy::{self, Item, Patterns, Report};
-use super::{identity, message, Inner, Service};
+use super::run::Start;
+use super::{identity, main_identity, message, Inner, Service};
 use crate::{Error, Result};
 
 /// Names the ignored files to copy, in gitignore syntax. Claude Code and
@@ -49,6 +51,16 @@ pub(super) struct Settings {
     /// no hash, and the file says what was agreed to.
     #[serde(default)]
     approved: Vec<String>,
+    /// Which repository this was set for ([`main_identity`]). Another one at
+    /// the same path, under the same entry of the list, gets none of it.
+    #[serde(default)]
+    of: Option<String>,
+}
+
+impl Settings {
+    fn is_empty(&self) -> bool {
+        self.copy.is_empty() && self.command.is_empty() && self.approved.is_empty()
+    }
 }
 
 pub(super) struct Store {
@@ -86,17 +98,24 @@ impl Store {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn get(&self, repo: &str) -> Settings {
-        self.lock().get(repo).cloned().unwrap_or_default()
+    pub fn get(&self, repo: &Repo) -> Settings {
+        Self::kept(&self.lock(), repo)
     }
 
-    pub fn is_approved(&self, repo: &str, script: &str) -> bool {
-        let settings = self.lock();
-        let entry = settings.get(repo);
-        entry.is_some_and(|entry| entry.approved.iter().any(|text| text == script))
+    fn kept(settings: &HashMap<String, Settings>, repo: &Repo) -> Settings {
+        let settings = settings.get(&repo.id).cloned().unwrap_or_default();
+        match settings.of.is_some() && settings.of != main_identity(&repo.path) {
+            true => Settings::default(),
+            false => settings,
+        }
     }
 
-    pub fn approve(&self, repo: &str, script: &str) -> Result<()> {
+    pub fn is_approved(&self, repo: &Repo, script: &str) -> bool {
+        let settings = self.get(repo);
+        settings.of.is_some() && settings.approved.iter().any(|text| text == script)
+    }
+
+    pub fn approve(&self, repo: &Repo, script: &str) -> Result<()> {
         self.edit(repo, |entry| {
             entry.approved.retain(|text| text != script);
             entry.approved.push(script.to_string());
@@ -105,7 +124,7 @@ impl Store {
         })
     }
 
-    fn change(&self, repo: &str, change: ChangeRepoSetup) -> Result<()> {
+    fn change(&self, repo: &Repo, change: ChangeRepoSetup) -> Result<()> {
         self.edit(repo, |entry| {
             if let Some(copy) = change.copy {
                 entry.copy = copy;
@@ -116,14 +135,18 @@ impl Store {
         })
     }
 
-    fn edit(&self, repo: &str, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+    fn edit(&self, repo: &Repo, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+        let of = main_identity(&repo.path)
+            .ok_or_else(|| Error::Invalid("the main worktree cannot be read".into()))?;
         let mut settings = self.lock();
+        let mut entry = Self::kept(&settings, repo);
+        edit(&mut entry);
+        entry.of = Some(of);
         let mut next = settings.clone();
-        let entry = next.entry(repo.to_string()).or_default();
-        edit(entry);
-        if *entry == Settings::default() {
-            next.remove(repo);
-        }
+        match entry.is_empty() {
+            true => next.remove(&repo.id),
+            false => next.insert(repo.id.clone(), entry),
+        };
         self.save(&next)?;
         *settings = next;
         Ok(())
@@ -165,7 +188,7 @@ impl Service {
     pub async fn repo_setup(&self, id: &str) -> Result<RepoSetup> {
         let repo = self.repo(id)?;
         let root = Path::new(&repo.path);
-        let Settings { copy, command, .. } = self.inner.setup.get(id);
+        let Settings { copy, command, .. } = self.inner.setup.get(&repo);
         let mut problems = Vec::new();
         let mut text = |file| {
             read_text(root, file).unwrap_or_else(|problem| {
@@ -193,7 +216,7 @@ impl Service {
             command,
             script_approved: script
                 .as_deref()
-                .is_some_and(|text| self.inner.setup.is_approved(id, text)),
+                .is_some_and(|text| self.inner.setup.is_approved(&repo, text)),
             script,
             matches_total: items.len(),
             matches: items
@@ -209,7 +232,7 @@ impl Service {
     }
 
     pub async fn change_setup(&self, id: &str, change: ChangeRepoSetup) -> Result<RepoSetup> {
-        self.repo(id)?;
+        let repo = self.repo(id)?;
         for text in [&change.copy, &change.command].into_iter().flatten() {
             if text.len() > MAX_TEXT_BYTES {
                 return Err(Error::Invalid("that is too long".into()));
@@ -218,7 +241,7 @@ impl Service {
                 return Err(Error::Invalid("that has a NUL byte in it".into()));
             }
         }
-        self.inner.setup.change(id, change)?;
+        self.inner.setup.change(&repo, change)?;
         self.repo_setup(id).await
     }
 }
@@ -230,6 +253,7 @@ impl Inner {
         self: &Arc<Self>,
         repo: &Repo,
         path: &str,
+        start: Start,
     ) -> Option<tokio::task::JoinHandle<()>> {
         if !self.setup.begin(path) {
             return None;
@@ -237,13 +261,13 @@ impl Inner {
         let (inner, repo, path) = (self.clone(), repo.clone(), path.to_string());
         Some(tokio::spawn(async move {
             inner.copy_into(&repo, &path).await;
-            inner.set_up(&repo, &path).await;
+            inner.set_up(&repo, &path, start).await;
         }))
     }
 
     /// [`Inner::prepare`], waiting a while for it to be done.
     pub(super) async fn prepare_soon(self: &Arc<Self>, repo: &Repo, path: &str) {
-        if let Some(work) = self.prepare(repo, path) {
+        if let Some(work) = self.prepare(repo, path, Start::default()) {
             let _ = tokio::time::timeout(COPY_WAIT, work).await;
         }
     }
@@ -282,7 +306,7 @@ impl Inner {
     async fn copy_files(&self, repo: &Repo, path: &str) -> Result<Option<Report>> {
         let root = PathBuf::from(&repo.path);
         let include = read_text(&root, INCLUDE).map_err(Error::Other)?;
-        let settings = self.setup.get(&repo.id);
+        let settings = self.setup.get(repo);
         let patterns = Patterns::new(&[include.as_deref().unwrap_or_default(), &settings.copy]);
         let items: Vec<Item> = copy::select(&root, patterns).await?;
         if items.is_empty() {
@@ -323,18 +347,25 @@ pub(super) fn read_text(root: &Path, name: &str) -> std::result::Result<Option<S
 }
 
 /// Refuses a script that would not look like what it does: characters that do
-/// not show, or that change the order others are shown in.
+/// not show, that look like a space without being one, or that change the
+/// order others are shown in.
 pub(super) fn usable_script(text: &str) -> std::result::Result<(), String> {
-    let hidden = |c: char| {
-        (c.is_control() && !matches!(c, '\n' | '\t'))
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        // `C`: controls, format characters, and what has no meaning (yet).
+        // `Z`: every space. U+2800: a Braille pattern without dots.
+        Regex::new(r"[[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\x{2800}]--[ \n\t]]")
+            .expect("the pattern is valid")
+    });
+    let Some(found) = HIDDEN.find(text) else {
+        return Ok(());
     };
-    if text.contains(hidden) {
-        return Err(format!(
-            "{SCRIPT} has characters that do not show (or Windows line ends), so it is not used"
-        ));
-    }
-    Ok(())
+    let line = text[..found.start()].matches('\n').count() + 1;
+    let code = found.as_str().chars().next().map_or(0, u32::from);
+    let what = match code {
+        0x0d => "Windows line ends".into(),
+        _ => format!("a character that does not show (U+{code:04X})"),
+    };
+    Err(format!(
+        "{SCRIPT} has {what} in line {line}, so it is not used"
+    ))
 }

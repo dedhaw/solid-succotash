@@ -57,6 +57,8 @@ export interface WorktreeSetup {
   exit_code: number | null;
   /** Why it could not be started. */
   error: string | null;
+  /** Put down to an agent, which can be wrong: it waits even if its command is approved. */
+  credited?: boolean;
 }
 
 /** Payload of `worktrees` / `setup`. */
@@ -263,8 +265,8 @@ export function changeRepoSetup(
 
 /**
  * Runs the setup command in a worktree, again if it ran before. `approve` is
- * the repository's command exactly as the person was shown it. The answer is
- * `waiting` when it needs approval, or reads differently by now.
+ * the command exactly as the person was shown it. The answer is `waiting` when
+ * they have to be asked first, or it reads differently by now.
  */
 export function runSetup(path: string, approve?: string): Promise<WorktreeSetup> {
   return api<WorktreeSetup>("/api/worktrees/setup/run", {

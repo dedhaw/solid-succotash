@@ -218,21 +218,32 @@ the user has approved exactly that text for this repository. Until then the
 worktree's setup is `waiting`, and the app shows the whole text with **Approve
 and run** and **Not now**. Any change to the text asks again. The last 20
 texts approved stay approved, so switching between branches does not ask each
-time; removing the repository from the list forgets them all. What runs is the
-text that was compared, not the file. What the script itself starts
-(`npm ci` runs the packages' scripts) is not looked at. A script with
-characters that do not show, or that change the order of others, is refused,
-because it could read differently from what it does. Opening a repository
-never runs anything.
+time. What runs is the text that was compared, not the file. Opening a
+repository never runs anything.
+
+- The button works only once the end of the text has been on screen and the
+  text has stood there for a second, so nobody approves the part of a long
+  script they did not see, or a new text with the second of a double click.
+- What the script itself starts is **not checked**, and the notice says so.
+  `sh ./setup.sh` stays approved when `setup.sh` changes, and `npm ci` runs the
+  packages' scripts.
+- A script with a character that does not show, that only looks like a space,
+  or that changes the order of others is refused, with its line and code. So is
+  one with Windows line ends.
+- Removing the repository from the list forgets its approvals. So does another
+  repository at the same path: everything under **New worktree setup** is tied
+  to the main worktree's git folder, not only to its path.
+
+**Worktrees of agents.** Which worktree an agent made is worked out, and can be
+wrong: one made by hand may be put down to an agent. So in every worktree that
+is put down to an agent the setup waits for the user (`credited`), also when the
+command is approved or the user's own. Copying does not wait.
 
 **Running.** It runs in a terminal of its own, "Setup: <folder>", in the
 worktree. The user's login shell sets up the environment, then
 `/bin/sh -e` runs the command, stopping at the first line that fails.
 `WORKSPACE_MAIN_WORKTREE` is the path of the main worktree. Agents do not
 wait for it.
-
-It runs in the same worktrees as get the files, with the same exception for one
-made by hand.
 
 **What the user sees.** While it runs or after it failed, a notice at the top
 of the workspace says so, with **Show output** (its terminal) and, after a
@@ -244,7 +255,8 @@ there by now.
 
 How it stands is `setup` on the `Worktree`, kept in
 `<data_dir>/worktrees/runs.json`. One that was running when the daemon stopped
-is `failed` with no exit code. Why it is this way:
+is `failed` with no exit code. Removing the worktree ends a command that still
+runs there. Why it is this way:
 [ADR-012](../adr/012-a-repositorys-command-runs-only-as-approved.md).
 
 ## Where things live
@@ -285,7 +297,7 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `DELETE` | `/repos/{id}` | | `204` |
 | `GET` | `/repos/{id}/setup` | | `RepoSetup` |
 | `PATCH` | `/repos/{id}/setup` | `{ copy?: string, command?: string }` | `RepoSetup` |
-| `POST` | `/setup/run` | `{ path, approve?: string }` | `WorktreeSetup`. `approve` is the repository's command as the user was shown it; the answer is `waiting`, with the text as it is now, when that is not (or no longer) approved |
+| `POST` | `/setup/run` | `{ path, approve?: string }` | `WorktreeSetup`. `approve` is the command as the user was shown it. The answer is `waiting`, with the text as it is now, when the user has to be asked first or was shown something else |
 | `POST` | `/setup/dismiss` | `{ path }` | `204`; `400` while it runs |
 | `GET` | `/` | optional `?repo=<id>`, `&dirty=false` | `RepoWorktrees[]` |
 | `POST` | `/` | `CreateWorktree` | `Worktree` |
@@ -327,6 +339,7 @@ type WorktreeSetup = {
   terminal_id: string | null;  // usually kept when it is run again
   exit_code: number | null;    // null unless it ended by itself
   error: string | null;        // why it could not be started
+  credited: boolean;           // put down to an agent: it asks first
 };
 
 type WorkspaceGroup = {
