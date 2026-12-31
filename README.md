@@ -32,6 +32,9 @@ To use the UI in a browser instead, run the daemon and the UI side by side:
     make daemon      # the headless daemon on 127.0.0.1:7433
     make dev-web     # the UI at http://localhost:1420
 
+The daemon shows a token when it starts, and the UI asks for it the first time.
+It stays the same across restarts. Set `WORKSPACE_TOKEN` to choose your own.
+
 `make check` leaves out the slow tests and the desktop shell (the Tauri
 crate), as CI does on a pull request. `make check-all` runs those too; use it
 when you change `apps/desktop/src-tauri` or before a release.
