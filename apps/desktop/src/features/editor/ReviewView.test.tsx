@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Tab } from "../../app/workspace/model";
@@ -477,6 +477,59 @@ describe("the review tab", () => {
     expect(section("src/a.ts").getByRole("button", { name: "src/a.ts" })).toHaveFocus();
     await section("src/a.ts").findByRole("table");
     expect(diffCalls()).toHaveLength(2);
+  });
+
+  it("marks the file at the top of the page in the list, and the one jumped to", async () => {
+    files = ["a.ts", "b.ts", "c.ts"].map((path) => file(path));
+    // Sections 500 tall in a page 600 tall; the last cannot scroll to the top.
+    let scrolled = 0;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const at = files.findIndex((each) => each.path === (this as HTMLElement).dataset?.path);
+      return new DOMRect(0, at < 0 ? 0 : at * 500 - scrolled, 100, at < 0 ? 600 : 500);
+    });
+    await review();
+    const marked = () =>
+      nav()
+        .getAllByRole("button")
+        .filter((row) => row.getAttribute("aria-current") === "true")
+        .map((row) => row.getAttribute("title"));
+    const page = document.querySelector(".rv-scroll") as HTMLElement;
+    const scrollTo = async (top: number) => {
+      scrolled = top;
+      fireEvent.scroll(page);
+      await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))));
+    };
+    expect(marked()).toEqual(["a.ts"]);
+    await scrollTo(700);
+    expect(marked()).toEqual(["b.ts"]);
+
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(nav().getByRole("button", { name: /c\.ts/ }));
+    await scrollTo(900);
+    expect(marked()).toEqual(["c.ts"]);
+    fireEvent.wheel(page);
+    await scrollTo(899);
+    expect(marked()).toEqual(["b.ts"]);
+  });
+
+  it("opens the list as a menu, which a choice or Escape closes", async () => {
+    await review();
+    const button = screen.getByRole("button", { name: "Show changed files" });
+    const menu = screen.getByRole("navigation", { name: "Changed files" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(menu).toHaveAttribute("data-open");
+    await userEvent.keyboard("{Escape}");
+    expect(menu).not.toHaveAttribute("data-open");
+    await userEvent.click(button);
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(nav().getByRole("button", { name: /b\.ts/ }));
+    expect(menu).not.toHaveAttribute("data-open");
+    expect(section("src/b.ts").getByRole("button", { name: "src/b.ts" })).toHaveFocus();
   });
 
   it("asks for a few diffs at a time", async () => {
