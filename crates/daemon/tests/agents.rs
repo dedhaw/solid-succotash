@@ -184,15 +184,17 @@ async fn providers_lists_install_and_sign_in_state() {
             "builtin": true,
             "chat": true,
             "images": true,
+            "modes": true,
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
-    // Only Claude Code has a chat mode; the others run in a terminal.
+    assert_eq!(providers[1]["modes"], false);
+    // The others run in a terminal.
     let chat: Vec<bool> = providers
         .iter()
         .map(|p| p["chat"].as_bool().unwrap())
         .collect();
-    assert_eq!(chat, [true, false, false, false, false]);
+    assert_eq!(chat, [true, true, false, false, false]);
     assert_eq!(providers[2]["can_logout"], false);
     assert_eq!(providers[2]["auth"], "unknown");
     assert_eq!(providers[3]["installed"], false);

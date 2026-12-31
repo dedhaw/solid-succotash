@@ -1,5 +1,5 @@
 /**
- * An agent tab for a provider that cannot run as a chat (Codex, Gemini,
+ * An agent tab for a provider that does not run as a chat (Gemini,
  * opencode, …): the terminal session the tab is bound to (AgentView.tsx binds
  * it, as it binds a chat), or a button to start one. There is no text bar: the
  * provider's own prompt is in the terminal.

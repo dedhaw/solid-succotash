@@ -654,8 +654,7 @@ export interface ChatDeltaEvent {
  * in a terminal with `startSession` from `./api`.
  */
 export function providerSupportsChat(provider: Provider): boolean {
-  // `chat` is missing on a daemon older than chat sessions.
-  return (provider as Provider & { chat?: boolean }).chat === true;
+  return provider.chat === true;
 }
 
 const BASE = "/api/agents/chats";

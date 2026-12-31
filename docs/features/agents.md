@@ -1716,7 +1716,7 @@ this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 | Provider | `chat` | Why |
 |---|---|---|
 | Claude Code | yes | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` |
-| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, and a chat on it is being built ([ADR-017](../adr/017-codex-chats-through-app-server.md), `chat/codex.rs`): it is not offered until approvals work. Run Codex in a terminal for now |
+| Codex | yes | `codex app-server`, JSON-RPC over standard input and output ([ADR-017](../adr/017-codex-chats-through-app-server.md)). Marked experimental by the CLI, so it also still runs in a terminal: Settings → Chats has the choice |
 | Gemini CLI, opencode, Antigravity | no | Not looked at |
 | Your own providers | no | Nothing says which dialect they speak |
 
@@ -2068,7 +2068,7 @@ What was seen to work with each CLI, and what not:
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
 | `claude` | `claude` | `claude -- <prompt>` | `claude --continue`, or afresh | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
-| `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | no |
+| `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | yes |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
 | `opencode` | `opencode --standalone` | `opencode --standalone --prompt <prompt>` | `opencode --standalone --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
 | `agy` | `agy --no-server` | `agy --no-server --prompt-interactive <prompt>` | `agy --no-server --conversation <id>`, or afresh | `agy login` | `agy logout` | `agy login --status` | no |
@@ -3033,6 +3033,11 @@ Installed, sign-in unknown, Not installed) and offers:
 `ChatsPanel.tsx`, feature id `chats`. The settings are the daemon's: every
 window and device on that daemon shows the same.
 
+- **Chat or terminal**, for each installed agent besides Claude Code that can
+  run as a chat (now Codex): whether a new one is a chat or runs in a terminal
+  (`RunInChoice.tsx`, `runIn.ts`). Kept on this device, unlike the rest. The
+  store takes `chat` away from a provider that is to run in a terminal, so
+  everything that offers agents follows. A chat that is there stays one.
 - After how long an idle agent is shut down (10 minutes, 30 minutes, 1 hour,
   4 hours, 1 day, or never). See [Agents that sleep](#agents-that-sleep).
 - After how long an unused chat is deleted (never, 30 days, 90 days, 1 year).

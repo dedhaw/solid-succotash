@@ -669,7 +669,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (sessionMode && modeChanges.current === 0) setMode(sessionMode);
   }, [sessionMode, chatId]);
   // A running chat without a mode: its provider has none, or the daemon is older.
-  const hasModes = chatMode && worktree !== null && (alive ? liveMode != null : true);
+  const hasModes =
+    chatMode && worktree !== null && (alive ? liveMode != null : provider?.modes !== false);
   /**
    * The agent is in a mode the app has no name for: `mode` is then out of
    * date. Not once a mode was picked here: the agent is on its way to that.

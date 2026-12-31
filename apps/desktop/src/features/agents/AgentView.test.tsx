@@ -1242,6 +1242,24 @@ describe("slash commands", () => {
 describe("the mode", () => {
   const mode = () => screen.getByRole("button", { name: /^Mode: / });
 
+  it("is not there for a harness whose chats have none, and is not asked for", async () => {
+    const user = userEvent.setup();
+    const usable = { ...codex, auth: "signed_in", chat: true, modes: false } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [OPUS], "Opus 5.5"), { ...listed(usable, [GPT]), chat: true }];
+    await show();
+    expect(mode()).toBeInTheDocument();
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    expect(screen.queryByRole("button", { name: /^Mode: / })).toBeNull();
+
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    const options = calls("POST", "/api/agents/chats")[0]?.[1];
+    expect(options).toMatchObject({ body: { provider: "codex" } });
+    expect(options).not.toHaveProperty("body.mode");
+  });
+
   it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {
     const user = userEvent.setup();
     await show();

@@ -14,8 +14,12 @@ export interface Provider {
   can_logout: boolean;
   /** False for providers the user defined in `agents/providers.toml`. */
   builtin: boolean;
+  /** True when it can run as a chat. Missing: an older daemon, which cannot. */
+  chat?: boolean;
   /** True when a chat message to it can carry pictures. Missing: an older daemon, which cannot. */
   images?: boolean;
+  /** False: its chats have no mode. Missing: an older daemon, where every chat has one. */
+  modes?: boolean;
 }
 
 /** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */
