@@ -846,6 +846,12 @@ hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
 machine, so there is no native folder picker) with the known repositories
 under it.
 
+On a narrow screen `Running.tsx` takes the place of that button when there is
+something to list: the agents that need an answer (the bell's rows,
+`AttentionRows`), the ones that work, the ones that are done (five, then "Show
+more"), and the repositories. The top bar has no bell until a repository is
+open, so this is where a phone that was just connected sees them.
+
 ### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: attention)
 
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
