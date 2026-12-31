@@ -2156,6 +2156,11 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   ends the same way, after a text that says so, and has no notice.
 - **Its list of steps** (`update_steps`) is a plan like those of the others,
   with skipped and failed steps marked.
+- **An error of the model's service fails the turn.** agy says it as a text
+  ("⚠ agent executor error: …") and ends the turn as if all was well. The daemon
+  takes a text that begins so for the error if nothing of the model's comes
+  after it: after what the model writes, agy counts the tokens. A refused
+  request (429) is tried again by agy for some minutes first.
 - Pictures and the context meter work. Not there: cost, forking and rewinding.
 
 ### Adding a provider
