@@ -83,8 +83,9 @@ connection attempt has been pending for more than 1.5 seconds. (A request to a
 mesh address with the VPN off does not fail quickly; it hangs.) It has an
 address field, a token field, and a reminder to turn on the VPN. If a machine
 was saved before, the dialog names it and offers "Keep waiting", which hides
-the dialog until the next time the connection drops; the shell keeps retrying
-every 5 seconds either way and the dialog goes away when the daemon answers.
+the dialog until the next time the connection drops. The shell keeps trying
+every 1.5 seconds either way, and at once when the app comes back to the front,
+at a tap, or with **Try now**; the dialog goes away when the daemon answers.
 
 It also appears when the daemon answers but refuses the token this app has, or
 the lack of one: "This daemon needs its token", with the address filled in.

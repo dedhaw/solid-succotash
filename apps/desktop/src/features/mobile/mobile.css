@@ -95,6 +95,10 @@
   background: none;
 }
 
+.connect-try {
+  margin: var(--space-3) 0 var(--space-4);
+}
+
 .connect-actions button:hover {
   background: var(--bg-hover);
 }

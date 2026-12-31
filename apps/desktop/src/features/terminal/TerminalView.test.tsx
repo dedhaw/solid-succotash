@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { setDaemon } from "../../lib/daemon";
-import { subscribe } from "../../lib/events";
+import { dialAgain, onStreamClosed, subscribe } from "../../lib/events";
 import { TOUCH_QUERY } from "../../lib/touch";
 import { TerminalView } from "./TerminalView";
 import type { XtermHandle, XtermProps } from "./Xterm";
@@ -66,6 +66,7 @@ function transfer(files: File[], text = "") {
 }
 
 class FakeSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
   static instances: FakeSocket[] = [];
   readyState = 0;
@@ -300,6 +301,35 @@ describe("TerminalView", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // The replay replaces what was on screen rather than repeating it.
     expect(xterm.calls).toEqual(["reset", "write:before", "reset", "write:before"]);
+  });
+
+  it("does not dial a daemon that is away, and goes at once when it is back", () => {
+    vi.useFakeTimers();
+    const stop = subscribe(() => {});
+    const stopWatching = onStreamClosed(() => {});
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    const terminals = () => FakeSocket.instances.filter((one) => one.url.includes("/terminal/"));
+    const events = () => FakeSocket.instances.filter((one) => one.url.includes("/api/events"));
+    act(() => events()[0]?.accept());
+    act(() => terminals()[0]?.accept());
+
+    act(() => terminals()[0]?.drop());
+    act(() => events()[0]?.drop());
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(terminals()).toHaveLength(1);
+    act(() => dialAgain());
+    expect(terminals()).toHaveLength(2);
+    act(() => dialAgain());
+    expect(terminals()).toHaveLength(2);
+    stopWatching();
+    stop();
+  });
+
+  it("gives up on a dial that is never answered", () => {
+    vi.useFakeTimers();
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    act(() => vi.advanceTimersByTime(6500));
+    expect(FakeSocket.instances).toHaveLength(2);
   });
 
   it("leaves a connection that went silent for a new one, without a word to the user", () => {

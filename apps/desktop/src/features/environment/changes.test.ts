@@ -82,7 +82,17 @@ describe("changes client", () => {
 
     expect(error).toBeInstanceOf(DaemonError);
     expect(error).toMatchObject({ status: 404, code: "not_found" });
-    expect((fetchMock.mock.calls[0] as [string, RequestInit])[1].signal).toBe(controller.signal);
+
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_, reject) =>
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+        ),
+    );
+    const request = listChanges("/x", controller.signal).catch((e: unknown) => e);
+    await Promise.resolve();
+    controller.abort();
+    expect(await request).toBe(controller.signal.reason);
   });
 });
 

@@ -151,6 +151,28 @@ heartbeat, for dead, and dials again. A feature with a WebSocket of its own
 does the same when `onConnectionLost()` calls. A daemon too old to send
 heartbeats is never taken for dead.
 
+One place in each window finds out whether the daemon answers:
+`useDaemonConnection` (`app/connection.ts`), with `GET /health`, which counts as
+unanswered after 4 seconds.
+
+| | Next check |
+|---|---|
+| It answers | after 5 s, or 1.5 s after the event stream closed |
+| It does not | after 1.5 s, also while the last one still waits; 5 s in a hidden window |
+| Focus, the window shown again, the network back, a tap while offline, **Try now** | at once |
+
+WebSockets are not dialled meanwhile. WebKit dials one at a time for each
+address, and one that hangs keeps the next waiting for ten seconds even after
+`close()`. So the event stream waits for a check that is answered
+(`dialAgain()`), and so does a feature with a WebSocket of its own:
+`onConnectionBack()` calls, and `isStreamDown()` says whether to wait for it.
+
+A browser also keeps few connections to one address, and a request has no time
+limit. When a check goes unanswered, `api()` ends the GETs that have waited
+longer than a check may ("Can't reach the daemon"), or they would keep the next
+checks from getting out. `connection`/`open` then has everybody read again.
+Changes (POST and the like) are left alone: what became of them is not known.
+
 ## Tests
 
 - Rust: unit tests beside the code; daemon route tests in
