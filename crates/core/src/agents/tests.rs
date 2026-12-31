@@ -1783,7 +1783,7 @@ async fn a_session_is_started_with_the_model_asked_for_and_again_after_a_restart
         respawns[1].1.args,
         ["--no-daemon", "resume", "--last", "--model", "gpt-6-luna"]
     );
-    assert_eq!(respawns[2].1.args, ["--no-server", "--continue"]);
+    assert_eq!(respawns[2].1.args, ["--no-server"]);
     assert_eq!(
         fx.service.sessions().await[1].model.as_deref(),
         Some("gpt-6-luna")
@@ -1815,6 +1815,27 @@ async fn opencode_gets_its_model_in_the_environment_at_the_start_and_after_a_res
 }
 
 #[tokio::test]
+async fn antigravity_comes_back_in_its_folders_own_conversation_or_afresh() {
+    let fx = Fixture::new(all_installed());
+    let used = fx.start_in("agy", "wt-a").await;
+    fx.start_in("agy", "wt-b").await;
+    let home = fx.root().join("home");
+    let cache = home.join(".gemini/antigravity-cli/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    // The folder above both has one as well, which `--continue` would open.
+    let known = json!({ used.worktree.as_str(): "conv-1", fx.root().to_str().unwrap(): "conv-2" });
+    std::fs::write(cache.join("last_conversations.json"), known.to_string()).unwrap();
+
+    let fx = fx.restart(all_installed().home(home));
+    let respawns = fx.spawner.respawns();
+    assert_eq!(
+        respawns[0].1.args,
+        ["--no-server", "--conversation", "conv-1"]
+    );
+    assert_eq!(respawns[1].1.args, ["--no-server"]);
+}
+
+#[tokio::test]
 async fn an_older_cli_is_not_given_a_flag_it_does_not_know() {
     let fx = Fixture::new(all_installed().old("codex"));
     fx.service.start(fx.request("codex")).await.unwrap();
@@ -1826,7 +1847,7 @@ async fn an_older_cli_is_not_given_a_flag_it_does_not_know() {
     let fx = fx.restart(all_installed().old("codex"));
     let respawns = fx.spawner.respawns();
     assert_eq!(respawns[0].1.args, ["resume", "--last"]);
-    assert_eq!(respawns[1].1.args, ["--no-server", "--continue"]);
+    assert_eq!(respawns[1].1.args, ["--no-server"]);
 }
 
 #[tokio::test]

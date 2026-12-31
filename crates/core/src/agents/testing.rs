@@ -29,6 +29,7 @@ pub struct FakeRunner {
     calls: StdMutex<Vec<String>>,
     /// Programs too old to know any flag that is asked about.
     old: HashSet<String>,
+    home: Option<PathBuf>,
     /// Where each command whose output is read was run, in order.
     directories: StdMutex<Vec<PathBuf>>,
 }
@@ -47,6 +48,13 @@ impl FakeRunner {
     /// Makes `program` an old version, whose help lists no new flag.
     pub fn old(mut self, program: &str) -> Self {
         self.old.insert(program.to_string());
+        self
+    }
+
+    /// Sets the home directory. Without it there is none: never the
+    /// developer's own.
+    pub fn home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
         self
     }
 
@@ -145,6 +153,10 @@ impl CommandRunner for FakeRunner {
             .unwrap()
             .contains_key(program)
             .then(|| PathBuf::from("/fake/bin").join(program))
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.home.clone()
     }
 
     fn knows_flag(&self, program: &Path, _flag: &str) -> bool {
