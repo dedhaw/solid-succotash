@@ -8,8 +8,8 @@ import { showTab, tabView } from "./shell.js";
 const VIEW = tabView("Agent");
 const FIELD = `${VIEW} textarea[aria-label="Message"]`;
 
-/** A message that waits for the turn to end. */
-const QUEUED = `${VIEW} ul[aria-label="Queued messages"] .ag-queued-text`;
+/** The messages that wait for the turn to end. */
+const QUEUE = `${VIEW} ul[aria-label="Queued messages"]`;
 
 /** What the agent tab says of its queue. */
 interface Queue extends Record<string, unknown> {
@@ -97,9 +97,43 @@ export const verbs = {
   /** Sends a message while the agent works: it waits for the end of the turn. */
   async queueUp(ctx: VerbContext, body: { message: string }): Promise<Queue & { queued: boolean }> {
     await send(ctx, body.message);
-    await see(ctx, QUEUED, "The message waits in the queue");
-    const now = await queue(ctx, "Read the queue", "(value) => value.waits.length > 0");
-    return { queued: now.turn && now.waits.join() === body.message, ...now };
+    // Others may wait before it.
+    const last = `(value) => value.waits.at(-1) === ${JSON.stringify(body.message)}`;
+    const now = await queue(ctx, "Read the queue", last);
+    return { queued: now.turn && now.waits.at(-1) === body.message, ...now };
+  },
+
+  /** Puts a message that waits in the text bar, changes it there and saves it. */
+  async change(
+    ctx: VerbContext,
+    body: { message: string; changed: string },
+  ): Promise<Queue & { changedIt: boolean }> {
+    const text = `Edit queued message: ${body.message}`;
+    await clickText(ctx, { within: QUEUE, candidates: "button", text }, "Take up the message");
+    await fill(ctx, FIELD, body.changed, "Change it");
+    await press(ctx, "Enter", "Save the change");
+    const now = await queue(
+      ctx,
+      "Read the queue",
+      `(value) => value.waits.join() === ${JSON.stringify(body.changed)}`,
+    );
+    return { changedIt: now.waits.join() === body.changed, ...now };
+  },
+
+  /** Takes a message out of the queue. */
+  async drop(ctx: VerbContext, body: { message: string }): Promise<Queue & { dropped: boolean }> {
+    const text = `Remove queued message: ${body.message}`;
+    await clickText(ctx, { within: QUEUE, candidates: "button", text }, "Remove the message");
+    const missing = `(value) => !value.waits.includes(${JSON.stringify(body.message)})`;
+    const now = await queue(ctx, "Read the queue", missing);
+    return { dropped: !now.waits.includes(body.message), ...now };
+  },
+
+  /** Has a message that waits sent at once: the agent is stopped for it. */
+  async sendNow(ctx: VerbContext, body: { message: string }): Promise<{ pressed: boolean }> {
+    const text = `Send queued message now: ${body.message}`;
+    await clickText(ctx, { within: QUEUE, candidates: "button", text }, "Send the message now");
+    return { pressed: true };
   },
 
   async stop(ctx: VerbContext): Promise<{ pressed: boolean }> {
@@ -132,6 +166,21 @@ export const verbs = {
     return { answered: found };
   },
 
+  /** Whether the agent answered one message before another. */
+  async answeredBefore(
+    ctx: VerbContext,
+    body: { first: string; second: string },
+  ): Promise<{ inOrder: boolean; agent: string[] }> {
+    const { all } = await agentSays(ctx, `Noted: ${body.second}`);
+    const [first, second] = [body.first, body.second].map((one) =>
+      all.agent.findIndex((said) => said.includes(`Noted: ${one}`)),
+    );
+    return {
+      inOrder: first !== undefined && first >= 0 && first < (second ?? -1),
+      agent: all.agent,
+    };
+  },
+
   /** How often a message of the user's is in the conversation. */
   async mine(
     ctx: VerbContext,
@@ -151,8 +200,12 @@ export const verbsMeta = {
   ask: { title: "Send the agent a message and wait for its answer" },
   says: { title: "Look for what the agent said" },
   queueUp: { title: "Send a message while the agent works" },
+  change: { title: "Change a message in the queue" },
+  drop: { title: "Take a message out of the queue" },
+  sendNow: { title: "Send a message of the queue at once" },
   stop: { title: "Stop the agent's turn" },
   held: { title: "Check that a message is held in the queue" },
   release: { title: "Send what the queue holds" },
+  answeredBefore: { title: "Read the order of two answers" },
   mine: { title: "Count a message in the conversation" },
 };
