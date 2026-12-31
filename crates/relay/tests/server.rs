@@ -589,3 +589,91 @@ async fn unknown_routes_are_a_json_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error.code, "not_found");
 }
+
+/// Sends a request, lets the daemon answer it, and returns the relay's reply.
+async fn answered_with(
+    server: &Server,
+    daemon: &mut Socket,
+    status: u16,
+    headers: &[(&str, &str)],
+) -> Response {
+    let router = server.relay.router();
+    let request = Request::get(format!("/m/{MACHINE}/api/x"))
+        .body(Body::empty())
+        .unwrap();
+    let pending = tokio::spawn(async move { router.oneshot(request).await.unwrap() });
+    let forwarded = next_request(daemon).await;
+    let response = ForwardedResponse {
+        id: forwarded.id,
+        status,
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        body: b"body".to_vec(),
+    };
+    reply(daemon, DaemonToRelay::Response(response)).await;
+    pending.await.unwrap()
+}
+
+/// The relay does not trust what a daemon sends to be valid HTTP.
+#[tokio::test]
+async fn an_answer_that_is_not_valid_http_does_not_reach_the_client_as_it_is() {
+    let server = start(with_secret()).await;
+    let mut daemon = registered(&server, MACHINE).await;
+
+    let response = answered_with(&server, &mut daemon, 42, &[]).await;
+    let (status, error) = error_of(response).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(error.code, "bad_gateway");
+    assert!(error.message.contains("invalid status"));
+
+    // Headers that cannot be sent, or are not the daemon's to set, are left
+    // out; the rest of the answer stands.
+    let headers = [
+        ("x-split", "a\r\nset-cookie: b"),
+        ("bad name", "a"),
+        ("transfer-encoding", "chunked"),
+        ("x-fine", "a"),
+    ];
+    let response = answered_with(&server, &mut daemon, 200, &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers["x-fine"], "a");
+    for dropped in ["x-split", "set-cookie", "bad name", "transfer-encoding"] {
+        assert!(!headers.contains_key(dropped), "{dropped}");
+    }
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"body");
+}
+
+/// The path is passed on as the client wrote it, so the id must be written
+/// as it is. Escaping it is not a second way to the same machine.
+#[tokio::test]
+async fn an_escaped_machine_id_is_not_a_route() {
+    let server = start(with_secret()).await;
+    let _daemon = registered(&server, MACHINE).await;
+    let escaped = MACHINE.replacen('m', "%6D", 1);
+    let request = Request::get(format!("/m/{escaped}/api/x"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, error) = error_of(call(&server, request).await).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error.code, "not_found");
+}
+
+/// Pings are how a daemon with nothing to say stays registered.
+#[tokio::test]
+async fn a_daemon_that_only_pings_stays_registered() {
+    let server = start(with_secret()).await;
+    let mut daemon = registered(&server, MACHINE).await;
+    daemon.send(Message::Ping("p".into())).await.unwrap();
+    let pong =
+        async { while !matches!(daemon.next().await.unwrap().unwrap(), Message::Pong(_)) {} };
+    tokio::time::timeout(Duration::from_secs(5), pong)
+        .await
+        .expect("a pong within 5s");
+    assert_eq!(server.relay.connected_machines(), 1);
+    let response = answered_with(&server, &mut daemon, 200, &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}

@@ -177,14 +177,8 @@ impl Service {
 
         probe_local_daemon(&local_url).await?;
 
-        self.stop();
-        // Only a directly supplied secret is kept in memory; one read from the
-        // environment is read again on the next connect.
-        *inner.secret.lock().unwrap() = if secret_env.is_none() {
-            secret.clone()
-        } else {
-            None
-        };
+        // Before the current link is stopped: if this fails, that link stays up
+        // and the status stays true.
         settings::save(
             &inner.ctx.data_dir,
             &Settings {
@@ -193,6 +187,15 @@ impl Service {
                 secret_env: secret_env.clone(),
             },
         )?;
+
+        self.stop();
+        // Only a directly supplied secret is kept in memory; one read from the
+        // environment is read again on the next connect.
+        *inner.secret.lock().unwrap() = if secret_env.is_none() {
+            secret.clone()
+        } else {
+            None
+        };
 
         let generation = inner.generation.load(Ordering::SeqCst);
         inner.update(generation, |status| {
@@ -408,8 +411,21 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+
     use super::*;
     use crate::EventBus;
+
+    /// Refuses connections: a low port, so the system never gives it to
+    /// anything that asks for a free one.
+    ///
+    /// Not a port that was bound and let go: a program that another test
+    /// starts at that moment can inherit the listening socket and keep it
+    /// open. Nor one that is bound without listening: macOS leaves a
+    /// connection to that waiting instead of refusing it.
+    pub(super) const NOTHING_LISTENS_HERE: &str = "127.0.0.1:1";
 
     fn service() -> (Service, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
@@ -557,10 +573,7 @@ mod tests {
     #[tokio::test]
     async fn connect_fails_when_the_local_daemon_is_unreachable() {
         let (service, _tmp) = service();
-        // Bind then drop, to get a port nothing is listening on.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let local = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let local = format!("http://{NOTHING_LISTENS_HERE}");
 
         let request = ConnectRequest {
             relay_url: Some("http://127.0.0.1:9".into()),
@@ -575,5 +588,99 @@ mod tests {
     async fn disconnect_when_not_connected_is_harmless() {
         let (service, _tmp) = service();
         assert_eq!(service.disconnect().state, RelayState::Disconnected);
+    }
+
+    /// Something that answers every request with `status` and nothing else.
+    async fn answering(status: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let answer =
+                    format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn connect_refuses_a_local_url_that_is_some_other_server() {
+        let (service, _tmp) = service();
+        let request = ConnectRequest {
+            relay_url: Some("http://127.0.0.1:1".into()),
+            ..Default::default()
+        };
+        let local = answering("404 Not Found").await;
+        let error = service.connect(request, &local).await.unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)));
+        let message = error.to_string();
+        assert!(
+            message.contains("does not look like this daemon (it answered 404"),
+            "{message}"
+        );
+        assert_eq!(service.status().state, RelayState::Disconnected);
+    }
+
+    /// A link task on its way out must not overwrite what its successor, or a
+    /// disconnect, has already reported.
+    #[tokio::test]
+    async fn a_replaced_link_can_no_longer_change_the_status() {
+        let (service, _tmp) = service();
+        let old = service.inner.generation.load(Ordering::SeqCst);
+        service.disconnect();
+        let mut events = service.inner.ctx.events.subscribe();
+
+        service
+            .inner
+            .update(old, |status| status.state = RelayState::Connected);
+        assert_eq!(service.status().state, RelayState::Disconnected);
+        assert!(events.try_recv().is_err(), "nothing was published");
+    }
+
+    /// When the settings cannot be saved, `connect` fails and changes nothing:
+    /// a link that is up stays up, and the status stays true.
+    #[tokio::test]
+    async fn a_connect_that_cannot_be_saved_leaves_the_current_link_alone() {
+        let (service, tmp) = service();
+        let local = answering("401 Unauthorized").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = ConnectRequest {
+            relay_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        service.connect(request.clone(), &local).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut relay = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while service.status().state != RelayState::Connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // A file where the settings directory should be.
+        std::fs::remove_dir_all(tmp.path().join("relay")).unwrap();
+        std::fs::write(tmp.path().join("relay"), "").unwrap();
+        assert!(matches!(
+            service.connect(request, &local).await,
+            Err(Error::Io(_))
+        ));
+
+        assert_eq!(service.status().state, RelayState::Connected);
+        // The link still answers, so it really is connected.
+        relay
+            .send(Message::Ping("still there?".into()))
+            .await
+            .unwrap();
+        let answered = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(Ok(message)) = relay.next().await {
+                if matches!(message, Message::Pong(_)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .expect("an answer or an end in time");
+        assert!(answered, "the link was dropped");
     }
 }

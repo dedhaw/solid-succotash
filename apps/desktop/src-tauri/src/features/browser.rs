@@ -400,6 +400,12 @@ pub fn navigation_allowed(url: &Url, dev_url: Option<&Url>) -> bool {
     }
 }
 
+/// Whether a window a page tries to open may become a browser tab: only a web
+/// address the page could also have navigated to.
+fn opens_as_tab(url: &Url, dev_url: Option<&Url>) -> bool {
+    matches!(url.scheme(), "http" | "https") && navigation_allowed(url, dev_url)
+}
+
 /// True for a dotted version number such as `18.5` or `26.0.1`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_version(text: &str) -> bool {
@@ -434,7 +440,9 @@ mod native {
     };
     use url::Url;
 
-    use super::{label_for, navigation_allowed, normalize_url, Action, Bounds, LABEL_PREFIX};
+    use super::{
+        label_for, navigation_allowed, normalize_url, opens_as_tab, Action, Bounds, LABEL_PREFIX,
+    };
 
     /// The dev server's URL in a dev build, where Tauri treats it as the app.
     fn dev_url(app: &AppHandle) -> Option<Url> {
@@ -552,9 +560,7 @@ mod native {
             // Pages never get a native window of their own; the UI is asked to
             // open the address as a tab, where it is validated like any other.
             .on_new_window(move |target, _| {
-                if navigation_allowed(&target, new_window_dev.as_ref())
-                    && matches!(target.scheme(), "http" | "https")
-                {
+                if opens_as_tab(&target, new_window_dev.as_ref()) {
                     on_new("browser:new-tab", json!({ "url": target.as_str() }));
                 }
                 NewWindowResponse::Deny
@@ -998,5 +1004,129 @@ mod tests {
         assert!(with(json!({ "x": 0, "y": 0, "width": 10 })).is_err());
         assert!(with(json!({ "x": "0", "y": 0, "width": 10, "height": 10 })).is_err());
         assert!(with(json!({ "x": 0, "y": 0, "width": 10, "height": 10, "z": 1 })).is_err());
+    }
+
+    #[test]
+    fn no_capability_covers_a_remote_page() {
+        // Tauri lets a remote origin call commands only if a capability has a
+        // `remote` entry. That none has is what keeps pages shown here out.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("remote"), "{}", path.display());
+            checked += 1;
+        }
+        assert!(checked > 0);
+        // Capabilities can also be written inline in the app's config.
+        let conf: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(conf["app"]["security"].get("capabilities"), None);
+    }
+
+    #[test]
+    fn a_page_may_open_only_web_addresses_as_tabs() {
+        let dev = dev();
+        let opens = |text: &str| opens_as_tab(&Url::parse(text).unwrap(), Some(&dev));
+        assert!(opens("https://example.com/next"));
+        assert!(opens("http://localhost:3000/"));
+        // Fine inside a page's own frames, but not as a tab.
+        assert!(!opens("about:blank"));
+        assert!(!opens("data:text/html,hi"));
+        assert!(!opens("blob:https://example.com/0c1d"));
+        // Never the app itself or another program.
+        assert!(!opens("http://127.0.0.1:1420/"));
+        assert!(!opens("https://tauri.localhost/"));
+        assert!(!opens("tauri://localhost/index.html"));
+        assert!(!opens("file:///etc/passwd"));
+        assert!(!opens("mailto:someone@example.com"));
+    }
+
+    #[test]
+    fn other_spellings_of_loopback_do_not_reach_the_app() {
+        let dev = dev();
+        for input in [
+            "http://[::ffff:127.0.0.1]:1420",
+            "http://[::ffff:0.0.0.0]:1420",
+            "http://[::]:1420",
+            "http://127.1:1420",
+            "http://2130706433:1420",
+            "http://127.8.9.1:1420",
+            "http://LOCALHOST.:1420",
+        ] {
+            let error = normalize_url(input, Some(&dev)).unwrap_err();
+            assert!(error.contains("Workspace app itself"), "{input}: {error}");
+        }
+        // Another machine that happens to use the dev server's port.
+        assert!(normalize_url("http://[2001:db8::1]:1420", Some(&dev)).is_ok());
+        assert!(normalize_url("http://notlocalhost:1420", Some(&dev)).is_ok());
+    }
+
+    #[test]
+    fn a_dev_url_without_a_host_blocks_only_tauris_own_hosts() {
+        let dev = Url::parse("data:,dev").unwrap();
+        assert!(normalize_url("localhost:1420", Some(&dev)).is_ok());
+        assert!(normalize_url("http://tauri.localhost", Some(&dev)).is_err());
+    }
+
+    #[test]
+    fn a_bad_port_is_not_an_address() {
+        for input in ["localhost:99999", "example.com:123456", "localhost:80a"] {
+            assert!(normalize_url(input, None).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn addresses_are_accepted_up_to_the_length_limit() {
+        let host = "example.com/";
+        let longest = format!("{host}{}", "a".repeat(MAX_URL_LEN - host.len()));
+        assert!(normalize_url(&longest, None).is_ok());
+        assert!(normalize_url(&format!("{longest}a"), None)
+            .unwrap_err()
+            .contains("too long"));
+    }
+
+    #[test]
+    fn bounds_that_are_not_numbers_are_refused() {
+        // JSON cannot carry these, but `validated` is what native code trusts.
+        let ok = Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(Bounds { x: bad, ..ok }.validated().is_err(), "{bad}");
+            assert!(Bounds { height: bad, ..ok }.validated().is_err(), "{bad}");
+        }
+        assert_eq!(ok.validated(), Ok(ok));
+    }
+
+    #[test]
+    fn tabs_can_live_in_every_window_the_app_opens() {
+        use crate::features::windows::{label_for as window_label_for, main_label, Kind};
+
+        let longest = "x".repeat(64);
+        for window in [
+            main_label(1),
+            main_label(12),
+            window_label_for(Kind::Panel, "browser", 1),
+            window_label_for(Kind::Widget, &longest, u32::MAX),
+        ] {
+            assert_eq!(
+                parse_action("close_all", &json!({ "window": window })),
+                Ok(Action::CloseAll {
+                    window: window.clone()
+                })
+            );
+            // `close_all` closes by prefix: it must never match the app's own.
+            assert!(!window.starts_with(LABEL_PREFIX), "{window}");
+        }
+        for window in ["", &"x".repeat(129)] {
+            assert!(parse_action("close_all", &json!({ "window": window })).is_err());
+        }
     }
 }

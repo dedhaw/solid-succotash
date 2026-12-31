@@ -332,6 +332,29 @@ mod tests {
         std::env::temp_dir().join(format!("workspace-{name}-{}", uuid::Uuid::new_v4()))
     }
 
+    /// The daemon's whole response to one request.
+    #[cfg(desktop)]
+    fn get(info: &DaemonInfo, path: &str, token: Option<&str>) -> String {
+        use std::io::{Read, Write};
+
+        let address = info.url.strip_prefix("http://").unwrap();
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let authorization = token.map_or(String::new(), |token| {
+            format!("Authorization: Bearer {token}\r\n")
+        });
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\n{authorization}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
     #[cfg(desktop)]
     #[test]
     fn daemon_that_cannot_use_its_data_dir_fails_at_launch() {
@@ -353,24 +376,49 @@ mod tests {
     #[cfg(desktop)]
     #[test]
     fn daemon_answers_on_the_url_it_reports() {
-        use std::io::{Read, Write};
-
         let dir = temp_dir("daemon");
         let (info, _core) = start_embedded_daemon(dir.clone()).unwrap();
         assert_eq!(info.token.len(), 32);
 
-        let address = info.url.strip_prefix("http://").unwrap();
-        let mut stream = std::net::TcpStream::connect(address).unwrap();
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .unwrap();
-        stream
-            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
+        let response = get(&info, "/health", None);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn only_the_token_of_this_launch_opens_the_daemon() {
+        let dirs = [temp_dir("first"), temp_dir("second")];
+        let (first, _first_core) = start_embedded_daemon(dirs[0].clone()).unwrap();
+        let (second, _second_core) = start_embedded_daemon(dirs[1].clone()).unwrap();
+        // Loopback only, and each launch on its own port with its own token.
+        assert!(first.url.starts_with("http://127.0.0.1:"), "{}", first.url);
+        assert_ne!(first.url, second.url);
+        assert_ne!(first.token, second.token);
+
+        let status = |token| {
+            let response = get(&first, "/api/terminal", token);
+            response.split(' ').nth(1).unwrap_or_default().to_string()
+        };
+        assert_eq!(status(Some(&first.token)), "200");
+        assert_eq!(status(None), "401");
+        assert_eq!(status(Some(&second.token)), "401");
+
+        for dir in dirs {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn daemon_info_has_the_fields_the_ui_reads() {
+        let info = DaemonInfo {
+            url: "http://127.0.0.1:7433".into(),
+            token: "secret".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(info).unwrap(),
+            serde_json::json!({ "url": "http://127.0.0.1:7433", "token": "secret" })
+        );
     }
 }

@@ -8,6 +8,7 @@ import type { History, Notification, Settings } from "./types";
 
 const mocks = vi.hoisted(() => ({
   handlers: [] as ((event: DaemonEvent) => void)[],
+  daemonChanged: () => {},
   api: vi.fn(),
   isTauri: vi.fn(),
   isPermissionGranted: vi.fn(),
@@ -27,7 +28,10 @@ vi.mock("../../lib/events", () => ({
 vi.mock("../../lib/daemon", () => ({
   api: mocks.api,
   isTauri: mocks.isTauri,
-  onDaemonChange: () => () => {},
+  onDaemonChange: (listener: () => void) => {
+    mocks.daemonChanged = listener;
+    return () => {};
+  },
 }));
 
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -182,6 +186,16 @@ describe("notification settings", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("shows the other daemon's settings and history when the window moves to it", async () => {
+    render(<Panel />);
+    expect(await screen.findByRole("checkbox", { name: "Play a sound" })).toBeChecked();
+    settings = { agents: false, terminals: "all", sound: false };
+    history = [item({ title: "gemini finished in docs" })];
+    act(() => mocks.daemonChanged());
+    expect(await screen.findByText("gemini finished in docs")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Play a sound" })).not.toBeChecked();
+  });
+
   it("follows settings changed on another device", async () => {
     render(<Panel />);
     const sound = await screen.findByRole("checkbox", { name: "Play a sound" });
@@ -296,6 +310,15 @@ describe("recent notifications", () => {
     expect(rows[1]).toHaveTextContent("Success: claude finished in feat-login");
     expect(rows[1]).toHaveTextContent("5 min ago");
     expect(screen.getByRole("heading", { name: "Recent (1 unread)" })).toBeInTheDocument();
+  });
+
+  it("gives the date of what happened more than an hour ago", async () => {
+    history = [item({ ts_ms: new Date(2026, 2, 14, 15, 9).getTime() })];
+    render(<Panel />);
+    const row = await screen.findByRole("listitem");
+    expect(row).toHaveTextContent(/14/);
+    expect(row).toHaveTextContent(/09/);
+    expect(row).not.toHaveTextContent(/ago|Just now/);
   });
 
   it("marks everything read", async () => {

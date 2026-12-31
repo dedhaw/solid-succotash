@@ -48,6 +48,17 @@ test-all: ## Run fast and slow tests (what production checks run)
 	cargo test -- --include-ignored
 	npm run test:all
 
+.PHONY: coverage coverage-rust coverage-web
+coverage: coverage-rust coverage-web ## Measure line coverage of all fast and slow tests
+
+coverage-rust: ## Rust line coverage (needs cargo-llvm-cov)
+	@command -v cargo-llvm-cov >/dev/null || { echo "cargo-llvm-cov is missing. Run: rustup component add llvm-tools-preview && cargo install cargo-llvm-cov --locked"; exit 1; }
+	cargo llvm-cov --html -- --include-ignored
+	cargo llvm-cov report
+
+coverage-web: ## UI line coverage (report in apps/desktop/coverage)
+	npm run test:coverage
+
 # The Tauri crate is not a default workspace member (it is slow and embeds the
 # built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
 # CI checks it on macOS after a merge, not on pull requests.

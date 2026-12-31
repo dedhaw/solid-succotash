@@ -36,8 +36,10 @@ beforeEach(() => {
 });
 
 describe("MarkdownEditor", () => {
-  it("opens rendered, without marks, and changes nothing", () => {
+  it("opens rendered, without marks, and changes nothing", async () => {
     const { container, onChange, lines } = show();
+    // On a busy machine the first parse runs out of time and ends in the background.
+    await waitFor(() => expect(container.querySelector("td strong")).toBeInTheDocument());
     expect(lines()).toContain("Title");
     expect(lines()).toContain("Some bold and a link.");
     expect(container.querySelector(".md-h1")).toHaveTextContent("Title");

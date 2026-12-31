@@ -329,3 +329,88 @@ describe("a pop-out", () => {
     expect(popOut.shell().activeWorktree).toBe("/code/app-cart");
   });
 });
+
+describe("saved state other windows and launches wrote", () => {
+  const read = () => JSON.parse(localStorage.getItem("workspace.layout") ?? "{}");
+
+  it("reads each open repository once, and none from a value that is no list", async () => {
+    localStorage.setItem(
+      "workspace.layout",
+      JSON.stringify({
+        repos: {},
+        open: {
+          [A]: [
+            { path: "/code/app", recent: ["/code/app-login", 3, ""] },
+            { path: "/code/app", recent: ["/code/app"] },
+            { path: "/code/site", recent: "blog" },
+          ],
+          [B]: "everything",
+        },
+      }),
+    );
+    const again = await openWindow({ url: A });
+    expect(again.workspace().openRepos).toEqual(["/code/app", "/code/site"]);
+    again.list(APP, SITE);
+    // The first entry's last workspace, without what is no path.
+    again.workspace().openRepo("r1");
+    expect(again.workspace().workspaceId).toBe("/code/app-login");
+    again.switchTo({ url: B });
+    expect(again.workspace().openRepos).toEqual([]);
+  });
+
+  it("two first windows at once keep each other's repositories and choices", async () => {
+    // Two tabs of a browser on the same daemon: neither opened the other.
+    const one = await openWindow({ url: A });
+    one.list(APP, SITE);
+    one.workspace().openRepo("r1");
+    const two = await openWindow({ url: A });
+    two.list(APP, SITE);
+    two.workspace().openRepo("r2");
+    two.workspace().openTab("term", { ref: "t-site" });
+    two.workspace().setTrayOpen(false);
+
+    one.workspace().openTab("term", { ref: "t-app" });
+    one.workspace().setSidebarOpen(false);
+    const saved = read();
+    expect(JSON.stringify(saved.repos[`${A}|/code/app`])).toContain("t-app");
+    expect(JSON.stringify(saved.repos[`${A}|/code/site`])).toContain("t-site");
+    expect(saved).toMatchObject({ trayOpen: false, sidebarOpen: false });
+  });
+
+  it("a tray handed back to the window's size is not remembered as a choice", async () => {
+    const first = await openWindow({ url: A });
+    first.workspace().setTrayOpen(true);
+    expect((await openWindow({ url: A })).workspace().trayOpen).toBe(true);
+    first.workspace().setTrayOpen(null);
+    expect(read()).not.toHaveProperty("trayOpen");
+    expect((await openWindow({ url: A })).workspace().trayOpen).toBeNull();
+  });
+
+  it("goes on for this session when nothing can be stored", async () => {
+    const first = await openWindow({ url: A });
+    first.list(APP, SITE);
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    first.workspace().openRepo("r1");
+    first.workspace().openTab("term", { ref: "t1" });
+    first.workspace().setSidebarOpen(false);
+    expect(full).toHaveBeenCalled();
+    full.mockRestore();
+    expect(first.workspace().repo?.id).toBe("r1");
+    expect(first.workspace().panes[0]?.tabs).toHaveLength(2);
+    expect(first.workspace().sidebarOpen).toBe(false);
+  });
+
+  it("a pop-out that removes a repository leaves what shows to its window", async () => {
+    await workedInBoth();
+    const saved = localStorage.getItem("workspace.layout");
+    const popOut = await openWindow({ url: A }, "?view=worktrees");
+    popOut.list(APP, SITE);
+    const { leaveRepo } = await import("./store");
+    leaveRepo("/code/app", ["/code/app-login"]);
+    popOut.workspace().closeRepo();
+    expect(popOut.shell().activeWorktree).toBe("/code/app-login");
+    expect(localStorage.getItem("workspace.layout")).toBe(saved);
+  });
+});

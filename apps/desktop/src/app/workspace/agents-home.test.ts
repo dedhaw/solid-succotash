@@ -312,6 +312,17 @@ describe("a draft becomes its worktree from what the lists say", () => {
     expect(draftWorktreeAnnounced("c1", "/code/app-cart")).toBe(true);
   });
 
+  it("only once its repository can be read again", () => {
+    const chat = chatSession({ worktree: "/code/app", spawned: ["/code/app-cart"] });
+    store().syncDaemon([{ ...WITH_CART, error: "git: index.lock exists" }, SITE], null);
+    store().syncChats([chat]);
+    expect(draftBecame("draft:1")).toBeUndefined();
+    expect(store().workspaceId).toBe("draft:1");
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+    expect(store().workspaceId).toBe("/code/app-cart");
+  });
+
   it("goes with its pinned tab though another repository was on screen", () => {
     store().openTab("agent", { ws: "draft:1", fresh: true, ref: "c1" });
     store().openRepo("r2");
@@ -527,5 +538,67 @@ describe("selecting a workspace with another workspace's agent tab in front", ()
     store().selectWorkspace("/code/app");
     store().selectWorkspace("/code/app-login");
     expect(front()?.kind).toBe("term");
+  });
+});
+
+describe("an agent whose workspace goes away", () => {
+  const born = () => {
+    const draft = store().newDraft() ?? "";
+    store().noteDraftChat(draft, "c1");
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(store().resolveDraft(draft, "/code/app-cart")).toBe(true);
+    expect(draftWorktreeOfChat("c1")).toBe("/code/app-cart");
+  };
+
+  it("belongs where it was started again once its worktree is not listed", () => {
+    born();
+    store().syncDaemon([APP, SITE], null);
+    expect(draftWorktreeOfChat("c1")).toBeUndefined();
+    expect(homeOf({ id: "c1", worktree: "/code/app" })).toBe("/code/app");
+  });
+
+  it("and at once when the worktree is closed here, with its status override", () => {
+    born();
+    store().setWorkspaceStatus("/code/app-cart", "needs");
+    store().setWorkspaceStatus("/code/app-login", "working");
+    leaveWorktree("/code/app-cart/");
+    expect(draftWorktreeOfChat("c1")).toBeUndefined();
+    // Recomputed from what is left: only the closed one's override went.
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(row("/code/app-cart")?.status).toBe("idle");
+    expect(row("/code/app-login")?.status).toBe("working");
+  });
+
+  it("leaves no parked tab pinned to it", () => {
+    store().syncDaemon([WITH_CART, SITE], null);
+    store().openTab("agent", { ws: "/code/app-cart", fresh: true, ref: "c1" });
+    store().selectWorkspace("/code/app-login");
+    store().syncDaemon([APP, SITE], null);
+    const parked = store().parked["/code/app"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(parked).toHaveLength(2);
+    expect(parked.every((tab) => tab.ws == null && tab.ref === undefined)).toBe(true);
+  });
+});
+
+describe("what the daemon's lists say of an agent", () => {
+  it("names its home for an event that only names where it started", () => {
+    store().syncChats([chatSession({ worktree: "/code/app", home: "/code/app-login" })]);
+    const event = { id: "c1", worktree: "/code/app" };
+    expect(homeOfAgent({ kind: "chat", ...event })).toBe("/code/app-login");
+    // A terminal session with the same id is another agent.
+    expect(homeOfAgent({ kind: "terminal", ...event })).toBe("/code/app");
+  });
+
+  it("names the newest of two agents that made a worktree as the one that opened it", () => {
+    store().syncDaemon([WITH_CART, SITE], [terminal("/code/app", ["/code/app-cart"])]);
+    store().syncChats([
+      chatSession({ worktree: "/code/app", started_at_ms: 9, spawned: ["/code/app-cart"] }),
+    ]);
+    expect(row("/code/app-cart")?.opener).toBe("codex");
+  });
+
+  it("shows a status it does not know, from a newer daemon, as idle", () => {
+    store().syncChats([chatSession({ status: "dreaming" as never })]);
+    expect(row("/code/app-login")).toMatchObject({ status: "idle", harness: "codex" });
   });
 });

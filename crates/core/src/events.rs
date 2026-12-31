@@ -63,4 +63,13 @@ mod tests {
     fn publishing_without_subscribers_does_not_panic() {
         EventBus::new().publish("x", "y", ());
     }
+
+    #[tokio::test]
+    async fn every_clone_of_a_bus_is_the_same_bus() {
+        let bus = EventBus::default();
+        let mut rx = bus.clone().subscribe();
+        bus.clone().publish("fs", "changed", ());
+        assert_eq!(rx.recv().await.unwrap().topic, "fs");
+        assert!(rx.try_recv().is_err(), "published once, received once");
+    }
 }

@@ -18,17 +18,43 @@ const fake = vi.hoisted(() => ({
   observers: [] as (() => void)[],
   /** What the component asked xterm to run before it handles a key. */
   keys: null as ((event: KeyboardEvent) => boolean) | null,
+  /** The newest terminal, for what xterm itself would do with it. */
+  term: null as null | {
+    options: {
+      theme?: { background?: string };
+      fontFamily?: string;
+      linkHandler?: { activate: (event: unknown, url: string) => void };
+    };
+    calls: string[];
+    selection: string;
+    data: ((text: string) => void)[];
+    binary: ((text: string) => void)[];
+  },
+  /** The user clicked an address found in the output. */
+  openFound: null as ((event: unknown, url: string) => void) | null,
 }));
 
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(open: (event: unknown, url: string) => void) {
+      fake.openFound = open;
+    }
+  },
+}));
 vi.mock("@xterm/xterm", () => {
   type Listener = (size: { cols: number; rows: number }) => void;
   const subscription = { dispose: () => {} };
   class Terminal {
     cols = 80;
     rows = 24;
-    options = {};
+    calls: string[] = [];
+    selection = "";
+    data: ((text: string) => void)[] = [];
+    binary: ((text: string) => void)[] = [];
+    constructor(readonly options: Record<string, unknown>) {
+      fake.term = this;
+    }
     private listeners: Listener[] = [];
     loadAddon(addon: { activate?: (terminal: Terminal) => void }) {
       addon.activate?.(this);
@@ -43,11 +69,32 @@ vi.mock("@xterm/xterm", () => {
       this.rows = rows;
       for (const listener of this.listeners) listener({ cols, rows });
     }
-    onData = () => subscription;
+    onData(listener: (text: string) => void) {
+      this.data.push(listener);
+      return subscription;
+    }
     attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
       fake.keys = handler;
     }
-    onBinary = () => subscription;
+    onBinary(listener: (text: string) => void) {
+      this.binary.push(listener);
+      return subscription;
+    }
+    write(data: string) {
+      this.calls.push(`write:${data}`);
+    }
+    reset() {
+      this.calls.push("reset");
+    }
+    focus() {
+      this.calls.push("focus");
+    }
+    paste(text: string) {
+      this.calls.push(`paste:${text}`);
+    }
+    getSelection() {
+      return this.selection;
+    }
     open() {}
     dispose() {}
   }
@@ -219,6 +266,146 @@ describe("Xterm", () => {
     const { size, onResize } = mount();
     expect(onResize.mock.calls).toEqual([[120, 40]]);
     expect(size()).toEqual({ cols: 120, rows: 40 });
+  });
+
+  it("passes on what it is told to do, and nothing once it is gone", () => {
+    const handle = createRef<XtermHandle>();
+    const { unmount } = render(
+      <Xterm ref={handle} label="Terminal: zsh" onInput={() => {}} onResize={() => {}} />,
+    );
+    const xterm = handle.current;
+    xterm?.reset();
+    xterm?.write("hello");
+    xterm?.paste("/tmp/a b.png");
+    xterm?.focus();
+    const calls = ["reset", "write:hello", "paste:/tmp/a b.png", "focus"];
+    expect(fake.term?.calls).toEqual(calls);
+
+    unmount();
+    // Output that was still on its way when the tab closed.
+    xterm?.write("late");
+    xterm?.fit();
+    expect(fake.term?.calls).toEqual(calls);
+    expect(xterm?.size()).toBeNull();
+  });
+
+  it("sends typed text as UTF-8 and binary reports a byte for each character", () => {
+    const onInput = vi.fn();
+    render(<Xterm label="Terminal: zsh" onInput={onInput} onResize={() => {}} />);
+    for (const type of fake.term?.data ?? []) type("é");
+    // A mouse report past column 95 has characters above 127 in it.
+    for (const send of fake.term?.binary ?? []) send("\x1b[M \xe9!");
+    expect(onInput.mock.calls.map(([bytes]) => [...bytes])).toEqual([
+      [0xc3, 0xa9],
+      [0x1b, 0x5b, 0x4d, 0x20, 0xe9, 0x21],
+    ]);
+  });
+
+  it("opens links it found and links a program marked, through the latest callback", () => {
+    const first = vi.fn();
+    const latest = vi.fn();
+    const view = (onLink: (url: string) => void) => (
+      <Xterm label="Terminal: zsh" onInput={() => {}} onResize={() => {}} onLink={onLink} />
+    );
+    const { rerender } = render(view(first));
+    rerender(view(latest));
+    fake.openFound?.({}, "http://localhost:3000");
+    fake.term?.options.linkHandler?.activate({}, "https://example.com/pr/1");
+    expect(latest.mock.calls).toEqual([["http://localhost:3000"], ["https://example.com/pr/1"]]);
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it("takes its colours from the page, again when the system's theme changes", () => {
+    const system = new EventTarget();
+    vi.stubGlobal("matchMedia", () => system);
+    document.documentElement.style.setProperty("--surf", "#101010");
+    try {
+      const { unmount } = render(
+        <Xterm label="Terminal: zsh" onInput={() => {}} onResize={() => {}} />,
+      );
+      expect(fake.term?.options.theme?.background).toBe("#101010");
+      document.documentElement.style.setProperty("--surf", "#fafafa");
+      system.dispatchEvent(new Event("change"));
+      expect(fake.term?.options.theme?.background).toBe("#fafafa");
+
+      unmount();
+      document.documentElement.style.setProperty("--surf", "#101010");
+      system.dispatchEvent(new Event("change"));
+      expect(fake.term?.options.theme?.background).toBe("#fafafa");
+    } finally {
+      document.documentElement.style.removeProperty("--surf");
+    }
+  });
+
+  describe("a font that arrives late", () => {
+    /** The page's fonts, with "Geist Mono" not fetched yet. */
+    function fonts() {
+      let arrive = () => {};
+      const load = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            arrive = resolve;
+          }),
+      );
+      const set = { status: "loaded", check: () => false, load, ready: Promise.resolve() };
+      Object.defineProperty(document, "fonts", { configurable: true, value: set });
+      return { load, arrive: () => act(async () => arrive()) };
+    }
+
+    beforeEach(() => {
+      document.documentElement.style.setProperty("--font-mono", "Geist Mono");
+      fake.width = 800;
+      fake.height = 480;
+    });
+
+    afterEach(() => {
+      document.documentElement.style.removeProperty("--font-mono");
+      Reflect.deleteProperty(document, "fonts");
+    });
+
+    it("measures the cells again and tells the process its new size", async () => {
+      const late = fonts();
+      const { onResize } = mount();
+      expect(late.load).toHaveBeenCalledWith("12.5px Geist Mono");
+      expect(onResize.mock.calls).toEqual([[80, 24]]);
+      // The real font is narrower than the one that stood in for it.
+      fake.proposed = { cols: 96, rows: 24 };
+      await late.arrive();
+      // Another family name is what makes xterm measure again.
+      expect(fake.term?.options.fontFamily).toBe("Geist Mono, monospace");
+      expect(onResize.mock.calls).toEqual([
+        [80, 24],
+        [96, 24],
+      ]);
+    });
+
+    it("changes nothing when the terminal went away first", async () => {
+      const late = fonts();
+      const { unmount } = render(
+        <Xterm label="Terminal: zsh" onInput={() => {}} onResize={() => {}} />,
+      );
+      unmount();
+      await late.arrive();
+      expect(fake.term?.options.fontFamily).toBe("Geist Mono");
+    });
+  });
+
+  it("puts the selection on the clipboard with Ctrl+Shift+C, and sends nothing", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+    const onInput = vi.fn();
+    render(<Xterm label="Terminal: zsh" onInput={onInput} onResize={() => {}} />);
+    const copy = () =>
+      fake.keys?.(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true }));
+
+    // Nothing selected: the clipboard keeps what it has.
+    expect(copy()).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
+    if (fake.term) fake.term.selection = "cargo test";
+    expect(copy()).toBe(false);
+    expect(writeText.mock.calls).toEqual([["cargo test"]]);
+    expect(onInput).not.toHaveBeenCalled();
   });
 
   describe("Shift+Enter", () => {

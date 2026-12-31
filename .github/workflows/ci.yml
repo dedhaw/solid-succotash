@@ -41,6 +41,8 @@ jobs:
         run: scripts/affected.test.sh
       - name: Check the run-local-rerun script
         run: scripts/run-local-rerun.test.sh
+      - name: Check the CI guard
+        run: scripts/ci-guard.test.sh
       # Here, not in the UI job: this job runs on every change, and the UI job
       # is skipped when a change needs no UI tests (a Makefile edit, say).
       - name: Every command here has a make target

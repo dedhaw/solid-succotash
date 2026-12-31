@@ -1080,6 +1080,8 @@ async fn connect_validates_its_input() {
     let cases = [
         // (body, extra header, expected fragment of the message)
         ("{ not json", None, "invalid JSON"),
+        // No body: connect again with what is saved, and nothing is.
+        ("", Some(("host", "127.0.0.1:9")), "relay_url is required"),
         ("{}", Some(("host", "127.0.0.1:9")), "relay_url is required"),
         (
             r#"{"relay_url":"ftp://relay.example"}"#,

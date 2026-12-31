@@ -138,6 +138,11 @@ on a real timer (a timeout, a reconnect backoff). Mark it:
 Every feature should keep at least one fast test of its main path, so a pull
 request still catches a broken feature.
 
+`make coverage` measures which lines the fast and slow tests reach
+(`make coverage-rust` or `make coverage-web` for one side; the Rust one needs
+`cargo-llvm-cov`). It is a way to find untested behaviour, not a check: CI does
+not run it and there is no minimum.
+
 ### Only the tests a change needs
 
 A pull request does not run the whole fast suite. `scripts/affected.sh` looks

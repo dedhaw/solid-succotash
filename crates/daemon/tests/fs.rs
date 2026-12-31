@@ -506,3 +506,47 @@ async fn an_image_is_served_as_an_image_and_nothing_else_is() {
         assert_eq!(headers["content-type"], "application/json", "{path}");
     }
 }
+
+#[tokio::test]
+async fn saving_a_file_that_was_deleted_meanwhile_is_a_conflict() {
+    let h = harness();
+    let path = "src/main.rs";
+    let (_, file) = h
+        .get("/api/fs/file", &[("root", h.root()), ("path", path)])
+        .await;
+    std::fs::remove_file(h.root.join(path)).unwrap();
+
+    let save = json!({
+        "root": h.root(),
+        "path": path,
+        "content": "mine",
+        "expected_modified_ms": file["modified_ms"],
+    });
+    let (status, error) = h.call(Method::PUT, "/api/fs/file", &[], Some(save)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "conflict");
+    assert_eq!(
+        error["message"],
+        "src/main.rs was deleted on disk since it was opened"
+    );
+    assert!(!h.root.join(path).exists(), "it was not brought back");
+}
+
+/// A connection that breaks in the middle of the upload.
+#[tokio::test]
+async fn a_dropped_file_that_arrives_in_part_is_refused() {
+    let h = harness();
+    let parts = [
+        Ok(b"half".to_vec()),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    let request = Request::post("/api/fs/drop?name=a.png")
+        .body(Body::from_stream(futures_util::stream::iter(parts)))
+        .unwrap();
+    let response = h.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error["code"], "invalid");
+    assert_eq!(error["message"], "the file could not be read");
+}

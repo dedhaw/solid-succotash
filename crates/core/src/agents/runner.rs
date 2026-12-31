@@ -335,4 +335,98 @@ mod tests {
             None
         );
     }
+
+    #[tokio::test]
+    async fn a_version_or_status_command_that_cannot_answer_is_none() {
+        let runner = SystemRunner::default();
+        let sh_path = Path::new("/bin/sh");
+        let first_line = |script: &'static str| {
+            let runner = &runner;
+            async move { runner.first_line(sh_path, &sh(script)).await }
+        };
+        assert_eq!(
+            first_line("echo; echo tool 1.2").await.as_deref(),
+            Some("tool 1.2")
+        );
+        assert_eq!(first_line("echo tool 1.2; exit 1").await, None);
+        assert_eq!(first_line("echo oops >&2").await, None);
+
+        assert_eq!(runner.exit_code(sh_path, &sh("exit 7")).await, Some(7));
+        // Killed: not an exit code, so not "signed out".
+        assert_eq!(runner.exit_code(sh_path, &sh("kill -9 $$")).await, None);
+
+        // Uninstalled between being found and being run.
+        let gone = Path::new("/nonexistent-dir/agent");
+        assert_eq!(runner.first_line(gone, &[]).await, None);
+        assert_eq!(runner.exit_code(gone, &[]).await, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "slow"]
+    async fn a_version_or_status_command_that_hangs_is_given_up() {
+        let runner = SystemRunner::new();
+        let args = sh("echo early; exec sleep 600");
+        let (line, code) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(
+                runner.first_line(Path::new("/bin/sh"), &args),
+                runner.exit_code(Path::new("/bin/sh"), &args),
+            )
+        })
+        .await
+        .expect("neither is waited for");
+        assert_eq!((line, code), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_listing_command_that_cannot_start_or_leaves_early_is_no_answer() {
+        let runner = SystemRunner::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            time: Duration::from_secs(20),
+            bytes: 4096,
+        };
+        let shell = Path::new("/bin/sh");
+        let gone = tmp.path().join("gone");
+        let any = |_: &str| true;
+        for (program, cwd) in [(gone.as_path(), tmp.path()), (shell, gone.as_path())] {
+            let args = sh("echo hello");
+            assert_eq!(runner.stdout(program, &args, cwd, limits).await, None);
+            let answer = runner.ask(program, &args, cwd, "ping", &any, limits).await;
+            assert_eq!(answer, None);
+        }
+        // Gone without reading what it was asked, which is more than a pipe
+        // holds: writing it fails instead of waiting for ever.
+        let request = "x".repeat(1024 * 1024);
+        let args = sh("exit 0");
+        let answer = runner
+            .ask(shell, &args, tmp.path(), &request, &any, limits)
+            .await;
+        assert_eq!(answer, None);
+    }
+
+    /// Agents are started with this `PATH`, so it has to be the one their
+    /// programs were found on.
+    #[tokio::test]
+    async fn started_agents_get_the_path_their_programs_were_found_on() {
+        let runner = SystemRunner::new();
+        let env = runner.env();
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "PATH");
+        let limits = Limits {
+            time: Duration::from_secs(20),
+            bytes: 1024 * 1024,
+        };
+        let seen = runner
+            .stdout(
+                Path::new("/bin/sh"),
+                &sh("printf %s \"$PATH\""),
+                Path::new("/"),
+                limits,
+            )
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(seen).unwrap(), env[0].1);
+        let found = runner.locate("sh").expect("sh is on every PATH");
+        assert!(std::env::split_paths(&env[0].1).any(|dir| dir.join("sh") == found));
+    }
 }

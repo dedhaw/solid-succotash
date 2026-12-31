@@ -326,6 +326,28 @@ describe("TerminalView", () => {
       );
     });
 
+    it("stops offering the drop once the files leave the terminal, not one of its parts", () => {
+      render(<TerminalView id="t1" title="zsh" active={false} />);
+      const files = { dataTransfer: transfer([shot]) };
+      const inner = screen.getByLabelText("Terminal: zsh");
+      fireEvent.dragEnter(pane(), files);
+      // Over the text inside: the browser says entered there, then left the outside.
+      fireEvent.dragEnter(inner, files);
+      fireEvent.dragLeave(pane(), files);
+      expect(pane()).toHaveAttribute("data-dropping");
+      fireEvent.dragLeave(inner, files);
+      expect(pane()).not.toHaveAttribute("data-dropping");
+    });
+
+    it("types nothing for files dropped on a terminal whose process has ended", async () => {
+      render(<TerminalView id="t1" title="zsh" active={false} />);
+      socket().accept();
+      socket().message({ type: "exit", exit_code: 0 });
+      fireEvent.drop(pane(), { dataTransfer: transfer([shot]) });
+      await act(async () => {});
+      expect(xterm.calls.filter((call) => call.startsWith("paste:"))).toEqual([]);
+    });
+
     it("leaves a drag that carries no files alone", () => {
       render(<TerminalView id="t1" title="zsh" active={false} />);
       expect(fireEvent.dragOver(pane(), { dataTransfer: transfer([]) })).toBe(true);

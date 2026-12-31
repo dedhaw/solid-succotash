@@ -394,4 +394,44 @@ mod tests {
         std::fs::write(fixture.sources.state_file.clone().unwrap(), "nope").unwrap();
         assert!(!trusted(&fixture.sources, &fixture.main));
     }
+
+    #[test]
+    fn unknown_locations_are_skipped_and_nothing_is_trusted() {
+        let fixture = Fixture::new();
+        fixture.project(status_line("project"));
+        let nowhere = Sources::default();
+        assert!(matches!(
+            decide(&nowhere, &fixture.worktree, &fixture.main),
+            Decision::Run(Configured {
+                source: Source::Project,
+                ..
+            })
+        ));
+        assert!(!trusted(&nowhere, &fixture.main));
+        // A state file from before any folder was opened.
+        fixture.write(fixture.sources.state_file.clone().unwrap(), json!({}));
+        assert!(!trusted(&fixture.sources, &fixture.main));
+    }
+
+    /// The only test here that touches this variable. It only builds paths:
+    /// nothing at them is read.
+    #[test]
+    fn claude_config_dir_moves_the_settings_and_the_state_file() {
+        let before = std::env::var_os("CLAUDE_CONFIG_DIR");
+        std::env::set_var("CLAUDE_CONFIG_DIR", "/moved/claude");
+        let moved = Sources::detect();
+        // Set but empty is the same as not set.
+        std::env::set_var("CLAUDE_CONFIG_DIR", "");
+        let usual = Sources::detect();
+        match before {
+            Some(value) => std::env::set_var("CLAUDE_CONFIG_DIR", value),
+            None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+        }
+        assert_eq!(moved.user_dir, Some("/moved/claude".into()));
+        assert_eq!(moved.state_file, Some("/moved/claude/.claude.json".into()));
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(usual.user_dir, Some(home.join(".claude")));
+        assert_eq!(usual.state_file, Some(home.join(".claude.json")));
+        assert_eq!(moved.managed_file, usual.managed_file);
+    }
 }

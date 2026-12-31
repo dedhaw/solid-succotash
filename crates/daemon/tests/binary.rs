@@ -1,0 +1,313 @@
+//! Tests of the `workspaced` program itself: its flags, what it refuses, and
+//! stopping it. Each one runs the built binary with a home directory, a data
+//! directory and a port of its own.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+const TOKEN: &str = "token-for-tests";
+
+/// The program, with nothing taken from the environment the tests run in.
+fn workspaced(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_workspaced"));
+    for name in [
+        "WORKSPACE_HOST",
+        "WORKSPACE_PORT",
+        "WORKSPACE_TOKEN",
+        "WORKSPACE_DATA_DIR",
+        "XDG_DATA_HOME",
+        "RUST_LOG",
+    ] {
+        command.env_remove(name);
+    }
+    command.env("HOME", home).stdin(Stdio::null());
+    command
+}
+
+/// Runs the program until it ends by itself. One that is still running after
+/// `PATIENCE` is killed, and the test fails.
+fn run_to_end(command: &mut Command) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > PATIENCE {
+            let _ = child.kill();
+            panic!("still running: {:?}", child.wait_with_output());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A running daemon, killed if the test ends without stopping it.
+struct Daemon {
+    child: Child,
+    addr: SocketAddr,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Daemon {
+    /// Starts the program on a free port and waits until it answers.
+    /// `configure` adds arguments and variables.
+    fn start(home: &Path, configure: impl Fn(&mut Command)) -> Self {
+        // The program does not tell which port it was given for port 0, so
+        // one is picked here. It can still be taken when the program gets to
+        // it (even by a copy of this listener, in a program another test
+        // started at the same moment): it ends then, and another is tried.
+        for _ in 0..5 {
+            let addr = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .and_then(|listener| listener.local_addr())
+                .unwrap();
+            let mut command = workspaced(home);
+            command
+                .args(["--port", &addr.port().to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            configure(&mut command);
+            let mut daemon = Self {
+                child: command.spawn().unwrap(),
+                addr,
+            };
+            let started = Instant::now();
+            while daemon.child.try_wait().unwrap().is_none() {
+                if daemon.is_up() {
+                    return daemon;
+                }
+                assert!(started.elapsed() < PATIENCE, "it never listened");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        panic!("it ended every time instead of listening");
+    }
+
+    /// Whether the daemon answers. Being able to connect is not enough: see
+    /// `start`.
+    fn is_up(&self) -> bool {
+        self.try_call("GET", "/health", "", "")
+            .is_ok_and(|(status, _)| status == 200)
+    }
+
+    fn call(&self, method: &str, path: &str, token: &str, body: &str) -> (u16, Value) {
+        self.try_call(method, path, token, body).unwrap()
+    }
+
+    fn try_call(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: &str,
+    ) -> std::io::Result<(u16, Value)> {
+        let mut stream = TcpStream::connect(self.addr)?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n\
+             authorization: Bearer {token}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        );
+        stream.write_all(request.as_bytes())?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        let (head, body) = answer
+            .split_once("\r\n\r\n")
+            .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
+    }
+
+    /// Ctrl+C, then waits for the program to end. True if it ended well.
+    #[cfg(unix)]
+    fn interrupt(mut self) -> bool {
+        let sent = Command::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            assert!(started.elapsed() < PATIENCE, "it did not stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn flags_that_make_no_sense_are_refused_and_nothing_is_created() {
+    let home = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&["--port", "seven"][..], "--port"),
+        (&["--port", "70000"], "--port"),
+        (&["--host", "localhost"], "--host"),
+        (&["--no-such-flag"], "--no-such-flag"),
+    ] {
+        let output = run_to_end(workspaced(home.path()).args(args));
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn help_and_version_answer_without_showing_the_token() {
+    let home = tempfile::tempdir().unwrap();
+    let version = run_to_end(workspaced(home.path()).arg("--version"));
+    assert!(version.status.success());
+    assert_eq!(
+        text(&version.stdout).trim(),
+        format!("workspaced {}", env!("CARGO_PKG_VERSION"))
+    );
+
+    let help = run_to_end(
+        workspaced(home.path())
+            .arg("--help")
+            .env("WORKSPACE_TOKEN", TOKEN),
+    );
+    assert!(help.status.success());
+    let help = text(&help.stdout);
+    assert!(help.contains("WORKSPACE_TOKEN"), "{help}");
+    assert!(!help.contains(TOKEN), "{help}");
+}
+
+/// Anyone who can reach the daemon could run commands, so without a token it
+/// must not even open its data directory, let alone a port.
+#[test]
+fn it_refuses_to_listen_off_loopback_without_a_token() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    for host in ["0.0.0.0", "::", "100.64.0.1"] {
+        // An empty token is no token.
+        for token in [None, Some("")] {
+            let mut command = workspaced(home.path());
+            command
+                .args(["--host", host, "--port", "0", "--data-dir"])
+                .arg(&data);
+            if let Some(token) = token {
+                command.env("WORKSPACE_TOKEN", token);
+            }
+            let output = run_to_end(&mut command);
+            assert_eq!(output.status.code(), Some(1), "{host} {token:?}");
+            let stderr = text(&output.stderr);
+            assert!(
+                stderr.contains(&format!("refusing to listen on {host} without a token")),
+                "{stderr}"
+            );
+        }
+    }
+    assert!(!data.exists());
+}
+
+#[test]
+fn a_port_in_use_and_an_unusable_data_directory_are_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = taken.local_addr().unwrap();
+    let output = run_to_end(
+        workspaced(home.path())
+            .args(["--port", &addr.port().to_string(), "--data-dir"])
+            .arg(home.path().join("data")),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(&format!("could not listen on {addr}")),
+        "{stderr}"
+    );
+
+    let file = home.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let output = run_to_end(
+        workspaced(home.path())
+            .args(["--port", "0", "--data-dir"])
+            .arg(file.join("data")),
+    );
+    assert_eq!(output.status.code(), Some(1));
+}
+
+/// Every directory called `workspace` under `dir`.
+fn data_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == "workspace") {
+                found.push(path);
+            } else {
+                found.extend(data_dirs(&path));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn it_serves_with_a_token_from_the_environment_and_state_in_the_home_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.env("WORKSPACE_TOKEN", TOKEN);
+    });
+    let (status, health) = daemon.call("GET", "/health", "", "");
+    assert_eq!((status, &health["name"]), (200, &json!("workspaced")));
+
+    assert_eq!(
+        daemon.call("GET", "/api/terminal", TOKEN, ""),
+        (200, json!([]))
+    );
+    let (status, error) = daemon.call("GET", "/api/terminal", "wrong", "");
+    assert_eq!((status, &error["code"]), (401, &json!("unauthorized")));
+
+    // No `--data-dir`: the platform's place for it, wherever that is.
+    assert_eq!(data_dirs(home.path()).len(), 1);
+}
+
+/// Ctrl+C ends the program well, and what was running is remembered.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_it_and_its_terminals_are_there_at_the_next_start() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let start = || {
+        Daemon::start(home.path(), |command| {
+            command.args(["--token", TOKEN, "--data-dir"]).arg(&data);
+        })
+    };
+
+    let daemon = start();
+    let request = json!({
+        "cwd": home.path(), "program": "/bin/sh", "args": ["-c", "read line"],
+    });
+    let (status, created) = daemon.call("POST", "/api/terminal", TOKEN, &request.to_string());
+    assert_eq!(status, 201, "{created}");
+    assert!(daemon.interrupt(), "it ended with an error");
+
+    let daemon = start();
+    let (_, listed) = daemon.call("GET", "/api/terminal", TOKEN, "");
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+    assert_eq!(listed[0]["id"], created["id"]);
+    assert!(daemon.interrupt(), "it ended with an error");
+}

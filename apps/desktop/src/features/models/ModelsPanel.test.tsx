@@ -293,6 +293,88 @@ describe("Local models panel", () => {
     expect(saves(state)[0]).toEqual(config("faster", WHISPER, { ...SERVER, name: "faster" }));
   });
 
+  it("saves a changed address and model, and keeps the timeout and the selection", async () => {
+    const slow: Backend = { ...SERVER, timeout_secs: 300 };
+    const state = daemon(config("whisper.cpp", WHISPER, slow));
+    render(<ModelsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit speaches" }));
+    const form = within(screen.getByRole("form", { name: "Edit backend" }));
+    expect(form.getByLabelText("Timeout (seconds)")).toHaveValue(300);
+    await userEvent.clear(form.getByLabelText("Base URL"));
+    await userEvent.type(form.getByLabelText("Base URL"), " http://gpu-box:9000/v1 ");
+    await userEvent.clear(form.getByLabelText("Model"));
+    await userEvent.type(form.getByLabelText("Model"), "large-v3");
+    await userEvent.click(form.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(saves(state)).toHaveLength(1));
+    expect(saves(state)[0]).toEqual(
+      config("whisper.cpp", WHISPER, {
+        ...slow,
+        base_url: "http://gpu-box:9000/v1",
+        model: "large-v3",
+      }),
+    );
+  });
+
+  it("removing a backend that is not selected keeps the selection", async () => {
+    const state = daemon(config("whisper.cpp", WHISPER, SERVER));
+    render(<ModelsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove speaches" }));
+    await waitFor(() => expect(saves(state)).toHaveLength(1));
+    expect(saves(state)[0]).toEqual(config("whisper.cpp", WHISPER));
+  });
+
+  it("shows what the model made of a recording, and drops it when the next one fails", async () => {
+    const speech = [{ text: "hello there" }, { text: "" }, null];
+    const state = daemon(config("whisper.cpp", WHISPER));
+    const daemonFetch = fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (!url.includes("/api/models/transcribe")) return daemonFetch(url, init);
+      const next = speech.shift();
+      return Promise.resolve(
+        next ? json(next) : json({ code: "backend_failed", message: "no model" }, 502),
+      );
+    });
+    vi.stubGlobal(
+      "MediaRecorder",
+      class {
+        state = "inactive";
+        mimeType = "audio/webm";
+        ondataavailable: ((event: { data: Blob }) => void) | null = null;
+        onstop: (() => void) | null = null;
+        start() {
+          this.state = "recording";
+        }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable?.({ data: new Blob(["spoken"]) });
+          this.onstop?.();
+        }
+      },
+    );
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [] }) },
+    });
+    try {
+      render(<ModelsPanel />);
+      const record = async () => {
+        await userEvent.click(await screen.findByRole("button", { name: "Record" }));
+        await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+      };
+      await record();
+      expect(await screen.findByLabelText("Transcript")).toHaveTextContent("hello there");
+      await record();
+      expect(await screen.findByText("(The model returned no text.)")).toBeInTheDocument();
+      await record();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Transcription failed: no model");
+      expect(screen.queryByLabelText("Transcript")).not.toBeInTheDocument();
+      expect(saves(state)).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
   it("cancelling the form saves nothing", async () => {
     const state = daemon(config("whisper.cpp", WHISPER));
     render(<ModelsPanel />);

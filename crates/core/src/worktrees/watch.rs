@@ -421,4 +421,67 @@ mod tests {
         assert!(!watched.concerns(Path::new("/repo/.git")));
         assert!(!watched.concerns(Path::new("/other/.git/worktrees/feature")));
     }
+
+    fn watched(common: &str) -> Watched {
+        Watched {
+            common: common.into(),
+            worktrees: Path::new(common).join("worktrees"),
+            watching_worktrees: false,
+            watching_entries: HashSet::new(),
+        }
+    }
+
+    fn task(repos: &[&str]) -> Task {
+        Task {
+            options: Options::default(),
+            changes: mpsc::unbounded_channel().0,
+            watcher: None,
+            watched: repos
+                .iter()
+                .map(|repo| (repo.to_string(), watched(&format!("/{repo}/.git"))))
+                .collect(),
+            dirty: HashSet::new(),
+            due: None,
+        }
+    }
+
+    #[test]
+    fn a_change_asks_for_a_look_at_its_own_repository_only() {
+        let mut task = task(&["one", "two"]);
+        task.note(Some(&["/one/.git/index.lock".into()]));
+        assert!(task.dirty.is_empty() && task.due.is_none());
+
+        task.note(Some(&["/one/.git/worktrees/feature".into()]));
+        assert_eq!(task.dirty, HashSet::from(["one".to_string()]));
+        assert!(task.due.is_some());
+    }
+
+    #[test]
+    fn every_repository_is_looked_at_when_the_watcher_lost_track() {
+        let mut task = task(&["one", "two"]);
+        task.note(None);
+        assert_eq!(
+            task.dirty,
+            HashSet::from(["one".to_string(), "two".to_string()])
+        );
+        assert!(task.due.is_some());
+    }
+
+    #[test]
+    fn a_folder_that_never_gets_quiet_is_looked_at_all_the_same() {
+        let mut task = task(&["one"]);
+        let quiet = task.options.quiet;
+        task.wait();
+        let (_, since) = task.due.unwrap();
+
+        // Changes kept coming: the wait began almost the longest time ago.
+        let since = since - quiet * MAX_QUIET_PERIODS + quiet / 2;
+        task.due = Some((Instant::now(), since));
+        task.wait();
+        assert_eq!(
+            task.due,
+            Some((since + quiet * MAX_QUIET_PERIODS, since)),
+            "not put off by another whole quiet period"
+        );
+    }
 }

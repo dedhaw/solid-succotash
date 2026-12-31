@@ -92,6 +92,35 @@ describe("subagentView", () => {
     expect(view?.items[2]).toMatchObject({ type: "tool", subagent: null });
   });
 
+  it("has the request of its own call only, however far before it the call is", () => {
+    const asks = (id: string, target: string): ChatItem => ({
+      id,
+      at_ms: 0,
+      type: "permission",
+      request_id: id,
+      tool: "Bash",
+      kind: "command",
+      target,
+      status: "allowed",
+    });
+    const items = [
+      agent("g"),
+      agent("h"),
+      tool("t1", "npm test", "g"),
+      tool("t2", "npm i", "h"),
+      text("s1", "Waiting."),
+      asks("p1", "npm test"),
+      asks("p2", "npm i"),
+      asks("p3", "no such call"),
+    ];
+    const requests = (id: string) =>
+      subagentView(items, id)
+        ?.items.filter((item) => item.type === "permission")
+        .map((item) => item.id);
+    expect(requests("g")).toEqual(["p1"]);
+    expect(requests("h")).toEqual(["p2"]);
+  });
+
   it("has the sub-agents it started, each with its calls under it", () => {
     const items: ChatItem[] = [
       agent("g"),
@@ -133,6 +162,10 @@ describe("the sub-agent on show", () => {
   it("is kept by chat", () => {
     showSubagent("c1", "g");
     showSubagent("c2", "h");
+    // Shown already: nothing changes, so nothing is drawn again.
+    const shown = useSubagentView.getState();
+    showSubagent("c2", "h");
+    expect(useSubagentView.getState()).toBe(shown);
     expect(useSubagentView.getState().open).toEqual({ c1: "g", c2: "h" });
     closeSubagent("c1");
     expect(useSubagentView.getState().open).toEqual({ c2: "h" });
