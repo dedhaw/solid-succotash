@@ -136,6 +136,7 @@ import { canRewindTo, copyChat, rewindPoints } from "./fork";
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { chatAlive, commandsWarning, noteTyping } from "./housekeeping";
 import { LimitNote } from "./LimitNote";
+import { keepListed } from "./leftChats";
 import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
@@ -2209,6 +2210,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       // it leaves: it waits to be sent on.
       if (draftOf(key).queue.length > 0) setHeld(true);
       leaveChat();
+      // After the tab let go of it, which is what takes a chat off the list.
+      if (session) keepListed(session.id);
       return;
     }
     // Another model of the same harness. A chat that has ended for good, or

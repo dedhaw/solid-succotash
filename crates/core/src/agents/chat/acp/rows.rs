@@ -6,9 +6,9 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::super::claude::{
-    adds_worktree, bounded_hunks, bounded_output, bounded_target, one_line,
+    adds_worktree, bounded_hunks, bounded_output, bounded_target, one_line, MAX_SUMMARY_CHARS,
 };
-use super::super::{line_diff, NoticeLevel, ToolCall, Update};
+use super::super::{line_diff, plan, NoticeLevel, ToolCall, Update};
 use super::{ended_as, AcpCodec};
 use workspace_protocol::agents::{ToolKind, ToolStatus};
 
@@ -132,6 +132,10 @@ impl AcpCodec {
                         *diff_truncated = cut;
                     }
                 }
+                ToolStatus::Done if steps_of(tool).is_some() => {
+                    *output =
+                        steps_of(tool).and_then(|it| bounded_output(&plan::listed(it, "title")));
+                }
                 _ => *output = printed(tool),
             }
         }
@@ -145,6 +149,16 @@ impl AcpCodec {
         let file = tool["locations"][0]["path"].as_str();
         let file = file.map(|path| self.relative(path));
         let input = &tool["rawInput"];
+        if let Some(steps) = steps_of(tool) {
+            let now = plan::progress(steps, "title");
+            return ToolCall {
+                tool: "Plan".into(),
+                kind: ToolKind::Other,
+                target: None,
+                description: None,
+                summary: Some(one_line(&now, MAX_SUMMARY_CHARS)),
+            };
+        }
         let (word, kind, target) = match tool["kind"].as_str() {
             Some("execute") => {
                 let command = command_of(input).map(bounded_target);
@@ -185,6 +199,12 @@ impl AcpCodec {
             .filter(|inside| !inside.as_os_str().is_empty());
         bounded_target(&inside.map_or(path.into(), |inside| inside.to_string_lossy()))
     }
+}
+
+/// The steps the agent has set itself. Each call says all of them.
+fn steps_of(tool: &Value) -> Option<&Vec<Value>> {
+    let steps = tool["rawInput"]["steps"].as_array();
+    steps.filter(|steps| tool["name"] == "update_steps" && !steps.is_empty())
 }
 
 fn command_of(input: &Value) -> Option<&str> {

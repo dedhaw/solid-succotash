@@ -118,6 +118,6 @@ describe("terminal agent sessions in the tray", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(useEnv.getState().sessions).toHaveLength(1);
-    expect(page().getByRole("button", { name: "Codex, working" })).toBeInTheDocument();
+    expect(page().getByRole("button", { name: "Codex, terminal, working" })).toBeInTheDocument();
   });
 });
