@@ -1113,6 +1113,10 @@ it. The daemon keeps it with the chat, so it is the same in every window and
 device and is still there after a restart. Falling asleep does not change it, a
 turn that was interrupted does not set it, and `updated_at_ms` does not move.
 What counts as looking is the client's to say: `features/attention/seen.ts`.
+While a sub-agent (or a workflow) goes on after the turn, the chat is not
+finished: `unseen` comes when that is over, also when a restart of the daemon
+ended it. A command in the background does not count, since a server may be
+left running for good.
 Agents that run in a terminal have no such mark.
 
 ### Deleting chats

@@ -2222,10 +2222,12 @@ impl State {
     /// A chat that has just finished or failed is one nobody has looked at;
     /// one that works, waits or was interrupted is not.
     fn note_unseen(&mut self) {
-        let before = self.published.as_ref().map(|published| published.status);
-        if before != Some(self.session.status) {
-            let over = matches!(self.session.status, ChatStatus::Done | ChatStatus::Failed);
-            self.session.unseen = over && before.is_some();
+        let Some(before) = &self.published else {
+            self.session.unseen = false;
+            return;
+        };
+        if before.status != self.session.status || is_over(before) != is_over(&self.session) {
+            self.session.unseen = is_over(&self.session);
         }
     }
 
@@ -3471,8 +3473,13 @@ fn restore(
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
+    let was_over = is_over(&state.session);
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, Outlives::Nothing);
+    // Its sub-agents went on until then: nobody was told that it is over.
+    if !was_over && is_over(&state.session) {
+        state.session.unseen = true;
+    }
     state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
@@ -3543,6 +3550,16 @@ fn tidy_session(session: &mut ChatSession) {
         );
         session.home = session.worktree.clone();
     }
+}
+
+/// The chat finished or failed, and no sub-agent of it goes on. A command in
+/// the background does not count: a server may be left running for good.
+fn is_over(session: &ChatSession) -> bool {
+    matches!(session.status, ChatStatus::Done | ChatStatus::Failed)
+        && session
+            .subagents
+            .iter()
+            .all(|one| one.status != ToolStatus::Running)
 }
 
 /// Starts the agent of a restored chat again, in the same worktree and on the
