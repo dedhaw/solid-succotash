@@ -72,6 +72,10 @@ pub(super) struct Saved {
     /// epoch. Kept to the hour.
     #[serde(default)]
     pub opened_at_ms: u64,
+    /// How often the chat has gone on by itself after a usage limit since a
+    /// person last wrote.
+    #[serde(default)]
+    pub limit_tries: u32,
 }
 
 impl Saved {
@@ -98,6 +102,7 @@ impl Saved {
             untold: super::shell::Untold::default(),
             lineage: Lineage::default(),
             opened_at_ms: 0,
+            limit_tries: 0,
         }
     }
 }
