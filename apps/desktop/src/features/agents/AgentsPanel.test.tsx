@@ -589,7 +589,7 @@ describe("Agents commands", () => {
       session({}),
       session({ id: "s2", terminal_id: "t2", title: "Write docs", status: "finished" }),
     ];
-    daemon.routes.set("DELETE /api/terminal/t1", () => new Response(null, { status: 204 }));
+    daemon.routes.set("POST /api/terminal/t1/kill", () => new Response(null, { status: 204 }));
     daemon.routes.set("DELETE /api/agents/sessions/s2", () => new Response(null, { status: 204 }));
     const seen = focusRequests();
     render(<AgentsPanel />);
@@ -607,8 +607,10 @@ describe("Agents commands", () => {
     expect(seen).toContain("t1");
     expect(useShell.getState().activeMain).toBe("terminal");
 
+    // Stopping ends the process and keeps the terminal, so the output stays readable.
     await run("agents.stop.s1");
-    expect(daemon.made("DELETE", "/api/terminal/t1")).toHaveLength(1);
+    expect(daemon.made("POST", "/api/terminal/t1/kill")).toHaveLength(1);
+    expect(daemon.made("DELETE", "/api/terminal/t1")).toHaveLength(0);
 
     await run("agents.dismiss.s2");
     expect(daemon.made("DELETE", "/api/agents/sessions/s2")).toHaveLength(1);
