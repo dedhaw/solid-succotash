@@ -37,6 +37,10 @@ use requests::Waiting;
 
 const PROTOCOL: u64 = 1;
 const MAX_ERROR_CHARS: usize = 2000;
+/// How a text begins with which agy says that the model could not be asked. It
+/// comes in one piece, and then the turn ends as if all was well. The model can
+/// write the same, but agy counts the tokens after what the model wrote.
+const OWN_ERROR: &str = "⚠ agent executor error:";
 /// The error that says nobody is signed in.
 const SIGNED_OUT: i64 = -32000;
 /// agy's name of a mode. It asks before it runs a command in each of them,
@@ -144,6 +148,9 @@ struct AcpCodec {
     /// A turn runs.
     busy: bool,
     interrupted: bool,
+    /// A text that is agy's own error if nothing of the model's comes after it
+    /// ([`OWN_ERROR`]).
+    maybe_error: Option<Value>,
     /// The turn is `/compact` and agy has said nothing in it yet. If it works
     /// agy says nothing but its end.
     compacting: bool,
@@ -187,6 +194,7 @@ impl AcpCodec {
             waiting: VecDeque::new(),
             busy: false,
             interrupted: false,
+            maybe_error: None,
             compacting: false,
             text: None,
             said: false,
@@ -433,11 +441,26 @@ impl AcpCodec {
         text.chars().take(MAX_ERROR_CHARS).collect()
     }
 
+    /// What was held back is a text of the model's after all: more came of it.
+    fn not_an_error(&mut self) -> Vec<Update> {
+        let held = self.maybe_error.take();
+        held.map(|text| self.streamed(&text)).unwrap_or_default()
+    }
+
     fn turn_over(&mut self, why: Option<&str>) -> Vec<Update> {
         let reasons = std::mem::take(&mut self.reasons);
+        if why == Some("end_turn") && !self.interrupted && reasons.is_empty() {
+            if let Some(held) = self.maybe_error.take() {
+                let text = held["content"]["text"].as_str().unwrap_or_default();
+                let error = text.trim().trim_start_matches(OWN_ERROR).trim();
+                let error = error.chars().take(MAX_ERROR_CHARS).collect();
+                return self.turn_ends(turn_end(false, Some(error)));
+            }
+        }
         if why == Some("end_turn") && !self.interrupted && !reasons.is_empty() {
             let text = json!({ "type": "text", "text": reasons.join("\n") });
-            let mut updates = self.end_text();
+            let mut updates = self.not_an_error();
+            updates.extend(self.end_text());
             // agy's turn is over, and so is what it asked in it.
             updates.extend(self.withdraw(|_| true));
             self.busy = false;
@@ -469,7 +492,8 @@ impl AcpCodec {
 
     fn turn_ends(&mut self, end: Update) -> Vec<Update> {
         let ok = matches!(end, Update::TurnEnd { ok: true, .. });
-        let mut updates = self.end_text();
+        let mut updates = self.not_an_error();
+        updates.extend(self.end_text());
         for key in self.subagents.drain() {
             let status = if ok {
                 ToolStatus::Done
@@ -508,9 +532,26 @@ impl AcpCodec {
             return Vec::new();
         }
         let update = &params["update"];
-        match update["sessionUpdate"].as_str() {
+        let kind = update["sessionUpdate"].as_str();
+        let mut updates = Vec::new();
+        if let Some("agent_message_chunk" | "tool_call" | "tool_call_update" | "usage_update") =
+            kind
+        {
+            updates = self.not_an_error();
+        }
+        updates.extend(self.read(kind, update));
+        updates
+    }
+
+    fn read(&mut self, kind: Option<&str>, update: &Value) -> Vec<Update> {
+        match kind {
             Some("agent_message_chunk") => {
                 self.compacting = false;
+                let text = update["content"]["text"].as_str().unwrap_or_default();
+                if text.trim_start().starts_with(OWN_ERROR) {
+                    self.maybe_error = Some(update.clone());
+                    return Vec::new();
+                }
                 self.streamed(update)
             }
             Some("tool_call" | "tool_call_update") => self.called(update),

@@ -1046,3 +1046,46 @@ fn a_compacted_conversation_is_said() {
     codec.interrupt();
     assert!(!said(&codec.decode(&ends(id, "end_turn"))));
 }
+
+#[test]
+fn an_error_that_comes_as_a_text_fails_the_turn() {
+    // Recorded from 1.6.7, as is what follows a text of the model's.
+    let error = "\n⚠ agent executor error: generating and executing: Error 429, Message: no, Status: RESOURCE_EXHAUSTED, Details: []\n";
+    let text = |text: &str, step: &str| {
+        news(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": step,
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    let used = news(json!({ "sessionUpdate": "usage_update", "used": 1207, "size": 1_048_576 }));
+    let ends = |id: u64| reply(id, json!({ "stopReason": "end_turn" }));
+    let shows = |updates: &[Update]| {
+        let is = |update: &Update| matches!(update, Update::TextDelta { text, .. } if text.contains("executor"));
+        updates.iter().any(is)
+    };
+
+    let (mut codec, id) = working();
+    codec.decode(&text("I will do that. ", "step-1"));
+    codec.decode(&used);
+    // Not shown twice.
+    assert!(!shows(&codec.decode(&text(error, "step-3"))));
+    let updates = codec.decode(&ends(id));
+    assert!(!shows(&updates));
+    let said =
+        "generating and executing: Error 429, Message: no, Status: RESOURCE_EXHAUSTED, Details: []";
+    assert_eq!(ended(&updates), Some((false, Some(said.to_string()))));
+
+    // The model writes the same words.
+    let id = sent(&codec.user_message("Say it"))["id"].as_u64().unwrap();
+    assert!(!shows(&codec.decode(&text(error, "step-1"))));
+    assert!(shows(&codec.decode(&used)));
+    assert_eq!(ended(&codec.decode(&ends(id))), Some((true, None)));
+
+    // Interrupted meanwhile: the person is told what agy said all the same.
+    let id = sent(&codec.user_message("Again"))["id"].as_u64().unwrap();
+    codec.decode(&text(error, "step-1"));
+    codec.interrupt();
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "cancelled" })));
+    assert!(shows(&updates));
+    assert_eq!(ended(&updates), Some((false, None)));
+}
