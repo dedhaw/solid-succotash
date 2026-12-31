@@ -1273,12 +1273,15 @@ impl Service {
         Ok((state.session.clone(), !has))
     }
 
-    /// Asks the agent to stop the current turn. The process stays alive. Does
-    /// nothing when no turn is running.
+    /// Asks the agent to stop the current turn. The process stays alive.
+    /// Between turns it stops what runs in the background, if that waits for
+    /// the person, and else does nothing.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.turn_active || !state.session.running {
+        // Between turns only a background sub-agent can be waiting for the person.
+        let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
+        if !state.session.running || !(state.turn_active || asked) {
             return Ok(());
         }
         let Some(line) = state.codec.interrupt() else {
@@ -1287,8 +1290,17 @@ impl Service {
                 state.provider_name
             )));
         };
-        state.interrupting = true;
         state.write(line);
+        if state.turn_active {
+            state.interrupting = true;
+        } else {
+            // The CLI stops what runs in the background, but there is no turn
+            // whose end would say so. `interrupting` would stay set, and the
+            // next turn would count as interrupted.
+            state.settle(ToolStatus::Stopped, Outlives::Nothing);
+            state.resting = ChatStatus::Idle;
+            state.publish_session();
+        }
         Ok(())
     }
 
@@ -2989,27 +3001,10 @@ impl State {
 
     /// Closes whatever is still open: streamed text ends, unanswered requests
     /// are cancelled, and what runs gets `outcome`, but for what `outlives`
-    /// it. A sub-agent that goes on keeps its own calls and text.
+    /// it. A sub-agent that goes on keeps its own calls and text, and while
+    /// one does, the requests stay.
     fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
         self.end_worktree_calls(outlives != Outlives::Subagents);
-        for request_id in self
-            .session
-            .pending
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_permission(&request_id, PermissionStatus::Cancelled);
-        }
-        for request_id in self
-            .session
-            .questions
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_question(&request_id, None);
-        }
         // Thinking and compacting last no longer than the turn.
         self.session.activity = None;
         let mut still_running: Vec<String> = Vec::new();
@@ -3039,6 +3034,29 @@ impl State {
             };
             if goes_on {
                 still_running.push(item.id.clone());
+            }
+        }
+        // A request of a sub-agent that goes on still waits for its answer.
+        // Whose each request is, is not kept here, so all stay while one goes
+        // on; those the CLI no longer wants answered it withdraws itself.
+        if still_running.is_empty() {
+            for request_id in self
+                .session
+                .pending
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_permission(&request_id, PermissionStatus::Cancelled);
+            }
+            for request_id in self
+                .session
+                .questions
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_question(&request_id, None);
             }
         }
         let goes_on = |subagent: &Option<String>| {
