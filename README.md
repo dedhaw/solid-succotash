@@ -36,9 +36,9 @@ To use the UI in a browser instead, run the daemon and the UI side by side:
 The daemon shows a token when it starts, and the UI asks for it the first time.
 It stays the same across restarts. Set `WORKSPACE_TOKEN` to choose your own.
 
-`make check` leaves out the slow tests and the desktop shell (the Tauri
-crate), as CI does on a pull request. `make check-all` runs those too; use it
-when you change `apps/desktop/src-tauri` or before a release.
+`make check` leaves out the slow tests and the app shells (the Tauri
+crates), as CI does on a pull request. `make check-all` runs those too; use it
+when you change `apps/*/src-tauri` or before a release.
 
 Run `make` (or `just`) to list every command.
 
@@ -69,7 +69,9 @@ scenario: [tests/bdd/CONTRIBUTING.md](tests/bdd/CONTRIBUTING.md).
 | `crates/core` | Domain logic, one module per feature |
 | `crates/daemon` | `workspaced`: HTTP + WebSocket API over core |
 | `crates/relay` | `workspace-relay`: lets cloud agents reach a daemon |
-| `apps/desktop` | Tauri shell and React UI (also the mobile target) |
+| `apps/desktop` | The Mac app: its Tauri shell, with the daemon in it, and entry point |
+| `apps/mobile` | The iPhone app: its Tauri shell and entry point |
+| `packages/ui` | The React UI both apps show |
 | `tests/bdd` | BDD scenarios for the core journeys |
 
 How the pieces fit, and how to add a feature: [docs/architecture.md](docs/architecture.md).

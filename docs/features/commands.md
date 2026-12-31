@@ -4,7 +4,7 @@ Every action a person can take has a command: a named entry in the command
 palette, optionally with a keyboard shortcut. The palette opens with
 Command+Shift+P or Command+K (Control outside macOS).
 
-The system lives in `apps/desktop/src/app/commands/`. It is UI-only: no daemon
+The system lives in `packages/ui/src/app/commands/`. It is UI-only: no daemon
 route and no native code.
 
 ## Adding a command

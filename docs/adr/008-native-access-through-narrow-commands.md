@@ -72,3 +72,9 @@ Web pages get nothing. The only capability has no `remote` block.
   [Browser](../features/browser.md), "Security"
 - [#37](https://github.com/dedhaw/solid-succotash/pull/37) folder picker and
   reveal, [#6](https://github.com/dedhaw/solid-succotash/pull/6) the browser
+
+## Amendment (2026-12-31)
+
+The iPhone app has commands and a capability of its own, in
+`apps/mobile/src-tauri` ([ADR-022](022-the-iphone-app-has-its-own-project.md)).
+The rules hold for both.

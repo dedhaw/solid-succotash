@@ -135,6 +135,8 @@ struct Cut {
     /// Items from this number on stay out.
     before: u64,
     start: Point,
+    /// A turn that never ended is left out, though the source shows it.
+    lost: bool,
 }
 
 impl State {
@@ -176,7 +178,24 @@ impl State {
                 self.provider_name
             )));
         }
-        Ok(cut)
+        Ok(self.without_lost_turns(cut))
+    }
+
+    /// Some providers copy only turns that have ended. One that was cut off
+    /// (the agent was stopped, or crashed) did not move the conversation on:
+    /// the message that began it and what came after it have the same point.
+    /// The copy then ends before that message, so that it does not show what
+    /// its agent does not know.
+    fn without_lost_turns(&self, mut cut: Cut) -> Cut {
+        if self.codec.copies_ended_turns_only() {
+            let points = &mut self.lineage.points.iter();
+            let first = points.find(|(_, point)| **point == cut.start);
+            if let Some((number, _)) = first.filter(|(number, _)| **number < cut.before) {
+                cut.before = *number;
+                cut.lost = true;
+            }
+        }
+        cut
     }
 
     fn cut_before(&self, id: &str) -> Result<Cut> {
@@ -201,6 +220,7 @@ impl State {
         Ok(Cut {
             before: number,
             start: start.clone(),
+            lost: false,
         })
     }
 
@@ -218,18 +238,6 @@ impl State {
         } else {
             (self.next_item, self.lineage.tip.clone())
         };
-        let said_something = self
-            .items
-            .iter()
-            .take(before.saturating_sub(self.first_item) as usize)
-            .any(|item| matches!(item.body, ChatItemBody::User { .. }));
-        if !said_something {
-            return Err(Error::Invalid(if self.turn_active {
-                "there is nothing to copy before the agent has ended its first turn".into()
-            } else {
-                "there is nothing to copy yet".to_string()
-            }));
-        }
         let start = tip
             .or_else(|| self.lineage.start.clone())
             .or_else(|| {
@@ -244,7 +252,24 @@ impl State {
                     self.provider_name
                 ))
             })?;
-        Ok(Cut { before, start })
+        let cut = self.without_lost_turns(Cut {
+            before,
+            start,
+            lost: false,
+        });
+        let said_something = self
+            .items
+            .iter()
+            .take(cut.before.saturating_sub(self.first_item) as usize)
+            .any(|item| matches!(item.body, ChatItemBody::User { .. }));
+        if !said_something {
+            return Err(Error::Invalid(if self.turn_active || cut.lost {
+                "there is nothing to copy before the agent has ended its first turn".into()
+            } else {
+                "there is nothing to copy yet".to_string()
+            }));
+        }
+        Ok(cut)
     }
 
     /// The copy of this chat that ends at `cut`, as a chat on disk.
@@ -262,6 +287,20 @@ impl State {
                     text: format!(
                         "\"{}\" was in the middle of a turn. That turn is not in this copy.",
                         self.session.title
+                    ),
+                    level: NoticeLevel::Info,
+                },
+            });
+            next_item += 1;
+        } else if cut.lost {
+            items.push(ChatItem {
+                id: format!("i{next_item}"),
+                at_ms: now_ms(),
+                body: ChatItemBody::Notice {
+                    text: format!(
+                        "A turn that was cut off before its end is not in this copy, nor is \
+                         what came after it: {} cannot copy it.",
+                        self.provider_name
                     ),
                     level: NoticeLevel::Info,
                 },

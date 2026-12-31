@@ -56,19 +56,23 @@ coverage-rust: ## Rust line coverage (needs cargo-llvm-cov)
 	cargo llvm-cov --html -- --include-ignored
 	cargo llvm-cov report
 
-coverage-web: ## UI line coverage (report in apps/desktop/coverage)
+coverage-web: ## UI line coverage (report in packages/ui/coverage)
 	npm run test:coverage
 
-# The Tauri crate is not a default workspace member (it is slow and embeds the
-# built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
-# CI checks it on macOS after a merge, not on pull requests.
-.PHONY: build-web test-desktop check-all ci-guard
-build-web: ## Build the UI into apps/desktop/dist
+# The Tauri crates (the Mac app, the iPhone app) are not default workspace
+# members (they are slow and embed the built UI at compile time), so plain
+# `cargo test` and `cargo clippy` skip them. CI checks them on macOS after a merge, not on pull requests.
+.PHONY: build-web test-desktop test-mobile check-all ci-guard
+build-web: ## Build the UI of both apps into apps/*/dist
 	npm run build
 
 test-desktop: build-web ## Lint and test the desktop shell (the Tauri crate)
 	cargo clippy -p workspace-desktop --all-targets -- -D warnings
 	cargo test -p workspace-desktop
+
+test-mobile: build-web ## Lint and test the iPhone app's shell, built for this computer
+	cargo clippy -p workspace-mobile --all-targets -- -D warnings
+	cargo test -p workspace-mobile
 
 lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
@@ -84,7 +88,7 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check-all: ci-guard fmt-check lint typecheck test-all test-desktop ## Everything CI runs anywhere: slow tests and the desktop shell too
+check-all: ci-guard fmt-check lint typecheck test-all test-desktop test-mobile ## Everything CI runs anywhere: slow tests and the app shells too
 
 ci-guard: ## Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 	@scripts/ci-guard.sh
@@ -111,8 +115,8 @@ build: ## Build the Mac app into target/release/bundle
 # server over your VPN. Setup and known gaps: docs/features/mobile.md.
 # Pass extra flags with ARGS, e.g. `make ios-dev ARGS="--host"` for a real phone.
 .PHONY: ios-init ios-dev ios-sim android-init android-dev
-IOS_PROJECT := apps/desktop/src-tauri/gen/apple
-ANDROID_PROJECT := apps/desktop/src-tauri/gen/android
+IOS_PROJECT := apps/mobile/src-tauri/gen/apple
+ANDROID_PROJECT := apps/mobile/src-tauri/gen/android
 NEED_XCODE = xcodebuild -version >/dev/null 2>&1 || { echo "Xcode is missing or not set up. Install Xcode from the App Store, open it once to finish setup, then run: sudo xcode-select -s /Applications/Xcode.app. See docs/features/mobile.md"; exit 1; }
 NEED_ANDROID = { [ -d "$${ANDROID_HOME:-}" ] && [ -d "$${NDK_HOME:-}" ]; } || { echo "The Android SDK is missing. Install Android Studio with the SDK and NDK, then set ANDROID_HOME and NDK_HOME. See docs/features/mobile.md"; exit 1; }
 
@@ -123,7 +127,7 @@ ios-init: ## Create the iOS project (once per checkout; needs Xcode)
 ios-dev: ## Run the iOS app in the simulator, with hot reload
 	@$(NEED_XCODE)
 	@[ -d $(IOS_PROJECT) ] || { echo "No iOS project yet. Run: make ios-init"; exit 1; }
-	npm run tauri -- ios dev $(ARGS)
+	npm run tauri -w @workspace/mobile -- ios dev $(ARGS)
 
 ios-sim: ## Build the iOS app and open it in a simulator, no dev server (SIM="iPhone 17"; default: the running one)
 	@$(NEED_XCODE)
@@ -131,16 +135,16 @@ ios-sim: ## Build the iOS app and open it in a simulator, no dev server (SIM="iP
 
 android-init: ## Create the Android project (once per checkout; needs the SDK)
 	@$(NEED_ANDROID)
-	npm run tauri -- android init $(ARGS)
+	npm run tauri -w @workspace/mobile -- android init $(ARGS)
 
 android-dev: ## Run the Android app in the emulator, with hot reload
 	@$(NEED_ANDROID)
 	@[ -d $(ANDROID_PROJECT) ] || { echo "No Android project yet. Run: make android-init"; exit 1; }
-	npm run tauri -- android dev $(ARGS)
+	npm run tauri -w @workspace/mobile -- android dev $(ARGS)
 
 protect-main: ## Apply the rules for main kept in .github/ (needs repo admin)
 	scripts/protect-main.sh
 
 clean: ## Delete build output
 	cargo clean
-	rm -rf apps/desktop/dist
+	rm -rf apps/desktop/dist apps/mobile/dist

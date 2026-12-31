@@ -1710,7 +1710,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 
 ### TypeScript client
 
-`apps/desktop/src/features/agents/chat.ts` has the types above and:
+`packages/ui/src/features/agents/chat.ts` has the types above and:
 
 | Export | Does |
 |---|---|
@@ -2104,7 +2104,18 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   in front waits until the skills are known. The commands of Codex's own
   terminal screen (`/status`, `/review`) are not there. (Recorded with 0.180.0
   and a stand-in for the model.)
-- Not there: cost, modes, forking and rewinding.
+- **Fork and rewind** start the copy with `thread/fork`, up to a turn
+  (`lastTurnId`) or whole, with the same settings as a new chat. The id of each
+  turn that ends is what the daemon keeps to go back to (`Update::At`). Codex
+  copies only the conversation: files stay as they are. It cannot copy up to a
+  turn that was cut off (the agent was stopped, or crashed), so such a turn is
+  not in the copy, and a notice there says so. Once the chat has gone on after
+  it, a whole copy has it again. A chat from before the daemon kept the turns
+  can be forked whole, and rewound to messages sent since then; for the others
+  the daemon says that it cannot. (Checked with 0.180.0
+  and a stand-in for the model: also from a copy, during a turn, after an
+  interrupted one, before and after `/compact`, and after a daemon restart.)
+- Not there: cost and modes.
 
 What an Antigravity chat does and does not do (`chat/acp/`,
 [ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`
@@ -2173,7 +2184,9 @@ default is `None`: that provider's chats end with the daemon; the id is what
 the codec reported as `Update::ProviderSession`). `fork_args(session_id, at)`
 gives the ones that start on a copy of a conversation instead, up to the
 message `at` (an id the codec reported as `Update::At`); the default `None`
-means its chats cannot be forked or rewound. `ChatCodec` translates for one
+means its chats cannot be forked or rewound; a provider that is told in the
+conversation gives no arguments, and its codec gets `Beginning::copy`.
+`ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
 `user_message`, `interrupt` and `answer` produce the lines to write back

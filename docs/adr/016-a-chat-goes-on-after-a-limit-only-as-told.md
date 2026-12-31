@@ -67,7 +67,7 @@ switched that on for that chat. It is off in every new chat and in every copy.
 ## Enforced by
 
 - `crates/core/src/agents/chat/limit_tests.rs`.
-- `apps/desktop/src/features/agents/AgentView.test.tsx`, "after a usage limit",
+- `packages/ui/src/features/agents/AgentView.test.tsx`, "after a usage limit",
   for the queue.
 - Review only for what else clients show.
 

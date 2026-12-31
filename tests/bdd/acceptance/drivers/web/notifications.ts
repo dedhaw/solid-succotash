@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { clickText, read, see } from "./page.js";
 import { openSettings } from "./shell.js";
 
-// Settings -> Notifications (apps/desktop/src/features/notifications/Panel.tsx).
+// Settings -> Notifications (packages/ui/src/features/notifications/Panel.tsx).
 
 const PANEL = ".notify-panel";
 

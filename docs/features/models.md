@@ -122,7 +122,7 @@ All under `/api/models`, with the daemon token like every other route.
 A `Backend` is `{ name, kind: "command", program, args, timeout_secs? }` or
 `{ name, kind: "http", base_url, model, api_key_env?, timeout_secs? }`. The Rust
 types are in `crates/protocol/src/models.rs`; the TypeScript mirror is
-`apps/desktop/src/features/models/types.ts`.
+`packages/ui/src/features/models/types.ts`.
 
 `POST /test` runs half a second of silence (a WAV generated in code) through
 the named backend, or the selected one. A backend that fails is still a `200`,
@@ -204,8 +204,8 @@ Text-to-speech, completion and embeddings fit the same shape:
   Not yet confirmed on a real Mac: under `make run-local` macOS may attribute
   the request to the terminal that launched the app, in which case that
   terminal needs microphone access.
-- The app declares the microphone for iOS too (the same key ends up in the iOS
-  app), but dictation has not been tried on a phone.
+- The iPhone app declares the microphone too
+  (`apps/mobile/src-tauri/Info.ios.plist`), but dictation has not been tried on a phone.
 - A build signed with the hardened runtime, which notarizing needs, also has to
   carry the `com.apple.security.device.audio-input` entitlement, or macOS
   refuses the microphone. It comes from

@@ -4,7 +4,7 @@ import { click, clickText, q, read, see, textContaining } from "./page.js";
 import { closeSettings, FOCUSED_PANE, frontTabTitle, openSettings, tabView } from "./shell.js";
 import { SCREEN_TEXT } from "./terminal.js";
 
-// Agents that run in a terminal (apps/desktop/src/features/agents/AgentsPanel.tsx):
+// Agents that run in a terminal (packages/ui/src/features/agents/AgentsPanel.tsx):
 // the "Terminal agents" page of Settings lists them, by worktree. Each
 // scenario has one agent, in its own repository, so a session is found by the
 // group of the worktree it runs in. An agent's terminal opens as a terminal

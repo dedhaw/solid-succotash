@@ -146,17 +146,18 @@ make_plan() {
       crates/*)
         RUST=all ;;
 
-      # The Mac app shell (compiled and tested on macOS only).
-      apps/desktop/src-tauri/*)
+      # The app shells (compiled and tested on macOS only).
+      apps/desktop/src-tauri/* | apps/mobile/src-tauri/*)
         DESKTOP=true ;;
 
       # UI: source files let Vitest pick related tests; anything that can
       # change how every test runs means all of them.
-      apps/desktop/src/test/*)
+      packages/ui/src/test/*)
         WEB=all ;;
-      apps/desktop/src/*)
+      packages/ui/src/*)
         web_at_least_related ;;
-      apps/desktop/* | package.json | package-lock.json)
+      # The apps have no UI tests of their own; the UI job lints and builds them.
+      packages/ui/* | apps/desktop/* | apps/mobile/* | package.json | package-lock.json)
         WEB=all ;;
 
       # Docs, Makefile, justfile, editor and agent config: no tests.
@@ -211,7 +212,7 @@ run_web() {
       npm test ;;
     related)
       echo "UI source changed: running the tests that import the changed files."
-      (cd apps/desktop && npx vitest run --changed "$base" --passWithNoTests) ;;
+      (cd packages/ui && npx vitest run --changed "$base" --passWithNoTests) ;;
   esac
 }
 

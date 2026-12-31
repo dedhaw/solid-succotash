@@ -70,7 +70,7 @@ export function alsoRows(): Row[] {
     });
   }
   if (isTauri() && isMac()) {
-    // The Mac menu bar: src-tauri/src/features/windows.rs (`menu::build`).
+    // The Mac menu bar: apps/desktop/src-tauri/src/features/windows.rs (`menu::build`).
     // Close Window has its key there; the others are the menu items' own.
     rows.push(
       { id: "also.closeWindow", title: "Close window", group: ALSO, keys: ["Mod+Shift+W"] },

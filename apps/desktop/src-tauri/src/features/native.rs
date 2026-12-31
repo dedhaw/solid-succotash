@@ -3,7 +3,7 @@
 //!
 //! Both act on the machine the app runs on, so the UI only offers them while
 //! it is connected to the daemon embedded in this app (see
-//! `apps/desktop/src/lib/native.ts`). Desktop only.
+//! `packages/ui/src/lib/native.ts`). Desktop only.
 //!
 //! Actions (`invoke("native_cmd", { action, args })`):
 //!

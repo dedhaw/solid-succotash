@@ -67,8 +67,8 @@ and changes the rule in ADR-002 that every other route is behind the token.
   `a_code_stops_working`.
 - `crates/daemon/tests/api.rs`: `a_phone_trades_a_code_for_the_token_once`.
 - `crates/daemon/tests/binary.rs`: `a_pairing_code_is_not_written_to_a_log`.
-- `apps/desktop/src/features/network/PairCode.test.tsx` and
-  `apps/desktop/src/features/mobile/PairScreen.test.tsx`.
+- `packages/ui/src/features/network/PairCode.test.tsx` and
+  `packages/ui/src/features/mobile/PairScreen.test.tsx`.
 
 ## Alternatives considered
 

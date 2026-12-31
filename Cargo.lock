@@ -5659,12 +5659,10 @@ dependencies = [
 name = "workspace-desktop"
 version = "0.1.0"
 dependencies = [
- "security-framework",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
- "tauri-plugin-barcode-scanner",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tokio",
@@ -5674,6 +5672,21 @@ dependencies = [
  "uuid",
  "workspace-core",
  "workspace-daemon",
+]
+
+[[package]]
+name = "workspace-mobile"
+version = "0.1.0"
+dependencies = [
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-barcode-scanner",
+ "tauri-plugin-notification",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -271,7 +271,7 @@ runs there. Why it is this way:
 | Wire types | `crates/protocol/src/worktrees.rs` |
 | Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `groups.rs` which workspace each is in; `setup.rs` and `copy.rs` give a new one its ignored files, `run.rs` runs its setup command; `pulls.rs` asks `gh`) |
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
-| UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
+| UI | `packages/ui/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
 
 Registered repositories are stored in `<data_dir>/worktrees/repos.json`.
 Worktrees themselves are never stored: every listing asks git, so the daemon
@@ -811,14 +811,14 @@ read at the moment.
 - `crates/daemon/tests/worktrees.rs`: the routes end to end. No test reaches
   GitHub: the `/pulls` route test uses a repository with no remote, where `gh`
   (if there is one) stops before sending anything.
-- `apps/desktop/src/features/worktrees/Panel.test.tsx`: the panel against a
+- `packages/ui/src/features/worktrees/Panel.test.tsx`: the panel against a
   fake daemon, including every reload trigger, when the active worktree is
   and is not cleared, and the pull request badges.
-- `apps/desktop/src/features/worktrees/Setup.test.tsx`: the setup form;
+- `packages/ui/src/features/worktrees/Setup.test.tsx`: the setup form;
   `SetupNotice.test.tsx`: approving, running again, what is announced.
-- `apps/desktop/src/features/worktrees/pulls.test.tsx`: the shared store of
+- `packages/ui/src/features/worktrees/pulls.test.tsx`: the shared store of
   pull requests and `describePull`.
-- `apps/desktop/src/features/sidebar/SidebarContents.test.tsx`: the badge on
+- `packages/ui/src/features/sidebar/SidebarContents.test.tsx`: the badge on
   a workspace row.
 
 Requires git 2.36 or newer on the daemon's machine (for

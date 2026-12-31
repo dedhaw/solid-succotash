@@ -89,26 +89,35 @@ expect "Cargo.lock runs every Rust test and the Mac shell" \
   "all||none|true" Cargo.lock
 
 expect "UI source runs related UI tests" \
-  "none||related|false" apps/desktop/src/features/editor/EditorPanel.tsx
+  "none||related|false" packages/ui/src/features/editor/EditorPanel.tsx
 
 expect "UI test setup runs every UI test" \
-  "none||all|false" apps/desktop/src/test/setup.ts
+  "none||all|false" packages/ui/src/test/setup.ts
 
 expect "UI config runs every UI test" \
-  "none||all|false" apps/desktop/vite.config.ts
+  "none||all|false" packages/ui/vitest.config.ts
 
 expect "the npm lockfile runs every UI test" \
   "none||all|false" package-lock.json
 
 expect "config wins over a source file" \
-  "none||all|false" apps/desktop/src/app/App.tsx apps/desktop/package.json
+  "none||all|false" packages/ui/src/app/App.tsx packages/ui/package.json
 
 expect "the Mac shell only needs the Mac job" \
   "none||none|true" apps/desktop/src-tauri/src/lib.rs
 
+expect "and so does the iPhone app's" \
+  "none||none|true" apps/mobile/src-tauri/src/lib.rs
+
+expect "an app's own UI files run the UI job" \
+  "none||all|false" apps/mobile/src/main.tsx
+
+expect "in the Mac app too" \
+  "none||all|false" apps/desktop/vite.config.ts
+
 expect "a feature across Rust and UI runs both sides" \
   "features|search|related|false" \
-  crates/core/src/search/mod.rs apps/desktop/src/features/search/Panel.tsx
+  crates/core/src/search/mod.rs packages/ui/src/features/search/Panel.tsx
 
 expect "a CI workflow runs everything" \
   "all||all|true" .github/workflows/ci.yml
@@ -123,7 +132,7 @@ expect "BDD scenarios and their runner run nothing" \
 
 expect "a BDD change beside a UI change still runs the UI tests" \
   "none||related|false" \
-  tests/bdd/acceptance/features/editor.feature apps/desktop/src/features/editor/EditorPanel.tsx
+  tests/bdd/acceptance/features/editor.feature packages/ui/src/features/editor/EditorPanel.tsx
 
 expect "another script named like the BDD runner still runs everything" \
   "all||all|true" scripts/bdd-other.sh
@@ -141,7 +150,7 @@ expect "a feature file after a shared one does not narrow the plan" \
   "all||none|false" crates/core/src/lib.rs crates/core/src/terminal/mod.rs
 
 expect "a source file after config does not narrow the plan" \
-  "none||all|false" apps/desktop/package.json apps/desktop/src/app/App.tsx
+  "none||all|false" packages/ui/package.json packages/ui/src/app/App.tsx
 
 expect "a file name with a space still finds its feature" \
   "features|search|none|false" "crates/core/src/search/a file.rs"
@@ -194,7 +203,7 @@ check "every shared daemon test has files that lead to it" "" "$unreached"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo=$tmp/repo
-mkdir -p "$tmp/bin" "$repo/scripts" "$repo/apps/desktop/src" "$repo/crates/core/src/notify"
+mkdir -p "$tmp/bin" "$repo/scripts" "$repo/packages/ui/src" "$repo/crates/core/src/notify"
 for tool in cargo npm npx; do
   printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\nexit "${STUB_EXIT:-0}"\n' "$tool" "$tmp" >"$tmp/bin/$tool"
   chmod +x "$tmp/bin/$tool"
@@ -221,7 +230,7 @@ fresh() {
 
 git init --quiet
 seq 1 50 >crates/core/src/notify/mod.rs
-echo ui >apps/desktop/src/main.tsx
+echo ui >packages/ui/src/main.tsx
 echo ignored.rs >.gitignore
 git add . && git commit --quiet -m start
 git branch -M main
@@ -233,11 +242,11 @@ echo more >>crates/core/src/notify/mod.rs
 git commit --quiet -am change
 check "finds committed changes" "features|notify|none|false" "$(plan main)"
 
-echo more >>apps/desktop/src/main.tsx
+echo more >>packages/ui/src/main.tsx
 check "adds changes that are not staged" "features|notify|related|false" "$(plan main)"
 
 fresh
-echo more >>apps/desktop/src/main.tsx
+echo more >>packages/ui/src/main.tsx
 git add .
 check "finds staged changes" "none||related|false" "$(plan main)"
 
@@ -267,7 +276,7 @@ check "a deleted file runs its feature's tests" "features|notify|none|false" "$(
 
 fresh
 git checkout --quiet main
-echo other >>apps/desktop/src/main.tsx
+echo other >>packages/ui/src/main.tsx
 git commit --quiet -am "someone else's UI change"
 git checkout --quiet work
 echo more >>crates/core/src/notify/mod.rs
@@ -312,7 +321,7 @@ notify_tests="$notify_tests; cargo test -p workspace-daemon --test notify"
 check "a feature runs its tests in all three crates" "$notify_tests" "$(calls rust main)"
 check "and no UI tests" "" "$(calls web main)"
 
-echo more >>apps/desktop/src/main.tsx
+echo more >>packages/ui/src/main.tsx
 related="npx vitest run --changed main --passWithNoTests"
 check "a UI source file runs the tests related to it" "$related" "$(calls web main)"
 check "run does both" "$notify_tests; $related" "$(calls run main)"

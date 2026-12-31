@@ -6,7 +6,7 @@ import { isTauri } from "../../lib/daemon";
 
 export type WindowKind = "main" | "panel" | "widget";
 
-/** Mirrors `WindowInfo` in `src-tauri/src/features/windows.rs`. */
+/** Mirrors `WindowInfo` in `apps/desktop/src-tauri/src/features/windows.rs`. */
 export interface WindowInfo {
   label: string;
   /** Feature id shown in the window; null for a full workspace window. */

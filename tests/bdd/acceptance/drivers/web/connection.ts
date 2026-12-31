@@ -3,7 +3,7 @@ import { daemonFacts } from "../daemon/api.js";
 import { click, fill, gone, open, see } from "./page.js";
 
 // The connect screen a device sees when it has no machine to talk to
-// (apps/desktop/src/features/mobile/ConnectScreen.tsx).
+// (packages/ui/src/features/mobile/ConnectScreen.tsx).
 
 const SCREEN = ".connect-screen";
 

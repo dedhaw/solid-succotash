@@ -162,7 +162,7 @@ All routes need the daemon token, except `POST /pair/claim`.
 | `POST /pair/claim` | No token. Body `{ code }` → `{ token }`, once. 403 `pair_code` when the code is wrong, used or expired |
 
 Types are in `crates/protocol/src/network.rs`, mirrored in
-`apps/desktop/src/features/network/types.ts`.
+`packages/ui/src/features/network/types.ts`.
 
 - **Probing** is a `GET http://<address>:<port>/health` with a 1.5 second
   limit, eight at a time, no redirects and no proxy. An address counts as

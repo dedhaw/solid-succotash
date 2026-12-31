@@ -1,6 +1,6 @@
 //! Wire types for the `worktrees` feature (`/api/worktrees`).
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/worktrees/api.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/worktrees/api.ts`.
 
 use serde::{Deserialize, Serialize};
 

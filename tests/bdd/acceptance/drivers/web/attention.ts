@@ -5,7 +5,7 @@ import { SCREEN_TEXT } from "./terminal.js";
 
 // An agent that waits for a person, wherever the person is: the line under
 // its workspace in the sidebar, and its row behind the bell
-// (apps/desktop/src/features/attention), which leads to it.
+// (packages/ui/src/features/attention), which leads to it.
 
 const BELL = `${SHELL} button[aria-label^="Needs your attention"]`;
 const LIST = `${SHELL} [role="dialog"][aria-label="Needs your attention"]`;

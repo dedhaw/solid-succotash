@@ -52,8 +52,8 @@ configured command.
 | Wire types | `crates/protocol/src/statusline.rs` |
 | Logic | `crates/core/src/statusline/` (`mod.rs` runs the command, `settings.rs` finds it, `ansi.rs` parses the output) |
 | HTTP | `crates/daemon/src/routes/statusline.rs` |
-| Client | `apps/desktop/src/features/statusline/api.ts` (mirrors the wire types) |
-| Pills | `apps/desktop/src/features/statusline/StatusPills.tsx` (+ `useStatusLine.ts`, `layout.ts`, `statuspills.css`) |
+| Client | `packages/ui/src/features/statusline/api.ts` (mirrors the wire types) |
+| Pills | `packages/ui/src/features/statusline/StatusPills.tsx` (+ `useStatusLine.ts`, `layout.ts`, `statuspills.css`) |
 
 Nothing is stored or cached. Every call runs the command once.
 
@@ -204,7 +204,7 @@ abort the previous request (`signal`) before sending the next.
 
 ## TypeScript client
 
-`apps/desktop/src/features/statusline/api.ts`:
+`packages/ui/src/features/statusline/api.ts`:
 
 | Export | |
 |---|---|
@@ -316,10 +316,10 @@ one-liners as the command.
   waits to see a timed-out command's children die is in the slow tier.
 - `crates/daemon/tests/statusline.rs`: the route end to end, including the
   exact JSON the client mirrors and that a command in the request never runs.
-- `apps/desktop/src/features/statusline/api.test.ts`: the client and helpers.
-- `apps/desktop/src/features/statusline/layout.test.ts`: how many pills fit,
+- `packages/ui/src/features/statusline/api.test.ts`: the client and helpers.
+- `packages/ui/src/features/statusline/layout.test.ts`: how many pills fit,
   the circles, the remembered order.
-- `apps/desktop/src/features/statusline/StatusPills.test.tsx`: what is drawn
+- `packages/ui/src/features/statusline/StatusPills.test.tsx`: what is drawn
   for each `reason`, every refetch trigger with fake timers, overflow with
   stubbed widths, reordering by keyboard and by pointer.
 

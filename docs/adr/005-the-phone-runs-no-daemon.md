@@ -46,7 +46,7 @@ phones.
   the target is neither iOS nor Android.
 - `apps/desktop/src-tauri/src/lib.rs`: the daemon starts under
   `#[cfg(desktop)]`, and `daemon_info` fails when there is none.
-- `apps/desktop/src/features/mobile/ConnectScreen.test.tsx`.
+- `packages/ui/src/features/mobile/ConnectScreen.test.tsx`.
 - CI does not build for iOS or Android, so nothing there catches a mobile build
   that breaks.
 
@@ -58,3 +58,11 @@ None are recorded.
 
 - [Mobile](../features/mobile.md), [Machines](../features/network.md)
 - [#5](https://github.com/dedhaw/solid-succotash/pull/5) mobile groundwork
+
+## Amendment (2026-12-31)
+
+The phone app is no longer the desktop app's Tauri project: it is `apps/mobile`
+([ADR-022](022-the-iphone-app-has-its-own-project.md)). Its `Cargo.toml` does not
+name `workspace-core` or `workspace-daemon`, which
+`the_phone_app_has_no_daemon` in `apps/mobile/src-tauri/src/lib.rs` checks, and
+its `daemon_info` always fails (`features/not_here.rs`).

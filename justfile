@@ -66,15 +66,15 @@ coverage-rust:
     cargo llvm-cov --html -- --include-ignored
     cargo llvm-cov report
 
-# UI line coverage (report in apps/desktop/coverage)
+# UI line coverage (report in packages/ui/coverage)
 coverage-web:
     npm run test:coverage
 
-# The Tauri crate is not a default workspace member (it is slow and embeds the
-# built UI at compile time), so plain `cargo test` and `cargo clippy` skip it.
-# CI checks it on macOS after a merge, not on pull requests.
+# The Tauri crates (the Mac app, the iPhone app) are not default workspace
+# members (they are slow and embed the built UI at compile time), so plain
+# `cargo test` and `cargo clippy` skip them. CI checks them on macOS after a merge, not on pull requests.
 
-# Build the UI into apps/desktop/dist
+# Build the UI of both apps into apps/*/dist
 build-web:
     npm run build
 
@@ -82,6 +82,11 @@ build-web:
 test-desktop: build-web
     cargo clippy -p workspace-desktop --all-targets -- -D warnings
     cargo test -p workspace-desktop
+
+# Lint and test the iPhone app's shell, built for this computer
+test-mobile: build-web
+    cargo clippy -p workspace-mobile --all-targets -- -D warnings
+    cargo test -p workspace-mobile
 
 # Lint Rust and TypeScript
 lint:
@@ -101,8 +106,8 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
-# Everything CI runs anywhere: slow tests and the desktop shell too
-check-all: ci-guard fmt-check lint typecheck test-all test-desktop
+# Everything CI runs anywhere: slow tests and the app shells too
+check-all: ci-guard fmt-check lint typecheck test-all test-desktop test-mobile
 
 # Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 ci-guard:
@@ -140,8 +145,8 @@ ios-init *args: _need-xcode
 
 # Run the iOS app in the simulator, with hot reload (`just ios-dev --host` for a real phone)
 ios-dev *args: _need-xcode
-    @[ -d apps/desktop/src-tauri/gen/apple ] || { echo "No iOS project yet. Run: just ios-init"; exit 1; }
-    npm run tauri -- ios dev {{args}}
+    @[ -d apps/mobile/src-tauri/gen/apple ] || { echo "No iOS project yet. Run: just ios-init"; exit 1; }
+    npm run tauri -w @workspace/mobile -- ios dev {{args}}
 
 # Build the iOS app and open it in a simulator, no dev server (`just ios-sim "iPhone 17"`; default: the running one)
 ios-sim sim="booted": _need-xcode
@@ -149,12 +154,12 @@ ios-sim sim="booted": _need-xcode
 
 # Create the Android project (once per checkout; needs the SDK)
 android-init *args: _need-android
-    npm run tauri -- android init {{args}}
+    npm run tauri -w @workspace/mobile -- android init {{args}}
 
 # Run the Android app in the emulator, with hot reload
 android-dev *args: _need-android
-    @[ -d apps/desktop/src-tauri/gen/android ] || { echo "No Android project yet. Run: just android-init"; exit 1; }
-    npm run tauri -- android dev {{args}}
+    @[ -d apps/mobile/src-tauri/gen/android ] || { echo "No Android project yet. Run: just android-init"; exit 1; }
+    npm run tauri -w @workspace/mobile -- android dev {{args}}
 
 _need-xcode:
     @xcodebuild -version >/dev/null 2>&1 || { echo "Xcode is missing or not set up. Install Xcode from the App Store, open it once to finish setup, then run: sudo xcode-select -s /Applications/Xcode.app. See docs/features/mobile.md"; exit 1; }
@@ -169,4 +174,4 @@ protect-main:
 # Delete build output
 clean:
     cargo clean
-    rm -rf apps/desktop/dist
+    rm -rf apps/desktop/dist apps/mobile/dist

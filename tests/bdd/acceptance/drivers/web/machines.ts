@@ -2,9 +2,9 @@ import type { VerbContext } from "@sageox/attest";
 import { click, fill, read, see, textContaining } from "./page.js";
 
 // Telling Workspace which machine to use by typing its address: the connect
-// screen (apps/desktop/src/features/mobile/ConnectScreen.tsx), whose reading
+// screen (packages/ui/src/features/mobile/ConnectScreen.tsx), whose reading
 // of an address is shared with Settings → Machines
-// (apps/desktop/src/features/network/address.ts).
+// (packages/ui/src/features/network/address.ts).
 //
 // Settings → Machines itself is not opened by any verb here: on load it asks
 // the daemon to look for, and probe, the machines on the host's mesh VPN.

@@ -4,7 +4,7 @@ import { selectWorktree, showTab, tabView, WORKSPACE_ROW, WORKSPACES } from "./s
 import { SCREEN_TEXT } from "./terminal.js";
 
 // An agent that creates a worktree moves to it (docs/ui-shell.md, "When an
-// agent creates a worktree"; apps/desktop/src/app/workspace/sync.ts). What a
+// agent creates a worktree"; packages/ui/src/app/workspace/sync.ts). What a
 // person sees of that:
 //
 // - the sidebar's Workspaces: which one is selected, and under each branch
@@ -78,11 +78,11 @@ async function rows(
 const selectedBranch = (list: Row[]) => list.find((row) => row.selected)?.branch ?? "";
 
 /**
- * The agents the Environment tray lists for the selected workspace, once
- * `done` holds. The tray is beside a lone pane with the agent (or an editor)
- * in front; the agent tab is brought forward when it has to be.
+ * Shows the Agents tab of the Environment tray. The tray is beside a lone pane
+ * with the agent (or an editor) in front; the agent tab is brought forward
+ * when it has to be. Returns a selector for the page.
  */
-async function trayAgents(ctx: VerbContext, label: string, done: string): Promise<string[]> {
+export async function showTrayAgents(ctx: VerbContext): Promise<string> {
   const tray = await read<{ shown: boolean }>(
     ctx,
     SHELL,
@@ -101,6 +101,12 @@ async function trayAgents(ctx: VerbContext, label: string, done: string): Promis
     },
     "Show the Agents tab of the Environment tray",
   );
+  return `${TRAY} [role="tabpanel"][aria-hidden="false"]`;
+}
+
+/** The agents the Environment tray lists for the selected workspace, once `done` holds. */
+async function trayAgents(ctx: VerbContext, label: string, done: string): Promise<string[]> {
+  await showTrayAgents(ctx);
   const project = `(tray) => {
     const page = tray.querySelector('[role="tabpanel"][aria-hidden="false"]');
     const names = Array.from(page?.querySelectorAll(${JSON.stringify(AGENT_BUTTON)}) ?? [])
@@ -123,7 +129,7 @@ async function showAgent(ctx: VerbContext): Promise<void> {
   // (the daemon asks every CLI for its version first, which takes a while
   // on a busy machine).
   const shown = names.find((name) => /stand-?in/i.test(name));
-  const text = shown?.includes(AGENT) ? AGENT : shown?.match(/stand-?in/i)?.[0] ?? AGENT;
+  const text = shown?.includes(AGENT) ? AGENT : (shown?.match(/stand-?in/i)?.[0] ?? AGENT);
   await clickText(
     ctx,
     {

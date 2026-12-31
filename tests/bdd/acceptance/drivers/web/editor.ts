@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { click, open, read, shortcut, textContaining, typeKeys } from "./page.js";
 import { connected, openFileFromTree, selectWorktree } from "./shell.js";
 
-// Editor tabs (apps/desktop/src/features/editor): one tab of the stage is one
+// Editor tabs (packages/ui/src/features/editor): one tab of the stage is one
 // file, opened from the Files tab of the Environment tray.
 
 /** The word in the editor's header that says where the file stands: Saved, Edited, Not saved... */

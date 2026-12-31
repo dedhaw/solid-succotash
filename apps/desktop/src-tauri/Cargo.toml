@@ -1,6 +1,6 @@
 [package]
 name = "workspace-desktop"
-description = "The Workspace desktop and mobile shell (Tauri)."
+description = "The Workspace desktop shell (Tauri)."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -24,18 +24,10 @@ uuid.workspace = true
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-notification = "2"
 
-# The embedded daemon is desktop-only: on iOS and Android the app connects to a
-# daemon on another machine, so crates such as portable-pty are never built.
-# (`cfg(desktop)` is a Tauri build-script alias and cannot be used here.)
+# The embedded daemon. The iPhone app (apps/mobile) has none.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 workspace-core.workspace = true
 workspace-daemon.workspace = true
 # The folder picker. Called from Rust only (features/native.rs); no dialog
 # permission is granted to the UI in capabilities/.
 tauri-plugin-dialog = "2"
-
-# Daemon tokens in the Keychain (features/secrets.rs).
-[target.'cfg(target_os = "ios")'.dependencies]
-security-framework = "3"
-# The camera, for features/scan.rs. Its commands are not given to the UI.
-tauri-plugin-barcode-scanner = "2"

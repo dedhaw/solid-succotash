@@ -16,7 +16,7 @@ const SETTINGS = '[role="dialog"][aria-label="Settings"]';
 
 // Worktrees that change behind the Worktrees panel's back: git run by hand in
 // a terminal, which the daemon does not watch, and the panel catching up
-// (apps/desktop/src/features/worktrees/Panel.tsx, "Keeping the list current"
+// (packages/ui/src/features/worktrees/Panel.tsx, "Keeping the list current"
 // in docs/features/worktrees.md).
 //
 // The terminal verbs type one key at a time, so every command here is made of

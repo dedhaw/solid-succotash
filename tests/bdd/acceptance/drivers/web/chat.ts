@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { clickText, fill, press, read, see } from "./page.js";
 import { showTab, tabView } from "./shell.js";
 
-// An agent's chat in the agent tab (apps/desktop/src/features/agents). The
+// An agent's chat in the agent tab (packages/ui/src/features/agents). The
 // agent is a stand-in for the `claude` CLI (tests/bdd/fakes/claude.mjs).
 
 const VIEW = tabView("Agent");
