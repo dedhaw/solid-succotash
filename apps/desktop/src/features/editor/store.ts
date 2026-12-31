@@ -63,7 +63,10 @@ interface EditorState {
   save: (id: string, overwrite?: boolean) => Promise<boolean>;
   /** Replaces the editor's text with what is on disk, dropping local edits. */
   reload: (id: string) => Promise<void>;
-  /** Picks up a change made on disk, but only if there are no local edits. */
+  /**
+   * Picks up a change made on disk. With local edits it changes nothing and
+   * raises the conflict notice instead.
+   */
   revalidate: (id: string) => Promise<void>;
   dismissNotice: (id: string) => void;
   /** Asks the daemon whether each open tab's root still exists. */
@@ -71,6 +74,9 @@ interface EditorState {
   /** The app switched daemon: no open tab can be saved any more. */
   daemonChanged: () => void;
 }
+
+/** Per document: the change on disk that its unsaved edits were last warned about. */
+const warned = new Map<string, number>();
 
 export function tabId(root: string, path: string): string {
   return `${root}\n${path}`;
@@ -438,12 +444,25 @@ export const useEditor = create<EditorState>((set, get) => {
 
     revalidate: async (id) => {
       const tab = find(id);
-      if (tab?.status !== "ready" || tab.saving || tab.gone || isDirty(tab)) return;
+      if (tab?.status !== "ready" || tab.saving || tab.gone) return;
       try {
         const file = await readFile(tab.root, tab.path);
         const current = find(id);
-        if (!current || current.saving || isDirty(current)) return;
+        if (!current || current.saving) return;
         if (file.modified_ms === current.modifiedMs) return;
+        if (isDirty(current)) {
+          // Local edits are kept: say so now, not only when a save is refused.
+          // Once per change on disk, so that dismissing it is respected.
+          if (warned.get(id) === file.modified_ms) return;
+          warned.set(id, file.modified_ms);
+          patch(id, {
+            notice: {
+              kind: "conflict",
+              message: `${current.name} changed on disk while it had unsaved edits`,
+            },
+          });
+          return;
+        }
         const { content, eol, eols } = fromDisk(file.content);
         patch(id, {
           content,

@@ -366,9 +366,10 @@ describe("a running chat", () => {
       "Edited...lib/auth.ts+9 −4",
       "Explore...Find the callers",
       "Searching...redirect(",
-      "Running...npm install next-auth@latest",
     ]);
-    expect(document.querySelectorAll(".ag-tool.ag-live")).toHaveLength(3);
+    // The command that waits to be allowed is the card, not also a "Running" row.
+    expect(screen.getAllByText("npm install next-auth@latest")).toHaveLength(1);
+    expect(document.querySelectorAll(".ag-tool.ag-live")).toHaveLength(2);
     expect(document.querySelector(".ag-tool.ag-sub")).toHaveTextContent("Searching");
   });
 
@@ -390,6 +391,10 @@ describe("a running chat", () => {
     emit("item", { session_id: "c1", seq: 9, item: { ...items[7], status: "allowed" } });
     expect(card).toHaveClass("ag-done");
     expect(within(card).getByText("Allowed")).toBeInTheDocument();
+    // Once allowed, the command runs under its answered request.
+    const after = [...document.querySelectorAll(".ag-approval, .ag-tool")];
+    expect(after.at(-2)).toBe(card);
+    expect(after.at(-1)).toHaveTextContent("Running...npm install next-auth@latest");
     expect(within(card).queryByRole("button")).toBeNull();
   });
 
@@ -567,6 +572,9 @@ describe("the tab's chat", () => {
     );
     // Asked for a new chat: an older one is not handed back.
     expect(chatForTab({ id: "t" }, WT, chats, none, true)).toBeUndefined();
+    // Opened for one workspace: it starts empty, and keeps the chat it is bound to.
+    expect(chatForTab({ id: "t", ws: WT }, WT, chats, none, false)).toBeUndefined();
+    expect(chatForTab({ id: "t", ws: WT, ref: "c" }, WT, chats, none, false)).toBe("c");
   });
 });
 

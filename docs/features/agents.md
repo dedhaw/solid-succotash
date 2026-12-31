@@ -292,7 +292,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
-| `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. Returns a stop function |
+| `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. Returns a stop function |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
 | `CHAT_TOPIC` | `"agent_chat"` |
 
@@ -418,8 +418,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Which chat**: `tab.ref` holds the chat's id, so the chat survives moving
   or splitting the tab and a reload. If the tab has no chat for its worktree
   (nothing bound, the daemon forgot it, or the tab moved to another
-  workspace), it takes the newest chat of that worktree that no other agent
-  tab shows; with none, it is an empty chat. No error is shown for a chat the
+  workspace), a tab that follows the selection takes the newest chat of that
+  worktree that no other agent tab shows; with none, it is an empty chat. A
+  tab opened for one workspace (`ws` set: a second agent tab, a split)
+  always starts as an empty chat. No error is shown for a chat the
   daemon no longer has.
 - **Empty chat**: only the 44px "Ask anything" text bar. Enter sends,
   Shift+Enter is a new line, and the bar grows with its text (to 160px). The

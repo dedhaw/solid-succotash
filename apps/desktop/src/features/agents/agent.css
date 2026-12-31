@@ -544,6 +544,13 @@
   transition-delay: 0s;
 }
 
+/* Behind another tab or the welcome screen: the selector sets its own
+   visibility, which the hidden view around it does not override. */
+.ag-root[data-visible="false"] .ag-sel {
+  visibility: hidden;
+  transition: none;
+}
+
 /* The curve that joins the selector to the text bar under it. */
 .ag-sel::after {
   content: "";

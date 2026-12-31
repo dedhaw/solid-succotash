@@ -201,12 +201,22 @@
   margin: 0;
 }
 
+.agents-providers-head {
+  margin-bottom: var(--space-1);
+}
+
+/* One provider a row, a line between them: name over state, its action right. */
 .agents-provider {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: 28px;
+  min-height: 52px;
+  padding: var(--space-2) 0;
+}
+
+.agents-provider + .agents-provider {
+  border-top: 1px solid var(--border);
 }
 
 .agents-provider-text {
@@ -222,4 +232,18 @@
 
 .agents-missing .agents-provider-name {
   color: var(--text-faint);
+}
+
+/* As a Settings page: a heading, and a column that stays clear of the close button. */
+.agents-page {
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.agents-page h2 {
+  margin: 0;
+  font-size: var(--text-l);
+  font-weight: 600;
 }

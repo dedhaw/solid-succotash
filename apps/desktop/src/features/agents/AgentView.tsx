@@ -59,11 +59,14 @@ function takenChats(exceptTabId: string): Set<string> {
 }
 
 /**
- * The chat a tab shows for a worktree: the one it is bound to, else the
- * newest chat of that worktree that no other tab shows, else none.
+ * The chat a tab shows for a worktree: the one it is bound to; else, for the
+ * tab that follows the selected workspace, the newest chat of that worktree
+ * that no other tab shows (so going back to a workspace goes back to its
+ * chat); else none. A tab opened for one workspace (`ws`) starts empty: it
+ * never takes up an older chat nobody asked it to show.
  */
 export function chatForTab(
-  tab: Pick<Tab, "id" | "ref">,
+  tab: Pick<Tab, "id" | "ref" | "ws">,
   worktree: string,
   chats: ChatSession[],
   taken: Set<string>,
@@ -71,7 +74,7 @@ export function chatForTab(
 ): string | undefined {
   const bound = tab.ref ? chats.find((chat) => chat.id === tab.ref) : undefined;
   if (bound?.worktree === worktree) return bound.id;
-  if (fresh) return undefined;
+  if (fresh || tab.ws) return undefined;
   return chats
     .filter((chat) => chat.worktree === worktree && !taken.has(chat.id))
     .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
@@ -183,7 +186,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     (session?.status === "working" &&
       !(last?.type === "tool" && last.status === "running") &&
       !(last?.type === "assistant" && last.streaming && last.text !== ""));
-  const status = session && turn ? session.status : pendingShown ? "working" : "idle";
+  const ended = session?.status === "done" || session?.status === "failed";
+  const status =
+    session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const canSend = worktree !== null && !busy && !loading && text.trim() !== "";
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the height follows the text
@@ -263,6 +268,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       className={focus ? "ag-root ag-focus" : "ag-root"}
       data-solo={solo}
       data-corner={corner}
+      data-visible={visible}
       data-mode={chatMode ? "chat" : "terminal"}
     >
       <div className="ag-body">

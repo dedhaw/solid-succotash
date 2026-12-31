@@ -20,7 +20,12 @@ function AgentLabel({ tab, active }: TabLabelProps) {
   const providers = useAgentData((state) => state.providers);
   const picked = useAgentData((state) => state.picked);
   const id = chat?.provider ?? harnessFor(tab.id, { providers, picked }, fallback);
-  const status = chat?.status === "working" || chat?.status === "needs" ? chat.status : "idle";
+  const status =
+    chat?.status === "working" || chat?.status === "needs"
+      ? chat.status
+      : chat?.status === "done" || chat?.status === "failed"
+        ? "done"
+        : "idle";
   return (
     <>
       <span className="st-tab-icon">

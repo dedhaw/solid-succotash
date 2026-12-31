@@ -590,6 +590,37 @@ describe("StatusPills: reordering", () => {
     });
   });
 
+  it("ends the drag when the release lands somewhere else", async () => {
+    // Trading places moves the pill in the document, which ends the grip's
+    // pointer capture: the browser then sends the release to whatever is there.
+    answerWith(() => status(THREE));
+    render(<StatusPills worktree="/w" />);
+    await tick();
+    const rect = (left: number): DOMRect =>
+      ({ left, right: left + 100, top: 0, bottom: 24, width: 100, height: 24 }) as DOMRect;
+    Array.from(document.querySelectorAll<HTMLElement>(".sl-root > .sl-pill")).forEach(
+      (pill, at) => {
+        pill.getBoundingClientRect = () => rect(at * 106);
+      },
+    );
+
+    const grip = screen.getByRole("button", { name: "Move ox" });
+    const pill = grip.parentElement as HTMLElement;
+    fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 8, clientY: 12 });
+    fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 170, clientY: 12 });
+    expect(pillTexts()).toEqual([THREE[1], THREE[0], THREE[2]]);
+    fireEvent.pointerUp(document.body, { pointerId: 1, clientX: 170, clientY: 12 });
+
+    expect(pill).not.toHaveClass("sl-dragging");
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "")).toEqual({
+      order: [1, 0, 2],
+      shown: null,
+    });
+    // Nothing is left listening: a later move does not drag it again.
+    fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 8, clientY: 12 });
+    expect(pill.style.transform).toBe("");
+  });
+
   it("puts a cancelled drag back where it started", async () => {
     answerWith(() => status(THREE));
     render(<StatusPills worktree="/w" />);

@@ -207,11 +207,48 @@ describe("EditorTabView", () => {
     repo();
     const { at, editor } = await renderMain();
     const label = render(<EditorTabLabel tab={at.tab} active />);
-    expect(label.container.querySelector(".ed-tab")).toHaveAttribute("data-dirty", "false");
+    const dirty = () =>
+      useWorkspace
+        .getState()
+        .panes.flatMap((pane) => pane.tabs)
+        .find((tab) => tab.id === at.tab.id)?.dirty;
+    expect(dirty()).toBeFalsy();
     expect(label.container.querySelector(".ed-tab")).toHaveTextContent("main.rs");
+    // The strip draws the dot from the tab itself: one mark, the stage's.
     await userEvent.type(editor, "x");
-    expect(label.container.querySelector(".ed-tab")).toHaveAttribute("data-dirty", "true");
-    expect(label.container).toHaveTextContent("unsaved changes");
+    await waitFor(() => expect(dirty()).toBe(true));
+    await act(async () => {
+      expect(await saveDoc(mainId)).toBe(true);
+    });
+    await waitFor(() => expect(dirty()).toBeFalsy());
+  });
+
+  it("says so when the file changes on disk under unsaved edits, once", async () => {
+    let onDisk = 1000;
+    repo({
+      "GET /api/fs/file": ({ query }) => ({
+        json: { path: query.path, content: "fn main() {}\n", size: 13, modified_ms: onDisk },
+      }),
+    });
+    const { editor } = await renderMain();
+    await userEvent.type(editor, "x");
+    onDisk = 2000;
+    await act(async () => {
+      await useEditor.getState().revalidate(mainId);
+    });
+    expect(
+      await screen.findByText("This file changed on disk while you were editing."),
+    ).toBeVisible();
+    expect(doc()?.notice?.kind).toBe("conflict");
+    // The edits are kept.
+    expect(doc()?.content).toBe("fn main() {}\nx");
+
+    // Dismissed: the same change is not reported again.
+    act(() => useEditor.getState().dismissNotice(mainId));
+    await act(async () => {
+      await useEditor.getState().revalidate(mainId);
+    });
+    expect(doc()?.notice).toBeNull();
   });
 
   it("names the worktree of a file from another one", async () => {

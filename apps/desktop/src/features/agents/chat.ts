@@ -391,56 +391,107 @@ export function watchChat(
   };
 }
 
-/**
- * Keeps the list of chat sessions current (status, pending permission
- * requests, sub-agents) without their transcripts: calls `onChange` now and
- * after every change. Returns a function that stops watching.
- */
-export function watchChats(
-  onChange: (sessions: ChatSession[]) => void,
-  onError?: (error: unknown) => void,
-): () => void {
-  let current: ChatSession[] | null = null;
+interface ChatsWatcher {
+  onChange: (sessions: ChatSession[]) => void;
+  onError?: (error: unknown) => void;
+}
+
+// One list for the whole window, however many features watch it: one request
+// and one pass over the events, and every watcher sees the same list.
+const watchers = new Set<ChatsWatcher>();
+let watched: ChatSession[] | null = null;
+let stopWatching: (() => void) | null = null;
+let reloadWatched: ((force: boolean) => void) | null = null;
+
+function startWatching(): () => void {
   let waiting: DaemonEvent[] = [];
   let load = 0;
+  let loading = false;
   let closed = false;
+
+  const tell = (sessions: ChatSession[]) => {
+    watched = sessions;
+    for (const watcher of [...watchers]) watcher.onChange(sessions);
+  };
 
   const refetch = () => {
     load += 1;
     const mine = load;
-    current = null;
+    watched = null;
     waiting = [];
+    loading = true;
     fetchChats().then(
       (sessions) => {
         if (closed || mine !== load) return;
-        current = waiting.reduce(applyChatListEvent, sessions);
+        loading = false;
+        const next = waiting.reduce(applyChatListEvent, sessions);
         waiting = [];
-        onChange(current);
+        tell(next);
       },
       (error: unknown) => {
-        if (!closed && mine === load) onError?.(error);
+        if (closed || mine !== load) return;
+        loading = false;
+        for (const watcher of [...watchers]) watcher.onError?.(error);
       },
     );
+  };
+  // A watcher that joins after a failed request asks again.
+  reloadWatched = (force) => {
+    if (force || (!loading && !watched)) refetch();
   };
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
     if (event.topic === "connection" && event.kind === "open") return refetch();
     if (event.topic !== CHAT_TOPIC) return;
-    if (!current) {
+    if (!watched) {
       waiting.push(event);
       return;
     }
-    const next = applyChatListEvent(current, event);
-    if (next !== current) {
-      current = next;
-      onChange(next);
-    }
+    const next = applyChatListEvent(watched, event);
+    if (next !== watched) tell(next);
   });
   refetch();
 
   return () => {
     closed = true;
+    watched = null;
+    reloadWatched = null;
     unsubscribe();
+  };
+}
+
+/**
+ * Drops the list and asks for it again: the window now talks to another
+ * daemon, and nothing that joins meanwhile is handed the old one's chats.
+ */
+export function reloadChats(): void {
+  reloadWatched?.(true);
+}
+
+/**
+ * Keeps the list of chat sessions current (status, pending permission
+ * requests, sub-agents) without their transcripts: calls `onChange` with the
+ * list as soon as it is known and after every change. Returns a function that
+ * stops watching. All watchers share one request and one list.
+ */
+export function watchChats(
+  onChange: (sessions: ChatSession[]) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  const watcher: ChatsWatcher = { onChange, onError };
+  watchers.add(watcher);
+  if (!stopWatching) stopWatching = startWatching();
+  else if (watched) {
+    // Already known: not during the call, as a first request never is.
+    queueMicrotask(() => {
+      if (watchers.has(watcher) && watched) onChange(watched);
+    });
+  } else reloadWatched?.(false);
+
+  return () => {
+    if (!watchers.delete(watcher) || watchers.size > 0) return;
+    stopWatching?.();
+    stopWatching = null;
   };
 }

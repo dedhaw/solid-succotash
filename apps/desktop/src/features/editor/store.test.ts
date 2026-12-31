@@ -105,16 +105,25 @@ describe("editor store", () => {
     expect(tab().content).toBe("v2 from an agent");
     expect(tab().revision).toBe(opened + 1);
 
+    // With local edits the text is kept, and the change is said once.
     useEditor.getState().edit(id, "my edit");
+    fetchMock.mockResolvedValueOnce(fileReply("v3 from an agent", 30));
     await useEditor.getState().revalidate(id);
     expect(tab().content).toBe("my edit");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(tab().revision).toBe(opened + 1);
+    expect(tab().notice?.kind).toBe("conflict");
+    useEditor.getState().dismissNotice(id);
+    fetchMock.mockResolvedValueOnce(fileReply("v3 from an agent", 30));
+    await useEditor.getState().revalidate(id);
+    expect(tab().notice).toBeNull();
 
     // Unchanged on disk: the editor is left alone (no remount).
-    useEditor.getState().edit(id, "v2 from an agent");
-    fetchMock.mockResolvedValueOnce(fileReply("v2 from an agent", 20));
+    fetchMock.mockResolvedValueOnce(fileReply("v3 from an agent", 30));
+    await useEditor.getState().reload(id);
+    const reloaded = tab().revision;
+    fetchMock.mockResolvedValueOnce(fileReply("v3 from an agent", 30));
     await useEditor.getState().revalidate(id);
-    expect(tab().revision).toBe(opened + 1);
+    expect(tab().revision).toBe(reloaded);
   });
 
   it("keeps the text when reloading fails", async () => {

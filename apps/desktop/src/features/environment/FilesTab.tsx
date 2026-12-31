@@ -14,6 +14,8 @@ import {
 } from "react";
 import { activeTab } from "../../app/workspace/model";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
+import { DIAGRAMS_DIR, isDiagramFile } from "../diagrams/names";
+import { openDiagram } from "../diagrams/ref";
 import { type Entry, listDir } from "../editor/api";
 import { type ChangeStatus, changeMarks, type FileChange } from "./changes";
 import { useEnv } from "./data";
@@ -71,10 +73,17 @@ export function FileIcon({ path }: { path: string }) {
  * Opens a file of a workspace in an editor tab, or jumps to the tab already
  * showing it. `path` is relative to the worktree: the tab's `ref`
  * (docs/ui-shell.md). The `workspace:open-file` event is for the editor panel
- * that still keeps its own open files (docs/features/editor.md).
+ * that still keeps its own open files (docs/features/editor.md). A diagram
+ * (`diagrams/<name>.excalidraw`) opens as a drawing in the Diagrams tab, not
+ * as its JSON.
  */
 export function openFile(worktree: string, path: string): void {
   const state = useWorkspace.getState();
+  const [folder, file, ...deeper] = path.split("/");
+  if (folder === DIAGRAMS_DIR && file && deeper.length === 0 && isDiagramFile(file)) {
+    openDiagram(path);
+    return;
+  }
   state.openTab("editor", { ref: path });
   const absolute = `${worktree.replace(/\/+$/, "")}/${path}`;
   // After the tab's view has mounted and is listening.

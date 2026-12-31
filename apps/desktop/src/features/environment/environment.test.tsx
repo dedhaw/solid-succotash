@@ -9,7 +9,7 @@ import type { ChatSession } from "../agents/chat";
 import { diffLines } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
 import { agentRows, busyCount, resetEnv } from "./data";
-import { fileLook } from "./FilesTab";
+import { fileLook, openFile } from "./FilesTab";
 
 const handlers = new Set<(event: DaemonEvent) => void>();
 
@@ -253,6 +253,21 @@ describe("Files", () => {
     window.removeEventListener("workspace:open-file", onOpen);
   });
 
+  it("opens a diagram as a drawing, not as its JSON", () => {
+    act(() => openFile("/code/app", "diagrams/flow.excalidraw"));
+    const tabs = () => useWorkspace.getState().panes.flatMap((pane) => pane.tabs);
+    expect(tabs().find((each) => each.kind === "draw")).toMatchObject({
+      ref: "diagrams/flow.excalidraw",
+    });
+    expect(tabs().some((each) => each.kind === "editor")).toBe(false);
+
+    // Only what the Diagrams tab lists: the same extension elsewhere is a file.
+    act(() => openFile("/code/app", "docs/old.excalidraw"));
+    expect(tabs().find((each) => each.kind === "editor")).toMatchObject({
+      ref: "docs/old.excalidraw",
+    });
+  });
+
   it("lists the tree again when files appear, and starts closed in another workspace", async () => {
     render(<EnvTray shown />);
     const files = page("files");
@@ -490,6 +505,31 @@ describe("Agents", () => {
     expect(
       after.panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "agent"),
     ).toHaveLength(1);
+  });
+
+  it("opens a chat that no tab shows in a tab of its own", async () => {
+    routes["GET /api/agents/chats"] = () => [
+      chat({ title: "First" }),
+      chat({ id: "c2", title: "Second" }),
+    ];
+    render(<EnvTray shown />);
+    const agents = () =>
+      useWorkspace
+        .getState()
+        .panes.flatMap((pane) => pane.tabs)
+        .filter((tab) => tab.kind === "agent");
+    act(() => useWorkspace.getState().updateTab(agents()[0]?.id ?? "", { ref: "c1" }));
+
+    const rows = await page("agents").findAllByRole("button", { name: /Claude Code/ });
+    await userEvent.click(rows[1] as HTMLElement);
+    expect(agents().map((tab) => tab.ref)).toEqual(["c1", "c2"]);
+    const state = useWorkspace.getState();
+    expect(state.panes[0]?.active).toBe(agents()[1]?.id);
+
+    // Its row again is the same tab; the first one's row goes back to the first.
+    await userEvent.click(rows[0] as HTMLElement);
+    expect(agents()).toHaveLength(2);
+    expect(useWorkspace.getState().panes[0]?.active).toBe(agents()[0]?.id);
   });
 
   it("says so when the workspace has no agent", async () => {
