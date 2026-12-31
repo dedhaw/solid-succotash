@@ -262,6 +262,11 @@ every driver that named a bar or a layout class broke. So:
   repository first (`selectWorktree` does both). The tabs of the stage (the
   agent, terminals, files) belong to the open repository: switching
   repository swaps them all.
+- **Do not click a row by its place in a list every scenario adds to** (the
+  known repositories, the notification history). `findByText` returns a
+  positional path, and a row another scenario adds moves yours before the
+  click lands. Use a hook on the row itself (`[title=…]`, `[aria-label=…]`),
+  or a path that needs no list: `openRepository` types the path.
 - **Settings covers the stage.** A step that opens Settings closes it again
   (`closeSettings`) before anything on the stage is looked at.
 - **Hidden things stay in the page.** The welcome screen, a lone pane's tab

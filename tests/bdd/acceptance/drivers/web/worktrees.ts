@@ -4,7 +4,6 @@ import { click, clickText, fill, gone, q, see } from "./page.js";
 import {
   closeSettings,
   openRepository,
-  openRepositoryByPath,
   openSettings,
   selectWorktree,
   workspaces,
@@ -31,7 +30,7 @@ export async function openWorktreesPage(ctx: VerbContext, repo: string): Promise
 export const verbs = {
   /** Adds a repository by typing its path on the daemon's machine, on the welcome screen. */
   async addRepository(ctx: VerbContext, body: { repo: string }): Promise<{ added: boolean }> {
-    await openRepositoryByPath(ctx, body.repo);
+    await openRepository(ctx, body.repo);
     return { added: true };
   },
 

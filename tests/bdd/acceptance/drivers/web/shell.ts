@@ -1,6 +1,6 @@
 import type { VerbContext } from "@sageox/attest";
 import { daemonFacts, repoPath } from "../daemon/api.js";
-import { click, clickText, fill, open, q, read, see } from "./page.js";
+import { click, clickText, fill, open, press, q, read, see } from "./page.js";
 
 // The app shell (apps/desktop/src/app, docs/ui-shell.md): loading Workspace,
 // the connection status, opening a repository, the workspaces in the sidebar,
@@ -75,10 +75,14 @@ async function repositoryOpen(ctx: VerbContext, name: string): Promise<void> {
 }
 
 /**
- * Opens a repository the machine already knows, the way a person does: from
- * the list under "Open a repository" on the welcome screen, or from the top
- * bar's repository switcher when another repository is open. Does nothing
- * when it is the open one already.
+ * Opens a repository by typing its path, the way a person does on a machine
+ * with no folder dialog: on the welcome screen ("Open a repository"), or in
+ * the top bar's repository switcher when another repository is open. Does
+ * nothing when it is the open one already. A repository the machine does not
+ * know yet is added by this; one it knows is simply opened.
+ *
+ * The lists of known repositories are not used: every scenario of a run adds
+ * to them, so a row's position changes under the click.
  */
 export async function openRepository(ctx: VerbContext, repo: string): Promise<void> {
   const path = repoPath(ctx, repo);
@@ -87,11 +91,11 @@ export async function openRepository(ctx: VerbContext, repo: string): Promise<vo
   if (state.open && state.name === name) return;
   if (state.open) {
     await click(ctx, SWITCHER, "Open the repository switcher");
-    await clickText(
-      ctx,
-      { within: REPO_MENU, candidates: '[role="menuitemradio"]', text: path, endsWith: true },
-      `Switch to ${repo}`,
-    );
+    const field = `${REPO_MENU} input[aria-label="Path of the repository to open"]`;
+    await see(ctx, field, "The switcher offers a path field");
+    await fill(ctx, field, path, "Type the repository's path");
+    await click(ctx, field, "Put the keyboard in the path field");
+    await press(ctx, "Enter", "Open it");
   } else {
     if (!state.asking) {
       await clickText(
@@ -100,46 +104,16 @@ export async function openRepository(ctx: VerbContext, repo: string): Promise<vo
         "Ask to open a repository",
       );
     }
+    const field = `${WELCOME} input[aria-label="Path of the repository to open"]`;
+    await see(ctx, field, "The path field is ready");
+    await fill(ctx, field, path, "Type the repository's path");
     await clickText(
       ctx,
-      {
-        within: `${WELCOME} [aria-label="Repositories"]`,
-        candidates: "button",
-        text: path,
-        endsWith: true,
-      },
-      `Open ${repo} from the known repositories`,
+      { within: WELCOME, candidates: 'button[type="submit"]', text: "Open" },
+      "Open it",
     );
   }
   await repositoryOpen(ctx, name);
-}
-
-/**
- * Opens a repository the machine may not know yet by typing its path on the
- * welcome screen. This is how a repository is added.
- */
-export async function openRepositoryByPath(ctx: VerbContext, repo: string): Promise<void> {
-  const path = repoPath(ctx, repo);
-  const state = await shellState(ctx, "See whether the welcome screen is showing");
-  if (state.open) {
-    throw new Error("A repository is already open: the welcome screen is not there to type into.");
-  }
-  if (!state.asking) {
-    await clickText(
-      ctx,
-      { within: WELCOME, candidates: "button", text: "Open a repository", contains: true },
-      "Ask to open a repository",
-    );
-  }
-  const field = `${WELCOME} input[aria-label="Path of the repository to open"]`;
-  await see(ctx, field, "The path field is ready");
-  await fill(ctx, field, path, "Type the repository's path");
-  await clickText(
-    ctx,
-    { within: WELCOME, candidates: 'button[type="submit"]', text: "Open" },
-    "Open it",
-  );
-  await repositoryOpen(ctx, nameOf(path));
 }
 
 interface Listed {
