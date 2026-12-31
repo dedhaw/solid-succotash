@@ -88,6 +88,10 @@ How Attest itself works is in the agent skill under
   refuses some of the connections opened at the same moment, and a script that
   is loaded late gets one try. In a run's network log, a refused call to the
   daemon is this too; the app asks again.
+- **The machine is made up.** Its name, its address and its VPN are
+  `danas-laptop`'s, in the pictures and in the request logs: the sessions dial
+  `danas-laptop.example`, which only their own `/etc/hosts` knows. The run stops
+  before the first scenario if a daemon describes the real computer.
 - **Terminals run `/bin/sh` with an empty home**, so no scenario depends on
   anyone's dotfiles and no report carries the machine's host or user name.
 - **The token never enters the corpus, a command line or a report.** It is
