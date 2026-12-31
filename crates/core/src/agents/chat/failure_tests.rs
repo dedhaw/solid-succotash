@@ -474,6 +474,72 @@ async fn a_message_cut_off_by_a_crash_is_skipped_and_the_crash_reported() {
     assert_eq!(bench.with_state(&id, |state| state.malformed), 2);
 }
 
+/// What [`Lines`] makes of `text` with a limit of 5 bytes, read `step` bytes
+/// at a time.
+async fn split(text: &str, step: usize) -> Vec<String> {
+    let (mut write, read) = tokio::io::duplex(step);
+    let text = text.to_string();
+    tokio::spawn(async move { write.write_all(text.as_bytes()).await });
+    let mut lines = Lines::new(read, 5);
+    let mut found = Vec::new();
+    while let Some(line) = lines.next().await {
+        found.push(match line {
+            Line::Whole(line) => String::from_utf8(line.to_vec()).unwrap(),
+            Line::TooLong => "TOO LONG".into(),
+        });
+        assert!(lines.line.capacity() <= KEPT_LINE_BYTES);
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_is_skipped_and_the_ones_around_it_are_not() {
+    for step in [1, 3, 64] {
+        assert_eq!(split("one\ntwo", step).await, ["one\n", "two"]);
+        assert_eq!(
+            split("1234\n12345\nend\n", step).await,
+            ["1234\n", "TOO LONG", "end\n"]
+        );
+        assert_eq!(
+            split("\n123456789\n\nend", step).await,
+            ["\n", "TOO LONG", "\n", "end"]
+        );
+        // The last one never ends: said once, and nothing is kept of it.
+        assert_eq!(
+            split("one\n123456789123456789", step).await,
+            ["one\n", "TOO LONG"]
+        );
+        assert_eq!(split("", step).await, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn a_chat_goes_on_after_a_line_too_long_to_read_and_says_so() {
+    // More than the limit of 64 MB, twice.
+    let bench = Bench::new(plain(
+        "long() { /usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' x; echo; }; \
+         read -r line; echo Before; long; long; echo After; read -r line",
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until(&id, |it| said(it).len() == 2).await;
+    assert_eq!(said(&transcript), ["Before", "After"]);
+    let notices: Vec<_> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::Notice { text, level } => Some((text.as_str(), *level)),
+            _ => None,
+        })
+        .collect();
+    let [(text, NoticeLevel::Warning)] = notices[..] else {
+        panic!("{notices:?}");
+    };
+    assert!(
+        text.contains("more than 64 MB, which was skipped"),
+        "{text}"
+    );
+}
+
 #[tokio::test]
 async fn a_crash_is_explained_by_the_end_of_a_long_error_output() {
     let bench = Bench::new(plain(
