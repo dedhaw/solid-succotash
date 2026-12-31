@@ -20,7 +20,8 @@ use workspace_core::{
         self,
         testing::{FakeRunner, FakeSpawner},
     },
-    changes, fs, models, network, notify, relay, terminal, worktrees, Context, Core, EventBus,
+    changes, fs, models, network, notify, relay, statusline, terminal, worktrees, Context, Core,
+    EventBus,
 };
 
 /// `claude` is installed and signed in, `codex` installed and signed out,
@@ -51,6 +52,7 @@ impl Harness {
         let worktrees = Arc::new(worktrees::Service::new(ctx.clone()));
         let core = Arc::new(Core {
             changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
+            statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
             worktrees,
             terminal: Arc::new(terminal::Service::new(ctx.clone())),
             agents: Arc::new(agents::Service::with_runner(
