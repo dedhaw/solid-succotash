@@ -9,6 +9,7 @@ import type { ChatItem, PermissionDecision, PermissionItem, ToolKind } from "./c
 import { Markdown } from "./Markdown";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
+import { useTrayExclusion } from "./useTrayExclusion";
 
 const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
@@ -266,6 +267,8 @@ export function Transcript({
   /** Whether each item rises in: decided once, when it is first drawn. */
   const fresh = useRef(new Map<string, boolean>());
   const wasLoaded = useRef(false);
+  // The rows level with the Environment tray end to its left.
+  useTrayExclusion(scroller);
 
   for (const item of items) {
     if (fresh.current.has(item.id)) continue;
@@ -287,6 +290,8 @@ export function Transcript({
       node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
     } else {
       node.scrollTop = node.scrollHeight;
+      // Known at once, so the next scroll is compared with where this put it.
+      lastTop.current = node.scrollTop;
     }
   };
 
@@ -343,8 +348,12 @@ export function Transcript({
       className={entering ? "ag-scroll ag-layer-in" : "ag-scroll"}
       onScroll={(event) => {
         const node = event.currentTarget;
+        const up = node.scrollTop < lastTop.current;
         lastTop.current = node.scrollTop;
-        stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX;
+        // Only scrolling up lets go of the end. Away from it without having
+        // moved up means the content grew, or a smooth scroll is on its way.
+        if (node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX) stick.current = true;
+        else if (up) stick.current = false;
       }}
     >
       {loading ? <Loader label="Loading conversation…" fill /> : null}

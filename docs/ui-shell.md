@@ -304,7 +304,10 @@ Facts a `View` can rely on:
 - The host is `position: absolute; inset: 0; overflow: auto` inside the pane
   body (`.st-body`, radius 14, `--surf`; transparent with no padding for a
   solo agent pane, which sits directly on the stage with the Environment tray
-  floating over its right 264px).
+  floating over its top-right corner: 248px wide, 16px from the window's
+  edge, as tall as its content.
+  A view keeps what it shows clear of it; the agent's transcript wraps around
+  it, see features/agents.md).
 
 **The wrapped panels are singletons**: each still keeps all its own terminals
 / browser tabs / files inside one panel and registers its commands once.

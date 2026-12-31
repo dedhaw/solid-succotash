@@ -45,19 +45,30 @@
 .ag-scroll {
   position: absolute;
   inset: 0;
-  padding-right: 0;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
-  transition:
-    opacity var(--fast) ease,
-    padding-right var(--med) var(--ease);
+  transition: opacity var(--fast) ease;
 }
 
-/* The Environment tray floats over the stage's right side. */
-.shell[data-tray="shown"] .ag-scroll {
-  padding-right: 264px;
+/* The Environment tray floats over the pane's top-right corner. The blocks
+   level with it end to its left; the ones under it run the whole width.
+   useTrayExclusion.ts marks them: the children of a [data-tray-wrap] keep
+   clear, up to the one marked [data-tray-free]. A row that the tray's bottom
+   edge cuts is a [data-tray-wrap] itself, so its own blocks are told apart.
+   This covers any row, whatever its kind. */
+.ag-scroll [data-tray-wrap] > :not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  /* biome-ignore lint/complexity/noImportantStyles: must beat every row's own margin. */
+  margin-right: var(--ag-tray-clear, 0px) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: a block with a set width has to shrink too. */
+  max-width: calc(100% - var(--ag-tray-clear, 0px)) !important;
+}
+
+/* A block steps aside, and back, in one short move. No specificity: a row
+   with a transition of its own keeps it. */
+:where(.ag-chat *) {
+  transition: margin-right var(--fast) var(--ease);
 }
 
 .ag-scroll.ag-layer-in {
@@ -103,6 +114,14 @@
   background: var(--ag-bubble);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* Level with the Environment tray: left of it, and still no wider than 80%. */
+.ag-scroll
+  [data-tray-wrap]
+  > .ag-user:not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  /* biome-ignore lint/complexity/noImportantStyles: beats the rule for every block level with the tray. */
+  max-width: min(80%, calc(100% - var(--ag-tray-clear, 0px))) !important;
 }
 
 .ag-say {
@@ -1122,10 +1141,6 @@
   }
 
   /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
-  .shell[data-tray="shown"] .ag-scroll {
-    padding-right: 0;
-  }
-
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }

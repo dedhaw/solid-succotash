@@ -898,6 +898,13 @@ describe("the transcript's scroll", () => {
     height = 1600;
     more(4);
     expect(scroller.scrollTop).toBe(1600);
+
+    // The content grew under a scroll that has not moved up (rows stepping
+    // aside for the tray, a smooth scroll on its way): still at the end.
+    height = 1900;
+    fireEvent.scroll(scroller);
+    more(5);
+    expect(scroller.scrollTop).toBe(1900);
   });
 });
 

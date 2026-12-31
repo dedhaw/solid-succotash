@@ -622,8 +622,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Transcript**: user bubbles, the agent's text as modest markdown
   (paragraphs, headings, lists, code, bold, italic, `http(s)` links; built as
   elements, never as HTML), tool activity (below), "Done 1m 12s" /
-  "Stopped" / the error at the end of a turn. It follows the end unless the
-  reader has scrolled more than 48px up; sending brings the end back.
+  "Stopped" / the error at the end of a turn. It follows the end until the
+  reader scrolls up, more than 48px from it; sending brings the end back.
+  (Only scrolling up lets go: content that grows, or a smooth scroll still
+  on its way, does not.)
 - **Tool activity** (`tools.ts`, `ToolRows.tsx`): the agent's words are the
   content; what it does is one quiet line.
   - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
@@ -650,6 +652,11 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     rules while it works. Once it is over it folds with the calls around it
     as "ran 1 agent"; opened, its row is followed by its own folded calls.
     Calls that failed inside it count on every fold above them.
+- **Width, and the Environment tray**: rows run the pane's whole width, with
+  24px of padding at the sides and no cap. Where the tray floats over the
+  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  what is level with the tray ends 24px to its left, what is under its
+  bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
   (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
@@ -670,6 +677,46 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, model and cost.
   Context and plan usage are not known to the chat API and are not passed.
+
+#### Wrapping around the tray
+
+The tray is fixed in the window, only as tall as its content, and the
+transcript scrolls past it. So "level with the tray" is a band of the pane,
+not of the content (`trayExclusion.ts`, `useTrayExclusion.ts`).
+
+- **The unit is a block**, not a line: a row, or one paragraph, heading, list
+  item or code block of a message. A block keeps clear of the tray while its
+  top edge is above the tray's bottom edge (plus 12px). So text is wrapped
+  again only when a block crosses that one line, not line by line during a
+  scroll, and a block that changes never moves anything above it: the
+  reader's place holds without correcting the scroll position. The cost: one
+  very tall block (a long code block) stays narrow until its top has passed.
+- **Any row is covered**, with no list of row kinds. The hook marks
+  containers and CSS does the rest: the children of a `[data-tray-wrap]`
+  (`.ag-chat` first) get `margin-right: var(--ag-tray-clear)` and a matching
+  `max-width`, up to the one child marked `[data-tray-free]`; it and all
+  after it are left alone. Two attributes change per crossing, however long
+  the transcript is. The row that the edge cuts becomes a `[data-tray-wrap]`
+  itself if it is a plain stack of blocks (block layout, no text of its own,
+  no border, background or clipping), and so on into a list: three levels.
+  A row that must stay whole can say `data-tray-whole`. A row with its own
+  `max-width` needs a rule like `.ag-user`'s to keep it while level with the
+  tray.
+- **Measured, not assumed**: `exclusion(tray, scroller, content)` gives the
+  edge and how much to leave free (`--ag-tray-clear`, on `.ag-scroll`) from
+  the tray's real box, so the tray's height, `--tray-w` and the window can
+  change. It is null, and nothing is marked, when the tray is hidden, a menu
+  over split panes, or gone (the narrow layout). Text is never squeezed under 200px.
+- **When**: on scroll (a binary search over the rows' tops; nothing is
+  written unless a block crossed), when the tray, the pane or the content
+  changes size (`ResizeObserver`), and after each draw. All in viewport
+  coordinates, so there is no scroll offset to track.
+- **While the agent writes** the end stays in view as before: a block that
+  steps aside gets taller, the content's size changes, and the transcript's
+  own observer scrolls to the end again. Stepping aside never moves the
+  block's own top, so this settles and cannot loop.
+- The text bar is separate: `useUnderTray` ends it left of the tray once the
+  tray has grown down onto it. A terminal agent's panel ends at the tray.
 
 `agentData.ts` holds what the tabs share (providers, the chat list from
 `watchChats`, terminal sessions, each tab's picked harness, the open menu),
