@@ -372,6 +372,32 @@ fn input_for_a_running_command_is_shown() {
 }
 
 #[test]
+fn it_says_that_the_conversation_is_compacted() {
+    let mut codec = working();
+    let item = json!({ "item": { "type": "contextCompaction", "id": "01a2cd15" } });
+    let updates = codec.decode(&said("item/started", item.clone()));
+    assert!(matches!(
+        &updates[..],
+        [Update::Activity(Some(ChatActivity {
+            kind: ActivityKind::Compacting,
+            ..
+        }))]
+    ));
+    let updates = codec.decode(&said("item/completed", item.clone()));
+    assert_eq!(updates[0], Update::Activity(None));
+    assert!(matches!(&updates[1], Update::Notice { text, .. } if text.contains("compacted")));
+    // A sub-agent's is not the chat's.
+    codec.decode(&sub_said(
+        "sub",
+        "turn/started",
+        json!({ "turn": { "id": "s" } }),
+    ));
+    let updates = codec.decode(&sub_said("sub", "item/started", item));
+    let compacting = |update: &Update| matches!(update, Update::Activity(Some(_)));
+    assert!(!updates.iter().any(compacting), "{updates:?}");
+}
+
+#[test]
 fn a_missing_sign_in_is_said_in_words() {
     for info in [
         json!("unauthorized"),

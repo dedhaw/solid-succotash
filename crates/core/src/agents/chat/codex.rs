@@ -40,8 +40,8 @@ use super::{
     Update,
 };
 use workspace_protocol::agents::{
-    ChatQuestion, ContextUsage, DiffHunk, PermissionDecision, PermissionDetail, QuestionOption,
-    ToolKind, ToolStatus,
+    ActivityKind, ChatActivity, ChatQuestion, ContextUsage, DiffHunk, PermissionDecision,
+    PermissionDetail, QuestionOption, ToolKind, ToolStatus,
 };
 
 const MAX_ERROR_CHARS: usize = 2000;
@@ -873,6 +873,20 @@ impl CodexCodec {
                     _ => Vec::new(),
                 }
             }
+            "item/started" if compacts(&params["item"]) => {
+                vec![Update::Activity(Some(ChatActivity {
+                    kind: ActivityKind::Compacting,
+                    tokens: None,
+                }))]
+            }
+            "item/completed" if compacts(&params["item"]) => vec![
+                Update::Activity(None),
+                Update::Notice {
+                    text: "The conversation was compacted.".into(),
+                    level: NoticeLevel::Info,
+                    once: false,
+                },
+            ],
             "item/started" => self.item_started(&params["item"], None),
             "item/commandExecution/terminalInteraction" => self.typed(params, None),
             "turn/plan/updated" => self.planned(params, None),
@@ -1809,6 +1823,11 @@ fn refusal(id: &Value, method: &str) -> String {
 }
 
 /// The end of a row there is nothing more to say about.
+/// Codex replaces the conversation so far with a summary, to make room.
+fn compacts(item: &Value) -> bool {
+    item["type"] == "contextCompaction"
+}
+
 fn ended_as(key: String, status: ToolStatus) -> Update {
     Update::ToolEnd {
         key,
