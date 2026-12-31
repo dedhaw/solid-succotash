@@ -83,7 +83,12 @@ describe("the Chats settings", () => {
   it("says why a change was refused and keeps what holds", async () => {
     render(<ChatsPanel />);
     await sleep();
-    api.mockRejectedValueOnce(new Error("disk is full"));
+    // Only the change: the panel's other requests may still be on their way.
+    const answer = api.getMockImplementation();
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
+      if (options?.method === "PATCH") throw new Error("disk is full");
+      return answer?.(path, options);
+    });
     await userEvent.selectOptions(await sleep(), "1 hour");
     expect((await screen.findByRole("alert")).textContent).toBe("disk is full");
     expect(await shown()).toBe("30 minutes");

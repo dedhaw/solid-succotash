@@ -144,6 +144,12 @@ describe("Welcome screen", () => {
       "/code/app/{Enter}",
     );
 
+    const focused: (string | null)[] = [];
+    const onFocus = (event: FocusEvent) =>
+      focused.push((event.target as Element).getAttribute("aria-label"));
+    document.addEventListener("focusin", onFocus);
+    onTestFinished(() => document.removeEventListener("focusin", onFocus));
+
     const label = await screen.findByText("Opening app…");
     expect(label.closest("[role=status]")).toHaveAttribute("data-size", "stage");
     expect(useShell.getState().activeWorktree).toBeNull();
@@ -151,6 +157,9 @@ describe("Welcome screen", () => {
     await act(async () => answer(new Response(JSON.stringify(repo), { status: 200 })));
     await waitFor(() => expect(useShell.getState().activeWorktree).toBe("/code/app"));
     await waitFor(() => expect(screen.queryByText("Opening app…")).not.toBeInTheDocument());
+    // The switcher has such a field too: it does not open to ask again.
+    await waitFor(() => expect(focused).toContain("Message"));
+    expect(focused).not.toContain("Path of the repository to open");
   });
 
   it("lists the repositories the daemon knows once asked, and opens one on click", async () => {

@@ -61,7 +61,7 @@ const session = (path: string, status: Session["status"], at: number): Session =
   started_at_ms: at,
 });
 
-type Route = (url: URL, init?: RequestInit) => Response | undefined;
+type Route = (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
 
 /** Answers daemon requests; anything a test does not route is an empty list. */
 function daemon(route: Route = () => undefined) {
@@ -1652,9 +1652,15 @@ describe("A workspace that holds several worktrees", () => {
   });
 
   it("says why a worktree could not be added and keeps the field; Escape leaves it", async () => {
+    let refuse = () => {};
     daemon((url, init) =>
       url.pathname === "/api/worktrees" && init?.method === "POST"
-        ? json({ code: "invalid", message: "branch solo is checked out already" }, 400)
+        ? new Promise<Response>((resolve) => {
+            refuse = () =>
+              resolve(
+                json({ code: "invalid", message: "branch solo is checked out already" }, 400),
+              );
+          })
         : undefined,
     );
     openGrouped();
@@ -1664,6 +1670,9 @@ describe("A workspace that holds several worktrees", () => {
       screen.getByRole("textbox", { name: "New worktree in solo" }),
       "solo{Enter}",
     );
+    // Drawn as busy first, as with any daemon that takes a moment.
+    expect(await screen.findByText("Creating the worktree…")).toBeInTheDocument();
+    await act(async () => refuse());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "branch solo is checked out already",
     );
