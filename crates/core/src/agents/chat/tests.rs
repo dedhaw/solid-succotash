@@ -17,7 +17,7 @@ use super::{
     TOPIC, WORKTREE_CALL_WINDOW_MS,
 };
 use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
-use crate::agents::Service;
+use crate::agents::{Service, FAN_OUT_WINDOW_MS};
 use crate::{Context, Error, EventBus};
 
 struct Harness {
@@ -966,6 +966,8 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
         serde_json::json!([h.new_worktree()])
     );
     assert_eq!(session_events[0]["seq"], transcript.session.seq);
+    // It made the worktree to work in: that is where it belongs now.
+    assert_eq!(session_events[0]["home"], h.new_worktree().as_str());
     assert_eq!(
         spawned_events,
         [serde_json::json!({
@@ -978,6 +980,8 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
                 "provider": "claude",
                 "worktree": h.dir("b"),
             },
+            "moved": true,
+            "from": h.dir("b"),
         })]
     );
 }
@@ -2723,6 +2727,7 @@ fn call(names: Option<&str>, running: bool, at_ms: u64, used: bool) -> WorktreeC
     WorktreeCall {
         key: "t1".into(),
         names: names.map(str::to_string),
+        for_subagent: false,
         running,
         at_ms,
         used,
@@ -2894,27 +2899,197 @@ async fn the_request_to_make_a_worktree_survives_a_restart() {
     );
 }
 
-/// A chat belongs to one workspace: the worktree it started in.
+impl Harness {
+    /// What was said about where agents are since the last `drain`, in
+    /// order: ("session", the home it gives) for a chat's session event and
+    /// ("spawned", the worktree) for `agents`/`worktree_spawned`, with that
+    /// event's payload.
+    async fn whereabouts(&mut self) -> Vec<(&'static str, String, serde_json::Value)> {
+        self.settle().await;
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+        let mut events = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            events.push(event);
+        }
+        events
+            .into_iter()
+            .filter_map(|event| match (event.topic.as_str(), event.kind.as_str()) {
+                ("agent_chat", "session") => {
+                    Some(("session", text(&event.payload["home"]), event.payload))
+                }
+                ("agents", "worktree_spawned") => {
+                    Some(("spawned", text(&event.payload["path"]), event.payload))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.root().join(name).to_str().unwrap().to_string()
+    }
+}
+
+/// A chat belongs to one workspace: the worktree it started in, until it
+/// makes one to work in. Then that one, and the session says so before the
+/// worktree is announced as the chat's.
 #[tokio::test]
-async fn a_chat_is_at_home_where_it_started_whatever_it_makes() {
-    let h = Harness::new();
+async fn a_chat_moves_to_the_worktree_it_makes() {
+    let mut h = Harness::new();
     let chat = h.start_in("a", Some("add a worktree")).await;
     assert_eq!(
         (chat.home.as_str(), chat.awaiting_worktree),
         (h.dir("a").as_str(), false)
     );
     h.until_status(&chat.id, ChatStatus::Done).await;
+    h.drain();
+    std::fs::create_dir_all(h.new_worktree()).unwrap();
     h.worktree_created();
-    h.until(&chat.id, |t| !t.session.spawned.is_empty()).await;
 
+    let said = h.whereabouts().await;
+    let order: Vec<(&str, &str)> = said
+        .iter()
+        .map(|(what, path, _)| (*what, &**path))
+        .collect();
+    let new = h.new_worktree();
+    assert_eq!(order, [("session", &*new), ("spawned", &*new)]);
+    assert_eq!(said[1].2["moved"], true);
+    assert_eq!(said[1].2["from"], h.dir("a").as_str());
+    let session = h.session_of(&chat.id);
+    assert_eq!(session.spawned, [h.new_worktree()]);
+    assert_eq!(session.home, h.new_worktree());
+    // Where it was started does not change.
+    assert_eq!(session.worktree, h.dir("a"));
+
+    // It survives a restart.
+    h.agents.chat.shutdown();
+    let again = h.restarted();
+    assert_eq!(again.session_of(&chat.id).home, h.new_worktree());
+
+    // When its new home is removed it is back where it started.
+    again.removed(&h.new_worktree());
+    again.settle().await;
+    assert_eq!(again.session_of(&chat.id).home, h.dir("a"));
+}
+
+/// The same when it uses the harness's own worktree tool.
+#[tokio::test]
+async fn a_chat_moves_to_the_worktree_it_enters() {
+    let mut h = Harness::new();
+    let chat = h.start_in("a", Some("enterwt")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.drain();
+    h.worktree_created();
+
+    let said = h.whereabouts().await;
+    let order: Vec<(&str, &str)> = said
+        .iter()
+        .map(|(what, path, _)| (*what, &**path))
+        .collect();
+    let new = h.new_worktree();
+    assert_eq!(order, [("session", &*new), ("spawned", &*new)]);
+    assert_eq!(said[1].2["moved"], true);
+    assert_eq!(said[1].2["from"], h.dir("a").as_str());
+    assert_eq!(h.session_of(&chat.id).home, h.new_worktree());
+}
+
+/// A worktree made for a sub-agent is for the sub-agent to work in: the
+/// chat lists it and stays where it is.
+#[tokio::test]
+async fn a_chat_does_not_move_to_a_worktree_it_gave_a_sub_agent() {
+    let mut h = Harness::new();
+    let chat = h.start_in("a", Some("start a swarm")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.drain();
+    h.worktree_created();
+
+    let said = h.whereabouts().await;
+    let order: Vec<(&str, &str)> = said
+        .iter()
+        .map(|(what, path, _)| (*what, &**path))
+        .collect();
+    let (start, new) = (h.dir("a"), h.new_worktree());
+    assert_eq!(order, [("session", &*start), ("spawned", &*new)]);
+    assert_eq!(said[1].2["moved"], false);
+    assert_eq!(said[1].2["from"], h.dir("a").as_str());
     let session = h.session_of(&chat.id);
     assert_eq!(session.spawned, [h.new_worktree()]);
     assert_eq!(session.home, h.dir("a"));
-    assert_eq!(session.worktree, h.dir("a"));
+
+    // One it makes for itself later does move it.
+    h.agents.age_links(FAN_OUT_WINDOW_MS);
+    h.agents
+        .chat
+        .send(&chat.id, "add a worktree")
+        .await
+        .unwrap();
+    h.until(&chat.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    h.other_worktree_created("mine", "feat/new");
+    h.until(&chat.id, |t| t.session.spawned.len() == 2).await;
+    assert_eq!(h.session_of(&chat.id).home, h.path("mine"));
 }
 
-/// Except one started in a workspace without a worktree: the first worktree
-/// it makes is its home, once.
+/// Several worktrees at once are work being handed out: the chat stays where
+/// it was before the first of them, and the session says it is back there
+/// before the second worktree is announced.
+#[tokio::test]
+async fn a_chat_that_makes_several_worktrees_at_once_stays_where_it_was() {
+    let mut h = Harness::new();
+    let chat = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.drain();
+
+    h.worktree_created();
+    h.other_worktree_created("wt-2", "feat/new");
+    h.other_worktree_created("wt-3", "feat/new");
+
+    let said = h.whereabouts().await;
+    let order: Vec<(&str, &str)> = said
+        .iter()
+        .map(|(what, path, _)| (*what, &**path))
+        .collect();
+    let (start, new) = (h.dir("b"), h.new_worktree());
+    let (second, third) = (h.path("wt-2"), h.path("wt-3"));
+    assert_eq!(
+        order,
+        [
+            ("session", &*new),
+            ("spawned", &*new),
+            ("session", &*start),
+            ("spawned", &*second),
+            ("session", &*start),
+            ("spawned", &*third),
+        ]
+    );
+    let facts: Vec<_> = said
+        .iter()
+        .filter(|(what, _, _)| *what == "spawned")
+        .map(|(_, _, payload)| (payload["moved"].clone(), payload["from"].clone()))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            (true.into(), h.dir("b").into()),
+            (false.into(), h.new_worktree().into()),
+            (false.into(), h.dir("b").into()),
+        ]
+    );
+    let session = h.session_of(&chat.id);
+    assert_eq!(session.home, h.dir("b"));
+    assert_eq!(session.spawned.len(), 3);
+
+    // Later, one by itself moves it as usual, and the next one again.
+    for name in ["wt-4", "wt-5"] {
+        h.agents.age_links(FAN_OUT_WINDOW_MS);
+        h.other_worktree_created(name, "feat/new");
+        h.settle().await;
+        assert_eq!(h.session_of(&chat.id).home, h.path(name));
+    }
+}
+
+/// One started in a workspace without a worktree: the first worktree it
+/// makes is its home, whatever it is for and whatever comes right after.
 #[tokio::test]
 async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_first_worktree_it_makes() {
     let mut h = Harness::new();
@@ -2950,14 +3125,14 @@ async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_first_worktree_it
     assert_eq!(said.payload["home"], h.new_worktree().as_str());
     assert_eq!(said.payload["awaiting_worktree"], false);
 
-    // A later worktree is only one more it made.
-    h.agents.chat.send(&chat.id, "start a swarm").await.unwrap();
-    h.until(&chat.id, |transcript| texts(transcript).len() == 3)
-        .await;
+    // One that comes right after it leaves the chat in its first.
     std::fs::create_dir_all(h.root().join("agent-1")).unwrap();
-    h.other_worktree_created("agent-1", "worktree-agent-1");
+    h.other_worktree_created("agent-1", "feat/new");
     h.until(&chat.id, |t| t.session.spawned.len() == 2).await;
     assert_eq!(h.session_of(&chat.id).home, h.new_worktree());
+    let said = h.whereabouts().await;
+    assert_eq!(said.last().unwrap().2["moved"], false);
+    assert_eq!(said.last().unwrap().2["from"], h.new_worktree().as_str());
 
     // It survives a restart.
     h.agents.chat.shutdown();
@@ -2966,7 +3141,7 @@ async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_first_worktree_it
     assert_eq!(session.home, h.new_worktree());
     assert_eq!(session.spawned.len(), 2);
 
-    // When its home is removed it is back where it started, for good.
+    // When its home is removed it is back where it started.
     again.removed(&h.new_worktree());
     again.settle().await;
     let session = again.session_of(&chat.id);
@@ -2979,7 +3154,7 @@ async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_first_worktree_it
 /// The same for a worktree it is handed.
 #[tokio::test]
 async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_worktree_it_is_handed() {
-    let h = Harness::new();
+    let mut h = Harness::new();
     let chat = h.start_for_a_draft("a", None).await;
     let other = h.start_in("a", None).await;
     std::fs::create_dir_all(h.new_worktree()).unwrap();
@@ -2990,16 +3165,46 @@ async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_worktree_it_is_ha
     let adopted = adopted.unwrap();
     assert_eq!(adopted.home, h.new_worktree());
     assert!(!adopted.awaiting_worktree);
+    // Handed another, it is told to work there: it moves again.
     let again = h.agents.adopt_worktree(&chat.id, &second).await.unwrap();
-    assert_eq!(again.home, h.new_worktree());
+    assert_eq!(again.home, second);
     assert_eq!(again.spawned, [h.new_worktree(), second.clone()]);
+    // One it already has changes nothing.
+    let same = h.agents.adopt_worktree(&chat.id, &h.new_worktree()).await;
+    assert_eq!(same.unwrap().home, second);
 
-    // A chat that was not waiting for one stays where it is.
+    // A chat that was not waiting for one moves there too, and the session
+    // event says so.
     h.removed(&second);
     h.settle().await;
+    assert_eq!(h.session_of(&chat.id).home, h.dir("a"));
+    h.drain();
     let handed = h.agents.adopt_worktree(&other.id, &second).await.unwrap();
-    assert_eq!(handed.home, h.dir("a"));
-    assert_eq!(handed.spawned, [second]);
+    assert_eq!(handed.home, second);
+    assert_eq!(handed.spawned, std::slice::from_ref(&second));
+    let said = h.whereabouts().await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!((said[0].0, &said[0].1), ("session", &second));
+}
+
+/// A worktree a chat is handed is where it was told to be: one it makes
+/// right after is not a burst that takes that back.
+#[tokio::test]
+async fn a_worktree_a_chat_is_handed_is_not_part_of_a_burst() {
+    let h = Harness::new();
+    let chat = h.start_in("b", Some("add a worktree")).await;
+    h.until_status(&chat.id, ChatStatus::Done).await;
+    h.worktree_created();
+    h.settle().await;
+    assert_eq!(h.session_of(&chat.id).home, h.new_worktree());
+
+    let handed = h.dir("handed");
+    let session = h.agents.adopt_worktree(&chat.id, &handed).await.unwrap();
+    assert_eq!(session.home, handed);
+    h.other_worktree_created("wt-2", "feat/new");
+    h.settle().await;
+
+    assert_eq!(h.session_of(&chat.id).home, h.path("wt-2"));
 }
 
 /// A chat whose own worktree is removed belongs to the repository's main

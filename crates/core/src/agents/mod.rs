@@ -12,7 +12,9 @@
 //!   provider's arguments for continuing its last conversation.
 //! - **Worktrees agents create** are linked to the agent that made them, when
 //!   there is evidence of which one did, and remembered in
-//!   `data_dir/agents/spawned.json` until the worktree is removed.
+//!   `data_dir/agents/spawned.json` until the worktree is removed. An agent
+//!   that makes a worktree to work in belongs there from then on (`home`);
+//!   one that makes worktrees for others to work in stays where it was.
 //!
 //! - **Chat sessions** ([`chat`]) run a provider as a structured conversation
 //!   instead: a plain child process speaking JSON lines, with a transcript,
@@ -75,6 +77,10 @@ const TERMINAL_ACTIVE_WINDOW_MS: u64 = 15 * 1000;
 /// What a terminal prints this long after its agent was started again (when
 /// the daemon starts) is the agent coming back, not the agent doing something.
 const RESUME_GRACE_MS: u64 = 20 * 1000;
+/// Two worktrees put down to the same agent less than this apart are a burst:
+/// the agent is handing out work, not moving, so it stays where it was before
+/// the first of them.
+const FAN_OUT_WINDOW_MS: u64 = 2000;
 
 /// What this service needs of the worktrees feature: implemented by
 /// [`crate::worktrees::Service`], and handed over with
@@ -161,6 +167,18 @@ struct Shared {
     /// The worktrees each repository was last known to have, by the path of
     /// its main worktree: what tells a new one when events were missed.
     known: StdMutex<HashMap<String, HashSet<String>>>,
+    /// By agent id: the last worktree put down to it. In memory only; it is
+    /// what tells a burst of worktrees from a move.
+    linked: StdMutex<HashMap<String, Linked>>,
+}
+
+/// The last worktree that was put down to an agent.
+struct Linked {
+    at_ms: u64,
+    /// The agent's home before the burst this worktree is part of began:
+    /// what a second worktree, coming right after, puts back. `None` once
+    /// that worktree has been removed.
+    before: Option<String>,
 }
 
 pub struct Service {
@@ -233,6 +251,7 @@ impl Service {
             resumed: resumed_terminals,
             worktrees: OnceLock::new(),
             known: StdMutex::new(HashMap::new()),
+            linked: StdMutex::new(HashMap::new()),
         });
         if resumed {
             shared.save(&sessions);
@@ -529,6 +548,15 @@ impl Service {
         self.shared.frozen.store(true, Ordering::Release);
     }
 
+    /// Makes every worktree put down to an agent so far look `ms` older, so
+    /// a test need not wait out [`FAN_OUT_WINDOW_MS`].
+    #[cfg(test)]
+    pub(crate) fn age_links(&self, ms: u64) {
+        for last in self.shared.linked.lock().unwrap().values_mut() {
+            last.at_ms = last.at_ms.saturating_sub(ms);
+        }
+    }
+
     /// Every tracked session, oldest first.
     pub async fn sessions(&self) -> Vec<Session> {
         self.shared.sessions.lock().await.clone()
@@ -554,7 +582,7 @@ impl Service {
     /// Hands chat `id` the worktree at `path`, which someone else created
     /// for its work (the app, when the user names a workspace that had no
     /// worktree yet). The chat lists it in `spawned` from now on, it becomes
-    /// the chat's `home` if the chat was waiting for a worktree, and it is
+    /// the chat's `home` (the agent is told to work there), and it is
     /// remembered as that agent's like a worktree the agent made itself.
     /// Refused when another agent already has the worktree.
     pub async fn adopt_worktree(&self, id: &str, path: &str) -> Result<ChatSession> {
@@ -574,6 +602,10 @@ impl Service {
             )));
         }
         let (session, added) = self.chat.adopt(id, &path)?;
+        if added {
+            // Where it was told to be: no burst takes that back.
+            self.shared.linked.lock().unwrap().remove(id);
+        }
         if added && !self.shared.has_spawned(&path) {
             self.shared.remember_spawned(SpawnedWorktree {
                 path: path.clone(),
@@ -675,7 +707,9 @@ impl Shared {
     }
 
     /// A worktree appeared that the app did not make. If it is clear which
-    /// agent made it, that agent's session lists it from now on.
+    /// agent made it, that agent's session lists it from now on, and the
+    /// agent belongs there unless it is handing out work
+    /// ([`Shared::settle`]).
     async fn on_worktree_created(&self, event: &Event) {
         let Ok(created) = serde_json::from_value::<WorktreeCreated>(event.payload.clone()) else {
             return;
@@ -766,19 +800,52 @@ impl Shared {
             return;
         };
 
-        match agent.kind {
+        // Where an agent goes when the place a burst would put it back in
+        // is gone.
+        let fallback = match Path::new(&agent.worktree).is_dir() {
+            true => agent.worktree.clone(),
+            false => created.repo.clone(),
+        };
+        // The home before and after. Both are settled before the event
+        // below: a client that hears it finds the session already changed.
+        let mut terminal_moved = None;
+        let (from, home) = match agent.kind {
             AgentKind::Terminal => {
+                let mut places = None;
                 if let Some(session) = sessions.iter_mut().find(|session| session.id == agent.id) {
+                    let from = session.home.clone();
+                    let standing = chat::Gaining {
+                        home: &from,
+                        awaited: false,
+                        for_subagent: false,
+                    };
+                    let home = self.settle(&agent.id, &created.path, standing, &fallback, now);
                     session.spawned.push(created.path.clone());
+                    if home != from {
+                        session.home = home.clone();
+                        terminal_moved = Some(SessionMoved {
+                            id: session.id.clone(),
+                            provider: session.provider.clone(),
+                            home: home.clone(),
+                        });
+                    }
+                    places = Some((from, home));
                 }
                 self.save(&sessions);
+                places
             }
-            // Publishes `agent_chat`/`session`, so chat lists refresh.
-            AgentKind::Chat => {
-                self.chats
-                    .add_spawned(&agent.id, &created.path, created.branch.as_deref())
-            }
+            // Publishes `agent_chat`/`session`, so chat lists refresh and a
+            // changed home is known before the event below.
+            AgentKind::Chat => self.chats.add_spawned(
+                &agent.id,
+                &created.path,
+                created.branch.as_deref(),
+                |chat| self.settle(&agent.id, &created.path, chat, &fallback, now),
+            ),
         }
+        // The agent is gone meanwhile: nobody moved.
+        .unwrap_or_else(|| (agent.worktree.clone(), agent.worktree.clone()));
+        let moved = home == created.path && from != created.path;
         self.remember_spawned(SpawnedWorktree {
             path: created.path.clone(),
             provider: agent.provider.clone(),
@@ -789,6 +856,9 @@ impl Shared {
         // An agent of the app made it: it is one of the user's workspaces.
         // Said here too, so that it does not hang on the event below.
         self.show(&created.path).await;
+        if let Some(session) = terminal_moved {
+            self.events.publish("agents", "moved", session);
+        }
         self.events.publish(
             "agents",
             "worktree_spawned",
@@ -797,8 +867,63 @@ impl Shared {
                 path: created.path,
                 branch: created.branch,
                 agent,
+                moved,
+                from,
             },
         );
+    }
+
+    /// The worktree at `path` was just put down to agent `id`, whose home is
+    /// `from`. Returns its home from now on.
+    ///
+    /// An agent lives in one worktree, so one that makes a worktree to work
+    /// in belongs there. It stays where it was when the worktree is for
+    /// something else to work in: `for_subagent`, or one of a burst (the
+    /// last worktree put down to it is less than [`FAN_OUT_WINDOW_MS`] old).
+    /// A burst also takes back the move its first worktree made; if the home
+    /// from before the burst has been removed meanwhile, the agent goes to
+    /// `fallback`. The first worktree of a chat that was waiting for one
+    /// (`awaited`) is its home whatever it is for, and a burst that follows
+    /// leaves the chat there.
+    fn settle(
+        &self,
+        id: &str,
+        path: &str,
+        agent: chat::Gaining,
+        fallback: &str,
+        now: u64,
+    ) -> String {
+        let chat::Gaining {
+            home: from,
+            awaited,
+            for_subagent,
+        } = agent;
+        let mut linked = self.linked.lock().unwrap();
+        let burst = linked
+            .get(id)
+            .filter(|last| now.saturating_sub(last.at_ms) < FAN_OUT_WINDOW_MS)
+            .map(|last| last.before.clone());
+        let (before, home) = match burst {
+            // What a burst right after puts back is this worktree itself.
+            _ if awaited => (Some(path.to_string()), path.to_string()),
+            Some(before) => {
+                let home = before.clone().unwrap_or_else(|| fallback.to_string());
+                (before, home)
+            }
+            None if for_subagent => (Some(from.to_string()), from.to_string()),
+            None => (Some(from.to_string()), path.to_string()),
+        };
+        linked.insert(id.to_string(), Linked { at_ms: now, before });
+        home
+    }
+
+    /// No burst puts an agent back into a worktree for which `gone` holds.
+    fn forget_before(&self, gone: impl Fn(&str) -> bool) {
+        for last in self.linked.lock().unwrap().values_mut() {
+            if last.before.as_deref().is_some_and(&gone) {
+                last.before = None;
+            }
+        }
     }
 
     /// A worktree is gone, so no session lists it any more. If one is made at
@@ -829,9 +954,15 @@ impl Shared {
                 .spawned
                 .retain(|spawned| !same_place(spawned, &real));
             changed |= session.spawned.len() != before;
-            if let Some(repo) = repo.filter(|_| same_place(&session.home, &real)) {
-                if session.home != repo {
-                    session.home = repo.to_string();
+            if same_place(&session.home, &real) {
+                // Back where it started, if it had moved and that is still
+                // there; else in the main worktree.
+                let started_in = (!same_place(&session.worktree, &real)
+                    && Path::new(&session.worktree).is_dir())
+                .then(|| session.worktree.clone());
+                let home = started_in.or_else(|| repo.map(str::to_string));
+                if let Some(home) = home.filter(|home| *home != session.home) {
+                    session.home = home;
                     changed = true;
                     moved.push(SessionMoved {
                         id: session.id.clone(),
@@ -850,6 +981,7 @@ impl Shared {
         }
         self.chats.remove_spawned(&real, repo);
         self.forget_spawned(&real);
+        self.forget_before(|before| same_place(before, &real));
     }
 
     /// The worktrees feature looked at a repository for the first time (the
@@ -866,8 +998,8 @@ impl Shared {
     /// `worktrees` is everything git lists for the repository whose main
     /// worktree is `repo`. What went away while nobody watched, for which
     /// no `removed` came, leaves the `spawned` of the agents of that
-    /// repository and the record, and an agent whose home is gone belongs to
-    /// the main worktree.
+    /// repository and the record, and an agent whose home is gone belongs
+    /// where it started, or to the main worktree when that is gone too.
     ///
     /// An agent is one of that repository's when the worktree it started in,
     /// its home or a worktree it created is listed. One that cannot be tied
@@ -898,7 +1030,10 @@ impl Shared {
             changed |= !gone.is_empty();
             dropped.extend(gone);
             if !is_listed(&session.home) {
-                session.home = repo.to_string();
+                session.home = match is_listed(&session.worktree) {
+                    true => session.worktree.clone(),
+                    false => repo.to_string(),
+                };
                 changed = true;
                 moved.push(SessionMoved {
                     id: session.id.clone(),
@@ -915,6 +1050,7 @@ impl Shared {
             self.events.publish("agents", "moved", session);
         }
         dropped.extend(self.chats.keep_listed(&real, repo));
+        self.forget_before(|before| dropped.iter().any(|path| path == before));
         for path in dropped {
             self.forget_spawned(&tidy(&path));
         }
@@ -1160,9 +1296,10 @@ pub(crate) fn real_if_there(path: &str) -> String {
 }
 
 /// Brings saved sessions up to date with the disk: paths in the form git
-/// lists them, a `home` for sessions saved before there was one, and no
-/// created worktree that is gone (one removed while the daemon was not
-/// running is never announced as removed). Returns whether anything changed.
+/// lists them, a `home` for sessions saved before there was one, a home that
+/// is still there, and no created worktree that is gone (one removed while
+/// the daemon was not running is never announced as removed). Returns
+/// whether anything changed.
 fn tidy_sessions(sessions: &mut [Session]) -> bool {
     let mut changed = false;
     for session in sessions {
@@ -1173,6 +1310,11 @@ fn tidy_sessions(sessions: &mut [Session]) -> bool {
             home => real_if_there(home),
         };
         session.spawned.retain(|made| Path::new(made).is_dir());
+        // A worktree it had moved to was removed while the daemon was not
+        // running: it is back where it started.
+        if !Path::new(&session.home).is_dir() && Path::new(&session.worktree).is_dir() {
+            session.home = session.worktree.clone();
+        }
         changed |= *session != before;
     }
     changed

@@ -371,6 +371,9 @@ impl ClaudeCodec {
                         updates.push(Update::MakesWorktree {
                             key: id.to_string(),
                             names,
+                            // A sub-agent given a worktree of its own, or
+                            // one a sub-agent makes for itself.
+                            for_subagent: parent.is_some() || name == "Agent" || name == "Task",
                         });
                     }
                     if name == "Agent" || name == "Task" {
@@ -1338,6 +1341,43 @@ mod tests {
             json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }),
         );
         assert!(!init.contains(&Update::TurnStart), "{init:?}");
+    }
+
+    /// A worktree is for a sub-agent to work in when a sub-agent is given
+    /// one of its own, and when a sub-agent makes one itself.
+    #[test]
+    fn a_worktree_call_says_whether_it_is_for_a_sub_agent() {
+        let mut codec = codec();
+        let mut for_subagent = |parent: Value, name: &str, input: Value| {
+            let updates = decode(
+                &mut codec,
+                json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "content": [
+                    { "type": "tool_use", "id": uuid::Uuid::new_v4().to_string(),
+                      "name": name, "input": input }] } }),
+            );
+            match &updates[0] {
+                Update::MakesWorktree { for_subagent, .. } => *for_subagent,
+                other => panic!("{other:?}"),
+            }
+        };
+        let add = json!({ "command": "git worktree add ../fix -b fix" });
+        assert!(!for_subagent(Value::Null, "Bash", add.clone()));
+        assert!(!for_subagent(
+            Value::Null,
+            "EnterWorktree",
+            json!({ "name": "fix" })
+        ));
+        assert!(for_subagent(
+            Value::Null,
+            "Agent",
+            json!({ "isolation": "worktree" })
+        ));
+        assert!(for_subagent(
+            Value::Null,
+            "Task",
+            json!({ "isolation": "worktree" })
+        ));
+        assert!(for_subagent(json!("a1"), "Bash", add));
     }
 
     #[test]

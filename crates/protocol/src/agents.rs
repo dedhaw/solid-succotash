@@ -99,16 +99,19 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
-    /// The worktree whose workspace the session belongs to: `worktree`, or
-    /// the repository's main worktree once `worktree` has been removed.
-    /// Empty only in a file saved before there was one; the daemon always
-    /// answers with it set.
+    /// The one worktree whose workspace the session belongs to. It is
+    /// `worktree` at the start, and becomes a worktree the agent creates to
+    /// work in (not one of several made at once). If the home worktree is
+    /// removed it falls back to `worktree`, or to the repository's main
+    /// worktree when that is gone too. Empty only in a file saved before
+    /// there was one; the daemon always answers with it set.
     #[serde(default)]
     pub home: String,
 }
 
 /// Payload of the `agents`/`moved` event: a terminal session's `home`
-/// changed, because the worktree it was in is gone.
+/// changed, because the agent created a worktree to work in or because the
+/// worktree it was in is gone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMoved {
     /// Id of the `Session`.
@@ -178,7 +181,8 @@ pub struct SpawningAgent {
     /// Id of the `Session` or `ChatSession`.
     pub id: String,
     pub provider: String,
-    /// The worktree the agent itself runs in.
+    /// The worktree the agent was started in. Where it belongs now is
+    /// `home` of its session; see `moved` and `from` of the event.
     pub worktree: String,
 }
 
@@ -193,6 +197,15 @@ pub struct WorktreeSpawned {
     /// Null when the new worktree has no branch checked out.
     pub branch: Option<String>,
     pub agent: SpawningAgent,
+    /// True when this made `path` the agent's `home`: it created the
+    /// worktree to work in. False when the agent stays where it was (the
+    /// worktree is for a sub-agent, or one of several made at once).
+    #[serde(default)]
+    pub moved: bool,
+    /// The agent's `home` just before this. Empty only in a payload from a
+    /// daemon that did not say it.
+    #[serde(default)]
+    pub from: String,
 }
 
 /// One entry of `GET /api/agents/spawned`: a worktree an agent created, and
@@ -431,8 +444,10 @@ pub struct ChatSession {
     /// daemon's machine.
     pub worktree: String,
     /// The one worktree whose workspace the chat belongs to. It is `worktree`
-    /// at the start. A chat started with `make_worktree` moves, once, to the
-    /// first worktree it creates or is handed. If the home worktree is
+    /// at the start, and becomes a worktree the chat creates to work in or is
+    /// handed. A worktree made for a sub-agent, or one of several made at
+    /// once, does not change it, except that the first worktree of a chat
+    /// started with `make_worktree` always does. If the home worktree is
     /// removed it falls back to `worktree`, or to the repository's main
     /// worktree when that is gone too. Empty only in a file saved before
     /// there was one; the daemon always answers with it set.
@@ -735,6 +750,8 @@ mod tests {
                 provider: "claude".into(),
                 worktree: "/repo".into(),
             },
+            moved: true,
+            from: "/repo-wt/earlier".into(),
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -748,8 +765,22 @@ mod tests {
                     "provider": "claude",
                     "worktree": "/repo",
                 },
+                "moved": true,
+                "from": "/repo-wt/earlier",
             })
         );
+    }
+
+    #[test]
+    fn worktree_spawned_from_an_older_daemon_moved_nobody() {
+        let event: WorktreeSpawned = serde_json::from_str(
+            r#"{ "repo": "/repo", "path": "/repo-wt/fix", "branch": "fix",
+                 "agent": { "kind": "terminal", "id": "s1", "provider": "claude",
+                            "worktree": "/repo" } }"#,
+        )
+        .unwrap();
+        assert!(!event.moved);
+        assert_eq!(event.from, "");
     }
 
     #[test]

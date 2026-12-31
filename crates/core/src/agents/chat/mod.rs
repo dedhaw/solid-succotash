@@ -142,6 +142,10 @@ pub enum Update {
         /// The text in which the new worktree's name is to be found, if the
         /// call says it: the command, or the name given to the tool.
         names: Option<String>,
+        /// The worktree is for a sub-agent to work in, not for the agent
+        /// itself: a sub-agent given a worktree of its own, or a call a
+        /// sub-agent made.
+        for_subagent: bool,
     },
     /// A tool call or a sub-agent ended.
     ToolEnd {
@@ -498,6 +502,17 @@ pub(super) struct RunningChat {
     pub evidence: Option<WorktreeEvidence>,
 }
 
+/// A chat at the moment a worktree is put down to it: what decides whether
+/// the worktree becomes its home.
+pub(super) struct Gaining<'a> {
+    /// Its home so far.
+    pub home: &'a str,
+    /// It was started with `make_worktree` and this is its first worktree.
+    pub awaited: bool,
+    /// The call that made the worktree made it for a sub-agent.
+    pub for_subagent: bool,
+}
+
 /// What says a chat made a new worktree, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum WorktreeEvidence {
@@ -518,6 +533,9 @@ struct WorktreeCall {
     key: String,
     /// Where the worktree's name is to be found, if the call says it.
     names: Option<String>,
+    /// Its worktree is for a sub-agent to work in: the chat does not move
+    /// there.
+    for_subagent: bool,
     /// Still under way: waiting for permission, or running. Then it counts
     /// however long ago it began.
     running: bool,
@@ -890,8 +908,8 @@ impl Service {
 
     /// The worktree at `path` (as the file system names it) was created for
     /// this chat's work by someone else. The chat lists it among its
-    /// worktrees from now on, and an agent that is alive is told, with its
-    /// next message, to work there. Also says whether anything changed: the
+    /// worktrees from now on, it is the chat's home, and an agent that is
+    /// alive is told, with its next message, to work there. Also says whether anything changed: the
     /// worktree the chat started in, or one it already has, changes nothing.
     /// [`crate::agents::Service::adopt_worktree`] is the way in: it sees the
     /// other agents too.
@@ -906,7 +924,8 @@ impl Service {
                 .iter()
                 .any(|made| same_place(made, real));
         if !has {
-            state.gain(path);
+            // The agent is told to work there: that is where it belongs.
+            state.gain(path, path.to_string());
             // A chat that has ended is told if it is continued.
             state.note = Some(adopted_note(path, &state.session.worktree));
             state.publish_session();
@@ -1125,19 +1144,40 @@ impl Chats {
     /// Records that chat `id` created the worktree at `path` on `branch` and
     /// announces the changed session. The call that made it is used up: it
     /// says nothing about the next worktree, unless it names that one too.
-    pub(super) fn add_spawned(&self, id: &str, path: &str, branch: Option<&str>) {
-        if let Some(entry) = self.entries().iter().find(|entry| entry.id == id) {
+    ///
+    /// `settle` is told how the chat stands and answers with its home from
+    /// now on. Returns the home before and after, or `None` for a chat that
+    /// is no longer there.
+    pub(super) fn add_spawned(
+        &self,
+        id: &str,
+        path: &str,
+        branch: Option<&str>,
+        settle: impl FnOnce(Gaining) -> String,
+    ) -> Option<(String, String)> {
+        let entries = self.entries();
+        let entry = entries.iter().find(|entry| entry.id == id)?;
+        {
             let mut state = entry.state.lock().unwrap();
             let now = now_ms();
+            let mut for_subagent = false;
             if let Some((_, call)) = worktree_evidence(&state.worktree_calls, now, path, branch) {
                 state.worktree_calls[call].used = true;
+                for_subagent = state.worktree_calls[call].for_subagent;
             }
             state.worktree_calls.retain(|call| {
                 let spent = call.used && call.names.is_none();
                 !spent && (call.running || now.saturating_sub(call.at_ms) <= SPAWN_WINDOW_MS)
             });
-            state.gain(path);
+            let from = state.session.home.clone();
+            let home = settle(Gaining {
+                home: &from,
+                awaited: state.session.awaiting_worktree,
+                for_subagent,
+            });
+            state.gain(path, home.clone());
             state.publish_session();
+            Some((from, home))
         }
     }
 
@@ -1430,14 +1470,12 @@ impl State {
     }
 
     /// The chat has the worktree at `path` from now on: it made it, or was
-    /// handed it. The first one is the home of a chat that was started in a
-    /// workspace without a worktree.
-    fn gain(&mut self, path: &str) {
+    /// handed it. `home` is where it belongs from now on. A chat that was
+    /// started in a workspace without a worktree has one now.
+    fn gain(&mut self, path: &str, home: String) {
         self.session.spawned.push(path.to_string());
-        if self.session.awaiting_worktree {
-            self.session.awaiting_worktree = false;
-            self.session.home = path.to_string();
-        }
+        self.session.awaiting_worktree = false;
+        self.session.home = home;
     }
 
     /// The calls that create worktrees have ended, except sub-agents that
@@ -1680,7 +1718,11 @@ impl State {
                     subagent,
                 });
             }
-            Update::MakesWorktree { key, names } => {
+            Update::MakesWorktree {
+                key,
+                names,
+                for_subagent,
+            } => {
                 if self.worktree_calls.iter().all(|call| call.key != key) {
                     if self.worktree_calls.len() >= MAX_WORKTREE_CALLS {
                         self.worktree_calls.remove(0);
@@ -1688,6 +1730,7 @@ impl State {
                     self.worktree_calls.push(WorktreeCall {
                         key,
                         names,
+                        for_subagent,
                         running: true,
                         at_ms: now_ms(),
                         used: false,

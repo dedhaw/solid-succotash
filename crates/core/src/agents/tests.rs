@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use super::testing::{FakeRunner, FakeSpawner};
@@ -699,9 +699,276 @@ async fn a_worktree_made_outside_the_app_is_linked_to_the_only_agent_there_if_it
                 "provider": "claude",
                 "worktree": fx.worktree("wt-a"),
             },
+            "moved": true,
+            "from": fx.worktree("wt-a"),
         })
     );
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+impl Fixture {
+    async fn homes(&self) -> Vec<String> {
+        let sessions = self.service.sessions().await;
+        sessions.into_iter().map(|s| s.home).collect()
+    }
+
+    /// Says that worktree `name` of the repository `wt-a` was removed.
+    fn worktree_removed(&self, name: &str) {
+        self.events.publish(
+            "worktrees",
+            "removed",
+            json!({ "repo": self.worktree("wt-a"), "repo_id": "r1", "path": self.worktree(name) }),
+        );
+    }
+
+    /// The `agents` events of the kinds that tell where an agent is, as
+    /// (kind, payload), once everything published so far has been handled.
+    async fn whereabouts(&self, events: &mut broadcast::Receiver<Event>) -> Vec<(String, Value)> {
+        settle(&self.events).await;
+        let mut said = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if event.topic == "agents" && ["moved", "worktree_spawned"].contains(&&*event.kind) {
+                said.push((event.kind, event.payload));
+            }
+        }
+        said
+    }
+}
+
+/// An agent that makes a worktree to work in belongs there from then on:
+/// its home changes, that is saved and announced, and only then is the
+/// worktree announced as its own.
+#[tokio::test]
+async fn an_agent_in_a_terminal_moves_to_the_worktree_it_makes() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    let session = fx.start_active_in("claude", "wt-a").await;
+    assert_eq!(session.home, fx.worktree("wt-a"));
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-new");
+
+    let said = fx.whereabouts(&mut events).await;
+    let kinds: Vec<&str> = said.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["moved", "worktree_spawned"]);
+    assert_eq!(
+        said[0].1,
+        json!({ "id": session.id, "provider": "claude", "home": fx.worktree("wt-new") })
+    );
+    assert_eq!(said[1].1["moved"], true);
+    assert_eq!(said[1].1["from"], fx.worktree("wt-a").as_str());
+    // Where it was started does not change.
+    assert_eq!(said[1].1["agent"]["worktree"], fx.worktree("wt-a").as_str());
+    let now = &fx.service.sessions().await[0];
+    assert_eq!(now.home, fx.worktree("wt-new"));
+    assert_eq!(now.worktree, fx.worktree("wt-a"));
+
+    // It is on disk, and still so after a restart.
+    let saved: Value = serde_json::from_slice(&std::fs::read(fx.sessions_file()).unwrap()).unwrap();
+    assert_eq!(saved[0]["home"], fx.worktree("wt-new").as_str());
+    let fx = fx.restart(all_installed());
+    assert_eq!(fx.homes().await, [fx.worktree("wt-new")]);
+}
+
+/// Each later worktree it makes to work in moves it again, and `from` says
+/// where it was.
+#[tokio::test]
+async fn an_agent_moves_again_with_each_worktree_it_makes_later() {
+    let fx = Fixture::new(all_installed());
+    fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+
+    let mut from = Vec::new();
+    for name in ["wt-1", "wt-2", "wt-3"] {
+        fx.worktree_created(name);
+        let event = next_agents_event(&mut events, "worktree_spawned").await;
+        assert_eq!(event.payload["moved"], true, "{name}");
+        from.push(event.payload["from"].clone());
+        assert_eq!(fx.homes().await, [fx.worktree(name)]);
+        // As if it had been made a while ago.
+        fx.service.age_links(FAN_OUT_WINDOW_MS);
+    }
+    assert_eq!(
+        from,
+        [
+            fx.worktree("wt-a"),
+            fx.worktree("wt-1"),
+            fx.worktree("wt-2")
+        ]
+    );
+}
+
+/// Several worktrees at once are work being handed out: the agent stays
+/// where it was before the first of them, and the move the first one made
+/// is taken back and announced.
+#[tokio::test]
+async fn an_agent_that_makes_several_worktrees_at_once_stays_where_it_was() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-1");
+    fx.worktree_created("wt-2");
+    let said = fx.whereabouts(&mut events).await;
+    let moved = |home: &str| {
+        let home = fx.worktree(home);
+        (
+            "moved".to_string(),
+            json!({ "id": session.id, "provider": "claude", "home": home }),
+        )
+    };
+    let facts: Vec<(&str, Value, Value)> = said
+        .iter()
+        .filter(|(kind, _)| kind == "worktree_spawned")
+        .map(|(_, payload)| {
+            let path = payload["path"].as_str().unwrap();
+            (path, payload["moved"].clone(), payload["from"].clone())
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            (
+                &*fx.worktree("wt-1"),
+                json!(true),
+                json!(fx.worktree("wt-a"))
+            ),
+            (
+                &*fx.worktree("wt-2"),
+                json!(false),
+                json!(fx.worktree("wt-1"))
+            ),
+        ]
+    );
+    // Each change of home is said before the worktree it came with.
+    assert_eq!(said[0], moved("wt-1"));
+    assert_eq!(said[2], moved("wt-a"));
+    assert_eq!(said.len(), 4);
+    assert_eq!(fx.homes().await, [fx.worktree("wt-a")]);
+
+    // A third one changes nothing more.
+    fx.worktree_created("wt-3");
+    let said = fx.whereabouts(&mut events).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].1["moved"], false);
+    assert_eq!(said[0].1["from"], fx.worktree("wt-a").as_str());
+    assert_eq!(fx.homes().await, [fx.worktree("wt-a")]);
+    assert_eq!(fx.spawned().await[0].len(), 3);
+    let saved = std::fs::read_to_string(fx.sessions_file()).unwrap();
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved[0]["home"], fx.worktree("wt-a").as_str());
+
+    // Later, one by itself moves it as usual.
+    fx.service.age_links(FAN_OUT_WINDOW_MS);
+    fx.worktree_created("wt-4");
+    let said = fx.whereabouts(&mut events).await;
+    assert_eq!(said[0], moved("wt-4"));
+    assert_eq!(said[1].1["moved"], true);
+}
+
+/// The same with the clock left alone: a worktree made once the window has
+/// really passed is a move, not part of a burst.
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_worktree_made_after_the_window_has_passed_moves_the_agent() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.start_active_in("claude", "wt-a").await;
+    fx.worktree_created("wt-1");
+    settle(&fx.events).await;
+
+    tokio::time::sleep(Duration::from_millis(FAN_OUT_WINDOW_MS + 200)).await;
+    fx.spawner.active_now(&session.terminal_id);
+    fx.worktree_created("wt-2");
+    settle(&fx.events).await;
+
+    assert_eq!(fx.homes().await, [fx.worktree("wt-2")]);
+}
+
+/// A burst that follows a move puts the agent back where it had moved to,
+/// not where it started.
+#[tokio::test]
+async fn a_burst_puts_an_agent_back_where_it_was_before_the_burst() {
+    let fx = Fixture::new(all_installed());
+    fx.start_active_in("claude", "wt-a").await;
+    fx.worktree_created("wt-1");
+    settle(&fx.events).await;
+    fx.service.age_links(FAN_OUT_WINDOW_MS);
+
+    fx.worktree_created("wt-2");
+    fx.worktree_created("wt-3");
+    settle(&fx.events).await;
+
+    assert_eq!(fx.homes().await, [fx.worktree("wt-1")]);
+}
+
+/// But never into a worktree that was removed in the meantime: then it is
+/// back where it started.
+#[tokio::test]
+async fn a_burst_does_not_put_an_agent_back_into_a_worktree_that_is_gone() {
+    let fx = Fixture::new(all_installed());
+    fx.start_active_in("claude", "wt-b").await;
+    fx.worktree_created("wt-1");
+    settle(&fx.events).await;
+    fx.service.age_links(FAN_OUT_WINDOW_MS);
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-2");
+    fx.worktree_removed("wt-1");
+    fx.worktree_created("wt-3");
+
+    let said = fx.whereabouts(&mut events).await;
+    let last = &said.last().unwrap().1;
+    assert_eq!(last["moved"], false);
+    assert_eq!(last["from"], fx.worktree("wt-2").as_str());
+    assert_eq!(fx.homes().await, [fx.worktree("wt-b")]);
+}
+
+/// The worktree an agent moved to is removed: it is back where it started,
+/// or in the main worktree when that is gone too.
+#[tokio::test]
+async fn an_agent_whose_new_home_is_removed_is_back_where_it_started() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.start_active_in("claude", "wt-b").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.homes().await, [fx.worktree("wt-new")]);
+
+    fx.worktree_removed("wt-new");
+
+    let event = next_agents_event(&mut events, "moved").await;
+    assert_eq!(
+        event.payload,
+        json!({ "id": session.id, "provider": "claude", "home": fx.worktree("wt-b") })
+    );
+    assert_eq!(fx.homes().await, [fx.worktree("wt-b")]);
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+
+    // Where it started goes as well, while it is in a worktree it made.
+    fx.service.age_links(FAN_OUT_WINDOW_MS);
+    fx.worktree_created("wt-next");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    std::fs::remove_dir(fx.root().join("wt-b")).unwrap();
+    fx.worktree_removed("wt-b");
+    fx.worktree_removed("wt-next");
+    let event = next_agents_event(&mut events, "moved").await;
+    assert_eq!(event.payload["home"], fx.worktree("wt-a").as_str());
+}
+
+/// A worktree an agent had moved to that went while the daemon was not
+/// running: the agent is back where it started.
+#[tokio::test]
+async fn a_new_home_that_went_while_the_daemon_was_down_is_not_kept() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    fx.start_active_in("claude", "wt-b").await;
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+    assert_eq!(fx.homes().await, [fx.worktree("wt-new")]);
+
+    std::fs::remove_dir(fx.root().join("wt-new")).unwrap();
+    let fx = fx.restart(all_installed());
+    assert_eq!(fx.homes().await, [fx.worktree("wt-b")]);
 }
 
 #[tokio::test]
@@ -1130,6 +1397,8 @@ async fn what_git_no_longer_lists_leaves_spawned_and_moves_its_agents_home() {
     fx.spawner.active_now(&session.terminal_id);
     fx.worktree_created("wt-kept");
     next_agents_event(&mut events, "worktree_spawned").await;
+    // Two at once: it stayed where it started.
+    assert_eq!(fx.homes().await, [fx.worktree("wt-b")]);
     // An agent of another repository is left alone.
     std::fs::create_dir_all(fx.root().join("elsewhere")).unwrap();
     let other = fx.start_in("codex", "elsewhere").await;
@@ -1158,6 +1427,7 @@ async fn a_worktree_is_still_linked_after_the_listener_fell_behind_the_bus() {
     fx.listed(&["wt-a", "wt-b"]);
     settle(&fx.events).await;
     fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
 
     fx.list(&worktrees, &["wt-a", "wt-b", "wt-new"]);
     fx.worktree_created("wt-new");
@@ -1169,6 +1439,22 @@ async fn a_worktree_is_still_linked_after_the_listener_fell_behind_the_bus() {
 
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
     assert_eq!(fx.remembered().len(), 1);
+    // By the same rule as when its `created` is heard: the agent moved,
+    // and that is said, in the same order.
+    assert_eq!(fx.homes().await, [fx.worktree("wt-new")]);
+    let mut said = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) if event.topic == "agents" => said.push((event.kind, event.payload)),
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    let kinds: Vec<&str> = said.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["moved", "worktree_spawned"]);
+    assert_eq!(said[0].1["home"], fx.worktree("wt-new").as_str());
+    assert_eq!(said[1].1["moved"], true);
+    assert_eq!(said[1].1["from"], fx.worktree("wt-a").as_str());
 }
 
 /// Missed events are not made up: a worktree that was there before, or a
