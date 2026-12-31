@@ -777,6 +777,27 @@ fn a_sub_agents_request_outlives_the_turn_that_started_it() {
     assert_eq!(steer["params"]["input"][0]["text"], "wrong name");
 }
 
+#[test]
+fn a_message_can_carry_pictures() {
+    let picture = || ImageData {
+        media_type: "image/png",
+        base64: "QUJD".into(),
+    };
+    let block = json!({ "type": "image", "url": "data:image/png;base64,QUJD" });
+    let words = json!({ "type": "text", "text": "What is it?" });
+    for (text, images, input) in [
+        ("What is it?", vec![picture()], json!([block, words])),
+        ("", vec![picture(), picture()], json!([block, block])),
+        ("What is it?", vec![], json!([words])),
+    ] {
+        let mut codec = opened();
+        let line = codec.message_with_images(text, &images);
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["method"], "turn/start");
+        assert_eq!(line["params"]["input"], input);
+    }
+}
+
 fn asks_to_choose(questions: Value) -> String {
     json!({ "method": "item/tool/requestUserInput", "id": 7, "params": { "threadId": THREAD,
         "turnId": "turn-1", "itemId": "call_4", "isBlocking": false, "autoResolutionMs": null,
