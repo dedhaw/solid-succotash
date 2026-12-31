@@ -37,11 +37,11 @@ function Status() {
 }
 
 /**
- * The Environment tray's button (EnvTray.tsx). Unless an agent has the whole
- * stage, it drops the tray down as a menu under the bar's right end, and the
- * tray goes up into it when that begins. A full agent view has the tray over
- * it and no button while the tray shows; pushed away, the button is how it
- * comes back. The welcome screen has no button.
+ * The Environment tray's button (EnvTray.tsx). Unless a single pane has an
+ * agent or a file in front, it drops the tray down as a menu under the bar's
+ * right end, and the tray goes up into it when that begins. Such a pane has
+ * the tray over it and no button while the tray shows; pushed away, the button
+ * is how it comes back. The welcome screen has no button.
  */
 function EnvironmentButton() {
   const tray = useTray();
@@ -51,7 +51,7 @@ function EnvironmentButton() {
   if (inSettings) return null;
   // The welcome screen covers the stage: there is no tray to open.
   if (tray.place === null || (!hasRepo && !dismissed)) return null;
-  // Over a full agent view the tray is simply there: no button beside it. Pushed
+  // Over a single pane the tray is simply there: no button beside it. Pushed
   // away (the command, or a window too small for it), the button brings it back.
   if (tray.place === "over" && tray.open) return null;
   return (

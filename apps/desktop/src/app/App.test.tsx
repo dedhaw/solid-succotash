@@ -410,6 +410,32 @@ describe("App shell", () => {
     expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);
   });
 
+  it("has the Environment beside an editor, open on Files, and then as it was", async () => {
+    windowWidth(true);
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: /^feat\/login/ });
+    const tray = within(screen.getByRole("complementary", { name: "Environment" }));
+    const showing = (name: string) =>
+      expect(tray.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(tray.getByRole("tab", { name: "Changes" }));
+
+    act(() => useWorkspace.getState().openTab("editor"));
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "shown");
+    showing("Files");
+    // The tray's is the only file list.
+    expect(screen.getAllByRole("navigation", { name: "Files" })).toHaveLength(1);
+    act(() => useWorkspace.getState().openTab("agent"));
+    showing("Changes");
+
+    // A page chosen beside a file stays, from one file to the next and after.
+    act(() => useWorkspace.getState().openTab("editor"));
+    await userEvent.click(tray.getByRole("tab", { name: /^Agents/ }));
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    expect(useWorkspace.getState().trayTab).toBe("agents");
+    act(() => useWorkspace.getState().openTab("agent"));
+    expect(useWorkspace.getState().trayTab).toBe("agents");
+  });
+
   it("splits side by side with Mod+\\ without remounting a tab's view, and back", async () => {
     windowWidth(true);
     const { container } = render(<App />);

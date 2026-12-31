@@ -61,6 +61,13 @@ export interface Pane {
   active: string;
 }
 
+/** What the `ref` of an editor tab that reviews a worktree's changes starts with (`features/editor/open.ts`). */
+export const REVIEW_REF = "review:";
+
+/** The tab edits text: an editor tab, unless it reviews a worktree's changes. */
+export const editsText = (tab: Tab | undefined): boolean =>
+  tab?.kind === "editor" && !tab.ref?.startsWith(REVIEW_REF);
+
 /** A preset arrangement of panes. Dragging a tab or a handle makes the layout "custom". */
 export type LayoutPreset =
   "single" | "cols2" | "rows2" | "left1right2" | "top2bottom1" | "cols3" | "grid";

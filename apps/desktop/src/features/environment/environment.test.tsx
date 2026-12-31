@@ -254,18 +254,16 @@ describe("Files", () => {
     expect(added.querySelector(".env-dot")).toHaveClass("is-on", "is-new");
   });
 
-  it("opens a file in an editor tab named by its path, and tells the editor", async () => {
-    const opened: string[] = [];
-    const onOpen = (event: Event) => opened.push((event as CustomEvent).detail.path);
-    window.addEventListener("workspace:open-file", onOpen);
+  it("opens a file in an editor tab, in place of an empty one", async () => {
+    useWorkspace.getState().openTab("editor");
     render(<EnvTray shown />);
     const files = page("files");
     await userEvent.click(await files.findByRole("button", { name: "README.md" }));
 
     const state = useWorkspace.getState();
-    const tab = state.panes.flatMap((pane) => pane.tabs).find((each) => each.kind === "editor");
-    expect(tab).toMatchObject({ kind: "editor", ref: "README.md" });
-    await waitFor(() => expect(opened).toEqual(["/code/app/README.md"]));
+    const tabs = state.panes.flatMap((pane) => pane.tabs).filter((each) => each.kind === "editor");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toMatchObject({ ref: "/code/app\nREADME.md", wt: "/code/app" });
     expect(files.getByRole("button", { name: "README.md" })).toHaveAttribute(
       "aria-current",
       "true",
@@ -278,7 +276,6 @@ describe("Files", () => {
       .panes.flatMap((pane) => pane.tabs)
       .filter((each) => each.kind === "editor");
     expect(editors).toHaveLength(1);
-    window.removeEventListener("workspace:open-file", onOpen);
   });
 
   it("says why a folder could not be listed, and when it was not listed whole", async () => {
@@ -341,7 +338,7 @@ describe("Files", () => {
     // Only what the Diagrams tab lists: the same extension elsewhere is a file.
     act(() => openFile("/code/app", "docs/old.excalidraw"));
     expect(tabs().find((each) => each.kind === "editor")).toMatchObject({
-      ref: "docs/old.excalidraw",
+      ref: "/code/app\ndocs/old.excalidraw",
     });
   });
 

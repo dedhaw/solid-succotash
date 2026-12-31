@@ -288,7 +288,7 @@ export function ShellCommands() {
         run: () => {
           const state = useWorkspace.getState();
           state.setTrayTab(page);
-          // No full agent view: the page shows in the menu under the top bar's button.
+          // Not over a single pane's agent or file: the page shows in the menu under the top bar's button.
           if (tray.place === "menu") {
             state.setTrayMenuOpen(true);
             return;

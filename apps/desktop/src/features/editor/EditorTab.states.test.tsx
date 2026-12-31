@@ -333,22 +333,6 @@ describe("an untitled tab", () => {
     expect(untitledText(id)).toBe("text");
   });
 
-  it("lists the files again when it comes back, and has no room for them when narrow", async () => {
-    openBlank();
-    const { container, rerender } = render(<Front />);
-    expect(await screen.findByRole("button", { name: "b.txt" })).toBeInTheDocument();
-    rerender(<Front visible={false} />);
-    disk["new.txt"] = { content: "", at: 1 };
-    rerender(<Front />);
-    expect(await screen.findByRole("button", { name: "new.txt" })).toBeInTheDocument();
-
-    const root = container.querySelector(".ed-root") as HTMLElement;
-    resize(root, 400);
-    expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
-    resize(root, 800);
-    expect(await screen.findByRole("navigation", { name: "Files" })).toBeInTheDocument();
-  });
-
   it("stops asking where to save when its tab goes behind another", async () => {
     const id = openBlank("text");
     const { rerender } = render(<Front />);
