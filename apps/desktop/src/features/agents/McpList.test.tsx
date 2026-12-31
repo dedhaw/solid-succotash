@@ -142,6 +142,10 @@ describe("the state of a server", () => {
     expect(say({ error: "No luck" })).toBe("Failed: No luck");
     expect(say({ status: "off" })).toContain("/mcp in a terminal");
     expect(say({ status: "pending-approval" })).toBe("pending approval");
+    // Codex has no `/mcp` to sign in with.
+    const server = { name: "docs", status: "needs_sign_in" };
+    expect(mcpState(server, "codex")).toContain("codex mcp login docs");
+    expect(mcpState({ ...server, status: "off" }, "codex")).not.toContain("/mcp");
   });
 });
 

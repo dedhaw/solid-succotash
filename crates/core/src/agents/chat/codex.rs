@@ -36,8 +36,8 @@ use super::claude::{
     MAX_QUESTION_OPTIONS, MAX_SUMMARY_CHARS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
 };
 use super::{
-    plan, Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress, ToolCall,
-    Update,
+    mcp, plan, Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress,
+    ToolCall, Update,
 };
 use workspace_protocol::agents::{
     ActivityKind, ChatActivity, ChatQuestion, ContextUsage, DiffHunk, PermissionDecision,
@@ -100,6 +100,10 @@ enum Asked {
     Config,
     /// For the models, which say what is the default.
     Models,
+    /// How the MCP servers are.
+    McpServers,
+    /// To connect again to those that failed.
+    McpReload,
     /// To change a setting, and what it is changed to.
     Change(Setting, String),
 }
@@ -281,6 +285,11 @@ struct CodexCodec {
     interrupted: HashSet<String>,
     /// The turns that were cut short, with what sub-agents do for them.
     cut_turns: HashSet<String>,
+    /// Codex has said something about its MCP servers since the list of them
+    /// was last asked for. One without servers never does.
+    mcp_news: bool,
+    /// That list is on its way.
+    mcp_asked: bool,
     /// The usage limits by their id, each with all that Codex has said of it.
     limits: BTreeMap<String, Value>,
 }
@@ -305,6 +314,8 @@ impl CodexCodec {
             items: HashMap::new(),
             changes: HashMap::new(),
             tools: HashMap::new(),
+            mcp_news: false,
+            mcp_asked: false,
             limits: BTreeMap::new(),
             requests: HashMap::new(),
             reasons: HashMap::new(),
@@ -325,6 +336,22 @@ impl CodexCodec {
         self.next_id += 1;
         self.asked.insert(self.next_id, asked);
         json!({ "id": self.next_id, "method": method, "params": params }).to_string()
+    }
+
+    fn ask_mcp_servers(&mut self) -> String {
+        (self.mcp_news, self.mcp_asked) = (false, true);
+        let params = json!({
+            "threadId": self.thread,
+            "detail": "toolsAndAuthOnly",
+            "limit": mcp::MAX_SERVERS,
+        });
+        self.request(Asked::McpServers, "mcpServerStatus/list", params)
+    }
+
+    /// Asks for the list if there is news, once at a time.
+    fn look_at_mcp_servers(&mut self) -> Option<Update> {
+        let ask = self.mcp_news && !self.mcp_asked && self.thread.is_some();
+        ask.then(|| Update::Send(self.ask_mcp_servers()))
     }
 
     /// The next line towards an open conversation.
@@ -711,6 +738,7 @@ impl CodexCodec {
                     updates.push(turn_end(false, None));
                 }
                 updates.extend(self.next_turn().map(Update::Send));
+                updates.extend(self.look_at_mcp_servers());
                 updates
             }
             (Asked::Initialize | Asked::Open, Some(error)) => {
@@ -768,6 +796,15 @@ impl CodexCodec {
                 updates.extend(self.more_changes());
                 updates
             }
+            (Asked::McpServers, error) => {
+                self.mcp_asked = false;
+                let servers = mcp::codex_servers(&message["result"]).filter(|_| error.is_none());
+                let mut updates: Vec<Update> = servers.map(Update::Mcp).into_iter().collect();
+                updates.extend(self.look_at_mcp_servers());
+                updates
+            }
+            // Whether it worked is in the list.
+            (Asked::McpReload, _) => vec![Update::Send(self.ask_mcp_servers())],
             (Asked::Reason, Some(_)) => vec![Update::Notice {
                 text: "Codex was told no, but did not take the reason.".into(),
                 level: NoticeLevel::Warning,
@@ -845,6 +882,13 @@ impl CodexCodec {
                 }
             }
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
+            // Can come before the conversation is known by its id.
+            "mcpServer/startupStatus/updated" => {
+                let own =
+                    self.thread.is_none() || params["threadId"].as_str() == self.thread.as_deref();
+                self.mcp_news |= own;
+                return self.look_at_mcp_servers().into_iter().collect();
+            }
             // The account's, so it names no conversation.
             "account/rateLimits/updated" => {
                 let news = &params["rateLimits"];
@@ -1767,6 +1811,16 @@ impl ChatCodec for CodexCodec {
             .collect();
         let id = self.requests.remove(request_id)?.id;
         Some(json!({ "id": id, "result": { "answers": given } }).to_string())
+    }
+
+    /// Codex connects again to all that failed, not to one, and leaves those
+    /// that work as they are.
+    fn mcp(&mut self, reconnect: Option<&str>) -> Option<String> {
+        self.thread.as_ref()?;
+        Some(match reconnect {
+            Some(_) => self.request(Asked::McpReload, "config/mcpServer/reload", Value::Null),
+            None => self.ask_mcp_servers(),
+        })
     }
 
     fn whole_request(&self, request_id: &str, _tool: &str) -> Option<PermissionDetail> {

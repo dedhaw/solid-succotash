@@ -924,6 +924,14 @@ through a daemon:
   project's `.mcp.json` were started without asking, in a directory nobody
   had trusted. Should a CLI report such a state, its own word is shown.
 
+**Codex** (0.180.0, with small servers made for it) says when a server starts,
+works or fails (`mcpServer/startupStatus/updated`). The daemon then asks for
+the list (`mcpServerStatus/list`), so a chat without servers is never asked.
+The answer has a server's URL and no other part of its configuration; an error
+is cleaned as above. `reconnect` reloads the servers
+(`config/mcpServer/reload`): Codex connects again to all that failed, and
+leaves those that work. Signing in is `codex mcp login <name>` in a terminal.
+
 ### Slash commands
 
 A slash command is a message: `POST /messages` (or the `prompt` of

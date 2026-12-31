@@ -469,6 +469,45 @@ fn a_turn_that_a_usage_limit_refused_says_when_it_resets() {
 }
 
 #[test]
+fn the_mcp_servers_are_asked_for_when_there_is_news_of_one() {
+    let news = |thread: &str, status: &str| {
+        let params = json!({ "threadId": thread, "name": "good", "status": status });
+        json!({ "method": "mcpServer/startupStatus/updated", "params": params }).to_string()
+    };
+    // Before the conversation is known by its id: asked for once it is.
+    let mut codec = CodexCodec::new(Path::new("/repo/wt"));
+    codec.hello();
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    assert!(codec.decode(&news(THREAD, "starting")).is_empty());
+    let lines = sent(&codec.decode(&open_answer(2)));
+    let ask = lines.last().unwrap();
+    assert_eq!(ask["method"], "mcpServerStatus/list");
+    assert_eq!(ask["params"]["threadId"], THREAD);
+    // Once at a time, and again if there was more news meanwhile.
+    assert!(codec.decode(&news(THREAD, "ready")).is_empty());
+    let answer = |id: &Value| {
+        let data = json!([{ "name": "good", "runtimeStatus": "connected", "tools": { "a": {} } }]);
+        json!({ "id": id, "result": { "data": data } }).to_string()
+    };
+    let updates = codec.decode(&answer(&ask["id"]));
+    assert!(matches!(&updates[0], Update::Mcp(servers) if servers[0].tools == Some(1)));
+    let again = sent(&updates).remove(0);
+    assert_eq!(again["method"], "mcpServerStatus/list");
+    assert!(sent(&codec.decode(&answer(&again["id"]))).is_empty());
+    // A sub-agent has its own.
+    assert!(codec.decode(&news("sub", "failed")).is_empty());
+
+    // To connect to one again, and then say how it went.
+    let reload: Value = serde_json::from_str(&codec.mcp(Some("good")).unwrap()).unwrap();
+    assert_eq!(reload["method"], "config/mcpServer/reload");
+    let done = json!({ "id": reload["id"], "result": {} }).to_string();
+    assert_eq!(
+        sent(&codec.decode(&done))[0]["method"],
+        "mcpServerStatus/list"
+    );
+}
+
+#[test]
 fn it_says_that_the_conversation_is_compacted() {
     let mut codec = working();
     let item = json!({ "item": { "type": "contextCompaction", "id": "01a2cd15" } });
