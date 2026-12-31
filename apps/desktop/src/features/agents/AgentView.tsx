@@ -2469,6 +2469,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             ) : mcpOpen ? (
               <McpList
                 servers={servers}
+                provider={session?.provider}
                 onRefresh={lookAtServers}
                 onClose={(away) => {
                   setMcpOf(null);
