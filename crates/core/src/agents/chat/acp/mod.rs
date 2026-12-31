@@ -92,6 +92,8 @@ struct AcpCodec {
     never_asks: bool,
     /// It is known to be in the mode that asks.
     asks: bool,
+    /// It has left that mode since it was last told to be in it.
+    moved: bool,
     /// The model it uses when it is told nothing.
     default_model: Option<String>,
     /// Messages that wait for the conversation, or for the turn to end.
@@ -118,6 +120,7 @@ impl AcpCodec {
             session: None,
             never_asks: false,
             asks: false,
+            moved: false,
             default_model: None,
             waiting: VecDeque::new(),
             busy: false,
@@ -167,6 +170,7 @@ impl AcpCodec {
             return Some(self.request(Asked::Open, method, params));
         };
         if !self.asks {
+            self.moved = false;
             let params = json!({ "sessionId": session, "modeId": ASKS });
             return Some(self.request(Asked::Mode, "session/set_mode", params));
         }
@@ -191,16 +195,21 @@ impl AcpCodec {
         }
         let mut updates = Vec::new();
         // Interrupted before it could begin.
-        if std::mem::take(&mut self.interrupted) && self.waiting.pop_front().is_some() {
+        if !self.busy && std::mem::take(&mut self.interrupted) && self.waiting.pop_front().is_some()
+        {
             updates.push(turn_end(false, None));
         }
         updates.extend(self.next_turn().map(Update::Send));
         updates
     }
 
+    /// What waits, or the line that has to come before it.
     fn next_turn(&mut self) -> Option<String> {
-        if self.busy || self.opening {
+        if self.busy || self.opening || self.waiting.is_empty() {
             return None;
+        }
+        if let Some(line) = self.open() {
+            return Some(line);
         }
         let prompt = self.waiting.pop_front()?;
         self.interrupted = false;
@@ -221,7 +230,8 @@ impl AcpCodec {
         let result = &message["result"];
         match (asked, error) {
             (Asked::Initialize, None) if self.never_asks => self.cannot_open(format!(
-                "{} is set to do everything without asking, and a chat cannot change that. \
+                "{} is set to do everything without asking, or its settings cannot be read, and \
+                 a chat cannot change that. \
                  In {0}'s own settings (/config in a terminal), change Tool Permission from \
                  \"always-proceed\" to \"request-review\" and start a new chat. Or run it in a \
                  terminal: Settings, Chats.",
@@ -253,8 +263,22 @@ impl AcpCodec {
                 updates
             }
             (Asked::Mode, None) => {
-                self.asks = true;
+                self.asks = !std::mem::take(&mut self.moved);
                 self.proceed()
+            }
+            (Asked::Mode, Some(error)) if self.busy => {
+                let mut updates = vec![Update::Notice {
+                    text: format!(
+                        "{} stopped asking first and could not be told to: {error}. The turn was \
+                         stopped.",
+                        self.name
+                    ),
+                    level: NoticeLevel::Warning,
+                    once: false,
+                }];
+                self.opening = false;
+                updates.extend(self.interrupt().map(Update::Send));
+                updates
             }
             (Asked::Initialize | Asked::Mode, Some(error)) => self.cannot_open(error),
             (Asked::Open, Some(error)) => self.cannot_open(match &self.beginning.session {
@@ -350,10 +374,14 @@ impl AcpCodec {
         let update = &params["update"];
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => self.streamed(update),
-            // Not only we can change it. The next message sets it back.
+            // Not only we can change it. It is set back at once.
             Some("current_mode_update") => {
                 self.asks = update["currentModeId"] == ASKS;
-                Vec::new()
+                self.moved = !self.asks;
+                if self.asks || self.opening {
+                    return Vec::new();
+                }
+                self.open().map(Update::Send).into_iter().collect()
             }
             Some("usage_update") => context(update).into_iter().collect(),
             _ => Vec::new(),
@@ -488,7 +516,7 @@ impl ChatCodec for AcpCodec {
             return String::new();
         }
         // Once more, if it could not be opened before.
-        self.open().or_else(|| self.next_turn()).unwrap_or_default()
+        self.next_turn().unwrap_or_default()
     }
 
     fn interrupt(&mut self) -> Option<String> {
