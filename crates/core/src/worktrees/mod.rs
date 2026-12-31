@@ -6,7 +6,7 @@
 //! with what `git worktree list` says. Which agents run in a worktree is not
 //! stored here: clients join on the `worktree` field of agent sessions.
 //! The pull request of each worktree's branch comes from the `gh` CLI: see
-//! `pulls`.
+//! `pulls`, and `feedback` for its failed checks and comments.
 //!
 //! Every mutation publishes `worktrees` / `changed` with `{ repo }`, where
 //! `repo` is the repository's path. A worktree that appears also publishes
@@ -28,12 +28,15 @@
 //! `setup`. One made outside the app is never touched.
 
 mod copy;
+mod feedback;
 pub(crate) mod git;
 mod groups;
 mod porcelain;
 mod pulls;
+mod run;
 mod setup;
 mod shown;
+mod uncommitted;
 mod watch;
 
 use std::collections::HashMap;
@@ -49,9 +52,6 @@ use workspace_protocol::worktrees::{
 };
 
 use crate::{Context, Error, Result};
-
-/// How long `git status` gets to say whether a worktree has changes.
-const DIRTY_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Service {
     inner: Arc<Inner>,
@@ -81,12 +81,16 @@ struct Inner {
     seen: Mutex<HashMap<String, Arc<Seen>>>,
     /// Tells the watching task that the list of repositories changed.
     wake: Arc<tokio::sync::Notify>,
+    /// Looks for uncommitted changes.
+    looks: Arc<uncommitted::Looks>,
     /// Which linked worktrees are the user's workspaces.
     shown: shown::Store,
     /// Which workspace each of them is in.
     groups: groups::Store,
     /// What new worktrees of each repository get.
     setup: setup::Store,
+    /// How the setup command of each worktree stands.
+    runs: run::Runs,
 }
 
 /// Held while a repository's worktrees are compared with the last look, and
@@ -170,9 +174,11 @@ impl Service {
             shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
             groups: groups::Store::load(ctx.data_dir.join("worktrees").join("workspaces.json")),
             setup: setup::Store::load(ctx.data_dir.join("worktrees").join("setup.json")),
+            runs: run::Runs::load(ctx.data_dir.join("worktrees").join("runs.json")),
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
+            looks: uncommitted::Looks::new(),
             wake: Arc::new(tokio::sync::Notify::new()),
         });
         listen(&inner);
@@ -502,6 +508,8 @@ impl Service {
             self.inner.changed(&repo);
         }
         self.inner.prepare_soon(&repo, &worktree.path).await;
+        let of = self.inner.runs.of(&[(worktree.path.as_str(), None)]).await;
+        worktree.setup = of.into_iter().next().flatten();
         Ok(worktree)
     }
 
@@ -656,7 +664,12 @@ impl Service {
                 self.inner.changed(&repo);
             }
             // Not waited for: the agent is at work in it already.
-            self.inner.prepare(&repo, &worktree.path);
+            // Asked first: that an agent made it is worked out, not known.
+            let start = run::Start {
+                ask: true,
+                credited: true,
+            };
+            self.inner.prepare(&repo, &worktree.path, start);
             return Ok(group.id);
         }
         Err(Error::NotFound(format!(
@@ -916,6 +929,7 @@ impl Inner {
             }
             self.shown.hide(&worktree.path);
             self.groups.leave(&worktree.path);
+            self.runs.forget(&worktree.path).await;
             self.ctx.events.publish(
                 "worktrees",
                 "removed",
@@ -1030,6 +1044,8 @@ impl Inner {
         repo: &Repo,
         changes: Changes,
     ) -> Result<Option<(Repo, Vec<Worktree>, Vec<WorkspaceGroup>)>> {
+        // Before git is asked: what joins a workspace from here on may be missing below.
+        let asof = self.groups.moment();
         let entries = list_entries(Path::new(&repo.path)).await?;
         let Some(repo) = self.resolved(repo, &entries) else {
             return Ok(None);
@@ -1041,7 +1057,7 @@ impl Inner {
                 let dirty = changes == Changes::Look
                     && !entry.bare
                     && !entry.prunable
-                    && is_dirty(Path::new(&entry.path), DIRTY_LIMIT).await;
+                    && self.looks.is_dirty(Path::new(&entry.path)).await;
                 let main = index == 0;
                 let shown = main
                     || self
@@ -1060,6 +1076,7 @@ impl Inner {
                     dirty,
                     shown,
                     workspace: None,
+                    setup: None,
                 }
             },
         ))
@@ -1083,7 +1100,7 @@ impl Inner {
             .iter()
             .find(|worktree| worktree.main)
             .map_or(repo.path.clone(), |main| main.path.clone());
-        let assigned = self.groups.assign(&repo.id, &main_path, &listed);
+        let assigned = self.groups.assign(&repo.id, &main_path, &listed, asof);
         drop(listed);
         for worktree in worktrees.iter_mut().filter(|worktree| worktree.shown) {
             worktree.workspace = assigned
@@ -1091,6 +1108,15 @@ impl Inner {
                 .iter()
                 .find(|group| group.worktrees.contains(&worktree.path))
                 .map(|group| group.id.clone());
+        }
+        let known: Vec<(&str, Option<&str>)> = worktrees
+            .iter()
+            .zip(&identities)
+            .map(|(worktree, id)| (worktree.path.as_str(), id.as_deref()))
+            .collect();
+        let setups = self.runs.of(&known).await;
+        for (worktree, setup) in worktrees.iter_mut().zip(setups) {
+            worktree.setup = setup;
         }
         if assigned.changed {
             self.changed(&repo);
@@ -1112,7 +1138,8 @@ impl Inner {
     }
 }
 
-/// Follows the agents service's news of worktrees its agents made. Ends when
+/// Follows the agents service's news of worktrees its agents made, and the
+/// terminals setup commands run in. Ends when
 /// the bus closes, or with the first event after the service is dropped.
 fn listen(inner: &Arc<Inner>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -1126,12 +1153,23 @@ fn listen(inner: &Arc<Inner>) {
         loop {
             let event = match events.recv().await {
                 Ok(event) => event,
-                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => {
+                    let Some(inner) = inner.upgrade() else { break };
+                    inner.check_terminals().await;
+                    continue;
+                }
                 Err(RecvError::Closed) => break,
             };
             let Some(inner) = inner.upgrade() else { break };
             if event.topic == "agents" && event.kind == "worktree_spawned" {
                 inner.spawned(&event.payload);
+            }
+            if event.topic == "terminal" && event.kind == "exited" {
+                let code = event.payload["exit_code"].as_i64();
+                let code = code.and_then(|code| i32::try_from(code).ok());
+                if let Some(id) = event.payload["id"].as_str() {
+                    inner.terminal_exited(id, code).await;
+                }
             }
         }
     });
@@ -1373,6 +1411,7 @@ fn created(
                 dirty: false,
                 shown: false,
                 workspace: None,
+                setup: None,
             })
         }
     }
@@ -1443,7 +1482,21 @@ fn identity(path: &str) -> Option<String> {
     let path = Path::new(path);
     // A linked worktree's `.git` is a file: `gitdir: <folder>`.
     let text = std::fs::read_to_string(path.join(".git")).ok()?;
-    let folder = path.join(text.strip_prefix("gitdir:")?.trim());
+    stamp(&path.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+/// The same for the main worktree at `path`: another repository put there
+/// later has a git folder of its own.
+fn main_identity(path: &str) -> Option<String> {
+    let folder = Path::new(path).join(".git");
+    match folder.symlink_metadata().ok()?.is_dir() {
+        true => stamp(&folder),
+        false => identity(path),
+    }
+}
+
+/// Tells a folder from another made later at the same path.
+fn stamp(folder: &Path) -> Option<String> {
     let metadata = std::fs::metadata(folder).ok()?;
     let born = metadata
         .created()
@@ -1455,22 +1508,6 @@ fn identity(path: &str) -> Option<String> {
     #[cfg(not(unix))]
     let number = 0u64;
     Some(format!("{number}-{born}"))
-}
-
-/// Uncommitted or untracked changes. A worktree that cannot be inspected
-/// counts as clean: the flag is a hint, not a guarantee.
-///
-/// `limit` is how long git gets: every listing asks this of every worktree,
-/// so one where `git status` hangs (a dead network mount, a huge tree) must
-/// not hold up the list of every repository.
-async fn is_dirty(path: &Path, limit: Duration) -> bool {
-    match git::output_within(path, ["status", "--porcelain"], limit).await {
-        Ok(output) => output.success && !output.stdout.trim().is_empty(),
-        Err(error) => {
-            tracing::debug!(path = %path.display(), %error, "worktrees: could not tell whether it has changes");
-            false
-        }
-    }
 }
 
 #[cfg(test)]

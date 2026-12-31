@@ -1,5 +1,5 @@
 import type { VerbContext } from "@sageox/attest";
-import { read, textContaining } from "./page.js";
+import { click, q, read, see, textContaining } from "./page.js";
 import { typeIntoFile } from "./editor.js";
 import { openFileFromTree, selectWorktree, tabView } from "./shell.js";
 
@@ -10,6 +10,9 @@ import { openFileFromTree, selectWorktree, tabView } from "./shell.js";
 
 /** The editor tab in front. */
 const FRONT = tabView("Editor");
+/** The sidebar's button for an editor tab with no file yet. */
+const NEW_EDITOR_TAB =
+  '.shell nav[aria-label="Workspace"] section[aria-label="Editors"] button[aria-label="New editor tab"]';
 
 export const verbs = {
   /** Opens a file of a repository's main worktree in the editor. */
@@ -22,13 +25,26 @@ export const verbs = {
     return { opened: true };
   },
 
-  /** Opens a file of one worktree of a repository in the editor. */
+  /**
+   * Opens a file of one worktree of a repository in an editor tab of its own:
+   * "New editor tab" in the sidebar has the selected worktree's files beside
+   * it. (The Environment tray does not do: it shows the files of the worktree
+   * the tab in front works in, which may be another one of the workspace.)
+   */
   async openFromWorktree(
     ctx: VerbContext,
     body: { repo: string; branch: string; file: string },
   ): Promise<{ opened: boolean }> {
-    await selectWorktree(ctx, body.repo, body.branch);
-    await openFileFromTree(ctx, body.file);
+    const root = await selectWorktree(ctx, body.repo, body.branch);
+    await click(ctx, NEW_EDITOR_TAB, "Open a new editor tab");
+    const entry = `${FRONT} nav[aria-label="Files"] button[title=${q(body.file)}]`;
+    await see(ctx, entry, `The new tab lists ${body.file} of ${body.branch}`);
+    await click(ctx, entry, `Open ${body.file}`);
+    await see(
+      ctx,
+      `${FRONT}:has([title=${q(`${root}/${body.file}`)}]) .cm-content`,
+      `${body.file} of ${body.branch} opens in the editor`,
+    );
     return { opened: true };
   },
 
@@ -42,49 +58,39 @@ export const verbs = {
     return { unsaved: true };
   },
 
-  /** Opens a file of the selected worktree and types into it without saving. */
-  async typeWithoutSavingInSelected(
-    ctx: VerbContext,
-    body: { file: string; text: string },
-  ): Promise<{ unsaved: boolean }> {
-    await typeIntoFile(ctx, body.file, body.text);
-    return { unsaved: true };
-  },
-
   /**
    * Reads the names of the open editor tabs. With `file` opened in the
-   * worktree whose folder is `first` and then in the one whose folder is
-   * `second` (now the selected one), the tab in front goes by the file's name
-   * alone and the other one must also say which worktree it belongs to.
+   * worktrees `first` and `second` of one workspace, each tab goes by the
+   * file's name and says which worktree it works in.
    */
   async toldApart(
     ctx: VerbContext,
     body: { file: string; first: string; second: string },
   ): Promise<{ distinct: boolean; tabs: string[] }> {
-    const other = `${body.file} ${body.first}`;
-    // A tab's name is the file's, then the worktree's folder when the file is
-    // not in the selected worktree.
+    const wanted = [body.first, body.second].map((branch) => `${body.file} ${branch}`);
+    // The strip marks each tab with its worktree's branch while the workspace
+    // holds several.
     const project = `(shell) => ({
-      tabs: Array.from(shell.querySelectorAll('.st-tab[data-kind="editor"] .ed-tab')).map((label) => {
-        const root = label.querySelector(".ed-tab-root")?.textContent ?? "";
-        const name = Array.from(label.childNodes)
-          .filter((node) => node.nodeType === Node.TEXT_NODE)
-          .map((node) => node.textContent ?? "")
-          .join("")
-          .trim();
-        return root ? name + " " + root.trim() : name;
-      }),
+      tabs: Array.from(shell.querySelectorAll('.st-tab[data-kind="editor"]'))
+        // A workspace that is not selected keeps its tabs in the page, out of reach.
+        .filter((tab) => !tab.closest('[inert], [aria-hidden="true"]'))
+        .map((tab) =>
+          [".ed-tab", ".st-tab-wt"]
+            .map((part) => (tab.querySelector(part)?.textContent ?? "").trim())
+            .join(" ")
+            .trim(),
+        ),
     })`;
     const found = await read<{ tabs: string[] }>(
       ctx,
       ".shell",
       project,
       "Read the names of the open files",
-      { done: `(value) => value.tabs.includes(${JSON.stringify(other)})` },
+      { done: `(value) => ${JSON.stringify(wanted)}.every((name) => value.tabs.includes(name))` },
     );
     const tabs = found?.tabs ?? [];
     return {
-      distinct: tabs.length === 2 && tabs.includes(other) && tabs.includes(body.file),
+      distinct: tabs.length === 2 && wanted.every((name) => tabs.includes(name)),
       tabs,
     };
   },
@@ -141,7 +147,6 @@ export const verbsMeta = {
   openFromRepository: { title: "Open a file of a repository in the editor" },
   openFromWorktree: { title: "Open a file of a worktree in the editor" },
   typeWithoutSaving: { title: "Type into a file of a worktree without saving" },
-  typeWithoutSavingInSelected: { title: "Type into a file without saving" },
   toldApart: { title: "Read how the open files are named" },
   listsFilesOf: { title: "Read which worktree the editor says the file is in" },
   goneNotice: { title: "Read what the editor says about a file whose worktree is gone" },

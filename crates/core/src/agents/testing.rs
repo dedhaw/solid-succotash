@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
-use workspace_protocol::agents::ChatMode;
+use workspace_protocol::agents::{AgentReport, ChatMode};
 
 use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
 use super::runner::Limits;
@@ -219,6 +219,8 @@ pub struct FakeSpawner {
     exits_at_once: Option<(EventBus, i32)>,
     /// terminal id -> when it last printed or was typed into.
     activity: StdMutex<HashMap<String, u64>>,
+    /// terminal id -> what the agent in it says.
+    reports: StdMutex<HashMap<String, AgentReport>>,
 }
 
 /// A worktrees feature that lists what it is told to and remembers what it
@@ -313,6 +315,12 @@ impl FakeSpawner {
         self.active_at(id, super::now_ms());
     }
 
+    /// The agent in the terminal `id` says this from now on. Announce it with
+    /// `terminal` / `status`.
+    pub fn say(&self, id: &str, report: AgentReport) {
+        self.reports.lock().unwrap().insert(id.to_string(), report);
+    }
+
     /// Every terminal started again so far, as (terminal id, request).
     pub fn respawns(&self) -> Vec<(String, SpawnRequest)> {
         self.respawns.lock().unwrap().clone()
@@ -343,6 +351,10 @@ impl Spawner for FakeSpawner {
 
     fn last_activity_ms(&self, id: &str) -> Option<u64> {
         self.activity.lock().unwrap().get(id).copied()
+    }
+
+    fn report(&self, id: &str) -> Option<AgentReport> {
+        self.reports.lock().unwrap().get(id).cloned()
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
@@ -566,6 +578,11 @@ while IFS= read -r line; do
     *'"type":"user"'*) ;;
     *'"subtype":"get_context_usage"'*) context "$line"; continue ;;
     *'"subtype":"mcp_'*) mcp "$line"; continue ;;
+    *'"ask":["Bash(dangerouslyDisableSandbox:true)"]'*)
+      rule=1
+      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}'
+      continue ;;
     *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
@@ -601,6 +618,9 @@ while IFS= read -r line; do
       text_start; text_end "Saw $saw"; ok ;;
     *'Keep working there'*)
       text_start; text_end "Told it works in ${PWD##*/}"; ok ;;
+    *'leave the sandbox'*)
+      if [ -n "${rule:-}" ]; then said='I would ask'; else said='I would not ask'; fi
+      text_start; text_end "$said"; ok ;;
     *whereami*)
       text_start; text_end "in ${PWD##*/}"; ok ;;
     *'has no worktree yet'*)
@@ -711,7 +731,7 @@ while IFS= read -r line; do
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'
       gate; answer="$gate"
       case "$answer" in
-        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"},{"behavior":"ask","destination":"session","rules":[{"ruleContent":"dangerouslyDisableSandbox:true","toolName":"Bash"}],"type":"addRules"}]'*)
+        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"}]'*)
           say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
           text_start; delta 'Installed, always'; text_end 'Installed, always'; ok ;;
         *'"updatedPermissions"'*)

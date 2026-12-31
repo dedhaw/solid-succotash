@@ -6,6 +6,7 @@ import { ModelsPanel } from "./ModelsPanel";
 // speech-to-text model the user selected. See docs/features/models.md.
 export type { TranscribeOptions } from "./api";
 export { transcribe, transcribeDetailed } from "./api";
+export { Dictation } from "./Dictation";
 export type { VoiceInputProps } from "./VoiceInput";
 export { VoiceInput } from "./VoiceInput";
 

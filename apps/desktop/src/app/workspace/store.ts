@@ -14,7 +14,7 @@
  */
 import { create } from "zustand";
 import type { ChatSession } from "../../features/agents/chat";
-import type { Session, SpawnedWorktree } from "../../features/agents/types";
+import { type Session, type SpawnedWorktree, sessionState } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { daemonKey, useShell, windowRole } from "../store";
@@ -73,6 +73,8 @@ export interface WorkspaceWorktree {
   since: number | null;
   /** Provider id of the agent that created this worktree, if one did. */
   opener: string | null;
+  /** A chat here finished and nobody has looked at it since. */
+  unseen?: boolean;
 }
 
 /**
@@ -113,6 +115,8 @@ export interface Workspace {
    * Still known after that agent's session is gone.
    */
   opener?: string | null;
+  /** A chat in it finished and nobody has looked at it since. */
+  unseen?: boolean;
   /**
    * Set on a workspace that has no worktree yet (a draft, the sidebar's "+").
    * Its `id` starts with `DRAFT_PREFIX`, its `path` is the repository's main
@@ -791,6 +795,7 @@ interface Run {
   started: number;
   status: WorkspaceStatus;
   since: number;
+  unseen?: boolean;
 }
 
 const CHAT_STATUS: Record<ChatSession["status"], WorkspaceStatus> = {
@@ -927,8 +932,8 @@ function runsOf(workspace: WorkspacePlace): Run[] {
     (session): Run => ({
       provider: session.provider,
       started: session.started_at_ms,
-      status: session.status === "running" ? "working" : "done",
-      since: session.started_at_ms,
+      status: CHAT_STATUS[sessionState(session)] ?? "idle",
+      since: session.report?.at_ms ?? session.started_at_ms,
     }),
   );
   return [...terminal, ...here.chats.map(chatRun)].sort((a, b) => b.started - a.started);
@@ -941,11 +946,12 @@ function chatRun(session: ChatSession): Run {
     // A request nobody answered yet is what "needs" means, whatever the status says.
     status: session.pending.length > 0 ? "needs" : (CHAT_STATUS[session.status] ?? "idle"),
     since: chatSince[session.id] ?? session.updated_at_ms,
+    unseen: session.unseen === true,
   };
 }
 
 /** What a workspace shows of the agents in it, newest first: someone waiting beats someone working. */
-function summary(here: Run[]): Pick<Workspace, "harness" | "status" | "since"> {
+function summary(here: Run[]): Pick<Workspace, "harness" | "status" | "since" | "unseen"> {
   const newest = here[0];
   const waiting = here.find((run) => run.status === "needs");
   const working = here.find((run) => run.status === "working");
@@ -957,6 +963,7 @@ function summary(here: Run[]): Pick<Workspace, "harness" | "status" | "since"> {
     harness: (active ?? newest)?.provider ?? null,
     status,
     since: active ? active.since : null,
+    unseen: here.some((run) => run.unseen),
   };
 }
 
@@ -977,6 +984,7 @@ function worktreeOf(worktree: Worktree): WorkspaceWorktree {
     harness: shown.harness,
     since: shown.since ?? null,
     opener: openerOf(worktree.path),
+    unseen: shown.unseen,
   };
 }
 
@@ -1004,6 +1012,7 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
           main: worktrees.some((worktree) => worktree.main),
           since: lead.since,
           opener: first.opener,
+          unseen: worktrees.some((worktree) => worktree.unseen),
         },
       ];
     })
@@ -1061,6 +1070,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         sameWorktrees(workspace.worktrees, other.worktrees) &&
         workspace.harness === other.harness &&
         workspace.status === other.status &&
+        (workspace.unseen ?? false) === (other.unseen ?? false) &&
         (workspace.since ?? null) === (other.since ?? null) &&
         (workspace.opener ?? null) === (other.opener ?? null) &&
         (workspace.draft?.chats.join("\n") ?? null) === (other.draft?.chats.join("\n") ?? null) &&
@@ -1081,6 +1091,7 @@ function sameWorktrees(a: WorkspaceWorktree[], b: WorkspaceWorktree[]): boolean 
         worktree.branch === other.branch &&
         worktree.main === other.main &&
         worktree.status === other.status &&
+        (worktree.unseen ?? false) === (other.unseen ?? false) &&
         worktree.harness === other.harness &&
         worktree.since === other.since &&
         worktree.opener === other.opener
@@ -1573,6 +1584,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (nextSessions) sessions = nextSessions;
       const repos = entries.map((entry): RepoRef => ({ ...entry.repo }));
       if (!sameRepos(repos, get().repos)) set({ repos });
+      const before = get().workspaceId;
       if (nextEntries) {
         listKnown = true;
         // A draft goes with its repository.
@@ -1642,7 +1654,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (nextEntries && fresh) repinShown();
       refreshWorkspaces();
       // A list from before the selection cannot say a worktree is gone.
-      if (nextEntries && fresh) pruneParked();
+      if (nextEntries && fresh) pruneParked(before);
       if (nextEntries) sweepStashed();
     },
     syncChats: (nextChats) => {
@@ -2093,8 +2105,12 @@ export function leaveRepo(path: string, worktrees: string[] = []): void {
  * Drops the parked stages of workspaces the open repository no longer has:
  * a worktree the daemon's list no longer holds at all (one git calls
  * prunable is still held: its tabs wait), or a draft that is gone.
+ * Tabs with unsaved changes are not dropped with their workspace: they go to
+ * the one on screen, where the editor says what became of the file and offers
+ * the text. `left` is the workspace that was selected before this list: if it
+ * is the one that went, the unsaved tab the person was on stays in front.
  */
-function pruneParked(): void {
+function pruneParked(left: string | null): void {
   const { repo, parked } = useWorkspace.getState();
   if (!repo || repo.provisional) return;
   const entry = entries.find((candidate) => candidate.repo.id === repo.id);
@@ -2105,9 +2121,22 @@ function pruneParked(): void {
       isDraftId(id) ? drafts.some((draft) => draft.id === id) : holdsWorkspace(entry, id),
     ),
   );
-  if (Object.keys(kept).length !== Object.keys(parked).length) {
-    useWorkspace.setState({ parked: kept });
+  if (Object.keys(kept).length === Object.keys(parked).length) return;
+  let next: Stages = { ...stagesPart(useWorkspace.getState()), parked: kept };
+  for (const [id, stage] of Object.entries(parked)) {
+    if (kept[id] || next.workspaceId === null) continue;
+    // Its worktree is gone: here it is only a tab with text to rescue.
+    const unsaved = tabsOf(stage)
+      .filter((tab) => tab.dirty)
+      .map(({ wt: _wt, ws: _ws, ...tab }): Tab => tab);
+    next = putTabs(next, next.workspaceId, unsaved);
+    const front = id === left ? focusedTab(stage)?.id : undefined;
+    if (unsaved.some((tab) => tab.id === front)) {
+      next = { ...next, ...activateTab(next, next.focusedPane, front ?? "") };
+    }
   }
+  // One change: a tab that is kept is never in no stage at all, which would close it.
+  useWorkspace.setState(next);
 }
 
 /**

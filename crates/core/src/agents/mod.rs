@@ -51,8 +51,8 @@ use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
     AgentKind, AuthStatus, ChatSession, LoginStarted, Provider, ProviderModels, Session,
-    SessionFinished, SessionMoved, SessionStarted, SessionStatus, SpawnedWorktree, SpawningAgent,
-    StartSession, WorktreeSpawned,
+    SessionFinished, SessionMoved, SessionReported, SessionStarted, SessionStatus, SpawnedWorktree,
+    SpawningAgent, StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
@@ -500,6 +500,7 @@ impl Service {
                 args,
                 env: self.runner.env(),
                 title: Some(format!("{title_prefix} {}", provider.name)),
+                reports: false,
             })
             .await?;
         Ok(LoginStarted { terminal_id })
@@ -541,6 +542,7 @@ impl Service {
                 args: provider.session_args(prompt.as_deref(), model.as_deref(), own_server),
                 env: session_env(self.runner.as_ref(), &provider, model.as_deref()),
                 title: Some(title.clone()),
+                reports: true,
             })
             .await?;
         let session = Session {
@@ -556,6 +558,7 @@ impl Service {
             effort,
             home: worktree.clone(),
             worktree,
+            report: None,
         };
         sessions.push(session.clone());
         self.shared.save(&sessions);
@@ -596,7 +599,15 @@ impl Service {
 
     /// Every tracked session, oldest first.
     pub async fn sessions(&self) -> Vec<Session> {
-        self.shared.sessions.lock().await.clone()
+        let mut sessions = self.shared.sessions.lock().await.clone();
+        // Asked for each time and never saved: an agent started again has
+        // said nothing yet.
+        for session in &mut sessions {
+            if session.status == SessionStatus::Running {
+                session.report = self.spawner.report(&session.terminal_id);
+            }
+        }
+        sessions
     }
 
     /// Every worktree an agent created that is still there, oldest first.
@@ -765,6 +776,7 @@ impl Shared {
     async fn on_event(&self, event: &Event) {
         match (event.topic.as_str(), event.kind.as_str()) {
             ("terminal", "exited") => self.on_terminal_exited(event).await,
+            ("terminal", "status") => self.on_terminal_status(event).await,
             ("worktrees", "created") => self.on_worktree_created(event).await,
             ("worktrees", "removed") => self.on_worktree_removed(event).await,
             ("worktrees", "listed") => self.on_worktrees_listed(event).await,
@@ -776,6 +788,14 @@ impl Shared {
         }
     }
 
+    /// A provider's name, or its id when it is not defined any more.
+    fn provider_name(&self, id: &str) -> String {
+        let agents_dir = self.sessions_file.parent();
+        agents_dir
+            .and_then(|dir| find_definition(dir, id).ok())
+            .map_or_else(|| id.to_string(), |provider| provider.name)
+    }
+
     async fn on_terminal_exited(&self, event: &Event) {
         let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
             return;
@@ -785,6 +805,7 @@ impl Shared {
             .get("exit_code")
             .and_then(|code| code.as_i64())
             .and_then(|code| i32::try_from(code).ok());
+        let crashed = event.payload.get("crashed").and_then(|it| it.as_bool());
 
         let finished = {
             let mut sessions = self.sessions.lock().await;
@@ -802,13 +823,38 @@ impl Shared {
             let finished = SessionFinished {
                 id: session.id.clone(),
                 provider: session.provider.clone(),
+                provider_name: self.provider_name(&session.provider),
                 worktree: session.worktree.clone(),
                 exit_code,
+                crashed: crashed.unwrap_or(false),
             };
             self.save(&sessions);
             finished
         };
         self.events.publish("agents", "finished", finished);
+    }
+
+    /// Passes on that an agent says it is doing something else now.
+    async fn on_terminal_status(&self, event: &Event) {
+        let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
+            return;
+        };
+        let changed = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .iter()
+                .find(|session| {
+                    session.terminal_id == terminal_id && session.status == SessionStatus::Running
+                })
+                .map(|session| SessionReported {
+                    id: session.id.clone(),
+                    provider: session.provider.clone(),
+                    worktree: session.worktree.clone(),
+                })
+        };
+        if let Some(changed) = changed {
+            self.events.publish("agents", "status", changed);
+        }
     }
 
     /// A worktree appeared that the app did not make. If it is clear which
@@ -1692,6 +1738,7 @@ fn resume_session(
             args: provider.resume_session_args(session.model.as_deref(), own_server, &resume),
             env: session_env(runner, &provider, session.model.as_deref()),
             title: Some(session.title.clone()),
+            reports: true,
         },
     )
 }

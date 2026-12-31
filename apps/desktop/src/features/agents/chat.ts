@@ -451,8 +451,9 @@ export interface SubagentSummary {
 /**
  * How much the agent does without asking first. `auto`: it acts by itself and
  * the provider's own safety check stops what looks risky. `ask`: edits and
- * commands are asked about. `accept_edits`: file edits are made, the rest is
- * asked about. `plan`: it reads and plans, and changes nothing.
+ * commands are asked about. `accept_edits`: file edits are made, also with
+ * commands such as `mv` and `mkdir`, and the rest is asked about. `plan`: it
+ * reads and plans, and changes nothing.
  */
 export type ChatMode = "auto" | "ask" | "accept_edits" | "plan";
 
@@ -465,7 +466,10 @@ export const DEFAULT_CHAT_MODE: ChatMode = "auto";
 const MODE_LABELS: Record<ChatMode, { name: string; does: string }> = {
   auto: { name: "Auto", does: "Works by itself; only risky actions are stopped" },
   ask: { name: "Ask", does: "Asks before edits and commands" },
-  accept_edits: { name: "Accept edits", does: "Edits files by itself; asks before commands" },
+  accept_edits: {
+    name: "Accept edits",
+    does: "Edits and moves files by itself; asks before most commands",
+  },
   plan: { name: "Plan", does: "Reads and plans; changes nothing" },
 };
 
@@ -560,6 +564,8 @@ export interface ChatSession {
   rewindable_from?: string;
   /** The chat this one is a copy of. */
   forked_from?: ChatForkedFrom;
+  /** It finished or failed and nobody has looked at it since (`markChatSeen`). Missing otherwise. */
+  unseen?: boolean;
   /** The MCP servers of the running agent. Missing: it has none, or has ended. */
   mcp_servers?: McpServer[];
   /**
@@ -804,6 +810,11 @@ export function forkChat(id: string, beforeItem?: string): Promise<ChatSession> 
 /** Ends the agent's process. The session and its transcript stay listed. */
 export function stopChat(id: string): Promise<void> {
   return api<void>(`${chatPath(id)}/stop`, { method: "POST" });
+}
+
+/** A person has looked at how the chat finished: it is not `unseen` any more, in any window. */
+export function markChatSeen(id: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/seen`, { method: "POST" });
 }
 
 /** Stops the session if needed and removes it from the daemon. */

@@ -10,6 +10,7 @@ import { type ITheme, Terminal } from "@xterm/xterm";
 import { isComposing } from "../../app/commands";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { useOptionKey } from "./optionKey";
 
 export interface XtermHandle {
   /** Writes output from the process to the screen. */
@@ -28,6 +29,8 @@ export interface XtermHandle {
    * (only xterm's 80 x 24 placeholder), and must not impose one on the process.
    */
   size(): { cols: number; rows: number } | null;
+  /** The program asked for the application form of the arrow keys. */
+  applicationCursor(): boolean;
   /** Fits the terminal to its container now: for a tab that just came to the front. */
   fit(): void;
 }
@@ -45,6 +48,8 @@ export interface XtermProps {
   onResize: (cols: number, rows: number) => void;
   /** The user activated a link in the output. */
   onLink?: (url: string) => void;
+  /** The user pressed the key that clears the terminal. */
+  onClear?: () => void;
 }
 
 function token(style: CSSStyleDeclaration, name: string): string | undefined {
@@ -113,6 +118,17 @@ const MAC_LINE_KEYS: Record<string, string> = {
   "Alt+ArrowRight": "\x1bf",
 };
 
+/**
+ * Clears the terminal while it has the keyboard, as in every terminal on a
+ * Mac. Elsewhere there is no such key: Control+K is the shell's.
+ */
+const CLEAR = "Mod+K";
+
+function isClear(event: KeyboardEvent): boolean {
+  const { metaKey, ctrlKey, altKey, shiftKey } = event;
+  return event.code === "KeyK" && metaKey && !ctrlKey && !altKey && !shiftKey;
+}
+
 function isMac(): boolean {
   return /Mac|iPhone|iPad/.test(navigator.platform);
 }
@@ -141,15 +157,15 @@ export function keyOverride(
 /** A pane glides to a new size over many frames; the process is told once, when it settles. */
 const REFIT_MS = 80;
 
-export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
+export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermProps) {
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   /** True once the terminal has been fitted to a visible container. */
   const fitted = useRef(false);
   const fitNow = useRef<() => void>(() => {});
   // The terminal is created once; it always calls the latest callbacks.
-  const callbacks = useRef({ onInput, onResize, onLink });
-  callbacks.current = { onInput, onResize, onLink };
+  const callbacks = useRef({ onInput, onResize, onLink, onClear });
+  callbacks.current = { onInput, onResize, onLink, onClear };
 
   useImperativeHandle(
     ref,
@@ -162,6 +178,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
         const current = terminal.current;
         return current && fitted.current ? { cols: current.cols, rows: current.rows } : null;
       },
+      applicationCursor: () => terminal.current?.modes.applicationCursorKeysMode ?? false,
       fit: () => fitNow.current(),
     }),
     [],
@@ -184,7 +201,8 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       cursorBlink: true,
       cursorStyle: "block",
       scrollback: 10_000,
-      macOptionIsMeta: true,
+      // Off, Option types what the layout has there: on many, # @ [ ] { } | ~.
+      macOptionIsMeta: useOptionKey.getState().meta,
       // Links a program marks itself (OSC 8) open like the ones found in its
       // text. Without this xterm asks in a system dialog, then opens a window.
       linkHandler: { activate: (_event, url) => callbacks.current.onLink?.(url) },
@@ -198,6 +216,11 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
     const encoder = new TextEncoder();
     const mac = isMac();
     term.attachCustomKeyEventHandler((event) => {
+      if (mac && isClear(event)) {
+        event.preventDefault();
+        if (event.type === "keydown" && !event.repeat) callbacks.current.onClear?.();
+        return false;
+      }
       const override = keyOverride(event, mac);
       if (override === null) return true;
       // Every event of the press is ours (key down, press and up), or xterm
@@ -211,6 +234,9 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
         callbacks.current.onInput(encoder.encode(override));
       }
       return false;
+    });
+    const unwatchOption = useOptionKey.subscribe(({ meta }) => {
+      term.options.macOptionIsMeta = meta;
     });
     const subscriptions = [
       term.onData((text) => callbacks.current.onInput(encoder.encode(text))),
@@ -303,6 +329,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       fitNow.current = () => {};
       scheme?.removeEventListener("change", retheme);
       observer?.disconnect();
+      unwatchOption();
       for (const subscription of subscriptions) subscription.dispose();
       terminal.current = null;
       fitted.current = false;
@@ -311,6 +338,15 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
   }, []);
 
   // xterm puts its own focusable textarea inside; the group gives it a name.
-  // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the terminal
-  return <div ref={container} className="tl-xterm" role="group" aria-label={label} />;
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the terminal
+    <div
+      ref={container}
+      className="tl-xterm"
+      role="group"
+      aria-label={label}
+      // The palette has this key too: here it is the terminal's (`leftToText`).
+      data-own-keys={isMac() ? CLEAR : undefined}
+    />
+  );
 }

@@ -337,6 +337,22 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_build_may_use_the_microphone() {
+        // Under the hardened runtime, which notarizing needs, Info.plist is not
+        // enough: without this entitlement macOS denies the microphone.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["bundle"]["macOS"]["entitlements"],
+            "Entitlements.plist"
+        );
+        let after = include_str!("../Entitlements.plist")
+            .split_once("<key>com.apple.security.device.audio-input</key>")
+            .map(|(_, rest)| rest.trim_start());
+        assert!(after.is_some_and(|rest| rest.starts_with("<true/>")));
+    }
+
+    #[test]
     fn the_phone_app_may_use_plain_http() {
         // Without this key iOS blocks http:// to a VPN address, which the UI
         // can only report as "couldn't reach".
