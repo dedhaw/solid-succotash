@@ -1,7 +1,7 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, open, q, read, see, textContaining, textOf } from "./page.js";
-import { connected, tabInFront, WORKSPACE_ROW, WORKSPACES } from "./shell.js";
+import { connected, tabInFront, tabsOf, WORKSPACE_ROW, WORKSPACES } from "./shell.js";
 
 // What the window itself remembers and shares (apps/desktop/src/app/store.ts):
 // the selected worktree and the tab in front across a reload, and the selected
@@ -60,6 +60,17 @@ export const verbs = {
     return { inFront: tab === body.tab, tab };
   },
 
+  /** Whether a tab of a kind is open in the selected workspace, in front or not. */
+  async tabOpen(ctx: VerbContext, body: { tab: string }): Promise<{ open: boolean }> {
+    const tabs = await tabsOf(
+      ctx,
+      body.tab,
+      `Look for the ${body.tab} tab`,
+      "(value) => value.ids.length > 0",
+    );
+    return { open: tabs.ids.length > 0 };
+  },
+
   /**
    * Opens the Editor as a window of its own: the page the pop-out button
    * loads, in this browser, so it shares what the main window remembered.
@@ -95,6 +106,7 @@ export const verbsMeta = {
   reloadWindow: { title: "Reload the Workspace window" },
   worktreeSelected: { title: "Look for the selected worktree in the top bar and sidebar" },
   tabInFront: { title: "Read which main tab is in front" },
+  tabOpen: { title: "Look for a tab" },
   openEditorWindow: { title: "Open the Editor in a window of its own" },
   ownWindowFileShows: { title: "Read a file in the Editor's own window" },
 };
