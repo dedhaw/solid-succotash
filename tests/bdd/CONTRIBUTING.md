@@ -96,7 +96,7 @@ and `{persona} sees "{text}" in the {place}` both match the same step.
 
 ## Fixture repositories
 
-`scripts/bdd.sh` creates `repo-01` .. `repo-65` for every run. Each has
+`scripts/bdd.sh` creates `repo-01` .. `repo-80` for every run. Each has
 `README.md`, `notes.txt` (`notes for repo-NN`), `greeting` (`greetings from
 repo-NN`), `src/main.rs` and one commit on `main`. Steps refer to them by
 name; the driver turns a name into a path with `repoPath(ctx, "repo-NN")`.
@@ -126,7 +126,7 @@ show something more about its machine, make that up too.
 on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the head of that file
 lists what it answers. It asks no model, runs no command and touches no
 account. `drivers/web/chat.ts` talks to it in the agent tab, and
-`drivers/web/approvals.ts` answers what it asks. The bell lists the requests of
+`approvals.ts`, `questions.ts` and `plans.ts` beside it answer what it asks. The bell lists the requests of
 every scenario on the same daemon: look for the one of your own repository.
 
 **No real agent CLI.** The daemons run on your computer, not in a microVM. On a
@@ -155,6 +155,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 57-58 | review-comments |
 | 59 | attention |
 | 60-61 | message-queue |
+| 62-66 | questions |
 
 ## A worked example
 
