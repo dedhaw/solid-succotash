@@ -29,8 +29,9 @@ beforeEach(() => {
         sent.push({ path, replace });
         if (path.endsWith("bad.txt")) return reply({ code: "io", message: "disk full" }, 500);
         if (disk.has(path) && !replace) return reply({ code: "exists", message: "taken" }, 409);
-        expect(init?.body).toBeInstanceOf(File);
-        disk.set(path, (init?.body as File).name);
+        const body = init?.body;
+        if (!(body instanceof File)) throw new Error("the bytes of the file were not sent");
+        disk.set(path, body.name);
         return reply({ path, size: 1, modified_ms: 1 });
       }
       const entries = [...disk.keys()]
