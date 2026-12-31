@@ -6,9 +6,9 @@ control for a daemon on your Mac or server, reached over your mesh VPN
 same Tauri project as the desktop app (`apps/desktop`), built for Tauri 2's
 mobile targets.
 
-Status: groundwork. The UI works at phone sizes and can connect to a remote
-daemon; **no iOS or Android build has been produced yet** (see
-[What is verified](#what-is-and-is-not-verified)).
+Status: early. The iOS app builds, runs in the iPhone simulator and connects to
+a daemon with a token. It has not been run on a real iPhone, and **no Android
+build has been produced yet** (see [What is verified](#what-is-and-is-not-verified)).
 
 ## What is in this slot
 
@@ -21,7 +21,8 @@ daemon; **no iOS or Android build has been produced yet** (see
 | The pre-save checks | `features/mobile/connect.ts` |
 | Address parsing, shared with the Machines panel | `features/network/address.ts` |
 | Desktop-only embedded daemon | `apps/desktop/src-tauri/src/lib.rs`, `src-tauri/Cargo.toml` |
-| `make ios-init`, `ios-dev`, `android-init`, `android-dev` (same in `just`) | `Makefile`, `justfile` |
+| `make ios-init`, `ios-sim`, `ios-dev`, `android-init`, `android-dev` (same in `just`) | `Makefile`, `justfile`, `scripts/ios.sh` |
+| iOS additions to `Info.plist` | `apps/desktop/src-tauri/Info.ios.plist` |
 
 This slot has no daemon routes and publishes no events.
 
@@ -139,65 +140,70 @@ Android:
 - `ANDROID_HOME` and `NDK_HOME` set; `JAVA_HOME` pointing at Android Studio's
   JDK.
 
-## The first iOS build, step by step
-
-None of this has been run yet. The steps follow the Tauri CLI in this repo
-(`@tauri-apps/cli` 2.13.1).
+## Building for iOS
 
 1. `make setup`
-2. `make ios-init`. Creates `apps/desktop/src-tauri/gen/apple`. That directory
-   is git-ignored, so this is once per checkout, and hand edits inside it do
-   not survive; put iOS settings in the two files below instead.
-3. Allow plain `http://` to a VPN address. Create
-   `apps/desktop/src-tauri/Info.ios.plist` (the CLI merges it into the app's
-   `Info.plist`):
+2. `make ios-init`, once per checkout. Creates `apps/desktop/src-tauri/gen/apple`
+   and puts our icon in it (the generated project has Tauri's).
+3. Start a daemon to connect to. The simulator shares the Mac's network, so
+   `make daemon` and then `127.0.0.1` with the token the daemon shows.
+4. `make ios-sim SIM="iPhone 17"` builds a debug app with the UI inside it,
+   installs it and opens it. Without `SIM` it uses the simulator that is
+   already running. The connect screen appears.
 
-   ```xml
-   <?xml version="1.0" encoding="UTF-8"?>
-   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-   <plist version="1.0">
-   <dict>
-     <key>NSAppTransportSecurity</key>
-     <dict>
-       <key>NSAllowsLocalNetworking</key>
-       <true/>
-       <key>NSAllowsArbitraryLoadsInWebContent</key>
-       <true/>
-     </dict>
-   </dict>
-   </plist>
-   ```
+`make ios-dev` does the same with hot reload. It needs port 1420, the one
+`make run-local` uses, so the two cannot run together; `ios-sim` has no dev
+server and can run beside the desktop app.
 
-   Which of the two keys a `100.x.y.z` address actually needs is not known
-   until it is tried on a device; start with both, then remove one at a time.
-4. For a real device, set the signing team: either
-   `export APPLE_DEVELOPMENT_TEAM=<team id>`, or create
-   `apps/desktop/src-tauri/tauri.ios.conf.json` with
-   `{ "bundle": { "iOS": { "developmentTeam": "<team id>" } } }`.
-5. Start a daemon to connect to. For the simulator, which shares the Mac's
-   network: `make daemon`, then in the app enter `127.0.0.1` and the token
-   the daemon shows.
-6. `make ios-dev` and pick a simulator. The connect screen should appear.
-7. On a real phone: `make ios-dev ARGS="--host"` (the dev server must listen
-   on the network; `vite.config.ts` already honours `TAURI_DEV_HOST`). Run the
-   daemon on the VPN address with a token:
-   `WORKSPACE_TOKEN=<secret> cargo run -p workspace-daemon -- --host <vpn-ip>`.
-8. A release build: `npm run tauri -- ios build`.
+For a real iPhone (not tried yet):
+
+- Set the signing team: `export APPLE_DEVELOPMENT_TEAM=<team id>`, or
+  `apps/desktop/src-tauri/tauri.ios.conf.json` with
+  `{ "bundle": { "iOS": { "developmentTeam": "<team id>" } } }`.
+- `make ios-dev ARGS="--host"` (the dev server must listen on the network;
+  `vite.config.ts` honours `TAURI_DEV_HOST`), or a release build with
+  `npm run tauri -- ios build`.
+- Run the daemon on the VPN address with a token:
+  `WORKSPACE_TOKEN=<secret> cargo run -p workspace-daemon -- --host <vpn-ip>`.
 
 Android is the same shape: `make android-init`, then `make android-dev`.
+Release builds block cleartext `http://` by default there; it needs a network
+security config, the Android counterpart of the next section.
 
-### What will probably need fixing on that first build
+### Plain `http://` to a VPN address
 
-- `src-tauri/capabilities/default.json` grants window permissions
-  (`core:window:allow-set-always-on-top`, `core:webview:allow-create-webview-window`, ...).
-  If the mobile build rejects them, split them into a capability with
-  `"platforms": ["macOS", "windows", "linux"]`.
-- The native `browser` and `windows` slots (`src-tauri/src/features/`) use
-  desktop-only Tauri APIs (child webviews, extra windows) once implemented.
-  They will need `#[cfg(desktop)]` bodies with a mobile fallback that returns
-  an error.
-- Android blocks cleartext `http://` in release builds by default; it needs a
-  network security config, the Android counterpart of step 3.
+iOS blocks plain HTTP unless the app's `Info.plist` allows it. Tried one key at
+a time in the simulator (iOS 27.3), connecting to a `100.x.y.z` address:
+
+| `NSAppTransportSecurity` | Result |
+|---|---|
+| nothing | blocked |
+| `NSAllowsLocalNetworking` | blocked |
+| `NSAllowsArbitraryLoadsInWebContent` | works |
+
+So `Info.ios.plist`, which the Tauri CLI merges into the app's `Info.plist`,
+has only the last one. A blocked request looks the same to the UI as a machine
+that is off: "Couldn't reach ...".
+
+### Why the Xcode project is not committed
+
+`src-tauri/gen/` stays in `.gitignore`. Tauri's documentation does not say
+which to choose: its project template ignores only `gen/schemas`, and the
+generated `gen/apple` has a `.gitignore` of its own for build output, so
+committing it is supported. We do not, because nothing in it is written by
+hand:
+
+- Everything we set has a place outside it that `ios-init` and each build read:
+  `Info.ios.plist`, `tauri.conf.json` / `tauri.ios.conf.json` (name, version,
+  signing team, entitlements, frameworks), and the icon step in
+  `scripts/ios.sh`. If the project itself has to change, `bundle.iOS.template`
+  takes a `project.yml` of our own.
+- Builds write to it (the version in its `Info.plist`), so a committed copy
+  shows up as changed.
+- A committed copy goes stale silently when the Tauri CLI is updated.
+
+Commit it the day something has to be edited in Xcode that none of those can
+express, such as an app extension.
 
 ## What is and is not verified
 
@@ -217,17 +223,15 @@ Verified on a Mac:
 - Desktop Rust build: `npm run build && cargo clippy -p workspace-desktop --all-targets -- -D warnings`.
 - The `make` / `just` mobile targets print their help when Xcode, the Android
   SDK, or the generated project is missing.
+- iOS, in the iPhone 17 simulator (iOS 27.3, Xcode 27.3): `make ios-init` and
+  `make ios-sim` from nothing, first-run screen, typing an address and a token
+  with the on-screen keyboard, connecting to a real `workspaced`, and plain
+  HTTP to a VPN address. Taps were real ones, sent by an XCUITest.
 
 Not verified:
 
-- Any iOS or Android build, simulator or device. No mobile Rust target is
-  installed on the machine this was built on, so `cargo check --target
-  aarch64-apple-ios` was not possible. The `#[cfg(desktop)]` split was only
-  exercised by temporarily disabling the desktop branch on the host.
-- Safe-area insets, the on-screen keyboard, and scrolling feel in a real
-  WKWebView or Android WebView.
-- The App Transport Security settings above.
-- `make ios-init` / `ios-dev` beyond their checks.
+- A real iPhone or iPad, a signed or release build, and `make ios-dev`.
+- Any Android build.
 
 ## Known gaps before this is a real mobile app
 
@@ -235,8 +239,8 @@ Not verified:
   over a WebSocket, which only exists while it is in the foreground. Telling a
   locked phone needs a push service (APNs / FCM) and something server-side to
   send through it, most naturally the relay.
-- **Plain `http://` to a mesh IP on iOS.** Needs the App Transport Security
-  exception in step 3. The cleaner fix is HTTPS on the daemon's VPN name (for
+- **Plain `http://` to a mesh IP on iOS.** Allowed for the whole web view (see
+  [above](#plain-http-to-a-vpn-address)). The cleaner fix is HTTPS on the daemon's VPN name (for
   example `tailscale serve`, which gives `https://<machine>.<tailnet>.ts.net`
   with a real certificate); the connect screen already accepts `https://`
   addresses.
@@ -251,5 +255,5 @@ Not verified:
 - **Features not designed for touch yet.** Terminal (no Ctrl / Esc / arrow
   keys on the on-screen keyboard), editor, and the browser panel (a native
   child webview on desktop) each need their own small-screen pass.
-- **App icons, launch screen and store metadata** for iOS and Android.
+- **Launch screen and store metadata**, and an Android icon.
 - **CI** does not build mobile targets.
