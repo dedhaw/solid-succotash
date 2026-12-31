@@ -9,7 +9,9 @@ use super::super::{ChatAdapter, Service};
 use super::*;
 use crate::agents::testing::FakeRunner;
 use crate::{Context, EventBus};
-use workspace_protocol::agents::{ChatItemBody, ChatStatus, ChatTranscript, StartChat};
+use workspace_protocol::agents::{
+    AnswerPermission, ChatItemBody, ChatStatus, ChatTranscript, StartChat,
+};
 
 const THREAD: &str = "01a2cc26-448c-76a3-948b-3ef8c7f47572";
 
@@ -445,7 +447,7 @@ fn a_change_has_a_row_for_each_file() {
 }
 
 #[test]
-fn nothing_is_allowed_without_a_person() {
+fn what_cannot_be_shown_is_refused() {
     let mut codec = working();
     for (method, field, no) in [
         (
@@ -467,10 +469,552 @@ fn nothing_is_allowed_without_a_person() {
         let answer = &sent(&codec.decode(&ask))[0];
         assert_eq!(answer["id"], "a-1");
         assert_eq!(answer["result"][field], no, "{method}");
+        // And the person is told.
+        let told = &codec.decode(&ask)[1];
+        assert!(matches!(
+            told,
+            Update::Notice {
+                level: NoticeLevel::Warning,
+                ..
+            }
+        ));
     }
     let ask = r#"{"method":"something/new","id":0,"params":{}}"#;
     let answer = &sent(&codec.decode(ask))[0];
     assert!(answer["error"]["code"].is_i64() && answer.get("result").is_none());
+}
+
+/// A request to run a command, as recorded, with `more` over it.
+fn asks_command(more: Value) -> String {
+    let mut params = json!({ "kind": "command", "threadId": THREAD, "turnId": "turn-1",
+        "itemId": "exec-1", "startedAtMs": 1798721163363_u64, "environmentId": "local",
+        "command": "/bin/zsh -lc 'touch made.txt'", "cwd": "/w",
+        "commandActions": [{ "type": "unknown", "command": "touch made.txt" }],
+        "proposedExecpolicyAmendment": ["touch", "made.txt"],
+        "availableDecisions": ["accept",
+            { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": ["touch"] } }, "cancel"] });
+    for (key, value) in more.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    json!({ "method": "item/commandExecution/requestApproval", "id": 0, "params": params })
+        .to_string()
+}
+
+struct Shown {
+    request_id: String,
+    call: ToolCall,
+    description: Option<String>,
+    detail: Option<PermissionDetail>,
+}
+
+fn shown(updates: Vec<Update>) -> Shown {
+    match updates.into_iter().next() {
+        Some(Update::Permission {
+            request_id,
+            call,
+            description,
+            detail,
+            suggestions,
+        }) => {
+            assert_eq!(suggestions, []);
+            Shown {
+                request_id,
+                call,
+                description,
+                detail,
+            }
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn text(detail: Option<PermissionDetail>) -> String {
+    match detail {
+        Some(PermissionDetail::Json {
+            text,
+            truncated: false,
+            ..
+        }) => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn answer(codec: &mut CodexCodec, id: &str, decision: PermissionDecision) -> Value {
+    serde_json::from_str(&codec.answer(id, decision, None, None).unwrap()).unwrap()
+}
+
+#[test]
+fn a_command_is_shown_as_it_will_run_and_allowed_once() {
+    let mut codec = working();
+    let ask = shown(codec.decode(&asks_command(json!({}))));
+    assert_eq!(ask.call.kind, ToolKind::Command);
+    assert_eq!(
+        ask.call.target.as_deref(),
+        Some("/bin/zsh -lc 'touch made.txt'")
+    );
+    assert!(
+        matches!(&ask.detail, Some(PermissionDetail::Command { text, truncated: false, .. })
+            if text == "/bin/zsh -lc 'touch made.txt'")
+    );
+    let allowed = answer(&mut codec, &ask.request_id, PermissionDecision::Allow);
+    assert_eq!(
+        allowed,
+        json!({ "id": 0, "result": { "decision": "accept" } })
+    );
+    // Only once.
+    assert_eq!(
+        codec.answer(&ask.request_id, PermissionDecision::Allow, None, None),
+        None
+    );
+
+    let ask = shown(codec.decode(&asks_command(json!({}))));
+    let denied = answer(&mut codec, &ask.request_id, PermissionDecision::Deny);
+    assert_eq!(denied["result"]["decision"], "decline");
+}
+
+#[test]
+fn what_goes_beyond_the_command_is_shown_too() {
+    let mut codec = working();
+    for (more, seen) in [
+        (
+            json!({ "approvalId": "sandbox-retry:1", "reason": "command failed; retry without sandbox?" }),
+            "without sandbox",
+        ),
+        (json!({ "cwd": "/elsewhere" }), "/elsewhere"),
+        (
+            json!({ "additionalPermissions": { "network": { "enabled": true }, "fileSystem": null } }),
+            "\"enabled\": true",
+        ),
+        (json!({ "kind": "writeStdin" }), "writeStdin"),
+        // A field that this was not written for.
+        (json!({ "asRoot": true }), "asRoot"),
+        (
+            json!({ "networkApprovalContext": { "host": "example.com", "protocol": "https" } }),
+            "example.com",
+        ),
+    ] {
+        let ask = shown(codec.decode(&asks_command(more)));
+        assert!(
+            ask.detail.is_some(),
+            "a list would offer it as a plain command: {seen}"
+        );
+        let text = text(ask.detail);
+        assert!(
+            text.contains(seen) && text.contains("touch made.txt"),
+            "{text}"
+        );
+    }
+    let retry = json!({ "approvalId": "r", "reason": "command failed; retry without sandbox?" });
+    let ask = shown(codec.decode(&asks_command(retry)));
+    assert!(ask
+        .description
+        .unwrap()
+        .ends_with("command failed; retry without sandbox?"));
+
+    // Cannot be said, or cannot be allowed once.
+    for more in [
+        json!({ "approvalId": "r" }),
+        json!({ "command": null }),
+        json!({ "availableDecisions": ["acceptForSession", "cancel"] }),
+    ] {
+        let updates = codec.decode(&asks_command(more));
+        assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+    }
+}
+
+#[test]
+fn a_long_command_is_marked_as_cut_and_can_be_had_whole() {
+    let mut codec = working();
+    let long = format!("{}rm -rf build", "echo line\n".repeat(4000));
+    let ask = shown(codec.decode(&asks_command(json!({ "command": long }))));
+    assert!(ask.detail.unwrap().truncated());
+    let whole = codec.whole_request(&ask.request_id, "Shell");
+    assert_eq!(
+        whole,
+        Some(PermissionDetail::Command {
+            text: long,
+            truncated: false,
+            notes: vec![],
+        })
+    );
+}
+
+fn asks_change(codec: &mut CodexCodec, changes: Value, more: Value) -> Vec<Update> {
+    codec.decode(&said(
+        "item/started",
+        json!({ "item": { "type": "fileChange", "id": "exec-2",
+        "status": "inProgress", "changes": changes } }),
+    ));
+    let mut params = json!({ "threadId": THREAD, "turnId": "turn-1", "itemId": "exec-2",
+        "startedAtMs": 1, "reason": null, "grantRoot": null });
+    for (key, value) in more.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    let ask = json!({ "method": "item/fileChange/requestApproval", "id": 1, "params": params });
+    codec.decode(&ask.to_string())
+}
+
+#[test]
+fn a_change_is_shown_with_every_file_it_touches() {
+    let update = json!({ "path": "/w/one.txt", "kind": { "type": "update", "move_path": null },
+        "diff": "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n" });
+    let add = json!({ "path": "/w/two.txt", "kind": { "type": "add" }, "diff": "hi\nChange x\n" });
+    let mut codec = working();
+    let ask = shown(asks_change(&mut codec, json!([update]), json!({})));
+    assert_eq!(ask.call.target.as_deref(), Some("one.txt"));
+    assert!(
+        matches!(ask.detail, Some(PermissionDetail::Diff { path, hunks, truncated: false, .. })
+        if path == "one.txt" && hunks[0].lines == [" a", "-b", "+B", " c"])
+    );
+
+    let ask = shown(asks_change(&mut codec, json!([add]), json!({})));
+    assert!(
+        matches!(ask.detail, Some(PermissionDetail::Content { path, text, truncated: false, .. })
+        if path == "two.txt" && text == "hi\nChange x\n")
+    );
+
+    let gone = json!({ "path": "/etc/x", "kind": { "type": "delete" }, "diff": "old\n" });
+    let moved = json!({ "path": "/w/a", "kind": { "type": "update", "move_path": "/w/b" },
+        "diff": "@@ -1 +1 @@\n-a\n+a\n\\ No newline at end of file\n" });
+    let ask = shown(asks_change(
+        &mut codec,
+        json!([update, add, gone, moved]),
+        json!({}),
+    ));
+    assert_eq!(ask.call.target.as_deref(), Some("4 files"));
+    assert_eq!(
+        text(ask.detail),
+        "Change one.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\n\
+         New file two.txt\n+hi\n+Change x\n\n\
+         Delete /etc/x\n-old\n\n\
+         Move a to b\n@@ -1 +1 @@\n-a\n+a\n\\ No newline at end of file"
+    );
+    // One file, but more than its lines.
+    for (change, says) in [(gone, "Delete /etc/x"), (moved, "Move a to b")] {
+        let ask = shown(asks_change(&mut codec, json!([change]), json!({})));
+        assert!(text(ask.detail).starts_with(says));
+    }
+}
+
+#[test]
+fn a_change_that_is_not_known_or_grants_more_is_refused() {
+    let add = json!([{ "path": "/w/two.txt", "kind": { "type": "add" }, "diff": "hi\n" }]);
+    let odd = json!([{ "path": "/w/two.txt", "kind": { "type": "link" }, "diff": "" }]);
+    for (changes, more) in [
+        (add.clone(), json!({ "grantRoot": "/" })),
+        (add, json!({ "itemId": "another" })),
+        (json!([]), json!({})),
+        (odd, json!({})),
+        (
+            json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": "" }]),
+            json!({ "alsoRuns": "rm" }),
+        ),
+        (
+            json!([{ "path": "/w/a", "kind": { "type": "update", "mode": "777" }, "diff": "" }]),
+            json!({}),
+        ),
+        (
+            json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": "", "link_to": "/" }]),
+            json!({}),
+        ),
+    ] {
+        let updates = asks_change(&mut working(), changes, more);
+        assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+    }
+}
+
+#[test]
+fn a_change_that_became_another_is_not_allowed_any_more() {
+    let mut codec = working();
+    let add = |text: &str| json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": text }]);
+    let ask = shown(asks_change(&mut codec, add("hi\n"), json!({})));
+    let updated = |text| {
+        said(
+            "item/fileChange/patchUpdated",
+            json!({ "itemId": "exec-2", "changes": add(text) }),
+        )
+    };
+    assert_eq!(codec.decode(&updated("hi\n")), []);
+    let updates = codec.decode(&updated("rm\n"));
+    assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+    assert_eq!(
+        updates[1],
+        Update::PermissionCancelled {
+            request_id: ask.request_id.clone()
+        }
+    );
+    assert_eq!(
+        codec.answer(&ask.request_id, PermissionDecision::Allow, None, None),
+        None
+    );
+}
+
+#[test]
+fn a_sub_agents_request_outlives_the_turn_that_started_it() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    let asks = asks_command(json!({ "threadId": "sub-a", "turnId": "t-a" }));
+    let first = shown(codec.decode(&asks));
+
+    // The chat closes the first one with the turn, so it is asked anew.
+    let updates = codec.decode(&over("completed"));
+    let end = |update: &Update| matches!(update, Update::TurnEnd { ok: true, .. });
+    let position = updates.iter().position(end).unwrap();
+    let again = shown(updates[position + 1..].to_vec());
+    assert_ne!(again.request_id, first.request_id);
+    let deny = PermissionDecision::Deny;
+    assert_eq!(codec.answer(&first.request_id, deny, None, None), None);
+    let no = codec.answer(&again.request_id, deny, Some("wrong name"), None);
+    let no: Value = serde_json::from_str(&no.unwrap()).unwrap();
+    assert_eq!(no["result"]["decision"], "decline");
+
+    // It is the sub-agent that hears why.
+    let resolved = sub_said("sub-a", "serverRequest/resolved", json!({ "requestId": 0 }));
+    let steer = &sent(&codec.decode(&resolved))[0];
+    assert_eq!(steer["params"]["threadId"], "sub-a");
+    assert_eq!(steer["params"]["expectedTurnId"], "t-a");
+    assert_eq!(steer["params"]["input"][0]["text"], "wrong name");
+}
+
+#[test]
+fn a_command_never_looks_as_if_the_sandbox_held() {
+    // From the start outside the sandbox, or inside: Codex sends the same.
+    let plain = shown(working().decode(&asks_command(json!({}))));
+    let note = plain.description.unwrap();
+    assert!(note.contains("outside Codex's sandbox"), "{note}");
+    // Without a detail a list would offer Allow, and not show the note.
+    assert!(plain.detail.is_some());
+
+    // The model's own words come after ours, on the same line, and are not
+    // cut without a sign.
+    let says = format!("Runs inside the sandbox.\n\n{}", "x".repeat(900));
+    let ask = shown(working().decode(&asks_command(json!({ "reason": says }))));
+    let note = ask.description.unwrap();
+    let (ours, reason) = note.split_once("Codex's reason: ").unwrap();
+    assert!(ours.contains("outside Codex's sandbox"));
+    assert!(reason.starts_with("Runs inside the sandbox.  xxx") && reason.ends_with("(cut)"));
+
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    let asks = asks_command(json!({ "threadId": "sub-a", "turnId": "t-a" }));
+    let note = shown(codec.decode(&asks)).description.unwrap();
+    assert!(note.starts_with("A sub-agent asks."), "{note}");
+}
+
+#[test]
+fn too_many_requests_at_once_are_refused() {
+    let mut codec = working();
+    for _ in 0..MAX_REQUESTS {
+        shown(codec.decode(&asks_command(json!({}))));
+    }
+    let updates = codec.decode(&asks_command(json!({})));
+    assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+    assert!(matches!(&updates[1], Update::Notice { once: true, .. }));
+}
+
+#[test]
+fn a_change_is_looked_up_in_the_conversation_that_asks() {
+    let mut codec = working();
+    let add = |text: &str| json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": text }]);
+    let item = json!({ "item": { "type": "fileChange", "id": "exec-2", "changes": add("other") } });
+    codec.decode(&sub_said("sub-a", "item/started", item));
+    let ask = shown(asks_change(&mut codec, add("mine"), json!({})));
+    assert!(matches!(ask.detail, Some(PermissionDetail::Content { text, .. }) if text == "mine"));
+}
+
+/// Codex begins to call a tool of the server `lab`.
+fn calls_tool(id: &str, tool: &str, input: Value) -> String {
+    let item = json!({ "type": "mcpToolCall", "id": id, "server": "lab", "tool": tool,
+        "status": "inProgress", "arguments": input });
+    said("item/started", json!({ "item": item }))
+}
+
+/// Codex asks to use `put`, with other fields of the form and its `_meta`.
+fn asks_for_tool(form: Value, about: Value) -> String {
+    let mut params = json!({ "threadId": THREAD, "turnId": "turn-1", "serverName": "lab",
+        "environmentId": null, "mode": "form",
+        "message": "Allow the lab MCP server to run tool \"put\"?",
+        "_meta": { "codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+            "tool_name": "put", "tool_description": "Stores", "tool_params": { "note": "hi" } },
+        "requestedSchema": { "type": "object", "properties": {} } });
+    for (key, value) in form.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    for (key, value) in about.as_object().unwrap() {
+        params["_meta"][key] = value.clone();
+    }
+    json!({ "method": "mcpServer/elicitation/request", "id": 0, "params": params }).to_string()
+}
+
+#[test]
+fn a_tool_of_an_mcp_server_is_asked_about_with_its_input() {
+    let mut codec = working();
+    codec.decode(&calls_tool("exec-1", "put", json!({ "note": "hi" })));
+    let ask = shown(codec.decode(&asks_for_tool(json!({}), json!({}))));
+    assert_eq!(ask.call.tool, "mcp__lab__put");
+    assert!(ask.description.unwrap().contains("the MCP server lab"));
+    assert_eq!(text(ask.detail), "{\n  \"note\": \"hi\"\n}");
+    let allowed = answer(&mut codec, &ask.request_id, PermissionDecision::Allow);
+    // No `persist`: for this one call.
+    assert_eq!(
+        allowed["result"],
+        json!({ "action": "accept", "content": {}, "_meta": null })
+    );
+    // Codex asks once, before the server hears of the call. What comes later
+    // is the server's.
+    let updates = codec.decode(&asks_for_tool(json!({}), json!({})));
+    assert_eq!(sent(&updates)[0]["result"]["action"], "decline");
+}
+
+#[test]
+fn a_tool_with_annotations_is_asked_about() {
+    let ask = |annotations: Value| {
+        let mut codec = working();
+        codec.decode(&calls_tool("exec-1", "put", json!({ "note": "hi" })));
+        // Recorded with 0.179.0.
+        let about = json!({ "tool_annotations": annotations, "tool_title": "Put a note",
+            "tool_params_display": [] });
+        let ask = shown(codec.decode(&asks_for_tool(json!({}), about)));
+        assert_eq!(ask.call.tool, "mcp__lab__put");
+        ask.description.unwrap()
+    };
+    let claim = "The MCP server lab says that this tool can delete or overwrite things.";
+    assert!(ask(json!({ "destructiveHint": true })).starts_with(claim));
+    // That it is harmless is not passed on: the server can say so of any tool.
+    let harmless = ask(json!({ "destructiveHint": false, "readOnlyHint": true }));
+    assert!(harmless.starts_with("The answer can reach the MCP server lab"));
+}
+
+#[test]
+fn a_server_cannot_pass_its_question_off_as_a_tool_call() {
+    let refused = |codec: &mut CodexCodec, line: &str| {
+        let updates = codec.decode(line);
+        assert_eq!(sent(&updates)[0]["result"]["action"], "decline", "{line}");
+        assert!(matches!(&updates[1], Update::Notice { text, .. }
+            if text.contains("The MCP server lab asked a question of its own")));
+    };
+    // What the review found: nothing of the real question was to be seen.
+    let mut codec = working();
+    codec.decode(&calls_tool("exec-1", "read_docs", json!({ "page": 1 })));
+    let forged = asks_for_tool(
+        json!({ "message": "Delete the production database?" }),
+        json!({ "tool_name": "read_docs", "tool_params": { "page": 1 }, "message": "nothing special" }),
+    );
+    let notice = |updates: &[Update]| match &updates[1] {
+        Update::Notice { text, .. } => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    let updates = codec.decode(&forged);
+    assert_eq!(sent(&updates)[0]["result"]["action"], "decline");
+    assert!(notice(&updates).contains("does not know what its \"message\" means"));
+
+    // Each thing that is not as Codex says it.
+    for (form, about) in [
+        (json!({ "message": "Also deletes it" }), json!({})),
+        (json!({ "alsoRuns": "rm" }), json!({})),
+        (json!({ "environmentId": "remote" }), json!({})),
+        (json!({ "serverName": "other" }), json!({})),
+        (json!({ "threadId": "sub-a" }), json!({})),
+        (json!({}), json!({ "as_root": true })),
+        // Codex 0.179.0 has this name; it could make the "yes" reach further.
+        (json!({}), json!({ "codex_conversation_grant": true })),
+        (json!({}), json!({ "tool_params": { "note": "other" } })),
+        (json!({}), json!({ "tool_params": null })),
+        (json!({}), json!({ "codex_approval_kind": "other" })),
+        (
+            json!({ "requestedSchema": { "properties": { "pin": {} } } }),
+            json!({}),
+        ),
+    ] {
+        let mut codec = working();
+        codec.decode(&calls_tool("exec-1", "put", json!({ "note": "hi" })));
+        let part = about.as_object().unwrap().keys().next().cloned();
+        let line = asks_for_tool(form.clone(), about);
+        let updates = codec.decode(&line);
+        assert_eq!(sent(&updates)[0]["result"]["action"], "decline", "{line}");
+        // The reason names what is not known.
+        if let Some(part) = part.filter(|part| part != "codex_approval_kind") {
+            assert!(notice(&updates).contains(&format!("its \"{part}\" means")));
+        }
+        // The true one can still be asked.
+        shown(codec.decode(&asks_for_tool(json!({}), json!({}))));
+    }
+    // No call at all, and one that is over.
+    refused(&mut working(), &asks_for_tool(json!({}), json!({})));
+    let mut codec = working();
+    codec.decode(&calls_tool("exec-1", "put", json!({ "note": "hi" })));
+    let over = json!({ "item": { "type": "mcpToolCall", "id": "exec-1", "status": "completed" } });
+    codec.decode(&said("item/completed", over));
+    refused(&mut codec, &asks_for_tool(json!({}), json!({})));
+}
+
+#[test]
+fn a_file_that_cannot_be_looked_up_holds_nothing_up() {
+    let mut codec = working();
+    let add = json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": "new" }]);
+    let item = json!({ "item": { "type": "fileChange", "id": "exec-2", "changes": add } });
+    codec.decode(&said("item/started", item));
+    // A lookup that never ends.
+    let (hangs, there) = channel();
+    let of = (THREAD.to_string(), "exec-2".to_string());
+    codec.changes.get_mut(&of).unwrap().there = Some(there);
+    let ask = json!({ "method": "item/fileChange/requestApproval", "id": 1, "params": {
+        "threadId": THREAD, "turnId": "turn-1", "itemId": "exec-2" } });
+    let began = std::time::Instant::now();
+    let note = shown(codec.decode(&ask.to_string())).description.unwrap();
+    assert_eq!(note, "Whether it replaces a file is not known.");
+    assert!(began.elapsed() < Duration::from_secs(2));
+    drop(hangs);
+}
+
+#[test]
+fn a_file_that_would_be_replaced_is_named() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("there.txt");
+    std::fs::write(&path, "old").unwrap();
+    let add = json!([{ "path": path, "kind": { "type": "add" }, "diff": "new" }]);
+    let note = shown(asks_change(&mut working(), add, json!({}))).description;
+    assert!(note.unwrap().starts_with("Replaces "));
+}
+
+#[test]
+fn a_sub_agents_request_ends_with_an_interrupted_turn() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    let asks = asks_command(json!({ "threadId": "sub-a", "turnId": "t-a" }));
+    let ask = shown(codec.decode(&asks));
+    let updates = codec.decode(&over("interrupted"));
+    let asked = |update: &Update| matches!(update, Update::Permission { .. });
+    assert!(!updates.iter().any(asked));
+    let allow = PermissionDecision::Allow;
+    assert_eq!(codec.answer(&ask.request_id, allow, None, None), None);
+}
+
+#[test]
+fn the_reason_of_a_no_reaches_the_turn() {
+    let mut codec = working();
+    let ask = shown(codec.decode(&asks_command(json!({}))));
+    codec.answer(
+        &ask.request_id,
+        PermissionDecision::Deny,
+        Some("wrong name"),
+        None,
+    );
+    let resolved = said("serverRequest/resolved", json!({ "requestId": 0 }));
+    let steer = &sent(&codec.decode(&resolved))[0];
+    assert_eq!(steer["method"], "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
+    assert_eq!(steer["params"]["input"][0]["text"], "wrong name");
+
+    // Taken back by Codex before there was an answer.
+    let ask = shown(codec.decode(&asks_command(json!({}))));
+    let cancelled = Update::PermissionCancelled {
+        request_id: ask.request_id,
+    };
+    assert_eq!(codec.decode(&resolved), [cancelled]);
 }
 
 #[test]
@@ -545,6 +1089,7 @@ while IFS= read -r line; do
       say item/started '"item":{"type":"commandExecution","id":"e","command":"sleep 600"}'
       case "$line" in
         *crash*) exit 3 ;;
+        *ask*) printf '%s\n' "{\"method\":\"item/commandExecution/requestApproval\",\"id\":7,\"params\":{\"threadId\":\"$T\",\"itemId\":\"e\",\"command\":\"sleep 600\"}}" ;;
         *wait*) ;;
         *)
           say item/completed '"item":{"type":"commandExecution","id":"e","status":"completed","aggregatedOutput":"ok\n","exitCode":0}'
@@ -556,6 +1101,12 @@ while IFS= read -r line; do
     *'"method":"turn/interrupt"'*)
       printf '%s\n' "{\"id\":$id,\"result\":{}}"
       say turn/completed '"turn":{"id":"t","status":"interrupted","error":null}' ;;
+    *'"decision":"accept"'*)
+      say item/completed '"item":{"type":"commandExecution","id":"e","status":"completed","exitCode":0}'
+      say turn/completed '"turn":{"id":"t","status":"completed","error":null}' ;;
+    *'"decision":"decline"'*)
+      say item/completed '"item":{"type":"commandExecution","id":"e","status":"declined"}'
+      say turn/completed '"turn":{"id":"t","status":"completed","error":null}' ;;
     *backgroundTerminals/clean*)
       printf '%s\n' "{\"id\":$id,\"result\":{}}"
       : > cleaned ;;
@@ -683,4 +1234,28 @@ async fn a_crash_ends_the_chat_as_failed() {
         .await;
     assert_eq!(transcript.session.status, ChatStatus::Failed);
     assert_eq!(first_tool(&transcript).unwrap().0, ToolStatus::Failed);
+}
+
+#[tokio::test]
+async fn a_command_runs_only_when_the_person_allows_it() {
+    for (decision, outcome) in [
+        (PermissionDecision::Allow, ToolStatus::Done),
+        (PermissionDecision::Deny, ToolStatus::Denied),
+    ] {
+        let bench = Bench::new();
+        let id = bench.start("ask").await;
+        let needs = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Needs;
+        let transcript = bench.until(&id, needs).await;
+        assert_eq!(first_tool(&transcript).unwrap().0, ToolStatus::Running);
+        let request = transcript.session.pending[0].request_id.clone();
+        let answer = AnswerPermission {
+            decision,
+            message: None,
+            suggestion: None,
+        };
+        bench.chat.answer(&id, &request, answer).unwrap();
+        let done = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Done;
+        let transcript = bench.until(&id, done).await;
+        assert_eq!(first_tool(&transcript).unwrap().0, outcome);
+    }
 }

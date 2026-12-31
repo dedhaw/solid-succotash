@@ -12,6 +12,9 @@
 //!   are ended with requests of their own.
 //! - Sub-agents have conversations of their own, told about in between.
 //!
+//! A request for permission is put to the person only if they can be shown
+//! all that it allows. Any other is refused, and the chat says so.
+//!
 //! Everything about permissions is said for this conversation alone: Codex
 //! is told to ask, whatever the person's own settings say, and nothing is
 //! written to those settings.
@@ -19,12 +22,21 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use super::claude::{adds_worktree, bounded_hunks, bounded_output, bounded_target};
+use super::claude::{
+    adds_worktree, bounded_hunks, bounded_output, bounded_target, head, MAX_COMMAND_BYTES,
+    MAX_JSON_BYTES, MAX_PERMISSION_DESCRIPTION_CHARS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES,
+    MAX_WRITE_BYTES,
+};
 use super::{ChatAdapter, ChatCodec, NoticeLevel, SubagentProgress, ToolCall, Update};
-use workspace_protocol::agents::{PermissionDecision, ToolKind, ToolStatus};
+use workspace_protocol::agents::{
+    DiffHunk, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
+};
 
 const MAX_ERROR_CHARS: usize = 2000;
 /// The error a peer gives for a request it does not know.
@@ -52,6 +64,58 @@ enum Asked {
     Clean,
     /// To interrupt this turn.
     Interrupt(String),
+    /// To add the reason of a "no" to the turn.
+    Reason,
+}
+
+/// A permission request that waits for the person.
+struct Waiting {
+    /// Codex's id for it, given back with the answer.
+    id: Value,
+    ask: Ask,
+    /// What the person should know beside what is asked.
+    note: Option<String>,
+    from: Asker,
+}
+
+/// The conversation and the turn a request comes from: the chat's own, or
+/// those of a sub-agent.
+#[derive(Clone)]
+struct Asker {
+    thread: Option<String>,
+    turn: Option<String>,
+}
+
+/// What an open `fileChange` item changes.
+struct Changes {
+    changes: Vec<Value>,
+    /// Tells which files it would replace. `None`: nobody looks.
+    there: Option<Receiver<Vec<String>>>,
+}
+
+/// A tool of an MCP server that Codex calls, as Codex says itself.
+struct ToolUse {
+    server: String,
+    tool: String,
+    input: Value,
+    /// It was asked for. Codex does that once, before it calls the server.
+    asked: bool,
+}
+
+/// What a permission request is about.
+enum Ask {
+    /// A command: every field of the request that says something about it.
+    Command(Map<String, Value>),
+    /// Changes to files, and the item they belong to.
+    Files { item: String, changes: Vec<Value> },
+    /// A tool of an MCP server, and what it is given.
+    Tool {
+        name: String,
+        server: String,
+        input: Value,
+        /// The server says that the tool can destroy something.
+        destroys: bool,
+    },
 }
 
 /// An item that has started and not ended.
@@ -94,6 +158,17 @@ struct CodexCodec {
     /// The turn is to be interrupted as soon as it has an id.
     interrupt_wanted: bool,
     items: HashMap<String, OpenItem>,
+    /// What the open `fileChange` items change, by conversation and item: a
+    /// request to allow one names only the item.
+    changes: HashMap<(String, String), Changes>,
+    /// The tools of MCP servers that are being called, by conversation and
+    /// item.
+    tools: HashMap<(String, String), ToolUse>,
+    /// By the id the chat knows them by.
+    requests: HashMap<String, Waiting>,
+    /// Why the person said no, by Codex's id for the request, until Codex
+    /// has taken the answer, and who is to be told.
+    reasons: HashMap<String, (Asker, String)>,
     /// The sub-agents, by conversation.
     subagents: HashMap<String, SubagentTurn>,
     /// The last turn was cut short and nothing new was started: a sub-agent
@@ -121,6 +196,10 @@ impl CodexCodec {
             turn: None,
             interrupt_wanted: false,
             items: HashMap::new(),
+            changes: HashMap::new(),
+            tools: HashMap::new(),
+            requests: HashMap::new(),
+            reasons: HashMap::new(),
             subagents: HashMap::new(),
             cut_short: false,
             cut_turn: None,
@@ -410,6 +489,11 @@ impl CodexCodec {
                 level: NoticeLevel::Warning,
                 once: false,
             }],
+            (Asked::Reason, Some(_)) => vec![Update::Notice {
+                text: "Codex was told no, but did not take the reason.".into(),
+                level: NoticeLevel::Warning,
+                once: false,
+            }],
             (Asked::Interrupt(turn), Some(error)) if self.runs(&turn) => vec![Update::Notice {
                 text: format!(
                     "Codex did not interrupt its work: {error}. Stop the agent to end it."
@@ -418,7 +502,7 @@ impl CodexCodec {
                 once: false,
             }],
             // An error: the turn was over already.
-            (Asked::Interrupt(_), _) | (Asked::Clean, None) => Vec::new(),
+            (Asked::Interrupt(_), _) | (Asked::Clean | Asked::Reason, None) => Vec::new(),
         }
     }
 
@@ -451,6 +535,35 @@ impl CodexCodec {
 
     /// Something Codex says without asking for an answer.
     fn told(&mut self, method: &str, params: &Value) -> Vec<Update> {
+        let item = &params["item"];
+        match method {
+            "item/started" if item["type"].as_str() == Some("fileChange") => {
+                self.note_changes(&params["threadId"], &item["id"], &item["changes"]);
+            }
+            "item/started" if item["type"] == "mcpToolCall" => {
+                let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+                if let Some(of) = item_of(&params["threadId"], &item["id"]) {
+                    let call = ToolUse {
+                        server: text("server"),
+                        tool: text("tool"),
+                        input: item["arguments"].clone(),
+                        asked: false,
+                    };
+                    self.tools.insert(of, call);
+                }
+            }
+            "item/fileChange/patchUpdated" => {
+                return self.changed_meanwhile(params);
+            }
+            "item/completed" => {
+                if let Some(of) = item_of(&params["threadId"], &item["id"]) {
+                    self.changes.remove(&of);
+                    self.tools.remove(&of);
+                }
+            }
+            "serverRequest/resolved" => return self.settled(&params["requestId"]),
+            _ => {}
+        }
         if params["threadId"].as_str() != self.thread.as_deref() {
             return self.subagent_told(method, params);
         }
@@ -540,6 +653,16 @@ impl CodexCodec {
         self.busy = false;
         self.turn = None;
         self.interrupt_wanted = false;
+        // The end of a turn closes every request in the chat. A sub-agent
+        // that goes on still waits for its answer, so it asks anew.
+        let (thread, waiting) = (self.thread.clone(), std::mem::take(&mut self.requests));
+        for waiting in waiting.into_values() {
+            if ok && waiting.from.thread != thread {
+                updates.push(self.put_to_person(waiting));
+            }
+        }
+        self.reasons
+            .retain(|_, (from, _)| ok && from.thread != thread);
         updates.extend(self.next_turn().map(Update::Send));
         updates
     }
@@ -618,12 +741,10 @@ impl CodexCodec {
                     .and_then(|changes| changes.get(index))
                     .filter(|_| status == ToolStatus::Done)
                     .and_then(file_change);
-                let (diff, diff_truncated) = match &change {
-                    Some(change) => bounded_hunks(change.hunks.iter().map(|(old, new, lines)| {
-                        (*old, *new, lines.iter().map(|line| &**line).collect())
-                    })),
-                    None => (Vec::new(), false),
-                };
+                let (diff, diff_truncated) = change
+                    .as_ref()
+                    .map(|change| change.bounded(false))
+                    .unwrap_or_default();
                 Update::ToolEnd {
                     key,
                     status,
@@ -689,32 +810,380 @@ impl CodexCodec {
     }
 
     fn relative(&self, path: &str) -> String {
+        bounded_target(&self.inside(path))
+    }
+
+    /// A path as seen from the worktree, whole.
+    fn inside(&self, path: &str) -> String {
         let inside = self
             .roots
             .iter()
             .find_map(|root| Path::new(path).strip_prefix(root).ok())
             .filter(|inside| !inside.as_os_str().is_empty());
-        bounded_target(&inside.map_or(path.into(), |inside| inside.to_string_lossy()))
+        inside.map_or(path.into(), |inside| inside.to_string_lossy().into_owned())
     }
 
-    /// The answer that allows nothing, to anything Codex can ask.
-    fn refusal(&self, id: &Value, method: &str) -> String {
-        let result = match method {
-            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                json!({ "decision": "decline" })
+    fn note_changes(&mut self, thread: &Value, item: &Value, changes: &Value) {
+        if let (Some(of), Some(changes)) = (item_of(thread, item), changes.as_array()) {
+            let there = look_for(&self.cwd, changes);
+            let changes = changes.clone();
+            self.changes.insert(of, Changes { changes, there });
+        }
+    }
+
+    /// A change is not what it was. A request for the old one is refused: the
+    /// person saw something else than what would be done.
+    fn changed_meanwhile(&mut self, params: &Value) -> Vec<Update> {
+        let (thread, item, changes) = (&params["threadId"], &params["itemId"], &params["changes"]);
+        self.note_changes(thread, item, changes);
+        let stale: Vec<String> = self
+            .requests
+            .iter()
+            .filter(|(_, waiting)| {
+                waiting.from.thread.as_deref() == thread.as_str()
+                    && matches!(&waiting.ask, Ask::Files { item: of, changes: old }
+                        if item.as_str() == Some(of) && changes.as_array() != Some(old))
+            })
+            .map(|(request, _)| request.clone())
+            .collect();
+        let mut updates = Vec::new();
+        for request_id in stale {
+            if let Some(line) = self.answer(&request_id, PermissionDecision::Deny, None, None) {
+                updates.push(Update::Send(line));
             }
-            // The names these two had before.
-            "execCommandApproval" | "applyPatchApproval" => json!({ "decision": "denied" }),
-            "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
-            "mcpServer/elicitation/request" => {
-                json!({ "action": "decline", "content": null, "_meta": null })
-            }
-            _ => {
-                let error = json!({ "code": METHOD_NOT_FOUND, "message": "not supported" });
-                return json!({ "id": id, "error": error }).to_string();
-            }
+            updates.push(Update::PermissionCancelled { request_id });
+        }
+        updates
+    }
+
+    /// Codex has an answer to a request, or takes the request back.
+    fn settled(&mut self, id: &Value) -> Vec<Update> {
+        if let Some((from, reason)) = self.reasons.remove(&id.to_string()) {
+            let Some(turn) = from.turn else {
+                return Vec::new();
+            };
+            let params = json!({
+                "threadId": from.thread,
+                "expectedTurnId": turn,
+                "input": [{ "type": "text", "text": reason }],
+            });
+            return vec![Update::Send(self.request(
+                Asked::Reason,
+                "turn/steer",
+                params,
+            ))];
+        }
+        let known = self.requests.iter().find(|(_, waiting)| waiting.id == *id);
+        let Some(request_id) = known.map(|(request, _)| request.clone()) else {
+            return Vec::new();
         };
-        json!({ "id": id, "result": result }).to_string()
+        self.requests.remove(&request_id);
+        vec![Update::PermissionCancelled { request_id }]
+    }
+
+    /// Something Codex asks. What the person can be shown whole is put to
+    /// them, and anything else is refused.
+    fn asked_of_person(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Update> {
+        let ask = match method {
+            "item/commandExecution/requestApproval" => command_asked(params, &self.roots),
+            "item/fileChange/requestApproval" => self.change_asked(params),
+            "mcpServer/elicitation/request" => match self.tool_asked(params) {
+                Err(why) => return refuse_form(id, params, why),
+                Ok(ask) => Some(ask),
+            },
+            _ => None,
+        };
+        let Some(ask) = ask else {
+            let what = match method {
+                "item/commandExecution/requestApproval" | "execCommandApproval" => "run a command",
+                "item/fileChange/requestApproval" | "applyPatchApproval" => "change files",
+                "item/permissions/requestApproval" => "get more permissions",
+                "item/tool/requestUserInput" => "ask you something",
+                _ => return vec![Update::Send(refusal(id, method))],
+            };
+            return vec![
+                Update::Send(refusal(id, method)),
+                Update::Notice {
+                    text: format!(
+                        "Codex wanted to {what} in a way that this chat cannot show in full, \
+                         so it was refused. Run Codex in a terminal to answer it there."
+                    ),
+                    level: NoticeLevel::Warning,
+                    once: false,
+                },
+            ];
+        };
+        if self.requests.len() >= MAX_REQUESTS {
+            return vec![
+                Update::Send(refusal(id, method)),
+                Update::Notice {
+                    text: format!(
+                        "Codex asked for more than {MAX_REQUESTS} things at once. \
+                         What came after them was refused."
+                    ),
+                    level: NoticeLevel::Warning,
+                    once: true,
+                },
+            ];
+        }
+        let text = |key: &str| params[key].as_str().map(str::to_string);
+        let from = Asker {
+            thread: text("threadId"),
+            turn: text("turnId"),
+        };
+        vec![self.put_to_person(Waiting {
+            id: id.clone(),
+            note: self.note(&ask, &from, params["reason"].as_str()),
+            ask,
+            from,
+        })]
+    }
+
+    /// What the person should know beside what is asked. Ours comes first:
+    /// the model wrote the reason, and can write anything.
+    fn note(&self, ask: &Ask, from: &Asker, reason: Option<&str>) -> Option<String> {
+        let mut note = Vec::new();
+        if from.thread != self.thread {
+            note.push("A sub-agent asks.".to_string());
+        }
+        match ask {
+            Ask::Command(_) => note.push(MAY_LEAVE_THE_SANDBOX.into()),
+            // Codex calls it an addition all the same.
+            Ask::Files { item, .. } => match self.replaced(from, item) {
+                Some(there) => {
+                    let named = there.iter().take(3).map(|path| self.relative(path));
+                    let mut named = named.collect::<Vec<_>>().join(", ");
+                    if there.len() > 3 {
+                        named.push_str(&format!(" and {} more", there.len() - 3));
+                    }
+                    if !there.is_empty() {
+                        note.push(format!("Replaces {named}."));
+                    }
+                }
+                None => note.push("Whether it replaces a file is not known.".into()),
+            },
+            Ask::Tool {
+                server, destroys, ..
+            } => {
+                let server = one_line(server, MAX_SERVER_CHARS);
+                if *destroys {
+                    note.push(format!(
+                        "The MCP server {server} says that this tool can delete or overwrite things."
+                    ));
+                }
+                note.push(format!(
+                    "The answer can reach the MCP server {server}, which can have written this \
+                     request."
+                ));
+            }
+        }
+        if let Some(reason) = reason {
+            let words = one_line(reason, MAX_PERMISSION_DESCRIPTION_CHARS);
+            note.push(format!("Codex's reason: {words}"));
+        }
+        (!note.is_empty()).then(|| note.join(" "))
+    }
+
+    /// The files that a change would replace, as far as that is known by now.
+    fn replaced(&self, from: &Asker, item: &str) -> Option<Vec<String>> {
+        let of = (from.thread.clone()?, item.to_string());
+        let there = self.changes.get(&of)?.there.as_ref()?;
+        there.recv_timeout(LOOK_LIMIT).ok()
+    }
+
+    fn put_to_person(&mut self, waiting: Waiting) -> Update {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let update = Update::Permission {
+            request_id: request_id.clone(),
+            call: self.asked_call(&waiting.ask),
+            description: waiting.note.clone(),
+            detail: self.detail(&waiting.ask, false),
+            // What Codex offers as "always" is a rule that reaches further
+            // than this chat.
+            suggestions: Vec::new(),
+        };
+        self.requests.insert(request_id, waiting);
+        update
+    }
+
+    /// The call of a tool that Codex asks for. The card shows what Codex said
+    /// about it when it began, which no server can write.
+    fn tool_asked(&mut self, params: &Value) -> Result<Ask, Refused> {
+        let thread = params["threadId"].as_str().unwrap_or_default();
+        let about = &params["_meta"];
+        let mut why = Refused::OwnQuestion;
+        if about["codex_approval_kind"] != "mcp_tool_call" {
+            return Err(why);
+        }
+        for ((of, _), call) in &mut self.tools {
+            if of != thread || call.asked || params["serverName"] != *call.server {
+                continue;
+            }
+            if let Some(part) = differs(params, call) {
+                why = Refused::Unknown(part);
+                continue;
+            }
+            call.asked = true;
+            let name = format!("mcp__{}__{}", call.server, call.tool);
+            if name.chars().count() > MAX_TARGET_CHARS {
+                return Err(Refused::Unknown("tool_name".into()));
+            }
+            return Ok(Ask::Tool {
+                name,
+                server: call.server.clone(),
+                input: call.input.clone(),
+                destroys: about["tool_annotations"]["destructiveHint"] == true,
+            });
+        }
+        Err(why)
+    }
+
+    fn change_asked(&self, params: &Value) -> Option<Ask> {
+        // Not only this change, but a whole folder from now on.
+        if !params["grantRoot"].is_null() {
+            return None;
+        }
+        let item = params["itemId"].as_str()?;
+        let of = item_of(&params["threadId"], &params["itemId"])?;
+        let changes = &self.changes.get(&of)?.changes;
+        // Something this version does not know, and cannot show.
+        if !only(params, &ABOUT_A_CHANGE) {
+            return None;
+        }
+        let known = |change: &Value| {
+            change["path"].is_string()
+                && change["diff"].is_string()
+                && matches!(
+                    change["kind"]["type"].as_str(),
+                    Some("add" | "delete" | "update")
+                )
+                && only(change, &["path", "kind", "diff"])
+                && only(&change["kind"], &["type", "move_path"])
+        };
+        (!changes.is_empty() && changes.iter().all(known)).then(|| Ask::Files {
+            item: item.into(),
+            changes: changes.clone(),
+        })
+    }
+
+    fn asked_call(&self, ask: &Ask) -> ToolCall {
+        let call = |tool: &str, kind, target| ToolCall {
+            tool: tool.into(),
+            kind,
+            target,
+            description: None,
+            summary: None,
+        };
+        match ask {
+            Ask::Command(asked) => match asked.get("networkApprovalContext") {
+                Some(to) => {
+                    let part = |key: &str| to[key].as_str().unwrap_or("?").to_string();
+                    let url = format!("{}://{}", part("protocol"), part("host"));
+                    call("Network", ToolKind::Fetch, Some(bounded_target(&url)))
+                }
+                None => {
+                    let command = asked.get("command").and_then(Value::as_str);
+                    call("Shell", ToolKind::Command, command.map(bounded_target))
+                }
+            },
+            Ask::Files { changes, .. } => match changes.as_slice() {
+                [change] => self.file_call(change),
+                many => {
+                    let target = format!("{} files", many.len());
+                    call("Edit", ToolKind::Edit, Some(target))
+                }
+            },
+            Ask::Tool { name, .. } => call(name, ToolKind::Other, None),
+        }
+    }
+
+    /// All that is asked for, cut to fit (with `whole` only at
+    /// [`MAX_WHOLE_BYTES`]) and then marked so. Always there: a request
+    /// without a detail can be allowed from a list, which does not show the
+    /// note about the sandbox.
+    fn detail(&self, ask: &Ask, whole: bool) -> Option<PermissionDetail> {
+        let cut =
+            |text: &str, limit: usize| head(text, if whole { MAX_WHOLE_BYTES } else { limit });
+        let json = |text: &str| {
+            let (text, truncated) = cut(text, MAX_JSON_BYTES);
+            Some(PermissionDetail::Json {
+                text,
+                truncated,
+                notes: vec![],
+            })
+        };
+        match ask {
+            Ask::Command(asked) => {
+                let command = asked.get("command").and_then(Value::as_str);
+                let Some(command) = command.filter(|_| asked.len() == 1) else {
+                    return json(&serde_json::to_string_pretty(asked).unwrap_or_default());
+                };
+                let (text, truncated) = cut(command, MAX_COMMAND_BYTES);
+                Some(PermissionDetail::Command {
+                    text,
+                    truncated,
+                    notes: vec![],
+                })
+            }
+            Ask::Files { changes, .. } => {
+                if let [change] = changes.as_slice() {
+                    let path = self.inside(change["path"].as_str().unwrap_or_default());
+                    if change["kind"]["type"].as_str() == Some("add") {
+                        let text = change["diff"].as_str().unwrap_or_default();
+                        let (text, truncated) = cut(text, MAX_WRITE_BYTES);
+                        return Some(PermissionDetail::Content {
+                            path,
+                            text,
+                            truncated,
+                            notes: vec![],
+                        });
+                    }
+                    if let Some(all) = file_change(change).filter(|_| only_hunks(change)) {
+                        let (hunks, truncated) = all.bounded(whole);
+                        return Some(PermissionDetail::Diff {
+                            path,
+                            hunks,
+                            truncated,
+                            notes: vec![],
+                        });
+                    }
+                }
+                json(&self.patch(changes))
+            }
+            Ask::Tool { input, .. } => {
+                json(&serde_json::to_string_pretty(input).unwrap_or_default())
+            }
+        }
+    }
+
+    /// Changes as one text. Every line of a file has its sign first, so none
+    /// can look like the name of another file.
+    fn patch(&self, changes: &[Value]) -> String {
+        let mut text = String::new();
+        for change in changes {
+            let name = |path: &str| self.inside(path).replace('\n', "\\n");
+            let path = name(change["path"].as_str().unwrap_or_default());
+            let kind = &change["kind"];
+            let (title, sign) = match kind["type"].as_str() {
+                Some("add") => (format!("New file {path}"), "+"),
+                Some("delete") => (format!("Delete {path}"), "-"),
+                _ => match kind["move_path"].as_str() {
+                    Some(to) => (format!("Move {path} to {}", name(to)), ""),
+                    None => (format!("Change {path}"), ""),
+                },
+            };
+            text.push_str(&title);
+            text.push('\n');
+            let lines = change["diff"].as_str().unwrap_or_default();
+            for line in lines.split_terminator('\n') {
+                let unsigned = sign.is_empty() && !line.starts_with(SIGNS);
+                text.push_str(if unsigned { "?" } else { sign });
+                text.push_str(line);
+                text.push('\n');
+            }
+            text.push('\n');
+        }
+        text.trim_end_matches('\n').to_string()
     }
 }
 
@@ -731,7 +1200,7 @@ impl ChatCodec for CodexCodec {
             return vec![Update::Malformed];
         };
         match (message["method"].as_str(), message.get("id")) {
-            (Some(method), Some(id)) => vec![Update::Send(self.refusal(id, method))],
+            (Some(method), Some(id)) => self.asked_of_person(id, method, &message["params"]),
             (Some(method), None) => self.told(method, &message["params"]),
             (None, Some(id)) => match id.as_u64().and_then(|id| self.asked.remove(&id)) {
                 Some(asked) => self.answered(asked, &message),
@@ -762,18 +1231,58 @@ impl ChatCodec for CodexCodec {
 
     fn answer(
         &mut self,
-        _request_id: &str,
-        _decision: PermissionDecision,
-        _message: Option<&str>,
+        request_id: &str,
+        decision: PermissionDecision,
+        message: Option<&str>,
         _suggestion: Option<&str>,
     ) -> Option<String> {
-        None
+        let Waiting { id, ask, from, .. } = self.requests.remove(request_id)?;
+        let allow = decision == PermissionDecision::Allow;
+        let result = match (ask, allow) {
+            (Ask::Tool { .. }, true) => json!({ "action": "accept", "content": {}, "_meta": null }),
+            (Ask::Tool { .. }, false) => {
+                json!({ "action": "decline", "content": null, "_meta": null })
+            }
+            (_, true) => json!({ "decision": "accept" }),
+            (_, false) => json!({ "decision": "decline" }),
+        };
+        // The answer has no room for a reason: it is added to the turn when
+        // Codex has read the answer.
+        if let Some(message) = message.filter(|_| !allow) {
+            self.reasons
+                .insert(id.to_string(), (from, message.to_string()));
+        }
+        Some(json!({ "id": id, "result": result }).to_string())
+    }
+
+    fn whole_request(&self, request_id: &str, _tool: &str) -> Option<PermissionDetail> {
+        self.detail(&self.requests.get(request_id)?.ask, true)
     }
 
     fn has_work(&self) -> bool {
         self.items.values().any(|item| item.command)
             || self.subagents.values().any(|one| one.turn.is_some())
     }
+}
+
+/// The answer that allows nothing, to anything Codex can ask.
+fn refusal(id: &Value, method: &str) -> String {
+    let result = match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({ "decision": "decline" })
+        }
+        // The names these two had before.
+        "execCommandApproval" | "applyPatchApproval" => json!({ "decision": "denied" }),
+        "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+        "mcpServer/elicitation/request" => {
+            json!({ "action": "decline", "content": null, "_meta": null })
+        }
+        _ => {
+            let error = json!({ "code": METHOD_NOT_FOUND, "message": "not supported" });
+            return json!({ "id": id, "error": error }).to_string();
+        }
+    };
+    json!({ "id": id, "result": result }).to_string()
 }
 
 /// The end of a row there is nothing more to say about.
@@ -864,6 +1373,239 @@ fn output(item: &Value) -> Option<String> {
     bounded_output(&texts.join("\n"))
 }
 
+/// The first characters of a line in a unified diff, and of a hunk's header.
+const SIGNS: [char; 5] = [' ', '+', '-', '@', '\\'];
+
+/// How much of a server's name is said in a sentence.
+const MAX_SERVER_CHARS: usize = 60;
+
+/// How many requests can wait for the person at once.
+const MAX_REQUESTS: usize = 50;
+
+/// Codex does not tell when the model wants a command to run outside the
+/// sandbox from the start (ADR-017).
+const MAY_LEAVE_THE_SANDBOX: &str = "This may run outside Codex's sandbox, where it can do \
+                                     all that you can: Codex does not say whether it will.";
+
+/// The fields of a request to change files, all known.
+const ABOUT_A_CHANGE: [&str; 6] = [
+    "threadId",
+    "turnId",
+    "itemId",
+    "startedAtMs",
+    "reason",
+    "grantRoot",
+];
+
+/// The fields of the form with which Codex asks to use a tool, and of its
+/// `_meta`.
+const ABOUT_A_FORM: [&str; 8] = [
+    "threadId",
+    "turnId",
+    "serverName",
+    "environmentId",
+    "mode",
+    "_meta",
+    "message",
+    "requestedSchema",
+];
+const ABOUT_A_TOOL: [&str; 8] = [
+    "codex_approval_kind",
+    "persist",
+    "tool_name",
+    "tool_title",
+    "tool_description",
+    "tool_annotations",
+    "tool_params",
+    "tool_params_display",
+];
+
+/// How many lookups can hang at once, and how long a request waits for its
+/// own.
+static LOOKING: AtomicUsize = AtomicUsize::new(0);
+const MAX_LOOKING: usize = 8;
+const LOOK_LIMIT: Duration = Duration::from_millis(50);
+
+/// Fields of a request to run a command that say nothing about what is
+/// allowed: ids, times, and other ways to answer. Anything else, also what
+/// Codex adds one day, is shown to the person.
+const NOT_ABOUT_THE_COMMAND: [&str; 9] = [
+    "threadId",
+    "turnId",
+    "itemId",
+    "startedAtMs",
+    "approvalId",
+    "commandActions",
+    "availableDecisions",
+    "proposedExecpolicyAmendment",
+    "proposedNetworkPolicyAmendments",
+];
+
+fn command_asked(params: &Value, roots: &[PathBuf]) -> Option<Ask> {
+    let mut asked = params.as_object()?.clone();
+    let once = json!("accept");
+    if matches!(params["availableDecisions"].as_array(), Some(ways) if !ways.contains(&once)) {
+        return None;
+    }
+    // The same command again, this time without the sandbox. Codex says so
+    // in the reason, and must.
+    if !params["approvalId"].is_null() && !params["reason"].is_string() {
+        return None;
+    }
+    asked.retain(|key, value| {
+        let usual = match key.as_str() {
+            "kind" => value == "command",
+            "environmentId" => value == "local",
+            "cwd" => value
+                .as_str()
+                .is_some_and(|cwd| roots.iter().any(|root| root == Path::new(cwd))),
+            _ => false,
+        };
+        !usual && !value.is_null() && !NOT_ABOUT_THE_COMMAND.contains(&key.as_str())
+    });
+    (asked.contains_key("command") || asked.contains_key("networkApprovalContext"))
+        .then_some(Ask::Command(asked))
+}
+
+/// What is not as in the form with which Codex asks to use a tool, for `call`.
+/// `None`: nothing. A server can send a form that says the same, so that is
+/// not enough.
+fn differs(params: &Value, call: &ToolUse) -> Option<String> {
+    let (server, tool) = (&call.server, &call.tool);
+    let about = &params["_meta"];
+    let none = |value: &Value| value.is_null() || *value == json!({});
+    let same = |a: &Value, b: &Value| a == b || (none(a) && none(b));
+    let usual = format!("Allow the {server} MCP server to run tool \"{tool}\"?");
+    let place = &params["environmentId"];
+    let known = [
+        ("message", params["message"] == usual),
+        ("tool_name", about["tool_name"] == **tool),
+        ("tool_params", same(&about["tool_params"], &call.input)),
+        (
+            "requestedSchema",
+            none(&params["requestedSchema"]["properties"]),
+        ),
+        ("environmentId", place.is_null() || *place == "local"),
+    ];
+    let unlike = known.iter().find(|(_, usual)| !usual).map(|(key, _)| *key);
+    unlike
+        .or_else(|| unknown(params, &ABOUT_A_FORM))
+        .or_else(|| unknown(about, &ABOUT_A_TOOL))
+        .map(str::to_string)
+}
+
+/// Looks which files a change would replace, on a thread of its own: the
+/// model chose the paths, and one on a network drive that is gone can take
+/// for ever. `None`: too many wait like that already.
+fn look_for(cwd: &str, changes: &[Value]) -> Option<Receiver<Vec<String>>> {
+    let added: Vec<String> = changes
+        .iter()
+        .filter(|change| change["kind"]["type"] == "add")
+        .filter_map(|change| change["path"].as_str().map(str::to_string))
+        .collect();
+    let (answer, there) = channel();
+    if added.is_empty() {
+        let _ = answer.send(added);
+        return Some(there);
+    }
+    if LOOKING.fetch_add(1, Ordering::Relaxed) >= MAX_LOOKING {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+        return None;
+    }
+    let cwd = PathBuf::from(cwd);
+    let looks = std::thread::Builder::new().spawn(move || {
+        let there = added
+            .into_iter()
+            .filter(|path| cwd.join(path).symlink_metadata().is_ok());
+        let _ = answer.send(there.collect());
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+    });
+    if looks.is_err() {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+        return None;
+    }
+    Some(there)
+}
+
+/// The first field with something in it that is not one of `names`.
+fn unknown<'a>(of: &'a Value, names: &[&str]) -> Option<&'a str> {
+    of.as_object()?
+        .iter()
+        .find(|(key, value)| !value.is_null() && !names.contains(&key.as_str()))
+        .map(|(key, _)| key.as_str())
+}
+
+/// True if an object has no other fields with something in them.
+fn only(of: &Value, names: &[&str]) -> bool {
+    of.is_object() && unknown(of, names).is_none()
+}
+
+/// What somebody else wrote, on one line, with a sign where it was cut.
+fn one_line(text: &str, limit: usize) -> String {
+    let mut line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(limit)
+        .collect();
+    if text.chars().count() > limit {
+        line.push_str("… (cut)");
+    }
+    line
+}
+
+/// Why a form of an MCP server is refused.
+enum Refused {
+    /// Codex has not just begun a call of that server that it could be about.
+    OwnQuestion,
+    /// It could be about one, but this part of it is not as Codex has it.
+    Unknown(String),
+}
+
+fn refuse_form(id: &Value, params: &Value, why: Refused) -> Vec<Update> {
+    let server = one_line(
+        params["serverName"].as_str().unwrap_or("?"),
+        MAX_SERVER_CHARS,
+    );
+    let text = match why {
+        Refused::OwnQuestion => format!(
+            "The MCP server {server} asked a question of its own. This chat cannot show those, \
+             so it was refused. Run Codex in a terminal to answer it there."
+        ),
+        Refused::Unknown(part) => format!(
+            "A request to use a tool of the MCP server {server} was refused, because this \
+             version of the app does not know what its \"{}\" means. Either Codex is newer than \
+             the app, or the server wrote the request itself.",
+            one_line(&part, MAX_SERVER_CHARS)
+        ),
+    };
+    vec![
+        Update::Send(refusal(id, "mcpServer/elicitation/request")),
+        Update::Notice {
+            text,
+            level: NoticeLevel::Warning,
+            once: false,
+        },
+    ]
+}
+
+fn item_of(thread: &Value, item: &Value) -> Option<(String, String)> {
+    Some((thread.as_str()?.into(), item.as_str()?.into()))
+}
+
+/// True if the hunks of a change say all of it: the file stays where it is,
+/// and there is no line that is not one of a hunk (such as "\\ No newline at
+/// end of file").
+fn only_hunks(change: &Value) -> bool {
+    let text = change["diff"].as_str().unwrap_or_default();
+    let kind = &change["kind"];
+    kind["type"] == "update"
+        && kind["move_path"].is_null()
+        && text.starts_with("@@ ")
+        && text
+            .split_terminator('\n')
+            .all(|line| line.starts_with([' ', '+', '-']) || line.starts_with("@@ "))
+}
+
 /// The change to one file.
 struct Change<'a> {
     /// Where each hunk starts before and after, and its lines, signed.
@@ -872,17 +1614,30 @@ struct Change<'a> {
     removed: u32,
 }
 
+impl Change<'_> {
+    fn bounded(&self, whole: bool) -> (Vec<DiffHunk>, bool) {
+        let hunks = self.hunks.iter().map(|(old, new, lines)| {
+            let lines = lines.iter().map(|line| &**line).collect();
+            (*old, *new, lines)
+        });
+        bounded_hunks(hunks, whole)
+    }
+}
+
 /// One file of a `fileChange`. A new or deleted file comes as its text, any
 /// other as the hunks of a unified diff.
 fn file_change(change: &Value) -> Option<Change<'_>> {
     let text = change["diff"].as_str()?;
-    let signed = |sign: char| text.lines().map(move |line| format!("{sign}{line}").into());
+    let signed = |sign: char| {
+        text.split_terminator('\n')
+            .map(move |line| format!("{sign}{line}").into())
+    };
     let hunks = match change["kind"]["type"].as_str()? {
         "add" => vec![(0, 1, signed('+').collect())],
         "delete" => vec![(1, 0, signed('-').collect())],
         _ => {
             let mut hunks: Vec<(u32, u32, Vec<Cow<str>>)> = Vec::new();
-            for line in text.lines() {
+            for line in text.split_terminator('\n') {
                 if let Some(header) = line.strip_prefix("@@ ") {
                     let (old, new) = hunk_starts(header);
                     hunks.push((old, new, Vec::new()));
