@@ -146,6 +146,8 @@ struct CodexCodec {
     /// The last turn was cut short and nothing new was started: a sub-agent
     /// that starts now is a late one of that turn.
     cut_short: bool,
+    /// The id of the turn that was cut short last.
+    cut_turn: Option<String>,
 }
 
 impl CodexCodec {
@@ -171,6 +173,7 @@ impl CodexCodec {
             reasons: HashMap::new(),
             subagents: HashMap::new(),
             cut_short: false,
+            cut_turn: None,
         }
     }
 
@@ -296,7 +299,10 @@ impl CodexCodec {
                 let turn = params["turn"]["id"].as_str().map(str::to_string);
                 let one = SubagentTurn { turn, row: None };
                 self.subagents.insert(thread.into(), one);
-                if self.cut_short {
+                // Also when the next turn has begun in the meantime.
+                let root = params["turn"]["rootTurnId"].as_str();
+                let late = root.is_some() && root == self.cut_turn.as_deref();
+                if self.cut_short || late {
                     return vec![self.end_subagent(thread)];
                 }
                 Vec::new()
@@ -584,6 +590,7 @@ impl CodexCodec {
             updates.push(self.clean(&thread));
             // Codex lets sub-agents go on.
             self.cut_short = true;
+            self.cut_turn = turn["id"].as_str().map(str::to_string);
             let threads: Vec<String> = self.subagents.keys().cloned().collect();
             for thread in threads {
                 updates.push(self.end_subagent(&thread));
