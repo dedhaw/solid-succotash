@@ -92,7 +92,7 @@ stylesheet with its component, `mobile.css` last.
 | `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
-| `closeTab(paneId, tabId)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. |
+| `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. |
 | `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
 | `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). A source pane left empty is removed. The view is not remounted. |
@@ -188,7 +188,7 @@ interface TabKindDef {
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
-| `editor` | `features/editor/tab.tsx` | editor PR | Whole `EditorPanel` (its own file tree + open files). Target: one tab per file, `ref` = repo-relative path, opened from the Files tab. |
+| `editor` | `features/editor/tab.tsx` | editor PR | **Real.** One tab per file; `ref` names the file (see "Editor tabs" below). No tree: that is the Files tab. |
 
 Facts a `View` can rely on:
 
@@ -210,6 +210,47 @@ most one tab of that kind (which is what `openTab(kind)` without `ref` does).
 The prototype's model — one pane tab per terminal / browser tab, listed in
 the sidebar — is the target: give each tab a `ref`, and render titles with
 `Label`.
+
+**Close guard.** A kind can be asked before one of its tabs closes:
+`setCloseGuard(kind, (tab, paneId) => boolean)` from `app/workspace/store.ts`
+(one guard per kind, set at module scope in the kind's `tab.tsx`). `closeTab`
+calls it wherever the close came from (the strip's ×, a command, another
+feature). Return `true` to let the tab close. Return `false` to keep it: the
+guard then asks the user itself (`confirm` from `app/overlays`) and, if they
+agree, calls `closeTab(paneId, tabId, true)`. `force` is only for that, and
+for closing a tab whose content is already gone. The editor uses it for files
+with unsaved changes.
+
+#### Editor tabs (`features/editor/`)
+
+One editor tab is one file. `ref` is `<root>\n<path>`: the root (the
+worktree's absolute path on the daemon's machine, no trailing slash; any
+folder works), a newline, and the path inside it, `/`-separated. Do not build
+it by hand; `features/editor/open.ts` (no editor code in it, cheap to import)
+has:
+
+```ts
+import { fileRef, openFile, openFileAt, parseFileRef } from "../editor/open";
+openFile(workspace.path, "src/app.tsx");   // focuses the file's tab, else opens one (optional 3rd arg: paneId)
+openFileAt("/abs/path/on/the/daemon.rs");   // inside the selected worktree: relative to it; else to its folder
+fileRef(root, path);                        // the ref, e.g. to find a file's tab
+parseFileRef(tab.ref);                      // { root, path } | null
+```
+
+`openFile` is `openTab("editor", { ref: fileRef(root, path) })` plus one
+thing: an editor tab with no file is used up. The `workspace:open-file` window
+event (docs/features/editor.md) still works and does the same, from any
+window. An editor tab with no `ref` (the new-tab menu, `openTab("editor")`)
+shows a path field that opens or creates a file in the selected worktree.
+
+The tab's label is the file name (plus the worktree's name for a file outside
+the selected one). While the file has unsaved changes the label's
+`.ed-tab[data-dirty="true"]` is set, and `editor.css` uses it to draw the
+prototype's dot over the strip's close button (`.st-tab:has(…) .st-tab-x`);
+if the strip's class names change, that rule has to follow. Closing such a
+tab asks first (the close guard). Open documents live in `useEditor`
+(`features/editor/store.ts`), keyed `tabId(root, path)`; a file's state
+(saved / edited / conflict) can be read there.
 
 To add a kind: add it to `TabKind`, `TAB_KINDS` and `KIND_FEATURE` in
 `model.ts`, write `features/<feature>/tab.tsx`, and list it in
@@ -374,7 +415,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/tab.tsx` | — | All |
-| `editor.*` | `ed-` | `features/editor/tab.tsx` | — | All |
+| `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; tray / pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
 | `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
 
 ## Commands and keys

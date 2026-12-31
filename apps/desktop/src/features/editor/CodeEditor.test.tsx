@@ -15,4 +15,48 @@ describe("CodeEditor", () => {
     unmount();
     expect(container.querySelector(".cm-editor")).toBeNull();
   });
+
+  it("takes new text in place when the revision changes, and flashes what changed", () => {
+    const onChange = vi.fn();
+    const before = "one\ntwo\nthree\n";
+    const after = "one\nTWO\nand a half\nthree\n";
+    const { container, rerender } = render(
+      <CodeEditor
+        path="a.txt"
+        initialValue={before}
+        value={before}
+        revision={1}
+        onChange={onChange}
+      />,
+    );
+    const editor = container.querySelector(".cm-editor");
+    rerender(
+      <CodeEditor
+        path="a.txt"
+        initialValue={before}
+        value={after}
+        revision={2}
+        onChange={onChange}
+      />,
+    );
+    // The same editor, not a new one: scroll, selection and undo history stay.
+    expect(container.querySelector(".cm-editor")).toBe(editor);
+    const lines = [...container.querySelectorAll(".cm-line")];
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "one",
+      "TWO",
+      "and a half",
+      "three",
+      "",
+    ]);
+    expect(lines.map((line) => line.classList.contains("ed-flash"))).toEqual([
+      false,
+      true,
+      true,
+      false,
+      false,
+    ]);
+    // Text from the disk is not an edit by the user.
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });
