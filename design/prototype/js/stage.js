@@ -1,4 +1,4 @@
-// Stage: panes, split layouts, tab strips and the pane bodies every view mounts into.
+// Stage: panes, the split tree, tab strips (with tab drag-and-drop) and the pane bodies every view mounts into.
 // Registers WS.modules.stage. Owns css/stage.css (prefix st-).
 //
 // DOM a view can rely on:
@@ -12,14 +12,14 @@
   const EPS = 1e-4;
   const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
   const MED = 320;
-  const KIND_ICON = { term: 'term', browser: 'globe', draw: 'shapes' };
-  const NEW_ITEMS = [['agent', 'Agent', 'spark'], ['term', 'Terminal', 'term'], ['browser', 'Browser', 'globe'], ['draw', 'Diagrams', 'shapes']];
+  const KIND_ICON = { term: 'term', browser: 'globe', draw: 'shapes', editor: 'code' };
+  const NEW_ITEMS = [['agent', 'Agent', 'spark'], ['term', 'Terminal', 'term'], ['browser', 'Browser', 'globe'], ['editor', 'Editor', 'code'], ['draw', 'Diagrams', 'shapes']];
 
-  let root, panesEl, handlesEl;
+  let root, panesEl, handlesEl, dropEl;
   const paneRecs = new Map(); // pane id -> record
   const views = new Map(); // tab id -> { el, inst, kind, live }
-  const handleEls = new Map(); // key -> { el, handle }
-  let rects = null, rectsLayout = null; // module-local pane rects (fractions), reset when the layout changes
+  const handleEls = new Map(); // split id -> { el, split }
+  let dnd = null; // a tab drag in progress
   let repo = null;
   let drag = null;
   let trackUntil = 0, trackRaf = 0;
@@ -27,79 +27,36 @@
   const pct = (v) => (v * 100).toFixed(4) + '%';
   const motion = () => !WS.reducedMotion();
 
-  // ---------- rects and handles ----------
-  function resetRects(s) {
-    const base = WS.data.LAYOUTS[s.layout] || WS.data.LAYOUTS.single;
-    rects = s.panes.map((_, i) => (base[i] || [0, 0, 1, 1]).slice());
-    rectsLayout = s.layout + '/' + s.panes.length;
-  }
+  // ---------- handles (one per split in state.tree) ----------
   function edgesOf(r) {
     return { left: r[0] <= EPS, top: r[1] <= EPS, right: r[0] + r[2] >= 1 - EPS, bottom: r[1] + r[3] >= 1 - EPS };
   }
-  // Interior boundaries between panes. Vertical lines merge into one handle per line; horizontal lines split where
-  // both sides break (so a 2x2 grid gets one vertical handle and one horizontal handle per column, as in the mocks).
-  function computeHandles() {
-    const out = [];
-    [0, 1].forEach((ax) => {
-      const o = 1 - ax; // the other axis
-      const lines = [];
-      rects.forEach((r) => { const v = r[ax] + r[ax + 2]; if (v < 1 - EPS && !lines.some((x) => Math.abs(x - v) < EPS)) lines.push(v); });
-      lines.forEach((pos) => {
-        const items = [];
-        rects.forEach((r, i) => {
-          if (Math.abs(r[ax] + r[ax + 2] - pos) < EPS) items.push({ i, side: 0, a: r[o], b: r[o] + r[o + 2] });
-          else if (Math.abs(r[ax] - pos) < EPS) items.push({ i, side: 1, a: r[o], b: r[o] + r[o + 2] });
-        });
-        items.sort((p, q) => p.a - q.a || p.side - q.side);
-        let g = null;
-        const flush = () => { if (g && g.before.length && g.after.length) { g.key = (ax ? 'y' : 'x') + ':' + g.before.join('.') + '|' + g.after.join('.'); out.push(g); } };
-        items.forEach((it) => {
-          const joins = g && (ax === 0 ? it.a <= g.b + EPS : it.a < g.b - EPS);
-          if (!joins) { flush(); g = { ax, pos, a: it.a, b: it.b, before: [], after: [] }; }
-          g.b = Math.max(g.b, it.b);
-          (it.side ? g.after : g.before).push(it.i);
-        });
-        flush();
-      });
-    });
-    return out;
+  function placeHandle(el, sp) {
+    const st = el.style; const [x, y, w, ht] = sp.rect;
+    if (sp.dir === 'row') { st.left = pct(x + w * sp.ratio); st.top = pct(y); st.height = pct(ht); st.width = ''; }
+    else { st.top = pct(y + ht * sp.ratio); st.left = pct(x); st.width = pct(w); st.height = ''; }
   }
-  function moveHandle(hd, pos) {
-    const ax = hd.ax;
-    const lo = Math.min(...hd.before.map((i) => rects[i][ax]));
-    const hi = Math.max(...hd.after.map((i) => rects[i][ax] + rects[i][ax + 2]));
-    pos = Math.max(lo + 0.2 * (hi - lo), Math.min(lo + 0.8 * (hi - lo), pos));
-    hd.before.forEach((i) => { rects[i][ax + 2] = pos - rects[i][ax]; });
-    hd.after.forEach((i) => { const end = rects[i][ax] + rects[i][ax + 2]; rects[i][ax] = pos; rects[i][ax + 2] = end - pos; });
-    hd.pos = pos;
-  }
-  function placeHandle(el, hd) {
-    const st = el.style;
-    if (hd.ax === 0) { st.left = pct(hd.pos); st.top = pct(hd.a); st.height = pct(hd.b - hd.a); st.width = ''; }
-    else { st.top = pct(hd.pos); st.left = pct(hd.a); st.width = pct(hd.b - hd.a); st.height = ''; }
-  }
-  function renderHandles() {
-    const list = computeHandles();
+  function renderHandles(s) {
     const seen = new Set();
-    list.forEach((hd) => {
-      seen.add(hd.key);
-      let rec = handleEls.get(hd.key);
+    sel.splits(s).forEach((sp) => {
+      seen.add(sp.id);
+      let rec = handleEls.get(sp.id);
       if (!rec) {
-        const el = h('button', { type: 'button', class: 'st-handle', 'aria-label': 'Resize panes', dataset: { axis: hd.ax ? 'y' : 'x' } });
-        rec = { el, handle: hd };
+        const el = h('button', { type: 'button', class: 'st-handle', 'aria-label': 'Resize panes' });
+        rec = { el, split: sp };
         el.addEventListener('pointerdown', (e) => startDrag(e, rec));
         el.addEventListener('keydown', (e) => {
-          const d = rec.handle.ax === 0 ? { ArrowLeft: -1, ArrowRight: 1 }[e.key] : { ArrowUp: -1, ArrowDown: 1 }[e.key];
+          const d = rec.split.dir === 'row' ? { ArrowLeft: -1, ArrowRight: 1 }[e.key] : { ArrowUp: -1, ArrowDown: 1 }[e.key];
           if (!d) return;
           e.preventDefault();
-          moveHandle(rec.handle, rec.handle.pos + d * 0.02);
-          layoutPanes(); renderHandles();
+          actions.setSplitRatio(rec.split.id, rec.split.ratio + d * 0.02);
         });
-        handleEls.set(hd.key, rec);
+        handleEls.set(sp.id, rec);
         handlesEl.append(el);
       }
-      rec.handle = hd;
-      placeHandle(rec.el, hd);
+      rec.split = sp;
+      rec.el.dataset.axis = sp.dir === 'row' ? 'x' : 'y';
+      placeHandle(rec.el, sp);
     });
     handleEls.forEach((rec, key) => { if (!seen.has(key)) { rec.el.remove(); handleEls.delete(key); } });
   }
@@ -108,24 +65,23 @@
     e.preventDefault();
     const el = rec.el;
     try { el.setPointerCapture(e.pointerId); } catch (_) {}
-    drag = { rec, x: e.clientX, y: e.clientY, pos: rec.handle.pos };
+    drag = { x: e.clientX, y: e.clientY, ratio: rec.split.ratio };
     root.classList.add('st-dragging');
     el.classList.add('st-active');
     const move = (ev) => {
       if (!drag) return;
-      const hd = rec.handle;
-      const size = (hd.ax === 0 ? root.offsetWidth : root.offsetHeight) || 1;
-      const delta = ((hd.ax === 0 ? ev.clientX - drag.x : ev.clientY - drag.y) / WS.scale()) / size;
-      moveHandle(hd, drag.pos + delta);
-      layoutPanes();
-      renderHandles();
+      const sp = rec.split; const row = sp.dir === 'row';
+      const size = ((row ? root.offsetWidth : root.offsetHeight) || 1) * (row ? sp.rect[2] : sp.rect[3]);
+      const delta = ((row ? ev.clientX - drag.x : ev.clientY - drag.y) / WS.scale()) / size;
+      actions.setSplitRatio(sp.id, drag.ratio + delta);
     };
     const end = () => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', end);
       el.removeEventListener('pointercancel', end);
       drag = null;
-      root.classList.remove('st-dragging');
+      // let the last ratio paint before transitions come back
+      requestAnimationFrame(() => { if (!drag) root.classList.remove('st-dragging'); });
       el.classList.remove('st-active');
     };
     el.addEventListener('pointermove', move);
@@ -134,10 +90,10 @@
   }
 
   // ---------- panes ----------
-  function layoutPanes() {
-    const s = store.get();
-    s.panes.forEach((p, i) => {
-      const rec = paneRecs.get(p.id); const r = rects[i];
+  function layoutPanes(s) {
+    const rects = sel.paneRects(s);
+    s.panes.forEach((p) => {
+      const rec = paneRecs.get(p.id); const r = rects[p.id];
       if (!rec || !r) return;
       const st = rec.el.style;
       st.left = pct(r[0]); st.top = pct(r[1]); st.width = pct(r[2]); st.height = pct(r[3]);
@@ -148,13 +104,14 @@
   function makePane(pane) {
     const hl = h('span', { class: 'st-hl st-noanim', 'aria-hidden': 'true' });
     const add = h('button', { type: 'button', class: 'st-add', 'aria-label': 'New tab', 'aria-haspopup': 'menu', dataset: { menu: 'newtab:' + pane.id }, onclick: () => actions.toggleMenu('newtab:' + pane.id) }, WS.icon('plus', 13));
-    const tabsEl = h('div', { class: 'st-tabs', role: 'tablist' }, hl, add);
+    const mark = h('span', { class: 'st-mark', 'aria-hidden': 'true' });
+    const tabsEl = h('div', { class: 'st-tabs', role: 'tablist' }, hl, add, mark);
     const strip = h('div', { class: 'st-strip' }, tabsEl);
     const body = h('div', { class: 'st-body' });
     const el = h('section', { class: 'st-pane', dataset: { paneId: pane.id } }, strip, body);
     el.addEventListener('pointerdown', () => actions.focusPane(pane.id), true);
     el.addEventListener('focusin', () => actions.focusPane(pane.id));
-    const rec = { id: pane.id, el, strip, tabsEl, hl, add, body, tabs: new Map(), menu: null, fresh: true, hlKey: '' };
+    const rec = { id: pane.id, el, strip, tabsEl, hl, add, mark, body, tabs: new Map(), menu: null, fresh: true, hlKey: '' };
     if (window.ResizeObserver) { rec.ro = new ResizeObserver(() => syncHl(rec)); rec.ro.observe(tabsEl); }
     return rec;
   }
@@ -174,12 +131,13 @@
     const sub = h('span', { class: 'st-tab-sub ws-mono' });
     const main = h('button', { type: 'button', class: 'st-tab-main', role: 'tab', onclick: () => actions.activateTab(pane.id, tab.id) }, icon, title, sub);
     const el = h('div', { class: 'st-tab', dataset: { tabId: tab.id, kind: tab.kind } }, main);
+    el.addEventListener('pointerdown', (e) => armTabDrag(e, pane.id, tab.id));
     let chev = null;
     if (tab.kind === 'agent') {
       chev = h('button', { type: 'button', class: 'st-tab-btn st-tab-chev', 'aria-label': 'Change harness', 'aria-haspopup': 'menu', dataset: { menu: 'harness:' + tab.id }, onclick: (e) => { e.stopPropagation(); actions.toggleMenu('harness:' + tab.id); } }, WS.icon('chev', 12));
       el.append(chev);
     }
-    const x = h('button', { type: 'button', class: 'st-tab-btn st-tab-x', 'aria-label': 'Close tab', onclick: (e) => { e.stopPropagation(); actions.closeTab(pane.id, tab.id); } }, WS.icon('x', 10));
+    const x = h('button', { type: 'button', class: 'st-tab-btn st-tab-x', 'aria-label': 'Close tab', onclick: (e) => { e.stopPropagation(); actions.closeTab(pane.id, tab.id); } }, WS.icon('x', 10), h('span', { class: 'st-tab-dirty', 'aria-hidden': 'true' }));
     el.append(x);
     return { el, main, icon, title, sub, chev, x };
   }
@@ -195,11 +153,16 @@
   function renderTabs(s, pane, rec, solo) {
     const multi = s.panes.length > 1;
     const seen = new Set();
+    let prev = rec.hl;
     pane.tabs.forEach((tab, i) => {
       seen.add(tab.id);
       let t = rec.tabs.get(tab.id);
       const isNew = !t;
-      if (isNew) { t = makeTab(pane, tab); rec.tabs.set(tab.id, t); rec.tabsEl.insertBefore(t.el, rec.add); }
+      if (isNew) { t = makeTab(pane, tab); rec.tabs.set(tab.id, t); }
+      let next = prev.nextSibling; // keep DOM order in step with state order, stepping over tabs that are animating out
+      while (next && next.classList.contains('st-leaving')) next = next.nextSibling;
+      if (next !== t.el) rec.tabsEl.insertBefore(t.el, next);
+      prev = t.el;
       const active = tab.id === rec.active;
       t.el.classList.toggle('st-active', active);
       t.el.classList.toggle('st-first', i === 0);
@@ -209,7 +172,8 @@
       const sub = ''; // agent tabs show the harness only: the branch lives in the sidebar (or the top bar when it is closed)
       if (t.sub.textContent !== sub) t.sub.textContent = sub;
       t.sub.hidden = !sub;
-      t.x.setAttribute('aria-label', 'Close ' + title);
+      t.x.setAttribute('aria-label', 'Close ' + title + (tab.dirty ? ' (unsaved changes)' : ''));
+      t.el.classList.toggle('st-dirty', !!tab.dirty);
       if (tab.kind === 'agent') {
         const dot = t.icon.firstChild;
         const w = sel.tabWs(s, tab);
@@ -235,10 +199,10 @@
   function syncHl(rec) {
     const t = rec.tabs.get(rec.active);
     if (!t) return;
-    const key = t.el.offsetLeft + ':' + t.el.offsetWidth;
+    const key = t.el.offsetLeft + (t.shift || 0) + ':' + t.el.offsetWidth;
     if (key === rec.hlKey) return;
     rec.hlKey = key;
-    rec.hl.style.left = t.el.offsetLeft + 'px';
+    rec.hl.style.left = t.el.offsetLeft + (t.shift || 0) + 'px';
     rec.hl.style.width = t.el.offsetWidth + 'px';
   }
   function track() {
@@ -259,6 +223,7 @@
     actions.focusPane(pane.id);
     if (kind === 'term' && has('term')) return actions.addTerminal();
     if (kind === 'browser' && has('browser')) return actions.addBrowser();
+    if (kind === 'editor') return actions.openFile('README.md');
     if (kind === 'agent') {
       // a second agent tab shows a workspace that is not on screen yet
       const shown = (wsId) => s.panes.some((p) => p.tabs.some((t) => t.kind === 'agent' && (t.ws || s.workspaceId) === wsId));
@@ -286,6 +251,188 @@
       placeMenu(rec);
     } else if (!open && rec.menu) { rec.menu.remove(); rec.menu = null; }
     rec.el.classList.toggle('st-has-menu', open);
+  }
+
+  // ---------- tab drag and drop ----------
+  // Drag a tab to reorder it, move it to another pane's strip or body, or drop it on a pane's edge to split that pane.
+  const DRAG_START = 5, EDGE = 0.28, GAP = 18;
+  function armTabDrag(e, paneId, tabId) {
+    if (e.button !== 0 || dnd || e.target.closest('.st-tab-btn')) return; // close and harness buttons are not drag handles
+    const x0 = e.clientX, y0 = e.clientY;
+    const move = (ev) => {
+      if (dnd) return moveTabDrag(ev);
+      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_START * WS.scale()) return;
+      beginTabDrag(paneId, tabId, x0, y0);
+      if (dnd) moveTabDrag(ev); else stop();
+    };
+    const up = () => { stop(); if (dnd) endTabDrag(true); };
+    const key = (ev) => { if (ev.key === 'Escape' && dnd) { ev.preventDefault(); ev.stopPropagation(); stop(); endTabDrag(false); } };
+    const cancel = () => { stop(); if (dnd) endTabDrag(false); };
+    function stop() {
+      removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true);
+      removeEventListener('pointercancel', cancel, true); removeEventListener('keydown', key, true);
+    }
+    addEventListener('pointermove', move, true); addEventListener('pointerup', up, true);
+    addEventListener('pointercancel', cancel, true); addEventListener('keydown', key, true);
+  }
+  function beginTabDrag(paneId, tabId, x0, y0) {
+    const rec = paneRecs.get(paneId); const t = rec && rec.tabs.get(tabId);
+    if (!t || sel.solo(store.get())) return;
+    const sc = WS.scale() || 1;
+    const tr = t.el.getBoundingClientRect();
+    const body = t.el.cloneNode(true);
+    body.className = 'st-ghost-in';
+    body.removeAttribute('data-tab-id');
+    body.querySelectorAll('button').forEach((b) => { b.tabIndex = -1; b.removeAttribute('data-menu'); });
+    const ghost = h('div', { class: 'st-ghost', 'aria-hidden': 'true' }, body);
+    ghost.inert = true;
+    root.append(ghost);
+    dnd = { tabId, paneId, t, rec, ghost, gx: 0, gy: 0, offX: (x0 - tr.left) / sc, offY: (y0 - tr.top) / sc, target: null, anim: null, zoneShown: false };
+    // the slot it leaves collapses
+    t.el.classList.add('st-anim', 'st-src');
+    if (t.el.animate) {
+      const cs = getComputedStyle(t.el);
+      dnd.anim = t.el.animate([
+        { width: t.el.offsetWidth + 'px', paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight, marginLeft: cs.marginLeft, opacity: 1 },
+        { width: '0px', paddingLeft: '0px', paddingRight: '0px', marginLeft: '0px', opacity: 0 }], { duration: motion() ? 200 : 1, easing: EASE, fill: 'forwards' });
+    }
+    if (rec.active === tabId) rec.el.classList.add('st-src-active');
+    root.classList.add('st-dnd');
+    startTrack();
+    // swallow the click that follows the drag so the tab is not also activated
+    const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    addEventListener('click', eat, true);
+    dnd.uneat = () => setTimeout(() => removeEventListener('click', eat, true), 0);
+  }
+  function placeGhost(e) {
+    const sc = WS.scale() || 1; const rr = root.getBoundingClientRect();
+    dnd.gx = (e.clientX - rr.left) / sc - dnd.offX;
+    dnd.gy = (e.clientY - rr.top) / sc - dnd.offY;
+    dnd.ghost.style.transform = 'translate(' + dnd.gx.toFixed(1) + 'px,' + dnd.gy.toFixed(1) + 'px)';
+  }
+  // What is under the pointer: { paneId, zone:'strip', index } | { paneId, zone:'center'|'left'|'right'|'top'|'bottom' } | null
+  function hitTest(e) {
+    const s = store.get(); const sc = WS.scale() || 1;
+    const x = e.clientX, y = e.clientY;
+    for (const rec of paneRecs.values()) {
+      const pr = rec.el.getBoundingClientRect();
+      if (x < pr.left || x > pr.right || y < pr.top || y > pr.bottom) continue;
+      const pane = sel.pane(s, rec.id); if (!pane) return null;
+      const br = rec.body.getBoundingClientRect();
+      if (y < br.top) { // the strip: insert before the first tab whose middle is right of the pointer
+        const sl = rec.tabsEl.getBoundingClientRect().left;
+        let index = 0;
+        pane.tabs.forEach((tab) => {
+          if (tab.id === dnd.tabId) return;
+          const t = rec.tabs.get(tab.id);
+          if (t && x > sl + (t.el.offsetLeft + t.el.offsetWidth / 2) * sc) index++;
+        });
+        return { paneId: rec.id, zone: 'strip', index };
+      }
+      const own = rec.id === dnd.paneId;
+      if (own && pane.tabs.length === 1) return null; // its own only tab: nothing to do here
+      const fx = (x - br.left) / (br.width || 1), fy = (y - br.top) / (br.height || 1);
+      const d = { left: fx, right: 1 - fx, top: fy, bottom: 1 - fy };
+      const side = Object.keys(d).reduce((a, b) => (d[b] < d[a] ? b : a));
+      if (d[side] < EDGE) return { paneId: rec.id, zone: side };
+      return own ? null : { paneId: rec.id, zone: 'center' };
+    }
+    return null;
+  }
+  function clearStripTarget() {
+    paneRecs.forEach((rec) => {
+      rec.mark.classList.remove('st-on');
+      rec.add.style.transform = '';
+      rec.tabs.forEach((t) => { if (t.shift) { t.shift = 0; t.el.style.transform = ''; } });
+      rec.hlKey = ''; syncHl(rec);
+    });
+  }
+  function showTarget(target) {
+    const prev = dnd.target;
+    const same = prev && target && prev.paneId === target.paneId && prev.zone === target.zone && prev.index === target.index;
+    dnd.target = target;
+    if (same || (!prev && !target)) return;
+    clearStripTarget();
+    if (!target || target.zone === 'strip') { dropEl.classList.remove('st-on'); dnd.zoneShown = false; }
+    if (!target) return;
+    const rec = paneRecs.get(target.paneId); const s = store.get(); const pane = sel.pane(s, target.paneId);
+    const sc = WS.scale() || 1;
+    if (target.zone === 'strip') { // neighbours slide apart around an insertion marker
+      let i = 0, at = null, end = 0;
+      pane.tabs.forEach((tab) => {
+        if (tab.id === dnd.tabId) return;
+        const t = rec.tabs.get(tab.id); if (!t) return;
+        if (i >= target.index) { if (at == null) at = t.el.offsetLeft; t.shift = GAP; t.el.style.transform = 'translateX(' + GAP + 'px)'; }
+        end = t.el.offsetLeft + t.el.offsetWidth;
+        i++;
+      });
+      rec.add.style.transform = 'translateX(' + GAP + 'px)';
+      rec.mark.style.left = (at == null ? end + 6 : at) + GAP / 2 - 1 + 'px';
+      rec.mark.classList.add('st-on');
+      rec.hlKey = ''; syncHl(rec);
+      return;
+    }
+    // a body zone: the half nearest that edge, or the whole body for "move into this pane"
+    const rr = root.getBoundingClientRect(); const br = rec.body.getBoundingClientRect();
+    let x = (br.left - rr.left) / sc, y = (br.top - rr.top) / sc, w = br.width / sc, ht = br.height / sc;
+    if (target.zone === 'left' || target.zone === 'right') { if (target.zone === 'right') x += w / 2; w /= 2; }
+    if (target.zone === 'top' || target.zone === 'bottom') { if (target.zone === 'bottom') y += ht / 2; ht /= 2; }
+    const st = dropEl.style;
+    if (!dnd.zoneShown) dropEl.classList.add('st-noanim'); // appear in place, then glide between zones
+    st.left = x + 4 + 'px'; st.top = y + 4 + 'px'; st.width = Math.max(0, w - 8) + 'px'; st.height = Math.max(0, ht - 8) + 'px';
+    if (!dnd.zoneShown) { void dropEl.offsetWidth; dropEl.classList.remove('st-noanim'); }
+    dropEl.dataset.zone = target.zone;
+    dropEl.classList.add('st-on');
+    dnd.zoneShown = true;
+  }
+  function moveTabDrag(e) {
+    placeGhost(e);
+    showTarget(hitTest(e));
+  }
+  // The ghost flies to wherever the tab ended up (its new slot, or back home), then fades.
+  function landGhost(d, getEl) {
+    const ghost = d.ghost;
+    if (!motion()) { ghost.remove(); return; }
+    ghost.classList.add('st-landing');
+    const t0 = performance.now(); let gx = d.gx, gy = d.gy;
+    const tick = (now) => {
+      const el = getEl(); const k = (now - t0) / 260;
+      if (el && el.isConnected && k < 1) {
+        const sc = WS.scale() || 1; const rr = root.getBoundingClientRect(); const r = el.getBoundingClientRect();
+        gx += ((r.left - rr.left) / sc - gx) * 0.26; gy += ((r.top - rr.top) / sc - gy) * 0.26;
+        ghost.style.transform = 'translate(' + gx.toFixed(1) + 'px,' + gy.toFixed(1) + 'px)';
+        requestAnimationFrame(tick);
+      } else { ghost.classList.add('st-gone'); setTimeout(() => ghost.remove(), 140); }
+    };
+    requestAnimationFrame(tick);
+  }
+  function endTabDrag(drop, hard) {
+    const d = dnd; if (!d) return;
+    const target = drop ? d.target : null;
+    clearStripTarget();
+    dnd = null;
+    dropEl.classList.remove('st-on');
+    root.classList.remove('st-dnd');
+    d.rec.el.classList.remove('st-src-active');
+    if (d.uneat) d.uneat();
+    const restore = () => { // the tab's own element comes back (cancel, or a reorder inside its strip)
+      if (d.anim) d.anim.cancel();
+      d.t.el.classList.remove('st-anim', 'st-src');
+      if (d.t.el.isConnected) growTab(d.t.el, true);
+    };
+    if (hard) { if (d.anim) d.anim.cancel(); d.t.el.classList.remove('st-anim', 'st-src'); d.ghost.remove(); return; }
+    const find = () => { for (const rec of paneRecs.values()) { const t = rec.tabs.get(d.tabId); if (t) return t.el; } return null; };
+    if (!target) { restore(); startTrack(); landGhost(d, find); return; }
+    if (target.zone === 'strip') actions.moveTab(d.tabId, target.paneId, target.index);
+    else if (target.zone === 'center') actions.moveTab(d.tabId, target.paneId);
+    else actions.splitPane(target.paneId, target.zone, d.tabId);
+    // the store notifies in a microtask; by the next one the stage has rendered the result
+    queueMicrotask(() => queueMicrotask(() => {
+      const el = find();
+      if (el === d.t.el) restore(); else d.t.el.classList.remove('st-src');
+      startTrack();
+      landGhost(d, find);
+    }));
   }
 
   // ---------- views ----------
@@ -335,17 +482,16 @@
 
   // ---------- render ----------
   function clearAll() {
+    if (dnd) endTabDrag(false, true);
     Array.from(views.keys()).forEach(destroyView);
     paneRecs.forEach((rec) => { if (rec.ro) rec.ro.disconnect(); rec.el.remove(); });
     paneRecs.clear();
     handleEls.forEach((rec) => rec.el.remove());
     handleEls.clear();
-    rects = null; rectsLayout = null;
   }
   function render(s) {
     if (s.repo !== repo) { clearAll(); repo = s.repo; }
     if (!s.repo) return;
-    if (rectsLayout !== s.layout + '/' + s.panes.length) resetRects(s);
     const solo = sel.solo(s);
     const multi = s.panes.length > 1;
     const liveTabs = new Set();
@@ -371,8 +517,8 @@
     paneRecs.forEach((rec) => { if (!s.panes.some((p) => p.id === rec.id)) dropPane(rec); });
     Array.from(views.keys()).forEach((id) => { if (!liveTabs.has(id)) destroyView(id); });
 
-    layoutPanes();
-    renderHandles();
+    layoutPanes(s);
+    renderHandles(s);
     paneRecs.forEach((rec) => {
       if (!rec.fresh) return;
       // first paint of a pane: place the highlight without sliding in from the corner
@@ -390,7 +536,8 @@
       root.classList.add('st-stage');
       panesEl = h('div', { class: 'st-panes' });
       handlesEl = h('div', { class: 'st-handles' });
-      root.append(panesEl, handlesEl);
+      dropEl = h('div', { class: 'st-drop', 'aria-hidden': 'true' });
+      root.append(panesEl, handlesEl, dropEl);
       store.subscribe(render);
       render(store.get());
       const again = () => { paneRecs.forEach((rec) => { rec.hlKey = ''; syncHl(rec); if (rec.menu) placeMenu(rec); }); };

@@ -6,7 +6,7 @@
 //! the root: `..`, absolute paths and symlinks that lead out are all refused.
 //! See `paths.rs` for how that is enforced.
 
-mod paths;
+pub(crate) mod paths;
 
 #[cfg(test)]
 mod tests;

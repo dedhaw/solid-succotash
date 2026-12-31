@@ -59,6 +59,16 @@
     cols3: [[0, 0, 1 / 3, 1], [1 / 3, 0, 1 / 3, 1], [2 / 3, 0, 1 / 3, 1]],
     grid: [[0, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]],
   };
+  // The same presets as split trees over pane indices: a number is a pane, [dir, ratio, a, b] is a split.
+  const LAYOUT_TREES = {
+    single: 0,
+    cols2: ['row', 0.5, 0, 1],
+    rows2: ['col', 0.5, 0, 1],
+    left1right2: ['row', 0.5, 0, ['col', 0.5, 1, 2]],
+    top2bottom1: ['col', 0.58, ['row', 0.5, 0, 1], 2],
+    cols3: ['row', 1 / 3, 0, ['row', 0.5, 1, 2]],
+    grid: ['row', 0.5, ['col', 0.5, 0, 1], ['col', 0.5, 2, 3]],
+  };
   const LAYOUT_LABELS = { single: 'Single', cols2: 'Side by side', rows2: 'Top and bottom', left1right2: 'One left, two right', top2bottom1: 'Two on top, one below', cols3: 'Three columns', grid: 'Two by two' };
   const FILES = [
     { name: 'app', dir: true, open: true, kids: [
@@ -116,13 +126,16 @@
         fix: [{ path: 'lib/auth.ts', add: 9, del: 4 }],
         chore: [{ path: 'package.json', add: 14, del: 14 }],
       },
-      layout: 'single',
+      layout: 'single', // the preset last applied with setLayout, or 'custom' once a drag changed the tree
+      // how the panes tile the stage: { type:'pane', id } or { id, type:'split', dir:'row'|'col', ratio, a, b }
+      // (row = a left of b, col = a above b; ratio is a's share, 0.2..0.8)
+      tree: { type: 'pane', id: 'p1' },
       panes: [{ id: 'p1', tabs: [{ id: 't1', kind: 'agent', ws: null }], active: 't1' }],
       focusedPane: 'p1',
       terminals: [{ id: 'term1', title: 'Terminal 1', sub: 'zsh' }],
       browsers: [{ id: 'web1', title: 'localhost:3000', sub: 'storefront' }],
       trayTab: 'files', // files | agents | changes
-      menu: null, // one open menu/popover at a time: 'repo' | 'layout' | 'attention' | 'harness:<tabId>' | 'pills:<tabId>' | 'newtab:<paneId>' | null
+      menu: null, // one open menu/popover at a time: 'repo' | 'attention' | 'harness:<tabId>' | 'pills:<tabId>' | 'newtab:<paneId>' | null
       confirm: null, // { title, body, confirmLabel, onConfirm } modal
       toasts: [], // { id, text }
       pills: ['ox', 'model', 'usage', 'git', 'ci', 'node'], // order; the first pillsShown are pills, the rest stack as circles
@@ -149,6 +162,46 @@
     },
   };
 
+  // ---------- split tree ----------
+  function walk(n, r, fn) {
+    if (!n) return;
+    fn(n, r);
+    if (n.type !== 'split') return;
+    const [x, y, w, h] = r;
+    if (n.dir === 'row') { walk(n.a, [x, y, w * n.ratio, h], fn); walk(n.b, [x + w * n.ratio, y, w * (1 - n.ratio), h], fn); }
+    else { walk(n.a, [x, y, w, h * n.ratio], fn); walk(n.b, [x, y + h * n.ratio, w, h * (1 - n.ratio)], fn); }
+  }
+  // where a node sits: { node, parent, key } (parent null = the root)
+  function locate(match, n, parent, key) {
+    n = n || state.tree;
+    if (match(n)) return { node: n, parent: parent || null, key: key || null };
+    if (n.type !== 'split') return null;
+    return locate(match, n.a, n, 'a') || locate(match, n.b, n, 'b');
+  }
+  const locatePane = (paneId) => locate((n) => n.type === 'pane' && n.id === paneId);
+  function swapNode(loc, next) { if (loc.parent) loc.parent[loc.key] = next; else state.tree = next; }
+  // Drop a pane: its sibling takes the space of the split they shared.
+  function removePane(paneId) {
+    const loc = locatePane(paneId);
+    if (!loc || !loc.parent) return;
+    const sibling = loc.parent[loc.key === 'a' ? 'b' : 'a'];
+    swapNode(locate((n) => n === loc.parent), sibling);
+    state.panes = state.panes.filter((p) => p.id !== paneId);
+    if (state.focusedPane === paneId) state.focusedPane = state.panes[0].id;
+  }
+  const clampRatio = (r) => Math.max(0.2, Math.min(0.8, +r || 0.5));
+  const treeChanged = () => { state.layout = state.tree.type === 'pane' ? 'single' : 'custom'; };
+  function buildTree(spec) {
+    if (typeof spec === 'number') return { type: 'pane', id: state.panes[spec].id };
+    return { id: id('s'), type: 'split', dir: spec[0], ratio: spec[1], a: buildTree(spec[2]), b: buildTree(spec[3]) };
+  }
+  // take a tab out of its pane, keeping the pane's active tab valid (the pane may be left empty)
+  function detach(pane, tab) {
+    const i = pane.tabs.indexOf(tab);
+    pane.tabs.splice(i, 1);
+    if (pane.active === tab.id && pane.tabs.length) pane.active = pane.tabs[Math.max(0, i - 1)].id;
+  }
+
   // ---------- derived ----------
   const sel = (WS.sel = {
     ws: (s, wsId) => s.workspaces.find((w) => w.id === (wsId || s.workspaceId)) || s.workspaces[0],
@@ -160,16 +213,29 @@
       if (tab.kind === 'agent') return sel.tabWs(s, tab).harness;
       if (tab.kind === 'term') return (s.terminals.find((t) => t.id === tab.ref) || {}).title || 'Terminal';
       if (tab.kind === 'browser') return (s.browsers.find((b) => b.id === tab.ref) || {}).title || 'Browser';
+      if (tab.kind === 'editor') return String(tab.ref || 'Untitled').split('/').pop();
       return 'Diagrams';
     },
     // one pane holding one tab: draw it with no tab strip
     solo: (s) => s.panes.length === 1 && s.panes[0].tabs.length === 1,
     // the right Environment tray shows only for a single pane whose active tab is an agent
-    trayVisible: (s) => !!s.repo && s.panes.length === 1 && sel.activeTab(s.panes[0]).kind === 'agent',
+    trayVisible: (s) => !!s.repo && s.panes.length === 1 && /^(agent|editor)$/.test(sel.activeTab(s.panes[0]).kind),
     attention: (s) => s.workspaces.filter((w) => w.status === 'needs').map((w) => {
       const a = (s.chats[w.id] || []).find((m) => m.type === 'approval' && m.state === 'pending');
       return { wsId: w.id, branch: w.branch, harness: w.harness, title: a ? a.title : w.harness + ' needs you', detail: a ? a.cmd : '' };
     }),
+    // pane id -> [x, y, w, h] as fractions of the stage, from the split tree
+    paneRects(s) {
+      const out = {};
+      walk(s.tree, [0, 0, 1, 1], (n, r) => { if (n.type === 'pane') out[n.id] = r; });
+      return out;
+    },
+    // every split, for the drag handles: rect is the area the split divides
+    splits(s) {
+      const out = [];
+      walk(s.tree, [0, 0, 1, 1], (n, r) => { if (n.type === 'split') out.push({ id: n.id, dir: n.dir, ratio: n.ratio, rect: r }); });
+      return out;
+    },
     statusColor: (status) => ({ working: '#ffb3c1', needs: '#d0a868', done: '#6f685c', idle: null }[status]),
   });
 
@@ -229,6 +295,7 @@
     if (kind === 'agent') t.ws = (opts && opts.ws) || null;
     if (kind === 'term') t.ref = (opts && opts.ref) || state.terminals[0].id;
     if (kind === 'browser') t.ref = (opts && opts.ref) || state.browsers[0].id;
+    if (kind === 'editor') { t.ref = (opts && opts.ref) || 'README.md'; t.dirty = false; } // ref = repo-relative file path
     return t;
   }
   function findTab(pred) {
@@ -278,6 +345,7 @@
 
     // ----- layout, panes, tabs -----
     setLayout(name) {
+      if (!LAYOUTS[name]) return;
       const n = LAYOUTS[name].length;
       while (state.panes.length > n) { // merge the extra panes' tabs into the last pane kept
         const extra = state.panes.pop();
@@ -291,6 +359,7 @@
         state.panes.push({ id: id('p'), tabs: [t], active: t.id });
       }
       state.layout = name;
+      state.tree = buildTree(LAYOUT_TREES[name]);
       if (!sel.pane(state, state.focusedPane)) state.focusedPane = state.panes[0].id;
       state.menu = null;
       notify();
@@ -300,7 +369,7 @@
     // Open a tab of this kind in the focused pane, or jump to it if it is already open. opts: { ref, ws, paneId }
     openTab(kind, opts) {
       opts = opts || {};
-      const hit = findTab((t) => t.kind === kind && (kind === 'agent' ? (t.ws || null) === (opts.ws || null) : kind === 'draw' || t.ref === (opts.ref || t.ref)));
+      const hit = findTab((t) => t.kind === kind && (kind === 'agent' ? (t.ws || null) === (opts.ws || null) : kind === 'draw' || (kind === 'editor' ? t.ref === (opts.ref || 'README.md') : t.ref === (opts.ref || t.ref))));
       if (hit) { hit.pane.active = hit.tab.id; state.focusedPane = hit.pane.id; }
       else { const p = sel.pane(state, opts.paneId || state.focusedPane) || state.panes[0]; const t = newTab(kind, opts); p.tabs.push(t); p.active = t.id; state.focusedPane = p.id; }
       state.menu = null;
@@ -311,13 +380,64 @@
       const i = p.tabs.findIndex((t) => t.id === tabId); if (i < 0) return;
       p.tabs.splice(i, 1);
       if (p.tabs.length) { if (p.active === tabId) p.active = p.tabs[Math.max(0, i - 1)].id; }
-      else if (state.panes.length > 1) {
-        state.panes = state.panes.filter((x) => x !== p);
-        state.layout = { 3: 'left1right2', 2: 'cols2', 1: 'single' }[state.panes.length];
-        if (state.focusedPane === p.id) state.focusedPane = state.panes[0].id;
-      } else { const t = newTab('agent'); p.tabs.push(t); p.active = t.id; } // never empty
+      else if (state.panes.length > 1) { removePane(p.id); treeChanged(); } // its sibling takes the space
+      else { const t = newTab('agent'); p.tabs.push(t); p.active = t.id; } // never empty
       notify();
     },
+    // Move a tab to another pane, or reorder it in its own. index counts the target pane's tabs WITHOUT the moved tab
+    // (omit it to append). A source pane left empty is removed and its sibling takes its space.
+    moveTab(tabId, toPaneId, index) {
+      const hit = findTab((t) => t.id === tabId); const to = sel.pane(state, toPaneId);
+      if (!hit || !to) return;
+      const from = hit.pane;
+      if (from === to) {
+        const rest = from.tabs.filter((t) => t !== hit.tab);
+        const i = index == null ? rest.length : Math.max(0, Math.min(rest.length, +index));
+        rest.splice(i, 0, hit.tab);
+        from.tabs = rest;
+      } else {
+        detach(from, hit.tab);
+        const i = index == null ? to.tabs.length : Math.max(0, Math.min(to.tabs.length, +index));
+        to.tabs.splice(i, 0, hit.tab);
+        to.active = hit.tab.id;
+        if (!from.tabs.length) { removePane(from.id); treeChanged(); }
+      }
+      state.focusedPane = to.id;
+      state.menu = null;
+      notify();
+    },
+    // Split a pane: the tab leaves its pane and opens in a new pane on that side of the target (left|right|top|bottom).
+    // Splitting a pane with its own only tab changes nothing.
+    splitPane(targetPaneId, side, tabId) {
+      const hit = findTab((t) => t.id === tabId); const target = sel.pane(state, targetPaneId);
+      if (!hit || !target || !/^(left|right|top|bottom)$/.test(side)) return;
+      const from = hit.pane;
+      if (from === target && from.tabs.length === 1) return;
+      detach(from, hit.tab);
+      const pane = { id: id('p'), tabs: [hit.tab], active: hit.tab.id };
+      state.panes.push(pane);
+      const loc = locatePane(target.id);
+      const fresh = { type: 'pane', id: pane.id };
+      const first = side === 'left' || side === 'top';
+      swapNode(loc, { id: id('s'), type: 'split', dir: side === 'left' || side === 'right' ? 'row' : 'col', ratio: 0.5, a: first ? fresh : loc.node, b: first ? loc.node : fresh });
+      if (!from.tabs.length) removePane(from.id);
+      state.focusedPane = pane.id;
+      state.menu = null;
+      treeChanged();
+      notify();
+    },
+    setSplitRatio(splitId, ratio) {
+      const loc = locate((n) => n.type === 'split' && n.id === splitId);
+      if (!loc) return;
+      const r = clampRatio(ratio);
+      if (r === loc.node.ratio) return;
+      loc.node.ratio = r;
+      state.layout = 'custom';
+      notify();
+    },
+    // Open a file in an editor tab (or jump to the tab already showing it). path is repo-relative.
+    openFile(path) { A.openTab('editor', { ref: path || 'README.md' }); },
+    setTabDirty(tabId, dirty) { const hit = findTab((t) => t.id === tabId); if (hit && !!hit.tab.dirty !== !!dirty) { hit.tab.dirty = !!dirty; notify(); } },
     addTerminal() { const n = state.terminals.length + 1; const t = { id: id('term'), title: 'Terminal ' + n, sub: 'zsh' }; state.terminals.push(t); A.openTab('term', { ref: t.id }); },
     addBrowser() { const b = { id: id('web'), title: 'New tab', sub: 'about:blank' }; state.browsers.push(b); A.openTab('browser', { ref: b.id }); },
     setBrowserTitle(ref, title, sub) { const b = state.browsers.find((x) => x.id === ref); if (b) { b.title = title; if (sub != null) b.sub = sub; notify(); } },

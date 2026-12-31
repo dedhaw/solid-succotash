@@ -1,5 +1,5 @@
-//! Agent providers (Claude Code, Codex, Gemini, opencode, user-defined) and
-//! the sessions started with them.
+//! Agent providers (Claude Code, Codex, Gemini, opencode, Antigravity,
+//! user-defined) and the sessions started with them.
 //!
 //! - **Providers** are data ([`providers::ProviderDef`]): detection, sign-in
 //!   and session start are all "run this binary with these arguments".
@@ -13,9 +13,11 @@
 //!   permission requests and a status. Only some providers can.
 //!
 //! Credentials: this module never reads, stores, logs or returns a provider
-//! credential. Sign-in runs the provider's own login command in a terminal the
-//! user completes it in, and sign-in status is the exit code of the provider's
-//! own status command with its output discarded.
+//! credential. Sign-in and sign-out run the provider's own login and logout
+//! commands in a terminal the user completes them in, and sign-in status is the
+//! exit code of the provider's own status command with its output discarded.
+//! Signing out deletes nothing itself: whatever is removed, the provider's own
+//! command removes.
 
 pub mod chat;
 pub mod providers;
@@ -166,6 +168,7 @@ impl Service {
             version,
             auth,
             can_login: definition.login_args.is_some(),
+            can_logout: definition.logout_args.is_some(),
             builtin: definition.builtin,
             chat: self.chat.supports(&definition.id, definition.builtin),
             id: definition.id,
@@ -188,21 +191,45 @@ impl Service {
     /// completes it. Nothing about the result passes through this service.
     pub async fn login(&self, provider_id: &str) -> Result<LoginStarted> {
         let provider = self.definition(provider_id)?;
-        let Some(login_args) = provider.login_args.clone() else {
+        let args = provider.login_args.clone();
+        self.account_command(&provider, args, "sign-in", "Sign in to")
+            .await
+    }
+
+    /// Starts the provider's own sign-out command in a terminal. This service
+    /// deletes nothing itself and never opens a credential file: whatever is
+    /// removed, the provider's command removes.
+    pub async fn logout(&self, provider_id: &str) -> Result<LoginStarted> {
+        let provider = self.definition(provider_id)?;
+        let args = provider.logout_args.clone();
+        self.account_command(&provider, args, "sign-out", "Sign out of")
+            .await
+    }
+
+    /// Runs one of the provider's own account commands in a terminal titled
+    /// `<title_prefix> <provider name>`, started in the home directory.
+    async fn account_command(
+        &self,
+        provider: &ProviderDef,
+        args: Option<Vec<String>>,
+        what: &str,
+        title_prefix: &str,
+    ) -> Result<LoginStarted> {
+        let Some(args) = args else {
             return Err(Error::Invalid(format!(
-                "{} has no sign-in command configured",
+                "{} has no {what} command configured",
                 provider.name
             )));
         };
-        let program = self.installed_program(&provider)?;
+        let program = self.installed_program(provider)?;
         let terminal_id = self
             .spawner
             .spawn(SpawnRequest {
                 cwd: dirs::home_dir().unwrap_or_else(|| self.ctx.data_dir.clone()),
                 program,
-                args: login_args,
+                args,
                 env: self.runner.env(),
-                title: Some(format!("Sign in to {}", provider.name)),
+                title: Some(format!("{title_prefix} {}", provider.name)),
             })
             .await?;
         Ok(LoginStarted { terminal_id })

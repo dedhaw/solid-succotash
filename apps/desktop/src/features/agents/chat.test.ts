@@ -258,6 +258,7 @@ describe("providerSupportsChat", () => {
     version: null,
     auth: "unknown",
     can_login: true,
+    can_logout: true,
     builtin: true,
   };
 

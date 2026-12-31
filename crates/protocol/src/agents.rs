@@ -29,6 +29,9 @@ pub struct Provider {
     pub auth: AuthStatus,
     /// True when `POST /api/agents/providers/{id}/login` can start a sign-in.
     pub can_login: bool,
+    /// True when `POST /api/agents/providers/{id}/logout` can start a sign-out.
+    #[serde(default)]
+    pub can_logout: bool,
     /// False for providers the user defined in `agents/providers.toml`.
     pub builtin: bool,
     /// True when `POST /api/agents/chats` can run this provider as a structured
@@ -79,8 +82,8 @@ pub struct StartSession {
     pub title: Option<String>,
 }
 
-/// Response of `POST /api/agents/providers/{id}/login`: the terminal in which
-/// the provider's own sign-in flow is running.
+/// Response of `POST /api/agents/providers/{id}/login` and `.../logout`: the
+/// terminal in which the provider's own sign-in or sign-out command is running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginStarted {
     pub terminal_id: String,
@@ -387,6 +390,16 @@ mod tests {
                 "started_at_ms": 7,
             })
         );
+    }
+
+    #[test]
+    fn a_provider_from_a_daemon_without_sign_out_cannot_sign_out() {
+        let provider: Provider = serde_json::from_str(
+            r#"{ "id": "claude", "name": "Claude Code", "installed": true,
+                 "version": null, "auth": "unknown", "can_login": true, "builtin": true }"#,
+        )
+        .unwrap();
+        assert!(!provider.can_logout);
     }
 
     #[test]

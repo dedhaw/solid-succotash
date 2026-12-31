@@ -18,6 +18,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/providers", get(providers))
         .route("/providers/{id}/login", post(login))
+        .route("/providers/{id}/logout", post(logout))
         .route("/sessions", get(sessions).post(start))
         .route("/sessions/{id}", delete(forget))
         .route("/chats", get(chats).post(start_chat))
@@ -46,6 +47,13 @@ async fn login(
     Path(id): Path<String>,
 ) -> ApiResult<Json<LoginStarted>> {
     Ok(Json(core.agents.login(&id).await?))
+}
+
+async fn logout(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<LoginStarted>> {
+    Ok(Json(core.agents.logout(&id).await?))
 }
 
 async fn sessions(State(core): State<AppState>) -> Json<Vec<Session>> {
