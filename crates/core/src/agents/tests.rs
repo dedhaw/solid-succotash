@@ -1815,6 +1815,25 @@ async fn opencode_gets_its_model_in_the_environment_at_the_start_and_after_a_res
 }
 
 #[tokio::test]
+async fn claude_code_that_was_never_used_comes_back_afresh() {
+    let fx = Fixture::new(all_installed());
+    let used = fx.start_in("claude", "wt-a").await;
+    fx.start_in("claude", "wt-b").await;
+    let home = fx.root().join("home");
+    let name = used
+        .worktree
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "-");
+    let kept = home.join(".claude/projects").join(name);
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("1.jsonl"), "{}").unwrap();
+
+    let fx = fx.restart(all_installed().home(home));
+    let respawns = fx.spawner.respawns();
+    assert_eq!(respawns[0].1.args, ["--continue"]);
+    assert!(respawns[1].1.args.is_empty());
+}
+
+#[tokio::test]
 async fn antigravity_comes_back_in_its_folders_own_conversation_or_afresh() {
     let fx = Fixture::new(all_installed());
     let used = fx.start_in("agy", "wt-a").await;

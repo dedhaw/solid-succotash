@@ -204,6 +204,14 @@ back in another project's. The daemon looks the directory up in `agy`'s own
 `--conversation <id>`; when exactly that directory is not in it, or the file
 cannot be read, the agent starts afresh (`agents/antigravity.rs`).
 
+**Claude Code that was never used starts afresh.** `claude --continue` in a
+directory without a conversation prints "No conversation found to continue"
+and exits 1 (2.1.352). So `--continue` is left out when Claude Code clearly
+keeps none for that directory: no `.jsonl` in
+`~/.claude/projects/<directory, every character but letters and digits as ->`
+(or under `CLAUDE_CONFIG_DIR`). In doubt it is passed, as before: an unusual
+or very long path, or no `projects` folder (`agents/claude_code.rs`).
+
 Resume arguments continue "the most recent conversation in this directory",
 which is what each CLI offers without knowing its own conversation id. Two
 sessions of the same provider in the same worktree therefore both continue the
@@ -1692,7 +1700,7 @@ handling are shared and need no change.
 
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
-| `claude` | `claude` | `claude -- <prompt>` | `claude --continue` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
+| `claude` | `claude` | `claude -- <prompt>` | `claude --continue`, or afresh | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
 | `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | no |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
 | `opencode` | `opencode --standalone` | `opencode --standalone --prompt <prompt>` | `opencode --standalone --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
@@ -1770,9 +1778,8 @@ What was checked, and what was not:
   unless `--all`), `opencode --continue` ("Continue the last session") and
   `agy --conversation` ("Resume a previous conversation by ID").
   `opencode --continue` was run in a directory with no session and started a
-  new one, and so does `codex resume --last`. `claude --continue` prints "No
-  conversation found to continue" and exits 1, so a Claude Code agent that was
-  never used shows as failed after the restart (issue #207).
+  new one, and so does `codex resume --last`. `claude --continue` exits 1, so it is not
+  passed there.
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
 - A one-word prompt that is also a subcommand name (for example `update`) may

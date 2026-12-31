@@ -61,9 +61,9 @@ pub struct ProviderDef {
     /// starting a new one. Used to bring a session back after the daemon
     /// restarted. `None`: the tool is started afresh then.
     pub resume_args: Option<Vec<String>>,
-    /// `resume_args` end with a flag that takes the conversation's id, which
-    /// has to be looked up. Without one the session is started afresh.
-    pub resume_by_id: bool,
+    /// How to tell which conversation a directory has, before `resume_args`
+    /// are used.
+    pub conversations: Conversations,
     /// Arguments that start the tool's own sign-in flow. `None`: no sign-in.
     pub login_args: Option<Vec<String>>,
     /// Arguments that start the tool's own sign-out command. `None`: no
@@ -86,6 +86,30 @@ pub struct ProviderDef {
     /// not have it: ask [`super::CommandRunner::knows_flag`] first.
     pub own_server_flag: Option<String>,
     pub builtin: bool,
+}
+
+/// What is known of where a tool keeps its conversations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conversations {
+    /// Nothing, and the tool copes by itself when there is none.
+    Unknown,
+    /// See `claude_code.rs`: whether there is one.
+    ClaudeCode,
+    /// See `antigravity.rs`: the id of the last one, which follows
+    /// `resume_args`.
+    Antigravity,
+}
+
+/// How a session comes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resume {
+    /// With the most recent conversation of its directory, for a provider
+    /// that can.
+    Latest,
+    /// With the conversation of this id.
+    Conversation(String),
+    /// With a new one: there is none to carry on.
+    Afresh,
 }
 
 /// How a model id reaches an interactive session.
@@ -164,20 +188,19 @@ impl ProviderDef {
     /// one in the same directory stopped, for a provider that can; otherwise
     /// for a new session, with `model` if there is one. Never includes a
     /// prompt: handing the original one over again would make the agent do
-    /// the work twice. `conversation`: the id that was found, for a provider
-    /// with [`ProviderDef::resume_by_id`].
+    /// the work twice.
     pub fn resume_session_args(
         &self,
         model: Option<&str>,
         own_server: bool,
-        conversation: Option<&str>,
+        resume: &Resume,
     ) -> Vec<String> {
         let mut args = self.base_args(own_server);
-        if !self.resume_by_id || conversation.is_some() {
+        if *resume != Resume::Afresh {
             args.extend(self.resume_args.iter().flatten().cloned());
         }
-        if self.resume_by_id {
-            args.extend(conversation.map(str::to_string));
+        if let Resume::Conversation(id) = resume {
+            args.push(id.clone());
         }
         args.extend(self.model_args(model));
         args
@@ -209,7 +232,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             prompt: PromptStyle::PositionalAfterSeparator,
             // "Continue the most recent conversation in the current directory".
             resume_args: Some(strings(&["--continue"])),
-            resume_by_id: false,
+            conversations: Conversations::ClaudeCode,
             login_args: Some(strings(&["auth", "login"])),
             logout_args: Some(strings(&["auth", "logout"])),
             status_args: Some(strings(&["auth", "status"])),
@@ -237,7 +260,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             // "Continue the most recent session without showing the picker";
             // sessions of other directories are left out unless `--all`.
             resume_args: Some(strings(&["resume", "--last"])),
-            resume_by_id: false,
+            conversations: Conversations::Unknown,
             login_args: Some(strings(&["login"])),
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "status"])),
@@ -258,7 +281,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             prompt: PromptStyle::Flag("--prompt-interactive".into()),
             // Not installed when this was written, so no flag is confirmed.
             resume_args: None,
-            resume_by_id: false,
+            conversations: Conversations::Unknown,
             // Gemini CLI has no login subcommand: it asks the user to sign in
             // when it starts, so "sign in" just starts it.
             login_args: Some(vec![]),
@@ -280,7 +303,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             prompt: PromptStyle::Flag("--prompt".into()),
             // "Continue the last session"; starts a new one when there is none.
             resume_args: Some(strings(&["--continue"])),
-            resume_by_id: false,
+            conversations: Conversations::Unknown,
             login_args: Some(strings(&["auth", "login"])),
             // Asks which stored integration to remove.
             logout_args: Some(strings(&["auth", "logout"])),
@@ -307,7 +330,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             // "Resume a previous conversation by ID". Not `--continue`: see
             // `antigravity.rs`.
             resume_args: Some(strings(&["--conversation"])),
-            resume_by_id: true,
+            conversations: Conversations::Antigravity,
             login_args: Some(strings(&["login"])),
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "--status"])),
@@ -498,7 +521,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             args: entry.args,
             prompt,
             resume_args: entry.resume_args,
-            resume_by_id: false,
+            conversations: Conversations::Unknown,
             login_args: entry.login_args,
             logout_args: entry.logout_args,
             status_args: entry.status_args,
@@ -572,14 +595,15 @@ mod tests {
 
     #[test]
     fn resume_args_carry_on_the_last_conversation_and_never_take_a_prompt() {
-        let resume = |id: &str| def(id).resume_session_args(None, false, None);
+        let resume = |id: &str| def(id).resume_session_args(None, false, &Resume::Latest);
         assert_eq!(resume("claude"), ["--continue"]);
         assert_eq!(resume("codex"), ["resume", "--last"]);
         assert_eq!(resume("opencode"), ["--continue"]);
-        // By its id, and afresh when there is none.
-        assert!(resume("agy").is_empty());
+        let afresh = def("claude").resume_session_args(Some("m"), false, &Resume::Afresh);
+        assert_eq!(afresh, ["--model", "m"]);
+        // By its id.
         assert_eq!(
-            def("agy").resume_session_args(Some("m"), true, Some("1b2c")),
+            def("agy").resume_session_args(Some("m"), true, &Resume::Conversation("1b2c".into())),
             ["--no-server", "--conversation", "1b2c", "--model", "m"]
         );
         // Unconfirmed, so it is started afresh.
@@ -604,11 +628,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            parsed[0].resume_session_args(None, false, None),
+            parsed[0].resume_session_args(None, false, &Resume::Latest),
             ["--no-auto-commits", "--restore-chat-history"]
         );
         assert_eq!(parsed[1].resume_args, None);
-        assert!(parsed[1].resume_session_args(None, false, None).is_empty());
+        assert!(parsed[1]
+            .resume_session_args(None, false, &Resume::Latest)
+            .is_empty());
         assert!(parse_user_providers(
             "[[provider]]\nname = \"A\"\nprogram = \"a\"\nresume_args = [\"a\\u0000b\"]\n"
         )
@@ -630,11 +656,11 @@ mod tests {
             ["--model", "gemini-x", "--prompt-interactive", "fix it"]
         );
         assert_eq!(
-            def("codex").resume_session_args(Some("gpt-x"), false, None),
+            def("codex").resume_session_args(Some("gpt-x"), false, &Resume::Latest),
             ["resume", "--last", "--model", "gpt-x"]
         );
         assert_eq!(
-            def("claude").resume_session_args(Some("opus"), false, None),
+            def("claude").resume_session_args(Some("opus"), false, &Resume::Latest),
             ["--continue", "--model", "opus"]
         );
         // opencode's interactive session has no flag for it.
@@ -651,7 +677,7 @@ mod tests {
             ["--no-daemon", "--model", "gpt-x", "--", "fix it"]
         );
         assert_eq!(
-            def("codex").resume_session_args(None, true, None),
+            def("codex").resume_session_args(None, true, &Resume::Latest),
             ["--no-daemon", "resume", "--last"]
         );
         assert_eq!(
