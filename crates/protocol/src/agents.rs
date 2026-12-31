@@ -31,6 +31,10 @@ pub struct Provider {
     pub can_login: bool,
     /// False for providers the user defined in `agents/providers.toml`.
     pub builtin: bool,
+    /// True when `POST /api/agents/chats` can run this provider as a structured
+    /// chat. False: it can only run in a terminal (`POST /api/agents/sessions`).
+    #[serde(default)]
+    pub chat: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +105,259 @@ pub struct SessionFinished {
     pub exit_code: Option<i32>,
 }
 
+// ---------------------------------------------------------------------------
+// Chat sessions: an agent run as a structured conversation instead of as a
+// program in a terminal. See "Chat sessions" in `docs/features/agents.md`.
+// ---------------------------------------------------------------------------
+
+/// What a chat session is doing, from the point of view of the person using it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatStatus {
+    /// Nothing has been asked yet, or the last turn was interrupted or stopped.
+    Idle,
+    /// The agent is working on a turn.
+    Working,
+    /// The agent is waiting for a person: at least one permission request is
+    /// unanswered (listed in [`ChatSession::pending`]).
+    Needs,
+    /// The last turn finished and its answer is in the transcript.
+    Done,
+    /// The last turn ended in an error, or the agent's process died.
+    Failed,
+}
+
+/// What a tool call does, so a client can pick its own words ("Read",
+/// "Edited", "Running") without knowing each provider's tool names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    /// Reads a file. `target` is its path.
+    Read,
+    /// Changes an existing file. `target` is its path.
+    Edit,
+    /// Creates or overwrites a file. `target` is its path.
+    Write,
+    /// Runs a shell command. `target` is the command.
+    Command,
+    /// Searches files or the web. `target` is the pattern or query.
+    Search,
+    /// Fetches a URL. `target` is the URL.
+    Fetch,
+    /// Anything else. `target` is null; show the tool's name.
+    Other,
+}
+
+/// State of a tool call or of a sub-agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Running,
+    Done,
+    /// It reported an error, was interrupted, or the agent died first.
+    Failed,
+    /// A person (or a permission rule) refused it. It did not run.
+    Denied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionStatus {
+    Pending,
+    Allowed,
+    Denied,
+    /// The agent withdrew the request (the turn was interrupted, or the agent
+    /// ended) before anyone answered.
+    Cancelled,
+}
+
+/// The answer to a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+}
+
+/// One entry of a chat transcript. `id` is unique within its session and never
+/// changes; an item is updated in place (same `id`) as it progresses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatItem {
+    pub id: String,
+    /// When the item was created. Milliseconds since the Unix epoch.
+    pub at_ms: u64,
+    #[serde(flatten)]
+    pub body: ChatItemBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatItemBody {
+    /// Something the person said.
+    User { text: String },
+    /// Text from the agent. While `streaming` is true more text follows in
+    /// `delta` events.
+    Assistant { text: String, streaming: bool },
+    /// One tool call.
+    Tool {
+        /// The provider's own name for the tool, e.g. `Bash`.
+        tool: String,
+        kind: ToolKind,
+        /// The file, command, pattern or URL. Paths inside the worktree are
+        /// relative to it. Null when the tool has no single target.
+        target: Option<String>,
+        status: ToolStatus,
+        /// Lines added and removed, for `edit` and `write` once they are done.
+        added: Option<u32>,
+        removed: Option<u32>,
+        /// Id of the `subagent` item that made this call. Null: the agent itself.
+        subagent: Option<String>,
+    },
+    /// A sub-agent the agent started.
+    Subagent {
+        /// The sub-agent's type as the provider names it, e.g. `Explore`.
+        name: String,
+        /// The short task description the agent gave it.
+        description: Option<String>,
+        status: ToolStatus,
+    },
+    /// The agent asks to be allowed to do something. Answer with
+    /// `POST /api/agents/chats/{id}/permissions/{request_id}` while `pending`.
+    Permission {
+        request_id: String,
+        tool: String,
+        kind: ToolKind,
+        target: Option<String>,
+        status: PermissionStatus,
+    },
+    /// The end of a turn.
+    Result {
+        ok: bool,
+        /// True when the turn ended because it was interrupted.
+        interrupted: bool,
+        /// Why the turn failed. Null when `ok`.
+        error: Option<String>,
+        /// How long the turn took, as the provider reports it.
+        duration_ms: Option<u64>,
+    },
+    /// The agent's process failed (could not continue, or died).
+    Error { message: String },
+}
+
+/// An unanswered permission request, as listed in [`ChatSession::pending`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPermission {
+    pub request_id: String,
+    /// The `permission` item of the transcript this request is shown as.
+    pub item_id: String,
+    pub tool: String,
+    pub kind: ToolKind,
+    pub target: Option<String>,
+    pub at_ms: u64,
+}
+
+/// A sub-agent of a chat session, as listed in [`ChatSession::subagents`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSummary {
+    /// The `subagent` item of the transcript.
+    pub item_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub status: ToolStatus,
+}
+
+/// One chat session. `GET /api/agents/chats` returns an array of these, and
+/// the `agent_chat`/`session` event carries one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatSession {
+    pub id: String,
+    /// Provider id.
+    pub provider: String,
+    /// Absolute path of the worktree the agent runs in, on the daemon's machine.
+    pub worktree: String,
+    pub title: String,
+    pub status: ChatStatus,
+    /// True while the agent's process is alive and can take a message.
+    pub running: bool,
+    /// The model the provider says it is using. Null until it has said so.
+    pub model: Option<String>,
+    /// What the session has cost so far in US dollars, as the provider reports
+    /// it at the end of each turn. Null until then, or if it does not say.
+    pub cost_usd: Option<f64>,
+    /// Unanswered permission requests, oldest first.
+    pub pending: Vec<PendingPermission>,
+    /// Every sub-agent started in this session, oldest first.
+    pub subagents: Vec<SubagentSummary>,
+    /// Milliseconds since the Unix epoch.
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64,
+    /// Number of this session's last event. Every `session`, `item` and
+    /// `delta` event of a session takes the next number, starting at 1.
+    pub seq: u64,
+}
+
+/// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
+/// far. Events of this session with a `seq` greater than `session.seq` come
+/// after this snapshot; the others are already in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatTranscript {
+    pub session: ChatSession,
+    pub items: Vec<ChatItem>,
+}
+
+/// Body of `POST /api/agents/chats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartChat {
+    pub provider: String,
+    pub worktree: String,
+    /// First message. Omit to start the agent idle.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Defaults to the prompt's first line, or the provider's name.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendChatMessage {
+    pub text: String,
+}
+
+/// Body of `POST /api/agents/chats/{id}/permissions/{request_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerPermission {
+    pub decision: PermissionDecision,
+    /// With `deny`: told to the agent as the reason. Optional.
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// Payload of the `agent_chat`/`item` event: an item was added, or replaced
+/// (same `item.id`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatItemEvent {
+    pub session_id: String,
+    pub seq: u64,
+    pub item: ChatItem,
+}
+
+/// Payload of the `agent_chat`/`delta` event: append `text` to the `assistant`
+/// item `item_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatDeltaEvent {
+    pub session_id: String,
+    pub seq: u64,
+    pub item_id: String,
+    pub text: String,
+}
+
+/// Payload of the `agent_chat`/`removed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatRemoved {
+    pub id: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +403,69 @@ mod tests {
             serde_json::to_string(&AuthStatus::SignedOut).unwrap(),
             r#""signed_out""#
         );
+    }
+
+    #[test]
+    fn chat_items_are_flat_objects_tagged_by_type() {
+        let item = ChatItem {
+            id: "i3".into(),
+            at_ms: 9,
+            body: ChatItemBody::Tool {
+                tool: "Edit".into(),
+                kind: ToolKind::Edit,
+                target: Some("lib/auth.ts".into()),
+                status: ToolStatus::Done,
+                added: Some(9),
+                removed: Some(4),
+                subagent: None,
+            },
+        };
+        let json = serde_json::json!({
+            "id": "i3",
+            "at_ms": 9,
+            "type": "tool",
+            "tool": "Edit",
+            "kind": "edit",
+            "target": "lib/auth.ts",
+            "status": "done",
+            "added": 9,
+            "removed": 4,
+            "subagent": null,
+        });
+        assert_eq!(serde_json::to_value(&item).unwrap(), json);
+        assert_eq!(serde_json::from_value::<ChatItem>(json).unwrap(), item);
+    }
+
+    #[test]
+    fn permission_items_and_answers_use_the_documented_words() {
+        let item = ChatItem {
+            id: "i4".into(),
+            at_ms: 1,
+            body: ChatItemBody::Permission {
+                request_id: "r1".into(),
+                tool: "Bash".into(),
+                kind: ToolKind::Command,
+                target: Some("npm install".into()),
+                status: PermissionStatus::Pending,
+            },
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["type"], "permission");
+        assert_eq!(json["kind"], "command");
+        assert_eq!(json["status"], "pending");
+
+        let answer: AnswerPermission = serde_json::from_str(r#"{ "decision": "deny" }"#).unwrap();
+        assert_eq!(answer.decision, PermissionDecision::Deny);
+        assert_eq!(answer.message, None);
+    }
+
+    #[test]
+    fn a_provider_from_an_older_daemon_does_not_support_chat() {
+        let provider: Provider = serde_json::from_str(
+            r#"{ "id": "x", "name": "X", "installed": true, "version": null,
+                 "auth": "unknown", "can_login": false, "builtin": false }"#,
+        )
+        .unwrap();
+        assert!(!provider.chat);
     }
 }

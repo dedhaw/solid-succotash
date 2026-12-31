@@ -1,0 +1,444 @@
+/**
+ * Chat sessions: an agent run as a structured conversation instead of as a
+ * program in a terminal. Wire types mirror the chat part of
+ * `crates/protocol/src/agents.rs`; the contract is "Chat sessions" in
+ * `docs/features/agents.md`.
+ *
+ * Typical use, for one chat tab:
+ *
+ *     const session = await startChat({ provider: "claude", worktree, prompt });
+ *     const stop = watchChat(session.id, (transcript) => render(transcript));
+ *     // transcript.session.status: "idle" | "working" | "needs" | "done" | "failed"
+ *     // transcript.items: user, assistant, tool, subagent, permission, result, error
+ *     await answerPermission(session.id, requestId, "allow");
+ *
+ * and for anything that lists agents across worktrees: `watchChats`.
+ */
+import { api } from "../../lib/daemon";
+import { type DaemonEvent, subscribe } from "../../lib/events";
+import type { Provider } from "./types";
+
+/** Topic of every chat event on the daemon's event stream. */
+export const CHAT_TOPIC = "agent_chat";
+
+/**
+ * - `idle`: nothing asked yet, or the last turn was interrupted or stopped
+ * - `working`: the agent is working on a turn
+ * - `needs`: it waits for a person; `ChatSession.pending` says for what
+ * - `done`: the last turn finished and its answer is in the transcript
+ * - `failed`: the last turn ended in an error, or the agent's process died
+ */
+export type ChatStatus = "idle" | "working" | "needs" | "done" | "failed";
+
+/**
+ * What a tool call does. `target` is the path (`read`, `edit`, `write`), the
+ * command (`command`), the pattern or query (`search`) or the URL (`fetch`).
+ * For `other` it is null: show the tool's name.
+ */
+export type ToolKind = "read" | "edit" | "write" | "command" | "search" | "fetch" | "other";
+
+/** `denied`: a person or a rule refused it and it did not run. */
+export type ToolStatus = "running" | "done" | "failed" | "denied";
+
+/** `cancelled`: the agent withdrew the request before anyone answered. */
+export type PermissionStatus = "pending" | "allowed" | "denied" | "cancelled";
+
+export type PermissionDecision = "allow" | "deny";
+
+interface ItemBase {
+  /** Unique within the session and stable: an item is updated in place. */
+  id: string;
+  at_ms: number;
+}
+
+export interface UserItem extends ItemBase {
+  type: "user";
+  text: string;
+}
+
+export interface AssistantItem extends ItemBase {
+  type: "assistant";
+  text: string;
+  /** True while more text is still arriving. */
+  streaming: boolean;
+}
+
+export interface ToolItem extends ItemBase {
+  type: "tool";
+  /** The provider's own name for the tool, e.g. `Bash`. */
+  tool: string;
+  kind: ToolKind;
+  /** Paths inside the worktree are relative to it. */
+  target: string | null;
+  status: ToolStatus;
+  /** Lines added and removed, for a finished `edit` or `write`. */
+  added: number | null;
+  removed: number | null;
+  /** Id of the `subagent` item that made this call. Null: the agent itself. */
+  subagent: string | null;
+}
+
+export interface SubagentItem extends ItemBase {
+  type: "subagent";
+  /** The sub-agent's type as the provider names it, e.g. `Explore`. */
+  name: string;
+  description: string | null;
+  status: ToolStatus;
+}
+
+export interface PermissionItem extends ItemBase {
+  type: "permission";
+  /** Pass to `answerPermission` while `status` is `pending`. */
+  request_id: string;
+  tool: string;
+  kind: ToolKind;
+  target: string | null;
+  status: PermissionStatus;
+}
+
+/** The end of a turn. */
+export interface ResultItem extends ItemBase {
+  type: "result";
+  ok: boolean;
+  interrupted: boolean;
+  error: string | null;
+  duration_ms: number | null;
+}
+
+/** The agent's process failed or died. */
+export interface ErrorItem extends ItemBase {
+  type: "error";
+  message: string;
+}
+
+export type ChatItem =
+  UserItem | AssistantItem | ToolItem | SubagentItem | PermissionItem | ResultItem | ErrorItem;
+
+export interface PendingPermission {
+  request_id: string;
+  /** The `permission` item this request is shown as. */
+  item_id: string;
+  tool: string;
+  kind: ToolKind;
+  target: string | null;
+  at_ms: number;
+}
+
+export interface SubagentSummary {
+  /** The `subagent` item of the transcript. */
+  item_id: string;
+  name: string;
+  description: string | null;
+  status: ToolStatus;
+}
+
+export interface ChatSession {
+  id: string;
+  /** Provider id. */
+  provider: string;
+  /** Absolute path on the daemon's machine. */
+  worktree: string;
+  title: string;
+  status: ChatStatus;
+  /** True while the agent's process is alive and can take a message. */
+  running: boolean;
+  /** Null until the provider has said which model it uses. */
+  model: string | null;
+  /** Cost so far in US dollars as the provider reports it; null if unknown. */
+  cost_usd: number | null;
+  /** Unanswered permission requests, oldest first. */
+  pending: PendingPermission[];
+  /** Every sub-agent started in this session, oldest first. */
+  subagents: SubagentSummary[];
+  started_at_ms: number;
+  updated_at_ms: number;
+  /** Number of this session's last event (`session`, `item` or `delta`). */
+  seq: number;
+}
+
+export interface ChatTranscript {
+  session: ChatSession;
+  items: ChatItem[];
+}
+
+export interface StartChat {
+  provider: string;
+  worktree: string;
+  /** First message. Omit to start the agent idle. */
+  prompt?: string;
+  title?: string;
+}
+
+/** Payload of the `item` event: an item was added or replaced. */
+export interface ChatItemEvent {
+  session_id: string;
+  seq: number;
+  item: ChatItem;
+}
+
+/** Payload of the `delta` event: append `text` to an assistant item. */
+export interface ChatDeltaEvent {
+  session_id: string;
+  seq: number;
+  item_id: string;
+  text: string;
+}
+
+/**
+ * True when the provider can run as a chat (`startChat`). Otherwise start it
+ * in a terminal with `startSession` from `./api`.
+ */
+export function providerSupportsChat(provider: Provider): boolean {
+  // `chat` is missing on a daemon older than chat sessions.
+  return (provider as Provider & { chat?: boolean }).chat === true;
+}
+
+const BASE = "/api/agents/chats";
+const chatPath = (id: string) => `${BASE}/${encodeURIComponent(id)}`;
+
+/** Every chat session on the daemon, oldest first. */
+export async function fetchChats(): Promise<ChatSession[]> {
+  const sessions = await api<unknown>(BASE);
+  // An older daemon or a proxy's error page counts as no chats.
+  return Array.isArray(sessions) ? (sessions as ChatSession[]) : [];
+}
+
+/** Starts a provider as a chat in a worktree. Rejects if it cannot chat. */
+export function startChat(request: StartChat): Promise<ChatSession> {
+  return api<ChatSession>(BASE, { method: "POST", body: request });
+}
+
+/** A session and its transcript so far. */
+export function fetchChat(id: string): Promise<ChatTranscript> {
+  return api<ChatTranscript>(chatPath(id));
+}
+
+/**
+ * Sends a user message, which starts a turn. Rejects (`invalid`) while a turn
+ * is running, and once the session has ended (`running` false).
+ */
+export function sendChatMessage(id: string, text: string): Promise<UserItem> {
+  return api<UserItem>(`${chatPath(id)}/messages`, { method: "POST", body: { text } });
+}
+
+/** Stops the current turn; the session stays usable. No-op when idle. */
+export function interruptChat(id: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/interrupt`, { method: "POST" });
+}
+
+/** Ends the agent's process. The session and its transcript stay listed. */
+export function stopChat(id: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/stop`, { method: "POST" });
+}
+
+/** Stops the session if needed and removes it from the daemon. */
+export function removeChat(id: string): Promise<void> {
+  return api<void>(chatPath(id), { method: "DELETE" });
+}
+
+/**
+ * Answers a pending permission request. Rejects with `not_found` if it was
+ * already answered (in another window, say) or withdrawn.
+ */
+export function answerPermission(
+  id: string,
+  requestId: string,
+  decision: PermissionDecision,
+  message?: string,
+): Promise<void> {
+  return api<void>(`${chatPath(id)}/permissions/${encodeURIComponent(requestId)}`, {
+    method: "POST",
+    body: message ? { decision, message } : { decision },
+  });
+}
+
+/** The session an event belongs to and its number, or null if it has neither. */
+function eventPosition(event: DaemonEvent): { id: string; seq: number } | null {
+  if (event.topic !== CHAT_TOPIC) return null;
+  const payload = event.payload as { id?: unknown; session_id?: unknown; seq?: unknown } | null;
+  const id = event.kind === "session" ? payload?.id : payload?.session_id;
+  return typeof id === "string" && typeof payload?.seq === "number"
+    ? { id, seq: payload.seq }
+    : null;
+}
+
+/**
+ * Applies one daemon event to a transcript and returns the result; the same
+ * object when the event changes nothing (another session, another topic, or
+ * an event the transcript already includes). Pure: nothing is mutated.
+ */
+export function applyChatEvent(transcript: ChatTranscript, event: DaemonEvent): ChatTranscript {
+  const position = eventPosition(event);
+  const { session, items } = transcript;
+  if (!position || position.id !== session.id || position.seq <= session.seq) return transcript;
+  const at = { ...session, seq: position.seq };
+  switch (event.kind) {
+    case "session":
+      return { session: event.payload as ChatSession, items };
+    case "item": {
+      const { item } = event.payload as ChatItemEvent;
+      const index = items.findIndex((existing) => existing.id === item.id);
+      return {
+        session: at,
+        items: index < 0 ? [...items, item] : items.map((old, i) => (i === index ? item : old)),
+      };
+    }
+    case "delta": {
+      const delta = event.payload as ChatDeltaEvent;
+      return {
+        session: at,
+        items: items.map((item) =>
+          item.id === delta.item_id && item.type === "assistant"
+            ? { ...item, text: item.text + delta.text }
+            : item,
+        ),
+      };
+    }
+    default:
+      return transcript;
+  }
+}
+
+/**
+ * Applies one daemon event to a list of sessions (as from `fetchChats`) and
+ * returns the result; the same array when nothing changes. Pure.
+ */
+export function applyChatListEvent(sessions: ChatSession[], event: DaemonEvent): ChatSession[] {
+  if (event.topic !== CHAT_TOPIC) return sessions;
+  if (event.kind === "removed") {
+    const { id } = event.payload as { id: string };
+    return sessions.some((session) => session.id === id)
+      ? sessions.filter((session) => session.id !== id)
+      : sessions;
+  }
+  if (event.kind !== "session") return sessions;
+  const next = event.payload as ChatSession;
+  const known = sessions.find((session) => session.id === next.id);
+  if (!known) return [...sessions, next];
+  if (next.seq <= known.seq) return sessions;
+  return sessions.map((session) => (session === known ? next : session));
+}
+
+/**
+ * Keeps one chat's transcript current: calls `onChange` with the transcript
+ * now and after every change, and with `null` once the session is removed.
+ * Refetches when the event stream reconnects or an event was missed.
+ * `onError` gets a failed fetch (a `DaemonError` with code `not_found` if the
+ * session does not exist). Returns a function that stops watching.
+ */
+export function watchChat(
+  id: string,
+  onChange: (transcript: ChatTranscript | null) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  let current: ChatTranscript | null = null;
+  // Events that arrive while a fetch is under way, applied on top of it.
+  let waiting: DaemonEvent[] = [];
+  let load = 0;
+  let closed = false;
+
+  const refetch = () => {
+    load += 1;
+    const mine = load;
+    current = null;
+    waiting = [];
+    fetchChat(id).then(
+      (snapshot) => {
+        if (closed || mine !== load) return;
+        current = waiting.reduce(applyChatEvent, snapshot);
+        waiting = [];
+        onChange(current);
+      },
+      (error: unknown) => {
+        if (!closed && mine === load) onError?.(error);
+      },
+    );
+  };
+
+  const unsubscribe = subscribe((event) => {
+    if (closed) return;
+    if (event.topic === "connection" && event.kind === "open") return refetch();
+    if (event.topic !== CHAT_TOPIC) return;
+    if (event.kind === "removed") {
+      if ((event.payload as { id?: string }).id !== id) return;
+      load += 1;
+      current = null;
+      onChange(null);
+      return;
+    }
+    if (!current) {
+      waiting.push(event);
+      return;
+    }
+    const position = eventPosition(event);
+    if (!position || position.id !== id) return;
+    // A gap means events were lost on the way (a slow connection can drop
+    // some): the transcript is whole again after a refetch.
+    if (position.seq > current.session.seq + 1) return refetch();
+    const next = applyChatEvent(current, event);
+    if (next !== current) {
+      current = next;
+      onChange(next);
+    }
+  });
+  refetch();
+
+  return () => {
+    closed = true;
+    unsubscribe();
+  };
+}
+
+/**
+ * Keeps the list of chat sessions current (status, pending permission
+ * requests, sub-agents) without their transcripts: calls `onChange` now and
+ * after every change. Returns a function that stops watching.
+ */
+export function watchChats(
+  onChange: (sessions: ChatSession[]) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  let current: ChatSession[] | null = null;
+  let waiting: DaemonEvent[] = [];
+  let load = 0;
+  let closed = false;
+
+  const refetch = () => {
+    load += 1;
+    const mine = load;
+    current = null;
+    waiting = [];
+    fetchChats().then(
+      (sessions) => {
+        if (closed || mine !== load) return;
+        current = waiting.reduce(applyChatListEvent, sessions);
+        waiting = [];
+        onChange(current);
+      },
+      (error: unknown) => {
+        if (!closed && mine === load) onError?.(error);
+      },
+    );
+  };
+
+  const unsubscribe = subscribe((event) => {
+    if (closed) return;
+    if (event.topic === "connection" && event.kind === "open") return refetch();
+    if (event.topic !== CHAT_TOPIC) return;
+    if (!current) {
+      waiting.push(event);
+      return;
+    }
+    const next = applyChatListEvent(current, event);
+    if (next !== current) {
+      current = next;
+      onChange(next);
+    }
+  });
+  refetch();
+
+  return () => {
+    closed = true;
+    unsubscribe();
+  };
+}

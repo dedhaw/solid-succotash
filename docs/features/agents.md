@@ -4,9 +4,16 @@ Run several coding agents at once, each in a worktree, and see which is working
 where and when it ends.
 
 A **provider** is a coding-agent CLI (Claude Code, Codex, Gemini CLI, opencode,
-or one you define). A **session** is one run of a provider in a worktree. It
-runs in a daemon-owned terminal, so you can watch and type into it like any
-other terminal.
+or one you define). There are two ways to run one in a worktree:
+
+- A **session** runs it in a daemon-owned terminal, so you can watch and type
+  into it like any other terminal. Every provider can do this.
+- A **chat** runs it as a structured conversation: a transcript of typed items
+  (messages, tool calls, permission requests), a status, and an answer to
+  "may I run this?" over the API. Only providers with `chat: true` can; today
+  that is Claude Code. See [Chat sessions](#chat-sessions).
+
+The two are independent: separate routes, separate lists, separate events.
 
 ## Credentials
 
@@ -16,6 +23,12 @@ The app never reads, copies, stores, logs or sends a provider's credentials.
   complete it there, exactly as you would in your own shell.
 - **Sign-in status** is the exit code of the provider's own status command.
   Its output is discarded without being read. No credential file is opened.
+- **A chat** starts the provider's CLI as a child process that signs in by
+  itself, as it would in a terminal. The daemon reads the CLI's output to
+  build the transcript, but only the fields named under
+  [Chat sessions](#chat-sessions): a line is never stored or logged whole
+  (some carry account details), and nothing is passed to the CLI but the
+  messages you type and your answers to its permission requests.
 
 ## HTTP API
 
@@ -29,8 +42,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /sessions` | Starts an agent | `201` and the `Session` |
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
 
-    Provider { id, name, installed, version, auth, can_login, builtin }
+    Provider { id, name, installed, version, auth, can_login, builtin, chat }
       auth: "signed_in" | "signed_out" | "unknown"
+      chat: true when the provider can run as a chat (POST /chats)
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms }
       status: "running" | "finished" | "failed"
@@ -69,14 +83,233 @@ success, null means killed). `started` always comes before `finished`.
 The service consumes `terminal`/`exited` (`{ id, exit_code }`): that is the
 only way it learns that an agent ended.
 
+## Chat sessions
+
+A chat is one run of a provider's CLI as a child process of the daemon (no
+terminal), speaking JSON lines on its standard input and output. The daemon
+turns those lines into a transcript and a status, and publishes every change
+as an event.
+
+### Routes
+
+All under `/api/agents`. Errors use the usual `{ code, message }` body.
+
+| Method and path | Body | Does | Returns |
+|---|---|---|---|
+| `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
+| `POST /chats` | `{ provider, worktree, prompt?, title? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
+| `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
+| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn | `201` and the `user` item |
+| `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
+| `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
+| `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
+| `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
+
+- `POST /chats` answers `404 not_found` for an unknown provider and `400
+  invalid` when the provider has no chat mode (`chat: false`; the message says
+  to use a terminal), is not installed, the worktree is not an absolute path
+  to an existing directory, the prompt is over 256 KiB or the title is over 120
+  characters. `title` defaults to the first line of the prompt, or the
+  provider's name. It returns as soon as the process has started: with a
+  prompt the session is already `working`, without one it is `idle`.
+- `POST /messages` answers `400 invalid` when the text is empty or over
+  256 KiB, **while a turn is running** (one turn at a time: wait for it or
+  interrupt it first), and once the session has ended (`running: false`).
+- `POST /interrupt` does nothing, and still answers `204`, when no turn is
+  running. The turn's end arrives afterwards as events: a `result` item with
+  `interrupted: true` and status `idle`.
+- `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
+  `message` (optional, with `deny`) is told to the agent as the reason.
+  Answers `404 not_found` when the request is not pending: already answered
+  (in another window, say), withdrawn by the agent, or unknown. Allow means
+  "this one call": there is no "always allow" here.
+- `POST /stop` and `DELETE` wait until the process has gone. They ask it to
+  leave (interrupt, then close its input) and kill it after 2 seconds.
+- Every route with an `{id}` answers `404 not_found` for an unknown chat.
+
+### Types
+
+    ChatSession {
+      id, provider, worktree, title,
+      status,          // "idle" | "working" | "needs" | "done" | "failed"
+      running,         // the agent's process is alive and can take a message
+      model,           // e.g. "claude-fable-5-2"; null until the agent says
+      cost_usd,        // total so far, as the agent reports it; null if unknown
+      pending,         // PendingPermission[]: unanswered requests, oldest first
+      subagents,       // SubagentSummary[]: every sub-agent started, oldest first
+      started_at_ms, updated_at_ms,
+      seq              // number of this session's last event (see Events)
+    }
+    PendingPermission { request_id, item_id, tool, kind, target, at_ms }
+    SubagentSummary   { item_id, name, description, status }
+
+    ChatTranscript { session: ChatSession, items: ChatItem[] }
+
+Status, derived by the daemon:
+
+| status | Means |
+|---|---|
+| `idle` | Nothing asked yet, or the last turn was interrupted or stopped |
+| `working` | A turn is running |
+| `needs` | A turn is running and waits for a person: `pending` is not empty |
+| `done` | The last turn finished; its answer is in the transcript |
+| `failed` | The last turn ended in an error, or the process died |
+
+`running` is separate from `status`: after a `done` or `failed` turn the agent
+is normally still alive and takes the next message. `running: false` means the
+process has gone (stopped, crashed, or left by itself); the session stays
+listed until it is deleted, and cannot be continued.
+
+Every item has `id` (unique within the session, never changes; an item is
+updated in place), `at_ms`, and `type` with these fields:
+
+| type | Fields | Notes |
+|---|---|---|
+| `user` | `text` | A message a person sent |
+| `assistant` | `text`, `streaming` | The agent's text. While `streaming` is true more arrives as `delta` events |
+| `tool` | `tool`, `kind`, `target`, `status`, `added`, `removed`, `subagent` | One tool call |
+| `subagent` | `name`, `description`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore` |
+| `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
+| `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
+| `error` | `message` | The agent's process died or could not go on |
+
+- `tool` is the provider's own name for the tool (`Bash`, `Edit`,
+  `mcp__server__tool`). `kind` says what it does, so the UI chooses the words:
+
+  | kind | `target` | Claude Code tools |
+  |---|---|---|
+  | `read` | file path | `Read` |
+  | `edit` | file path | `Edit`, `MultiEdit`, `NotebookEdit` |
+  | `write` | file path | `Write` |
+  | `command` | the shell command | `Bash` |
+  | `search` | pattern or query | `Grep`, `Glob`, `WebSearch` |
+  | `fetch` | URL | `WebFetch` |
+  | `other` | null | everything else: show `tool` |
+
+  A path inside the worktree is relative to it (`lib/auth.ts`); any other path
+  is absolute. `target` is cut at 2000 characters.
+- Tool and sub-agent `status`: `running`, `done`, `failed` (it reported an
+  error, was interrupted while running, or the agent died first) or `denied`
+  (a person or a permission rule refused it; it did not run).
+- `added` and `removed` are line counts, set when an `edit` or `write` is
+  `done` (a new file counts every line as added). Null otherwise.
+- `subagent` on a `tool` item is the `id` of the `subagent` item that made the
+  call; null when the agent itself made it. A sub-agent's own text is not in
+  the transcript, only its tool calls.
+- Permission `status`: `pending`, `allowed`, `denied`, or `cancelled` (the
+  agent withdrew the request: the turn was interrupted or the agent ended).
+  A permission item follows the `tool` item it is about, with the same
+  `tool`, `kind` and `target`. "Codex wants to run a command" is
+  `kind: "command"`; the command is `target`.
+- `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
+  null); `ok` false otherwise carries the reason in `error`, for example that
+  the CLI is not signed in. `duration_ms` is the provider's own figure.
+- `error` items are written by the daemon: "Claude Code stopped unexpectedly
+  (exit code 3). It said: …" with the end of the CLI's error output.
+
+### Events
+
+Topic `agent_chat`, on `GET /api/events` like every other event.
+
+| kind | payload | Means |
+|---|---|---|
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `model`, `cost_usd` |
+| `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
+| `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
+| `removed` | `{ id }` | The chat was deleted |
+
+Each `session`, `item` and `delta` event of a session carries the next `seq`
+of that session: 1, 2, 3, … with no gaps. That makes a transcript easy to keep
+exact:
+
+1. Subscribe, and hold on to events for the chat.
+2. `GET /chats/{id}`. It includes everything up to `session.seq`.
+3. Apply the held and later events whose `seq` is greater; drop the others.
+4. If a `seq` skips a number (events can be dropped on a slow connection), or
+   the stream reconnects (`connection`/`open`), fetch again.
+
+A permission request reaches every window as a `session` event with status
+`needs` and the request in `pending`, plus the `permission` item. Listing
+"what needs me" across worktrees needs only `GET /chats` and `session` events.
+
+Chats do not publish on topic `agents`, and do not use a terminal.
+
+### TypeScript client
+
+`apps/desktop/src/features/agents/chat.ts` has the types above and:
+
+| Export | Does |
+|---|---|
+| `providerSupportsChat(provider)` | `provider.chat === true`; otherwise use `startSession` (terminal) |
+| `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
+| `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
+| `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
+| `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
+| `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. Returns a stop function |
+| `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
+| `CHAT_TOPIC` | `"agent_chat"` |
+
+### Providers
+
+| Provider | `chat` | Why |
+|---|---|---|
+| Claude Code | yes | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --disallowed-tools AskUserQuestion` |
+| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, but is marked experimental. Run Codex in a terminal for now |
+| Gemini CLI, opencode | no | Not looked at |
+| Your own providers | no | Nothing says which dialect they speak |
+
+Checked by running Claude Code 2.1.352 through a daemon, signed in: a turn
+with streamed text; a `Write` that asked for permission and was allowed (the
+file appeared, `+2 −0`); a `Bash` command that was denied (it did not run, the
+agent said so and the turn ended `done`); a `sleep 30` interrupted while
+running (ended in 0.3 s, status `idle`); an `Explore` sub-agent with its tool
+call; stop (0.4 s). `--permission-prompt-tool` is not listed in `claude
+--help` but is accepted, and is what makes the CLI ask instead of refusing.
+
+What a Claude Code chat does and does not do:
+
+- It runs with the user's own Claude Code settings in that worktree:
+  permission rules, hooks, MCP servers, `CLAUDE.md`, default model. A tool
+  call those rules already allow runs without a request (seen with a plain
+  `echo`). One they forbid should show as `denied` without a request; that
+  was not exercised.
+- **No terminal UI features**: slash commands, the model picker and the
+  `AskUserQuestion` form are not available (that tool is switched off, so the
+  agent asks in plain text instead).
+- **One turn at a time.** A message sent during a turn is refused, not queued.
+- **Thinking is not in the transcript**: the CLI sent it empty.
+- **Usage**: `cost_usd` (dollars, cumulative) and `model` are all that is
+  exposed. Context-window percentage and plan-usage percentage are not: the
+  CLI prints token counts and rate-limit notices, but nothing here turns them
+  into those two numbers yet.
+- **Sub-agents** are known by their type (`Explore`) and the task description
+  the agent gave them. A sub-agent sent to the background is expected to stay
+  `running` until the CLI reports its end; that path was not exercised.
+- **Not resumable.** Chats live in the daemon's memory: they are gone after
+  it restarts, an ended chat cannot be continued, and Claude Code's own
+  session id is not kept. The daemon keeps the latest 5000 items of a chat.
+- A signed-out CLI was not tried. It should end the first turn with a failed
+  `result` whose `error` says so; sign in with `POST /providers/{id}/login`.
+
+### Adding a provider
+
+`crates/core/src/agents/chat/` has two traits. `ChatAdapter` gives the
+arguments that start the CLI as a chat. `ChatCodec` translates for one
+session: `decode(line)` turns a line of the CLI's output into `Update`s
+(text, tool start and end, sub-agent, permission request, end of turn), and
+`user_message`, `interrupt` and `answer` produce the lines to write back.
+Register the adapter under the provider's id in `chat::builtin_adapters()`;
+`Provider.chat` follows from that. The transcript, status, events and process
+handling are shared and need no change.
+
 ## Built-in providers
 
-| id | Session | With a prompt | Sign in | Status check |
-|---|---|---|---|---|
-| `claude` | `claude` | `claude -- <prompt>` | `claude auth login` | `claude auth status` |
-| `codex` | `codex` | `codex -- <prompt>` | `codex login` | `codex login status` |
-| `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (it asks on start) | none |
-| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode auth login` | none |
+| id | Session | With a prompt | Sign in | Status check | Chat |
+|---|---|---|---|---|---|
+| `claude` | `claude` | `claude -- <prompt>` | `claude auth login` | `claude auth status` | yes |
+| `codex` | `codex` | `codex -- <prompt>` | `codex login` | `codex login status` | no |
+| `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (it asks on start) | none | no |
+| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode auth login` | none | no |
 
 The prompt is always passed as one argument, never through a shell.
 
@@ -142,3 +375,18 @@ It reloads sessions on every `agents` event.
 service with `agents::Service::with_runner(ctx, spawner, runner)` so a test
 never runs a real CLI. `crates/daemon/tests/agents.rs` shows how to assemble a
 `Core` around it.
+
+For chats there is `ScriptedClaude`: `sh` running a script
+(`FAKE_CLAUDE_SCRIPT`) that prints what Claude Code prints, decoded by the
+real Claude codec. A word in the user message picks what it does (`hello`,
+`edit`, `permission`, `subagent`, `hang`, `garbage`, `fail`, `crash`, `quit`).
+Build the service with
+
+    agents::Service::with_chat_adapters(
+        ctx, spawner,
+        Arc::new(FakeRunner::default().with("claude", None, Some(0)).at("claude", "/bin/sh")),
+        scripted_claude(),
+    )
+
+`crates/core/src/agents/chat/tests.rs` covers the permission round trip,
+interruption, a crash mid-stream and malformed lines this way.

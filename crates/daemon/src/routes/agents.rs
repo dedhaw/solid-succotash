@@ -1,4 +1,5 @@
-//! `/api/agents`: agent providers and sessions. See `docs/features/agents.md`.
+//! `/api/agents`: agent providers, terminal sessions and chat sessions. See
+//! `docs/features/agents.md`.
 
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
@@ -6,7 +7,10 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use workspace_protocol::agents::{LoginStarted, Provider, Session, StartSession};
+use workspace_protocol::agents::{
+    AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
+    SendChatMessage, Session, StartChat, StartSession,
+};
 
 use crate::{error::ApiFailure, ApiResult, AppState};
 
@@ -16,6 +20,21 @@ pub fn router() -> Router<AppState> {
         .route("/providers/{id}/login", post(login))
         .route("/sessions", get(sessions).post(start))
         .route("/sessions/{id}", delete(forget))
+        .route("/chats", get(chats).post(start_chat))
+        .route("/chats/{id}", get(chat).delete(remove_chat))
+        .route("/chats/{id}/messages", post(send_message))
+        .route("/chats/{id}/interrupt", post(interrupt_chat))
+        .route("/chats/{id}/stop", post(stop_chat))
+        .route(
+            "/chats/{id}/permissions/{request_id}",
+            post(answer_permission),
+        )
+}
+
+/// A JSON body, with a malformed one answered in the usual error shape.
+fn json<T>(body: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
+    let Json(value) = body.map_err(|rejection| ApiFailure::invalid(rejection.body_text()))?;
+    Ok(value)
 }
 
 async fn providers(State(core): State<AppState>) -> Json<Vec<Provider>> {
@@ -44,5 +63,63 @@ async fn start(
 
 async fn forget(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     core.agents.forget(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn chats(State(core): State<AppState>) -> Json<Vec<ChatSession>> {
+    Json(core.agents.chat.sessions())
+}
+
+async fn start_chat(
+    State(core): State<AppState>,
+    body: Result<Json<StartChat>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<ChatSession>)> {
+    let session = core.agents.chat.start(json(body)?).await?;
+    Ok((StatusCode::CREATED, Json(session)))
+}
+
+async fn chat(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<ChatTranscript>> {
+    Ok(Json(core.agents.chat.transcript(&id)?))
+}
+
+async fn send_message(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<SendChatMessage>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<ChatItem>)> {
+    let item = core.agents.chat.send(&id, &json(body)?.text)?;
+    Ok((StatusCode::CREATED, Json(item)))
+}
+
+async fn interrupt_chat(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.interrupt(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn stop_chat(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    core.agents.chat.stop(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_chat(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.remove(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn answer_permission(
+    State(core): State<AppState>,
+    Path((id, request_id)): Path<(String, String)>,
+    body: Result<Json<AnswerPermission>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.answer(&id, &request_id, json(body)?)?;
     Ok(StatusCode::NO_CONTENT)
 }
