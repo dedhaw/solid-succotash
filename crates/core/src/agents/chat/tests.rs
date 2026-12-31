@@ -4261,3 +4261,6 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
 mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
+
+#[path = "awake_tests.rs"]
+mod awake;
