@@ -119,11 +119,14 @@ export function RelayPanel() {
   const publicUrl = status?.public_url ?? null;
   const token = daemon.token || null;
   const connected = status?.state === "connected";
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when any of these changes
-  useEffect(() => {
+  // While rendering, not in an effect: that runs after the change is on screen,
+  // so it would show a new token first, and undo a click that came in between.
+  const [drawn, setDrawn] = useState({ publicUrl, token, connected });
+  if (drawn.publicUrl !== publicUrl || drawn.token !== token || drawn.connected !== connected) {
+    setDrawn({ publicUrl, token, connected });
     setCopied(null);
     setRevealed(false);
-  }, [publicUrl, token, connected]);
+  }
 
   async function connect(event: FormEvent) {
     event.preventDefault();
