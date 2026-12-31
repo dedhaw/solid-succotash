@@ -453,4 +453,14 @@ mod tests {
         assert_eq!(response.results[1].address, "::1");
         assert!(!response.results[1].workspace);
     }
+
+    #[tokio::test]
+    async fn every_provider_reports_under_its_own_kind_and_name() {
+        let (service, runner, _tmp) = service(FakeRunner::new());
+        for provider in &service.providers {
+            let status = provider.scan(runner.as_ref()).await.status;
+            assert_eq!(status.id, provider.kind());
+            assert_eq!(status.name, provider.name());
+        }
+    }
 }

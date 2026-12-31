@@ -384,7 +384,12 @@ async fn replay(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    use super::{super::tests::NOTHING_LISTENS_HERE, *};
 
     #[test]
     fn jitter_adds_at_most_a_quarter() {
@@ -411,5 +416,232 @@ mod tests {
         };
         let answer = replay(&client, "http://127.0.0.1:9", request, 1024).await;
         assert!(matches!(answer, DaemonToRelay::Error { id, .. } if id == "r1"));
+    }
+
+    fn params(relay_url: String) -> Params {
+        Params {
+            relay_url,
+            machine_id: "machine-0123456789abcdef".into(),
+            secret: None,
+            local_url: format!("http://{NOTHING_LISTENS_HERE}"),
+            backoff: Backoff::default(),
+            generation: 0,
+        }
+    }
+
+    /// Reads one request head, sends `answer` and hangs up, for every
+    /// connection. Returns the server's URL.
+    async fn answers_with(answer: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                // Up to the empty line that ends the head.
+                while stream.read_line(&mut line).await.is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+                // Take in any body, so that hanging up is not a reset that
+                // could overtake the answer.
+                let _ = stream.read_to_end(&mut Vec::new()).await;
+            }
+        });
+        url
+    }
+
+    /// What the relay answers to a registration decides whether the daemon
+    /// keeps trying, and what the user is told.
+    #[tokio::test]
+    async fn only_a_refusal_that_cannot_change_stops_the_retrying() {
+        // (answer, gives up, message)
+        let cases = [
+            (
+                "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n",
+                true,
+                "the relay rejected the registration request",
+            ),
+            (
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n",
+                true,
+                "the relay rejected the registration secret",
+            ),
+            (
+                "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n",
+                false,
+                "there is no relay at this URL (404)",
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+                false,
+                "the relay answered 503",
+            ),
+            (
+                "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\n\
+                 upgrade: websocket\r\nsec-websocket-accept: made-up\r\n\r\n",
+                false,
+                "the server at the relay URL did not complete the WebSocket handshake",
+            ),
+            (
+                "SSH-2.0-OpenSSH\r\n\r\n",
+                false,
+                "could not reach the relay: request failed",
+            ),
+        ];
+        for (answer, gives_up, expected) in cases {
+            let (fatal, message) = match open(&params(answers_with(answer).await)).await {
+                Err(OpenError::Fatal(message)) => (true, message),
+                Err(OpenError::Retry(message)) => (false, message),
+                Ok(_) => panic!("{answer:?} opened a link"),
+            };
+            assert_eq!((fatal, message.as_str()), (gives_up, expected));
+        }
+    }
+
+    type RelaySide = WebSocketStream<tokio::net::TcpStream>;
+
+    /// A registered link: the daemon's side and the scripted relay's side.
+    async fn linked() -> (Socket, Params, RelaySide) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let params = params(format!("http://{}", listener.local_addr().unwrap()));
+        let accept = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        };
+        let (socket, relay) = tokio::join!(open(&params), accept);
+        let Ok(socket) = socket else {
+            panic!("the link did not open");
+        };
+        (socket, params, relay)
+    }
+
+    /// A newer relay may send frames this daemon has never heard of.
+    #[tokio::test]
+    async fn frames_the_daemon_does_not_know_are_skipped() {
+        let (socket, params, mut relay) = linked().await;
+        let serving = tokio::spawn(async move { serve(socket, &params).await });
+        for text in ["not json", r#"{"type":"from-the-future","x":1}"#] {
+            relay.send(Message::text(text)).await.unwrap();
+        }
+        let request = RelayToDaemon::Request(request("GET", "/", &[], b""));
+        relay
+            .send(Message::text(serde_json::to_string(&request).unwrap()))
+            .await
+            .unwrap();
+
+        // It is still serving: the request after them is answered.
+        let answer = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Message::Text(text) = relay.next().await.unwrap().unwrap() {
+                    return serde_json::from_str::<DaemonToRelay>(&text).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("an answer in time");
+        assert_eq!(answer.id(), "r1");
+
+        relay.close(None).await.unwrap();
+        assert_eq!(serving.await.unwrap(), "the relay closed the connection");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_just_ends_is_a_lost_one() {
+        let (socket, params, relay) = linked().await;
+        // No closing frame, like a relay that crashed.
+        drop(relay);
+        let reason = tokio::time::timeout(Duration::from_secs(20), serve(socket, &params))
+            .await
+            .expect("the end is noticed");
+        assert_eq!(reason, "the connection to the relay was lost");
+    }
+
+    fn request(
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> ForwardedRequest {
+        ForwardedRequest {
+            id: "r1".into(),
+            method: method.into(),
+            path: path.into(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            body: body.to_vec(),
+        }
+    }
+
+    /// Replays a request that must fail, and returns the reason given.
+    async fn failure(local_url: &str, request: ForwardedRequest) -> String {
+        let client = http_client(local_url, false).unwrap();
+        match replay(&client, local_url, request, 16).await {
+            DaemonToRelay::Error { id, message } => {
+                assert_eq!(id, "r1");
+                message
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// Requests with a body take another way to the daemon than those without
+    /// (see [`local`]). The caller must not be able to tell.
+    #[tokio::test]
+    async fn a_failure_has_the_same_reason_with_and_without_a_body() {
+        let closed = format!("http://{NOTHING_LISTENS_HERE}");
+        let silent = answers_with("").await;
+        let oversize = answers_with("HTTP/1.1 200 OK\r\n\r\nmore than sixteen bytes").await;
+        let declared = answers_with("HTTP/1.1 200 OK\r\ncontent-length: 17\r\n\r\n").await;
+        let line_break = [("x-a", "b\r\nx-injected: 1")];
+        let unreachable = "the daemon could not reach its own HTTP port";
+        let unanswered = "the daemon closed the connection without answering";
+        let too_large = "the response is larger than the relay's body limit";
+        let invalid = "the forwarded request is not valid HTTP";
+        let cases = [
+            (&closed, &[][..], unreachable),
+            (&silent, &[], unanswered),
+            (&silent, &line_break, invalid),
+            (&oversize, &[], too_large),
+            (&declared, &[], too_large),
+        ];
+        for (url, headers, expected) in cases {
+            for body in [&b""[..], b"a body"] {
+                let reason = failure(url, request("POST", "/", headers, body)).await;
+                assert_eq!(reason, expected, "with {} bytes", body.len());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_response_and_a_bad_method_are_failures() {
+        let cut_short = answers_with("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhal").await;
+        assert_eq!(
+            failure(&cut_short, request("GET", "/", &[], b"")).await,
+            "the daemon's response could not be read"
+        );
+        let not_http = answers_with("SSH-2.0-OpenSSH\r\n\r\n").await;
+        assert_eq!(
+            failure(&not_http, request("POST", "/", &[], b"x")).await,
+            "the daemon's response could not be read"
+        );
+        assert_eq!(
+            failure(&not_http, request("GET /x", "/", &[], b"")).await,
+            "the forwarded method is not valid"
+        );
+    }
+
+    /// A body can also go to an `https` address, which takes the general
+    /// client. Reaching nothing there is still a failed connection.
+    #[tokio::test]
+    async fn a_body_for_an_https_address_is_sent_by_the_general_client() {
+        let url = format!("https://{NOTHING_LISTENS_HERE}");
+        assert_eq!(
+            failure(&url, request("POST", "/", &[], b"a body")).await,
+            "the daemon could not reach its own HTTP port"
+        );
     }
 }
