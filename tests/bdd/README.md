@@ -84,6 +84,10 @@ How Attest itself works is in the agent skill under
   unbundled modules per page load; with four browsers loading at once, one
   request now and then is refused and the page stays blank. The build is the
   same source, takes under a second, and loads in a few dozen requests.
+- **Connections to the UI stay open** (`serve-ui.mjs`). A microVM's network
+  refuses some of the connections opened at the same moment, and a script that
+  is loaded late gets one try. In a run's network log, a refused call to the
+  daemon is this too; the app asks again.
 - **Terminals run `/bin/sh` with an empty home**, so no scenario depends on
   anyone's dotfiles and no report carries the machine's host or user name.
 - **The token never enters the corpus, a command line or a report.** It is
