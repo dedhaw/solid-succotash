@@ -536,6 +536,7 @@ fn text(detail: Option<PermissionDetail>) -> String {
         Some(PermissionDetail::Json {
             text,
             truncated: false,
+            ..
         }) => text,
         other => panic!("{other:?}"),
     }
@@ -555,7 +556,7 @@ fn a_command_is_shown_as_it_will_run_and_allowed_once() {
         Some("/bin/zsh -lc 'touch made.txt'")
     );
     assert!(
-        matches!(&ask.detail, Some(PermissionDetail::Command { text, truncated: false })
+        matches!(&ask.detail, Some(PermissionDetail::Command { text, truncated: false, .. })
             if text == "/bin/zsh -lc 'touch made.txt'")
     );
     let allowed = answer(&mut codec, &ask.request_id, PermissionDecision::Allow);
@@ -663,7 +664,8 @@ fn a_long_command_is_marked_as_cut_and_can_be_had_whole() {
         whole,
         Some(PermissionDetail::Command {
             text: long,
-            truncated: false
+            truncated: false,
+            notes: vec![],
         })
     );
 }
@@ -692,13 +694,13 @@ fn a_change_is_shown_with_every_file_it_touches() {
     let ask = shown(asks_change(&mut codec, json!([update]), json!({})));
     assert_eq!(ask.call.target.as_deref(), Some("one.txt"));
     assert!(
-        matches!(ask.detail, Some(PermissionDetail::Diff { path, hunks, truncated: false })
+        matches!(ask.detail, Some(PermissionDetail::Diff { path, hunks, truncated: false, .. })
         if path == "one.txt" && hunks[0].lines == [" a", "-b", "+B", " c"])
     );
 
     let ask = shown(asks_change(&mut codec, json!([add]), json!({})));
     assert!(
-        matches!(ask.detail, Some(PermissionDetail::Content { path, text, truncated: false })
+        matches!(ask.detail, Some(PermissionDetail::Content { path, text, truncated: false, .. })
         if path == "two.txt" && text == "hi\nChange x\n")
     );
 

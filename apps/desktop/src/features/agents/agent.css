@@ -675,6 +675,11 @@
   text-overflow: ellipsis;
 }
 
+/* What a workflow is at can be long: it gives way before the workflow's name. */
+.ag-flow-note {
+  flex-shrink: 1000;
+}
+
 .ag-ell {
   display: none;
 }
@@ -1277,6 +1282,25 @@
 
 .ag-approval-sight {
   min-width: 0;
+}
+
+/* What else a call has: that it runs outside the sandbox, a field we do not know. */
+.ag-approval-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval-notes [data-warning] {
+  color: var(--warn);
+  font-weight: 500;
 }
 
 .ag-approval-more {

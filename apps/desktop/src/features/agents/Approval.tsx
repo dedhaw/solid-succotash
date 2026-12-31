@@ -302,6 +302,23 @@ function Asked({
   );
 }
 
+/**
+ * What else the call has, above what it does: the end of a long command is
+ * where a line about it would be missed.
+ */
+function Notes({ detail }: { detail: PermissionDetail | null | undefined }) {
+  if (!detail?.notes?.length) return null;
+  return (
+    <ul className="ag-approval-notes">
+      {detail.notes.map((note) => (
+        <li key={note.text} data-warning={note.warning || undefined}>
+          {reveal(note.text)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** A plan that was answered: one line, which opens to the plan. */
 function AnsweredPlan({
   item,
@@ -327,7 +344,12 @@ function AnsweredPlan({
           {open ? "Hide the plan" : "Show the plan"}
         </button>
       </div>
-      {open ? <Asked item={item} root={root} /> : null}
+      {open ? (
+        <>
+          <Notes detail={item.detail} />
+          <Asked item={item} root={root} />
+        </>
+      ) : null}
     </>
   );
 }
@@ -516,6 +538,7 @@ export function ApprovalRow({
         >
           <span className="ag-approval-title">{title}</span>
           {line ? <span className="ag-approval-about">{line}</span> : null}
+          <Notes detail={detail} />
           <Asked item={{ ...item, detail }} root={root} onEnd={onEnd} quiet={whole !== null} />
           {whole ? <Unseen whole={whole} onLoad={() => void load()} /> : null}
         </div>
