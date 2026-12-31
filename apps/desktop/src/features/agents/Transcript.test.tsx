@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatItem, PermissionItem, ToolItem } from "./chat";
 
@@ -12,7 +13,7 @@ vi.mock("./Markdown", () => ({
   },
 }));
 
-const { arrange, Transcript } = await import("./Transcript");
+const { arrange, isLong, Transcript } = await import("./Transcript");
 
 const tool = (id: string, target: string, status: ToolItem["status"] = "running"): ToolItem => ({
   id,
@@ -131,7 +132,7 @@ describe("Transcript", () => {
     rerender(<Transcript {...props} items={[request]} onAnswer={now} />);
     screen.getByRole("button", { name: "Allow" }).click();
     expect(old).not.toHaveBeenCalled();
-    expect(now).toHaveBeenCalledWith(request, "allow");
+    expect(now).toHaveBeenCalledWith(request, "allow", undefined);
   });
 
   it("shows the whole of a long command on the approval card", () => {
@@ -139,5 +140,150 @@ describe("Transcript", () => {
     render(<Transcript {...props} items={[ask("p", command, "pending")]} onAnswer={() => {}} />);
     const shown = document.querySelector(".ag-approval-cmd");
     expect(shown?.textContent).toBe(command);
+  });
+
+  it("denies with what to do instead, from the keyboard too", async () => {
+    const keys = userEvent.setup();
+    const onAnswer = vi.fn();
+    const request = ask("p", "npm i", "pending");
+    render(<Transcript {...props} items={[request]} onAnswer={onAnswer} />);
+    expect(screen.getByRole("group", { name: "Claude wants to run a command" })).toBeVisible();
+
+    await keys.click(screen.getByRole("button", { name: "Deny" }));
+    const field = screen.getByRole("textbox", { name: "Tell the agent what to do instead" });
+    expect(field).toHaveFocus();
+    expect(onAnswer).not.toHaveBeenCalled();
+    // Escape goes back to the buttons, and Deny has the keyboard again.
+    await keys.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveFocus();
+
+    // D opens the field from either button; letters typed in it are text.
+    await keys.keyboard("d");
+    await keys.keyboard("  use pnpm and ask  {Enter}");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenLastCalledWith(request, "deny", "use pnpm and ask");
+
+    // With nothing written the denial has no message.
+    await keys.clear(screen.getByRole("textbox"));
+    await keys.click(screen.getByRole("button", { name: "Deny" }));
+    expect(onAnswer).toHaveBeenLastCalledWith(request, "deny", undefined);
+
+    await keys.click(screen.getByRole("button", { name: "Back" }));
+    // Tab goes from Deny to Allow, and Enter presses it.
+    await keys.tab();
+    expect(screen.getByRole("button", { name: "Allow" })).toHaveFocus();
+    await keys.keyboard("{Enter}");
+    expect(onAnswer).toHaveBeenLastCalledWith(request, "allow", undefined);
+    await keys.keyboard("y");
+    expect(onAnswer).toHaveBeenCalledTimes(4);
+    // A shortcut of the app is not an answer.
+    await keys.keyboard("{Control>}a{/Control}");
+    expect(onAnswer).toHaveBeenCalledTimes(4);
+  });
+
+  it("folds a very long message of the reader's, and opens it", async () => {
+    const keys = userEvent.setup();
+    const long = Array.from({ length: 40 }, (_, line) => `line ${line}`).join("\n");
+    const items: ChatItem[] = [
+      { id: "u1", at_ms: 0, type: "user", text: "short" },
+      { id: "u2", at_ms: 0, type: "user", text: long },
+    ];
+    render(<Transcript {...props} items={items} onAnswer={() => {}} />);
+    const bubbles = [...document.querySelectorAll(".ag-user")];
+    expect(bubbles.map((bubble) => bubble.classList.contains("ag-clamp"))).toEqual([false, true]);
+    // All of it is there to be found and copied: only its height is cut.
+    expect(bubbles[1]?.textContent).toBe(long);
+    const more = screen.getByRole("button", { name: "Show more" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await keys.click(more);
+    expect(bubbles[1]).not.toHaveClass("ag-clamp");
+    await keys.click(screen.getByRole("button", { name: "Show less" }));
+    expect(bubbles[1]).toHaveClass("ag-clamp");
+
+    expect(isLong("a\n".repeat(13))).toBe(false);
+    expect(isLong("a\n".repeat(14))).toBe(true);
+    expect(isLong("a".repeat(1400))).toBe(false);
+    expect(isLong("a".repeat(1401))).toBe(true);
+  });
+
+  it("copies a message: the reader's as written, the agent's as its markdown", async () => {
+    const keys = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const items: ChatItem[] = [
+      { id: "u1", at_ms: 0, type: "user", text: "Fix  it" },
+      { id: "a1", at_ms: 0, type: "assistant", text: "**Done** in `a.ts`", streaming: false },
+      say("a2", "Still wri"),
+    ];
+    render(<Transcript {...props} items={items} onAnswer={() => {}} />);
+    // Nothing to copy from a message that is still being written.
+    const buttons = screen.getAllByRole("button", { name: "Copy message" });
+    expect(buttons).toHaveLength(2);
+    await keys.click(buttons[0] as HTMLElement);
+    await keys.click(buttons[1] as HTMLElement);
+    expect(writeText.mock.calls).toEqual([["Fix  it"], ["**Done** in `a.ts`"]]);
+  });
+
+  describe("away from the end", () => {
+    /** Gives the scrolling element a size, and scrolls it to `top`. */
+    function scrollTo(top: number) {
+      const scroller = document.querySelector(".ag-scroll") as HTMLElement;
+      Object.defineProperty(scroller, "scrollHeight", { value: 1000, configurable: true });
+      Object.defineProperty(scroller, "clientHeight", { value: 200, configurable: true });
+      scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+      return scroller;
+    }
+    const rect = (bottom: number) => () => ({ bottom, top: bottom - 100 }) as DOMRect;
+
+    it("offers the way back to the latest once the reader has scrolled up", async () => {
+      const keys = userEvent.setup();
+      const items = [user("u1"), say("a1", "Answer")];
+      render(<Transcript {...props} items={items} onAnswer={() => {}} />);
+      expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+      scrollTo(800);
+      // Within 48px of the end is the end.
+      scrollTo(760);
+      expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+      const scroller = scrollTo(300);
+      await keys.click(screen.getByRole("button", { name: "Jump to latest" }));
+      expect(scroller.scrollTop).toBe(1000);
+      expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    });
+
+    it("says so when a request waits further down", () => {
+      const items = [user("u1"), say("a1", "Answer")];
+      const { rerender } = render(<Transcript {...props} items={items} onAnswer={() => {}} />);
+      scrollTo(800);
+      scrollTo(300);
+      expect(screen.getByRole("button", { name: "Jump to latest" })).not.toHaveAttribute(
+        "data-asking",
+      );
+
+      // A request arrives under what is on screen (which ends at 200).
+      const place = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+          return rect(this.classList.contains("ag-scroll") ? 200 : 900)();
+        });
+      rerender(
+        <Transcript
+          {...props}
+          items={[...items, ask("p", "npm i", "pending")]}
+          onAnswer={() => {}}
+        />,
+      );
+      expect(screen.getByRole("button", { name: "Needs your answer" })).toHaveAttribute(
+        "data-asking",
+      );
+      // Its card is on screen: nothing more to say than "latest".
+      place.mockImplementation(function (this: HTMLElement) {
+        return rect(this.classList.contains("ag-scroll") ? 200 : 150)();
+      });
+      scrollTo(290);
+      expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+      place.mockRestore();
+    });
   });
 });

@@ -869,10 +869,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const answer = useCallback(
-    (item: PermissionItem, decision: PermissionDecision) => {
+    (item: PermissionItem, decision: PermissionDecision, reason?: string) => {
       if (!session) return;
       setError(null);
-      answerPermission(session.id, item.request_id, decision).catch((cause: unknown) => {
+      answerPermission(session.id, item.request_id, decision, reason).catch((cause: unknown) => {
         // Answered in another window, or withdrawn: the transcript already says so.
         if (cause instanceof DaemonError && cause.code === "not_found") return;
         setError(message(cause));
