@@ -32,7 +32,7 @@ no browser on the host, no model API key.
 
 1. builds `workspaced` and starts it on this machine's LAN address, with an
    empty data dir and a token generated for the run;
-2. creates throwaway git repositories `repo-01` .. `repo-40` in a temp dir
+2. creates throwaway git repositories `repo-01` .. `repo-50` in a temp dir
    (each has `README.md`, `notes.txt`, `greeting`, `src/main.rs`, one commit
    on `main`);
 3. builds the UI and serves it on the same address;

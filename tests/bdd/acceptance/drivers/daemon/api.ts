@@ -39,7 +39,7 @@ export function daemonFacts(ctx: VerbContext): DaemonFacts {
 /** Absolute path, on the daemon's machine, of a fixture repository such as `repo-07`. */
 export function repoPath(ctx: VerbContext, repo: string): string {
   if (!/^repo-\d{2}$/.test(repo)) {
-    throw new Error(`"${repo}" is not a fixture repository name; use repo-01 .. repo-40.`);
+    throw new Error(`"${repo}" is not a fixture repository name; use repo-01 .. repo-50.`);
   }
   return `${daemonFacts(ctx).fixtures}/${repo}`;
 }
