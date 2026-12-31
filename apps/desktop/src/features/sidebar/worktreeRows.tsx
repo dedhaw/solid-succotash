@@ -67,12 +67,17 @@ function MoveMenu({ worktree, from }: { worktree: WorkspaceWorktree; from: Works
     if (refocus) button.current?.focus();
   }, []);
 
-  useLayoutEffect(() => {
-    if (!open) return;
+  // Placed before it opens: a hidden menu could not take the focus.
+  const show = () => {
     const rect = button.current?.getBoundingClientRect();
-    if (rect)
-      setPlace({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
-    menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    setPlace(
+      rect ? { top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) } : null,
+    );
+    setOpen(true);
+  };
+
+  useLayoutEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
   }, [open]);
 
   useEffect(() => {
@@ -116,7 +121,7 @@ function MoveMenu({ worktree, from }: { worktree: WorkspaceWorktree; from: Works
         title="Move to…"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => (open ? close(false) : setOpen(true))}
+        onClick={() => (open ? close(false) : show())}
       >
         <ArrowRightLeft size={12} strokeWidth={1.7} aria-hidden="true" />
       </button>
@@ -127,7 +132,7 @@ function MoveMenu({ worktree, from }: { worktree: WorkspaceWorktree; from: Works
               role="menu"
               aria-label={`Move ${worktree.branch} to`}
               ref={menu}
-              style={place ? { top: place.top, right: place.right } : { visibility: "hidden" }}
+              style={place ? { top: place.top, right: place.right } : undefined}
               onKeyDown={onKeyDown}
             >
               {targets.map((target) => (
