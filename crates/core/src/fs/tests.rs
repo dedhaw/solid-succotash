@@ -923,3 +923,23 @@ async fn the_service_runs_the_same_operations() {
         .unwrap();
     assert!(!fx.path("a.txt").exists());
 }
+
+/// `.GIT` is `.git` on a file system that ignores case (macOS by default),
+/// and git itself refuses that name everywhere.
+#[test]
+fn dot_git_is_protected_however_it_is_spelled() {
+    let fx = fixture();
+    fx.put(".git/HEAD", "ref");
+    fx.put("a.txt", "a");
+    for path in [".GIT", ".Git/HEAD", "./.gIT"] {
+        assert!(invalid(delete(&fx.root, path)).contains(".git cannot be changed"));
+        for (from, to) in [(path, "moved"), ("a.txt", path)] {
+            invalid(rename(&RenameRequest {
+                root: fx.root.clone(),
+                from: from.into(),
+                to: to.into(),
+            }));
+        }
+    }
+    assert_eq!(fs::read_to_string(fx.path(".git/HEAD")).unwrap(), "ref");
+}
