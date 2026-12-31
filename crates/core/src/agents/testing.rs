@@ -538,6 +538,11 @@ while IFS= read -r line; do
     *'"type":"user"'*) ;;
     *'"subtype":"get_context_usage"'*) context "$line"; continue ;;
     *'"subtype":"mcp_'*) mcp "$line"; continue ;;
+    *'"ask":["Bash(dangerouslyDisableSandbox:true)"]'*)
+      rule=1
+      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}'
+      continue ;;
     *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
@@ -573,6 +578,9 @@ while IFS= read -r line; do
       text_start; text_end "Saw $saw"; ok ;;
     *'Keep working there'*)
       text_start; text_end "Told it works in ${PWD##*/}"; ok ;;
+    *'leave the sandbox'*)
+      if [ -n "${rule:-}" ]; then said='I would ask'; else said='I would not ask'; fi
+      text_start; text_end "$said"; ok ;;
     *whereami*)
       text_start; text_end "in ${PWD##*/}"; ok ;;
     *'has no worktree yet'*)
@@ -674,6 +682,10 @@ while IFS= read -r line; do
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"review","args":"must never be kept"}}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"Launching skill: review"}]}]},"tool_use_result":{"success":true,"commandName":"review"}}'
       text_start; delta 'Printed'; text_end 'Printed'; ok ;;
+    *longcmd*)
+      long=$(i=0; while [ $i -lt 2000 ]; do printf 'echo line %s\\n' "$i"; i=$((i+1)); done)
+      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"'"$long"'rm -rf build"},"tool_use_id":"t1"}}'
+      gate; ok ;;
     *permission*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install"}}]}}'
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'

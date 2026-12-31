@@ -411,6 +411,12 @@ pub trait ChatCodec: Send {
         message: Option<&str>,
         suggestion: Option<&str>,
     ) -> Option<String>;
+    /// What a pending permission request to use `tool` asks for, without the
+    /// limits that keep it small in the transcript: `truncated` when it is
+    /// too much to show at all. `None` if it is not known (any more).
+    fn whole_request(&self, _request_id: &str, _tool: &str) -> Option<PermissionDetail> {
+        None
+    }
     /// The line that answers a question to the person. `answers`: for each
     /// question, in the order of [`Update::Question`], what was chosen or
     /// said; `None`: the person dismissed it. `None` back if the request is
@@ -1330,12 +1336,15 @@ impl Service {
         Ok((state.session.clone(), !has))
     }
 
-    /// Asks the agent to stop the current turn. The process stays alive. Does
-    /// nothing when no turn is running.
+    /// Asks the agent to stop the current turn. The process stays alive.
+    /// Between turns it stops what runs in the background, if that waits for
+    /// the person, and else does nothing.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.turn_active || !state.session.running {
+        // Between turns only a background sub-agent can be waiting for the person.
+        let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
+        if !state.session.running || !(state.turn_active || asked) {
             return Ok(());
         }
         let Some(line) = state.codec.interrupt() else {
@@ -1344,8 +1353,17 @@ impl Service {
                 state.provider_name
             )));
         };
-        state.interrupting = true;
         state.write(line);
+        if state.turn_active {
+            state.interrupting = true;
+        } else {
+            // The CLI stops what runs in the background, but there is no turn
+            // whose end would say so. `interrupting` would stay set, and the
+            // next turn would count as interrupted.
+            state.settle(ToolStatus::Stopped, Outlives::Nothing);
+            state.resting = ChatStatus::Idle;
+            state.publish_session();
+        }
         Ok(())
     }
 
@@ -1518,6 +1536,28 @@ impl Service {
         state.session.effort = effort;
         state.publish_session();
         Ok(state.session.clone())
+    }
+
+    /// All that a pending permission request asks for, for one whose `detail`
+    /// is `truncated`.
+    pub fn whole_request(&self, id: &str, request_id: &str) -> Result<PermissionDetail> {
+        let entry = self.entry(id)?;
+        let state = entry.state.lock().unwrap();
+        let detail = state
+            .session
+            .pending
+            .iter()
+            .find(|pending| pending.request_id == request_id)
+            .and_then(|pending| state.codec.whole_request(request_id, &pending.tool))
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "all of permission request \"{request_id}\" (it may already be answered)"
+                ))
+            })?;
+        if detail.truncated() {
+            return Err(Error::Invalid("this request is too long to show".into()));
+        }
+        Ok(detail)
     }
 
     /// Answers a pending permission request.
@@ -3014,27 +3054,10 @@ impl State {
 
     /// Closes whatever is still open: streamed text ends, unanswered requests
     /// are cancelled, and what runs gets `outcome`, but for what `outlives`
-    /// it. A sub-agent that goes on keeps its own calls and text.
+    /// it. A sub-agent that goes on keeps its own calls and text, and while
+    /// one does, the requests stay.
     fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
         self.end_worktree_calls(outlives != Outlives::Subagents);
-        for request_id in self
-            .session
-            .pending
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_permission(&request_id, PermissionStatus::Cancelled);
-        }
-        for request_id in self
-            .session
-            .questions
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_question(&request_id, None);
-        }
         // Thinking and compacting last no longer than the turn.
         self.session.activity = None;
         let mut still_running: Vec<String> = Vec::new();
@@ -3064,6 +3087,29 @@ impl State {
             };
             if goes_on {
                 still_running.push(item.id.clone());
+            }
+        }
+        // A request of a sub-agent that goes on still waits for its answer.
+        // Whose each request is, is not kept here, so all stay while one goes
+        // on; those the CLI no longer wants answered it withdraws itself.
+        if still_running.is_empty() {
+            for request_id in self
+                .session
+                .pending
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_permission(&request_id, PermissionStatus::Cancelled);
+            }
+            for request_id in self
+                .session
+                .questions
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_question(&request_id, None);
             }
         }
         let goes_on = |subagent: &Option<String>| {
@@ -3695,13 +3741,17 @@ fn detail_size(body: &ChatItemBody) -> usize {
         ChatItemBody::Permission {
             detail: Some(detail),
             ..
-        } => match detail {
-            PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
-            PermissionDetail::Content { text, .. }
-            | PermissionDetail::Plan { text, .. }
-            | PermissionDetail::Command { text, .. }
-            | PermissionDetail::Json { text, .. } => text.len(),
-        },
+        } => {
+            let notes: usize = detail.notes().iter().map(|note| note.text.len()).sum();
+            notes
+                + match detail {
+                    PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
+                    PermissionDetail::Content { text, .. }
+                    | PermissionDetail::Plan { text, .. }
+                    | PermissionDetail::Command { text, .. }
+                    | PermissionDetail::Json { text, .. } => text.len(),
+                }
+        }
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
         ChatItemBody::Workflow { agents, .. } => workflow::previews_size(agents),
         ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
@@ -3711,7 +3761,8 @@ fn detail_size(body: &ChatItemBody) -> usize {
 
 /// If `items` hold more than `limit` bytes of detail (`total` is the count),
 /// takes it out of the oldest ones until they hold well under the limit, so
-/// that this is not done again for every item that follows.
+/// that this is not done again for every item that follows. A request that
+/// still waits keeps its own: the person must see what they allow.
 fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
     if *total <= limit {
         return;
@@ -3722,7 +3773,14 @@ fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
             break;
         }
         let size = detail_size(&item.body);
-        if size > 0 {
+        let waits = matches!(
+            item.body,
+            ChatItemBody::Permission {
+                status: PermissionStatus::Pending,
+                ..
+            }
+        );
+        if size > 0 && !waits {
             drop_detail(&mut item.body);
             *total = total.saturating_sub(size);
         }
