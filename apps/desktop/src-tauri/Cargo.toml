@@ -30,3 +30,6 @@ tauri-plugin-notification = "2"
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 workspace-core.workspace = true
 workspace-daemon.workspace = true
+# The folder picker. Called from Rust only (features/native.rs); no dialog
+# permission is granted to the UI in capabilities/.
+tauri-plugin-dialog = "2"
