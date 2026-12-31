@@ -308,6 +308,8 @@ input:focus-visible {
 }
 
 .single {
+  /* Holds the panel's hidden labels, which would otherwise make the page scroll too. */
+  position: relative;
   height: 100%;
   overflow: auto;
 }
