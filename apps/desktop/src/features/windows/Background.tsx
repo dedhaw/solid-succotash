@@ -32,6 +32,7 @@ export function WindowsCommands() {
       title: "New window",
       group: GROUP,
       shortcut: "Mod+Shift+N",
+      over: ["settings"],
       keywords: ["workspace", "open", "another"],
       run: () => newWorkspaceWindow(),
     },

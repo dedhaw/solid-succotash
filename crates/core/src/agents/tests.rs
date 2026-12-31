@@ -1089,6 +1089,12 @@ struct Logs {
 
 impl Logs {
     fn capture() -> Self {
+        // While only one subscriber exists, `tracing` asks the thread that
+        // reaches a log line first whether anybody wants it, and keeps the
+        // answer for all threads. Another test's thread says no. With a second
+        // one it asks every subscriber there is.
+        static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(Capture(Arc::default())));
         let lines = Arc::new(StdMutex::new(Vec::new()));
         let subscriber = Capture(lines.clone());
         Self {
@@ -1142,6 +1148,17 @@ impl tracing::Subscriber for Capture {
     fn enter(&self, _: &tracing::span::Id) {}
 
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_log_line_another_thread_reached_first_is_still_captured() {
+    fn say() {
+        tracing::info!("said by two threads");
+    }
+    let logs = Logs::capture();
+    std::thread::spawn(say).join().unwrap();
+    say();
+    assert_eq!(logs.with("said by two threads").len(), 1);
 }
 
 /// Each worktree made outside the app is one line in the log: who was

@@ -1176,6 +1176,13 @@ pub struct ChatSettings {
     /// Chats nobody has used for this many days are deleted, for good. 0:
     /// never, which is what holds unless a person sets it.
     pub delete_unused_days: u32,
+    /// The daemon's machine does not go to sleep by itself while an agent
+    /// works. Absent where the daemon cannot do that (anywhere but macOS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
+    /// It is being kept awake right now. Told, never set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awake_now: Option<bool>,
 }
 
 impl Default for ChatSettings {
@@ -1183,6 +1190,8 @@ impl Default for ChatSettings {
         Self {
             sleep_after_secs: DEFAULT_SLEEP_AFTER_SECS,
             delete_unused_days: 0,
+            keep_awake: None,
+            awake_now: None,
         }
     }
 }
@@ -1193,6 +1202,8 @@ impl Default for ChatSettings {
 pub struct ChatSettingsPatch {
     pub sleep_after_secs: Option<u64>,
     pub delete_unused_days: Option<u32>,
+    /// Refused where [`ChatSettings::keep_awake`] is absent.
+    pub keep_awake: Option<bool>,
 }
 
 /// Query of `GET /api/agents/chat-cleanup`.

@@ -26,9 +26,12 @@
   font-weight: 600;
 }
 
-.widget-chrome-close {
+/* Inside the 28px header, also where app/mobile.css makes every button 44px:
+   there it covered the panel's own button under it. */
+.widget-chrome .widget-chrome-close {
   width: 20px;
   height: 20px;
+  min-height: 0;
 }
 
 /* Leave room for the header. */

@@ -323,7 +323,7 @@ function moveDrag(event: PointerEvent) {
 
 function clearStrips(root: HTMLElement) {
   for (const mark of root.querySelectorAll<HTMLElement>(".st-mark")) delete mark.dataset.on;
-  for (const add of root.querySelectorAll<HTMLElement>(".st-add")) add.style.transform = "";
+  for (const tabs of root.querySelectorAll<HTMLElement>(".st-tabs")) delete tabs.dataset.gap;
   for (const tab of root.querySelectorAll<HTMLElement>(".st-tab[data-shift]")) {
     delete tab.dataset.shift;
     tab.style.transform = "";
@@ -357,8 +357,8 @@ function showTarget(drag: Drag, target: DropTarget | null, panes: PaneBox[]) {
       tab.dataset.shift = String(GAP);
       tab.style.transform = `translateX(${GAP}px)`;
     }
-    const add = tabs.querySelector<HTMLElement>(".st-add");
-    if (add) add.style.transform = `translateX(${GAP}px)`;
+    // Room for them, which moves the "+" along.
+    tabs.dataset.gap = "";
     const marker = tabs.querySelector<HTMLElement>(".st-mark");
     if (marker) {
       marker.style.left = `${mark - origin}px`;

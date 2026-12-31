@@ -86,8 +86,9 @@ fmt-check: ## Fail if anything is unformatted
 
 check-all: ci-guard fmt-check lint typecheck test-all test-desktop ## Everything CI runs anywhere: slow tests and the desktop shell too
 
-ci-guard: ## Fail if CI runs a cargo or npm command no make check runs
+ci-guard: ## Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 	@scripts/ci-guard.sh
+	@scripts/starts-guard.sh
 
 check: ci-guard fmt-check lint typecheck test build-web ## Everything CI runs on a pull request
 

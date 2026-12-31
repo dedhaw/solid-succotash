@@ -59,7 +59,7 @@ describe("the worktree chip", () => {
     render(<Strip />);
     expect(screen.getAllByRole("tab")).toHaveLength(2);
     expect(chips()).toEqual([]);
-    expect(document.querySelector(".st-tab-main")?.getAttribute("title")).toBeNull();
+    expect(document.querySelector(".st-tab-main")?.getAttribute("title")).toBe("Agent");
   });
 
   it("shortens a branch to its last part", () => {

@@ -1000,6 +1000,19 @@ async fn how_idle_agents_are_looked_after_is_set_over_http() {
     let (_, settings) = h.send("PATCH", path, Some(patch)).await;
     assert_eq!(settings["delete_unused_days"], 90);
     assert_eq!(settings["sleep_after_secs"], 0);
+    // Offered only where it can be done; off unless it is set.
+    let patch = json!({ "keep_awake": true });
+    if cfg!(target_os = "macos") {
+        assert_eq!(settings["keep_awake"], false);
+        let (_, settings) = h.send("PATCH", path, Some(patch)).await;
+        assert_eq!(settings["keep_awake"], true);
+        assert_eq!(settings["awake_now"], false, "no agent works");
+    } else {
+        assert!(settings.get("keep_awake").is_none());
+        assert!(settings.get("awake_now").is_none());
+        let (status, _) = h.send("PATCH", path, Some(patch)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
     let open = json!({ "chats": ["nope"] });
     let (status, _) = h.send("POST", "/api/agents/open-chats", Some(open)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

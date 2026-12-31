@@ -8,10 +8,19 @@
 pub(crate) const MAX_COMMAND_CHARS: usize = 120;
 
 /// A process's command as one line of text, reduced by [`format_command`]:
-/// the program's name and the plain words after it, never its options. `None` when the process is gone, is not
-/// ours to look at, or the platform cannot tell.
-pub(crate) fn command_line(pid: i32) -> Option<String> {
-    format_command(&arguments(pid)?)
+/// the program's name and the plain words after it, never its options. `None`
+/// when the process is gone, is not ours to look at, or the platform cannot
+/// tell.
+///
+/// Also `None` while it is still a copy of `shell`, the process that started
+/// it: a shell makes a copy of itself, which then becomes the program. Until
+/// that happened its command line is the shell's, not the job's.
+pub(crate) fn command_line(pid: i32, shell: Option<i32>) -> Option<String> {
+    let job = arguments(pid)?;
+    if shell.and_then(arguments).as_ref() == Some(&job) {
+        return None;
+    }
+    format_command(&job)
 }
 
 /// A process's current working directory. `None` when it cannot be told.
@@ -317,7 +326,7 @@ mod tests {
     #[test]
     fn this_process_has_a_command_and_a_folder() {
         let pid = i32::try_from(std::process::id()).unwrap();
-        assert!(command_line(pid).is_some());
+        assert!(command_line(pid, None).is_some());
         let here = std::env::current_dir().unwrap().canonicalize().unwrap();
         let told = std::path::PathBuf::from(working_dir(pid).unwrap());
         assert_eq!(told.canonicalize().unwrap(), here);
@@ -331,7 +340,7 @@ mod tests {
     #[test]
     fn a_process_that_cannot_exist_has_no_command_and_no_folder() {
         for pid in [0, -1, i32::MAX] {
-            assert_eq!(command_line(pid), None, "{pid}");
+            assert_eq!(command_line(pid, None), None, "{pid}");
             assert_eq!(working_dir(pid), None, "{pid}");
         }
     }

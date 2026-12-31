@@ -161,7 +161,8 @@ impl CommandRunner for SystemRunner {
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
         let mut command = self.command(program, args);
         command.stdout(Stdio::piped());
-        let output = tokio::time::timeout(TIMEOUT, command.output())
+        let child = crate::process::spawn(&mut command).ok()?;
+        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
             .ok()?
             .ok()?;
@@ -174,7 +175,8 @@ impl CommandRunner for SystemRunner {
     async fn exit_code(&self, program: &Path, args: &[String]) -> Option<i32> {
         let mut command = self.command(program, args);
         command.stdout(Stdio::null());
-        let status = tokio::time::timeout(TIMEOUT, command.status())
+        let mut child = crate::process::spawn(&mut command).ok()?;
+        let status = tokio::time::timeout(TIMEOUT, child.wait())
             .await
             .ok()?
             .ok()?;
@@ -191,7 +193,7 @@ impl CommandRunner for SystemRunner {
         let mut command = self.command(program, args);
         command.current_dir(cwd).stdout(Stdio::piped());
         // Dropped, and with that killed, when the time is up.
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::process::spawn(&mut command).ok()?;
         let stdout = child.stdout.take()?;
         let finished = async {
             let mut output = Vec::new();
@@ -222,7 +224,7 @@ impl CommandRunner for SystemRunner {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::process::spawn(&mut command).ok()?;
         let mut stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let answered = async {
@@ -337,7 +339,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cli_is_asked_for_its_help_and_one_that_cannot_answer_has_no_flag() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let runner = SystemRunner::new();
         // One prints its help as output, the other as an error.
@@ -345,8 +346,16 @@ mod tests {
             let program = tmp.path().join(name);
             let script =
                 format!("#!/bin/sh\n[ \"$1\" = --help ] && echo '  --own  Alone' >&{stream}\n");
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by a shell, not by this process: a program another test
+            // starts meanwhile holds a copy of every file open here, and Linux
+            // does not run a file that is open for writing.
+            let wrote = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"printf '%s' "$2" > "$1" && chmod +x "$1""#, "sh"])
+                .arg(&program)
+                .arg(&script)
+                .status()
+                .unwrap();
+            assert!(wrote.success());
             assert!(runner.knows_flag(&program, "--own"), "{name}");
             assert!(!runner.knows_flag(&program, "--other"), "{name}");
         }
