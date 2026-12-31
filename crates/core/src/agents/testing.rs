@@ -119,6 +119,8 @@ impl FakeRunner {
     }
 }
 
+pub const FAKE_PATH: &str = "/fake/bin:/usr/bin:/bin";
+
 #[async_trait]
 impl CommandRunner for FakeRunner {
     /// Not the developer's own, which reads their profile.
@@ -172,8 +174,10 @@ impl CommandRunner for FakeRunner {
         Some(line.to_string())
     }
 
+    /// With the system's own commands: a login profile calls some (Debian's
+    /// `/etc/profile` runs `id`), and would complain in the output.
     fn env(&self) -> Vec<(String, String)> {
-        vec![("PATH".into(), "/fake/bin".into())]
+        vec![("PATH".into(), FAKE_PATH.into())]
     }
 }
 
