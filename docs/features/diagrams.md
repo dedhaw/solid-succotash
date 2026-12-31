@@ -27,7 +27,8 @@ DrawConflict, DrawSplit, SoloDraw); the canvas is Excalidraw.
 - **Narrow pane** (under 560px, e.g. beside an agent): the list is hidden; the
   button at the left of the header slides it over the canvas. Picking a
   diagram, pressing the canvas or Escape puts it away. It is the pane's width
-  that counts, not the window's.
+  that counts, not the window's. The Export menu stays inside the pane too
+  (`app/shell/withinPane.ts`).
 - **Header**: the name, the save status and **Export** (PNG or SVG, drawn by
   Excalidraw's own exporter, on the file's background).
 - **Save status**: `Edited`, `Saving…`, `Saved`, `Not saved`, and `Updated

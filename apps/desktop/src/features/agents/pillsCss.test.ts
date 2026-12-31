@@ -14,3 +14,21 @@ it("does not count what stands beside them", () => {
     expect(rule(beside)).toMatch(/^\s*width: 0;/m);
   }
 });
+
+it("keeps the pills and the row beside Start inside a pane narrower than they are", () => {
+  expect(rule(".ag-pills")).toContain("flex-wrap: wrap;");
+  expect(rule(".ag-term-actions")).toContain("flex-wrap: wrap;");
+  expect(rule(".ag-effort .ag-mode")).toContain("text-overflow: ellipsis;");
+});
+
+it("takes no room for the folded selector, which would let the pane scroll sideways", () => {
+  expect(rule(".ag-sel")).toContain("overflow: hidden;");
+  // Shown, its corner stands outside it.
+  expect(rule('.ag-root[data-solo="true"] .ag-sel')).toContain("overflow: visible;");
+});
+
+it("lets no menu keep a least width that its pane does not have", () => {
+  expect(rule(".ag-slash")).toContain("min-width: 0;");
+  // Two classes: `.ag-menu`, further down, says 220px.
+  expect(rule(".ag-menu.ag-effort-menu")).toContain("min-width: 160px;");
+});
