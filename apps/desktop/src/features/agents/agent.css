@@ -1407,7 +1407,9 @@ label.ag-choice:hover {
   min-width: 0;
 }
 
-.ag-btn-quiet {
+/* Both classes: `.ag-btn` further down has a fixed height, and with one line
+   of it the rest of what would be allowed was cut off. */
+.ag-btn.ag-btn-quiet {
   height: auto;
   min-height: 26px;
   max-width: 100%;
