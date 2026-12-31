@@ -263,6 +263,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The gap after an answer has room for its Copy (22px): in the usual 14px the
+   button lay under the next row, which took its presses. */
+.ag-say + .ag-msg {
+  margin-top: 24px;
+}
+
 /* Copy for the whole message: just under its text, in the gap before the
    next row, and seen only while the message is pointed at. */
 .ag-say-actions {
@@ -2864,7 +2870,7 @@ label.ag-choice:hover {
     padding: 0 16px 16px;
   }
 
-  /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
+  /* Nor is there an Environment tray beside it to keep clear of: it is a menu here. */
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }
@@ -2882,11 +2888,44 @@ label.ag-choice:hover {
     min-height: 0;
   }
 
-  /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */
+  .ag-btn-quiet {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+
+  /* What takes the tap is larger than what is drawn: at least 44px each way. */
+  .ag-copy,
+  .ag-rewind {
+    position: relative;
+    min-width: 44px;
+  }
+
+  .ag-copy::after,
+  .ag-rewind::after {
+    position: absolute;
+    /* More below than above, where the message's own text and links are. */
+    inset: -7px 0 -15px;
+    content: "";
+  }
+
+  /* Send stays a circle, in the middle of the bar's end. */
   .ag-send {
     width: 36px;
     height: 36px;
     min-height: 0;
+    margin-bottom: 4px;
+  }
+
+  .ag-send::after {
+    position: absolute;
+    inset: -4px;
+    content: "";
+  }
+
+  .ag-bar .ag-attach {
+    width: 44px;
+    height: 44px;
+    margin: 0 0 0 -8px;
   }
 
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot,

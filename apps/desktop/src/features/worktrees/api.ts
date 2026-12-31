@@ -119,6 +119,31 @@ export interface RepoPulls {
   unavailable: string | null;
 }
 
+/** How a repository's new worktrees are made ready to work in. */
+export interface RepoSetup {
+  /** Patterns the daemon keeps, in gitignore syntax: ignored files to copy. */
+  copy: string;
+  /** The text of the repository's `.worktreeinclude`, whose patterns count too. */
+  include: string | null;
+  /** What a new worktree would get now: the first ones of `matches_total`. */
+  matches: { path: string; dir: boolean }[];
+  matches_total: number;
+  /** What is wrong with the patterns or the file. */
+  problems: string[];
+}
+
+/** Payload of `worktrees` / `copied`. */
+export interface WorktreeCopied {
+  repo: string;
+  repo_id: string;
+  path: string;
+  copied: number;
+  skipped: { path: string; reason: string }[];
+  skipped_total: number;
+  /** Why nothing could be copied at all. */
+  error: string | null;
+}
+
 /** The part of an agent session (`GET /api/agents/sessions`) this feature reads. */
 interface AgentSession {
   worktree?: string | null;
@@ -188,6 +213,18 @@ export function addRepo(path: string): Promise<Repo> {
 
 export function removeRepo(id: string): Promise<void> {
   return api<void>(`/api/worktrees/repos/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function fetchRepoSetup(repo: string): Promise<RepoSetup> {
+  return api<RepoSetup>(`/api/worktrees/repos/${encodeURIComponent(repo)}/setup`);
+}
+
+/** What is left out stays as it is. */
+export function changeRepoSetup(repo: string, change: { copy?: string }): Promise<RepoSetup> {
+  return api<RepoSetup>(`/api/worktrees/repos/${encodeURIComponent(repo)}/setup`, {
+    method: "PATCH",
+    body: change,
+  });
 }
 
 export function createWorktree(request: CreateWorktree): Promise<Worktree> {

@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer } from "../commands";
 import { confirm, MAX_TOASTS, TOAST_LEAVE_MS, TOAST_MS, toast, useOverlays } from "./index";
 import { Overlays } from "./Overlays";
 
@@ -128,6 +129,7 @@ describe("confirm", () => {
       <>
         <button type="button">Outside</button>
         <Overlays />
+        <CommandLayer />
       </>,
     );
     const outside = screen.getByRole("button", { name: "Outside" });

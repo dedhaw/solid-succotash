@@ -1,8 +1,10 @@
-import type { FeatureModule } from "../types";
+import { isMac } from "../../app/commands";
+import type { FeatureDef, FeatureModule } from "../types";
 import { TerminalBackground } from "./Background";
+import { SettingsPanel } from "./SettingsPanel";
 import { TerminalPanel } from "./TerminalPanel";
 
-const feature: FeatureModule = {
+const terminal: FeatureDef = {
   id: "terminal",
   title: "Terminal",
   area: "main",
@@ -13,4 +15,17 @@ const feature: FeatureModule = {
   Background: TerminalBackground,
 };
 
-export default feature;
+const settings: FeatureDef = {
+  id: "terminal-settings",
+  title: "Terminal",
+  area: "settings",
+  // After Chats (17).
+  order: 18,
+  keywords: ["option", "meta", "alt", "keyboard", "accents"],
+  Panel: SettingsPanel,
+};
+
+// All there is to set is what a Mac's Option key does.
+const features: FeatureModule = isMac() ? [terminal, settings] : terminal;
+
+export default features;

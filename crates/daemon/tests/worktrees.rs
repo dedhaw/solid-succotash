@@ -942,3 +942,49 @@ async fn workspaces_group_worktrees_and_can_be_moved_between_and_renamed() {
         std::slice::from_ref(&b.path)
     );
 }
+
+#[tokio::test]
+async fn setup_is_read_and_changed_per_repository() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+    git(&dir, &["add", ".gitignore"]);
+    git(&dir, &["commit", "--quiet", "-m", "ignore"]);
+    std::fs::write(dir.join(".env"), "KEY=1").unwrap();
+    let repo = fx.add_repo(&dir).await;
+    let uri = format!("/api/worktrees/repos/{}/setup", repo.id);
+
+    let before: Value = fx.ok(Method::GET, &uri, None).await;
+    assert_eq!(
+        before,
+        json!({ "copy": "", "include": null, "matches": [], "matches_total": 0, "problems": [] })
+    );
+    let after: Value = fx
+        .ok(Method::PATCH, &uri, Some(json!({ "copy": ".env" })))
+        .await;
+    assert_eq!(after["matches"], json!([{ "path": ".env", "dir": false }]));
+    // Leaving a setting out leaves it as it is.
+    let same: Value = fx.ok(Method::PATCH, &uri, Some(json!({}))).await;
+    assert_eq!(same, after);
+
+    let made: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "feature" })),
+        )
+        .await;
+    let copy = std::fs::read_to_string(Path::new(&made.path).join(".env")).unwrap();
+    assert_eq!(copy, "KEY=1");
+
+    let long = json!({ "copy": "x".repeat(70_000) });
+    fx.fails(Method::PATCH, &uri, Some(long), StatusCode::BAD_REQUEST)
+        .await;
+    fx.fails(
+        Method::GET,
+        "/api/worktrees/repos/nope/setup",
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}

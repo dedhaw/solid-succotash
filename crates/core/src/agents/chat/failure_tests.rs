@@ -1256,6 +1256,30 @@ fn a_write_that_fails_leaves_the_chat_as_it_was_saved_before() {
 }
 
 #[test]
+fn many_chats_come_back_whole_oldest_first_without_the_one_that_is_damaged() {
+    let (tmp, store, saved) = store();
+    // More than there are threads to read them, written newest first.
+    let expected: Vec<Saved> = (0..40u64)
+        .map(|n| {
+            let mut chat = saved(&format!("chat-{n:02}"));
+            chat.session.started_at_ms = n;
+            chat
+        })
+        .collect();
+    for chat in expected.iter().rev() {
+        store.write(chat).unwrap();
+    }
+    assert_eq!(store.load_all(), (expected.clone(), true));
+
+    std::fs::write(tmp.path().join("chats/chat-17.json"), "{ half a cha").unwrap();
+    let (chats, complete) = store.load_all();
+    assert!(!complete);
+    let mut left = expected;
+    left.remove(17);
+    assert_eq!(chats, left);
+}
+
+#[test]
 fn a_write_cut_short_by_a_crash_is_not_taken_for_a_chat() {
     let (tmp, store, saved) = store();
     store.write(&saved("one")).unwrap();

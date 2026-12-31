@@ -113,6 +113,9 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort level it was started with. Missing: the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The one worktree whose workspace the session belongs to. It is
     /// `worktree` at the start, and becomes a worktree the agent creates to
     /// work in (not one of several made at once). If the home worktree is
@@ -150,6 +153,9 @@ pub struct StartSession {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// One of the model's `effort_levels`. Omit for the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// Response of `POST /api/agents/providers/{id}/login` and `.../logout`: the
@@ -174,8 +180,15 @@ pub struct SessionStarted {
 pub struct SessionFinished {
     pub id: String,
     pub provider: String,
+    /// What people call the provider ("Codex" for `codex`).
+    #[serde(default)]
+    pub provider_name: String,
     pub worktree: String,
     pub exit_code: Option<i32>,
+    /// It crashed, or was killed from outside the app: nobody stopped it
+    /// here. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
 }
 
 /// Which kind of session an agent is.
@@ -1006,6 +1019,10 @@ pub struct ChatSession {
     /// chat it is. The next message starts its agent again. Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
+    /// The chat finished or failed and nobody has looked at it since
+    /// (`POST /api/agents/chats/{id}/seen`). Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unseen: bool,
 }
 
 /// Where a chat was copied from.
@@ -1069,6 +1086,13 @@ pub struct ChatSettings {
     /// Chats nobody has used for this many days are deleted, for good. 0:
     /// never, which is what holds unless a person sets it.
     pub delete_unused_days: u32,
+    /// The daemon's machine does not go to sleep by itself while an agent
+    /// works. Absent where the daemon cannot do that (anywhere but macOS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
+    /// It is being kept awake right now. Told, never set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awake_now: Option<bool>,
 }
 
 impl Default for ChatSettings {
@@ -1076,6 +1100,8 @@ impl Default for ChatSettings {
         Self {
             sleep_after_secs: DEFAULT_SLEEP_AFTER_SECS,
             delete_unused_days: 0,
+            keep_awake: None,
+            awake_now: None,
         }
     }
 }
@@ -1086,6 +1112,8 @@ impl Default for ChatSettings {
 pub struct ChatSettingsPatch {
     pub sleep_after_secs: Option<u64>,
     pub delete_unused_days: Option<u32>,
+    /// Refused where [`ChatSettings::keep_awake`] is absent.
+    pub keep_awake: Option<bool>,
 }
 
 /// Query of `GET /api/agents/chat-cleanup`.
@@ -1301,6 +1329,7 @@ mod tests {
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
             model: Some("sonnet".into()),
+            effort: None,
             home: "/repo/wt".into(),
         };
         assert_eq!(
