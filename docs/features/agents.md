@@ -1449,7 +1449,7 @@ this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 | Provider | `chat` | Why |
 |---|---|---|
 | Claude Code | yes | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` |
-| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, but is marked experimental. Run Codex in a terminal for now |
+| Codex | no | `codex exec --json` (0.179) runs one prompt and exits, and its help lists no way to put an approval to a person, only fixed policies (`--sandbox`, `--approve-for-me`). `codex app-server` can, and a chat on it is being built ([ADR-017](../adr/017-codex-chats-through-app-server.md), `chat/codex.rs`): it is not offered until approvals work. Run Codex in a terminal for now |
 | Gemini CLI, opencode, Antigravity | no | Not looked at |
 | Your own providers | no | Nothing says which dialect they speak |
 
@@ -1670,6 +1670,8 @@ session: `decode(line)` turns a line of the CLI's output into `Update`s
 `user_message`, `interrupt` and `answer` produce the lines to write back
 (`answer` also takes the id of a suggestion the codec offered with the
 request, and keeps what that id stands for);
+A line that is empty is not written: the agent cannot take it yet, and the
+codec sends it later with `Update::Send`.
 `hello` gives lines to write once when the process starts (Claude Code's asks
 for the slash commands, reported as `Update::Commands`).
 `set_mode` and `set_model` are optional: the lines that change the mode or
