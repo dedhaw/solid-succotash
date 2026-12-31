@@ -96,7 +96,7 @@ and `{persona} sees "{text}" in the {place}` both match the same step.
 
 ## Fixture repositories
 
-`scripts/bdd.sh` creates `repo-01` .. `repo-40` for every run. Each has
+`scripts/bdd.sh` creates `repo-01` .. `repo-50` for every run. Each has
 `README.md`, `notes.txt` (`notes for repo-NN`), `greeting` (`greetings from
 repo-NN`), `src/main.rs` and one commit on `main`. Steps refer to them by
 name; the driver turns a name into a path with `repoPath(ctx, "repo-NN")`.
@@ -108,11 +108,31 @@ All scenarios of a run share one daemon and run at the same time, so:
   other scenarios are adding to it. Look for your own item.
 - give things you create (branches, files, machine names) names of your own.
 
+**A daemon you may restart.** Restarting the shared daemon would break every
+other scenario. `scripts/bdd.sh` also starts `spare-1` .. `spare-4`, each on
+its own data and used by one scenario: begin with `Given <persona> works on the
+machine "spare-N"`, and everything after it (`daemonFacts`, `daemonCall`, the
+window) means that daemon. `When <persona>'s machine restarts the daemon` stops
+it and starts it again.
+
+**A made-up machine.** Runs are published with their screenshots, so the
+daemons must show nothing of the computer they run on. They call it
+`danas-laptop` and get their VPN from [fakes/vpn.sh](fakes/vpn.sh);
+`scripts/bdd.sh` stops if a daemon shows anything else. If Workspace learns to
+show something more about its machine, make that up too.
+
+**An agent you can talk to.** The spare daemons, and only they, have a stand-in
+for the `claude` CLI on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the
+head of that file lists what it answers. It asks no model and touches no
+account. `drivers/web/chat.ts` talks to it in the agent tab.
+
 | Range | Area |
 |---|---|
-| 01-09 | the baseline scenarios (01-04 in use) |
+| 01-04 | the baseline scenarios |
+| 05-06 | settings |
+| 07-09, 15 | repositories |
 | 10-12 | connection |
-| 13-15 | shell-state |
+| 13-14 | shell-state |
 | 16-18 | terminal |
 | 19-20, 37-40 | agents |
 | 21-24 | worktrees |
@@ -121,6 +141,8 @@ All scenarios of a run share one daemon and run at the same time, so:
 | 31-32 | relay |
 | 33-34 | notifications |
 | 35-36 | models |
+| 41-44 | workspaces |
+| 45-48 | daemon-restart |
 
 ## A worked example
 
@@ -259,8 +281,14 @@ every driver that named a bar or a layout class broke. So:
   in front) and `.st-tab[data-tab]` (the tab in the strip).
 - **One repository is open at a time.** A worktree is selected by opening its
   repository first (`selectWorktree` does both). The tabs of the stage (the
-  agent, terminals, files) belong to the open repository: switching
-  repository swaps them all.
+  agent, terminals, files) belong to the selected workspace: selecting another
+  one swaps them all. The other workspaces' stages stay in the page (`inert`,
+  in `.st-panes.st-parked`), so never take "the first agent tab" from the whole
+  window: `tabsOf`, `showTab` and `FOCUSED_PANE` look at the stage on screen.
+- **A workspace can hold several worktrees.** The sidebar then lists them under
+  its row. `workspaces` and `selectWorktree` know both kinds of row
+  (`WORKSPACE_ROW`, `WORKTREE_ROW`); a worktree made with git by hand is in
+  neither until it is shown from the Worktrees page.
 - **Do not click a row by its place in a list every scenario adds to** (the
   known repositories, the notification history). `findByText` returns a
   positional path, and a row another scenario adds moves yours before the

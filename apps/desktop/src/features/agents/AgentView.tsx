@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown, ChevronLeft, Paperclip } from "lucide-react";
+import { ArrowUp, ChevronDown, Paperclip } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -38,7 +38,9 @@ import {
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
+import { focusForTyping } from "../../lib/touch";
 import { rankPaths } from "../editor/quickOpen";
+import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { AgentLogo } from "./AgentLogo";
@@ -101,7 +103,16 @@ import {
   slashCommands,
   slashQuery,
 } from "./commands";
-import { asTyped, inputHistory, menuRoom, shellCommand, showsThinking } from "./composer";
+import {
+  asTyped,
+  holdsQuote,
+  inputHistory,
+  isCommand,
+  menuRoom,
+  shellCommand,
+  showsThinking,
+  withSpoken,
+} from "./composer";
 import {
   draftKey,
   draftOf,
@@ -141,17 +152,30 @@ import { Queued } from "./Queued";
 import { RewindList } from "./RewindList";
 import { runningModel } from "./runningModel";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { SubHead } from "./SubHead";
+import { SwarmPanel } from "./SwarmPanel";
 import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
-import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
+import {
+  closeSubagent,
+  mainItems,
+  showSubagent,
+  subagentView,
+  useSubagentView,
+  workflowShown,
+} from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { AgentModel, ProviderModels, Session } from "./types";
 import { statusExtra } from "./usage";
+import { WorkflowView } from "./Workflow";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
 const MODE_SHORTCUT = "Mod+Shift+M";
+/** Why a text with a quote in it (`holdsQuote`) is not run or sent as a command. */
+const QUOTE_IN_COMMAND =
+  "This is not run as a command: it holds a quote that others may have written. To send it as a message, take away the ! or / at its start.";
 
 const NO_SERVERS: readonly McpServer[] = [];
 
@@ -522,7 +546,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** A copy of the chat is on its way: a second press does not make another. */
   const copying = useRef(false);
   // Typing goes on in the text bar after a press on anything else here.
-  const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
+  const focusInput = useCallback(() => focusForTyping(input.current), []);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
   const agentId = session?.id ?? terminal?.id;
@@ -607,6 +631,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** The sub-agent on show in place of the chat, after a click on it. */
   const subId = useSubagentView((state) => (chatId ? state.open[chatId] : undefined));
   const sub = useMemo(() => (every && subId ? subagentView(every, subId) : null), [every, subId]);
+  /** The same for a workflow. */
+  const flow = useMemo(() => (every && subId ? workflowShown(every, subId) : null), [every, subId]);
   const userCount = useMemo(
     () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
     [items],
@@ -687,7 +713,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const ready = worktree !== null && !loading;
   /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
-  const shell = chatMode && !editing ? shellCommand(text) : null;
+  const shell = chatMode && !editing && !holdsQuote(text) ? shellCommand(text) : null;
   const canSend =
     worktree !== null &&
     (shell === null ? !busy && (text.trim() !== "" || images.length > 0) : ready && shell !== "");
@@ -996,6 +1022,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
   const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
     if (!worktree) return false;
+    // The agent's CLI would run it, with the quote as its arguments.
+    if (holdsQuote(words) && words.trimStart().startsWith("/")) {
+      setError(QUOTE_IN_COMMAND);
+      return false;
+    }
     // The harness was changed since they were added: it gets their paths.
     const canSee = takesPictures(provider);
     const value = canSee ? words : withPaths(words, sentImages);
@@ -1085,9 +1116,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     }
     const withImages = draftOf(key).images ?? NO_IMAGES;
     if (!worktree || (value === "" && withImages.length === 0)) return;
+    const raw = typed ?? draftOf(key).text;
+    if (holdsQuote(raw) && isCommand(raw)) {
+      setError(QUOTE_IN_COMMAND);
+      return;
+    }
     // A shell command runs now, also while the agent works: it is never
     // queued. Pictures in the bar stay there for the next message.
-    const command = shellCommand(typed ?? draftOf(key).text);
+    const command = shellCommand(raw);
     if (command !== null) {
       if (command === "" || !ready) return;
       setText("");
@@ -1947,6 +1983,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
+  /**
+   * Dictated words go in where the caret is. They are not sent. They come a
+   * while after the talking: who types somewhere else by then keeps the keyboard.
+   */
+  const onSpoken = (spoken: string) => {
+    const current = draftOf(key).text;
+    const { selectionStart, selectionEnd } = input.current ?? {};
+    const start = selectionStart ?? current.length;
+    const next = withSpoken(current, start, selectionEnd ?? start, spoken);
+    const at = document.activeElement;
+    const here = !at || at === document.body || input.current?.closest(".ag-bar")?.contains(at);
+    // WebKit can move the focus with the caret, so away from here neither is touched.
+    if (here) caret.current = next.caret;
+    setText(next.text);
+    setRecall(null);
+    if (here) focusInput();
+  };
+
   const removePicture = (index: number) => {
     editDraft(key, (draft) => ({
       ...draft,
@@ -2070,7 +2124,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       data-visible={visible}
       data-mode={chatMode ? "chat" : "terminal"}
     >
-      <div className="ag-body" data-sub={sub ? "true" : undefined}>
+      <div className="ag-body" data-sub={sub || flow ? "true" : undefined}>
         {chatMode ? (
           // Stays under a sub-agent's view, so the reader comes back to the same place.
           <Transcript
@@ -2085,7 +2139,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             activity={activity}
             error={error}
             harness={name}
-            visible={visible && !sub}
+            visible={visible && !sub && !flow}
             sent={sent}
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
@@ -2137,26 +2191,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             key={`${layer.count}:${sub.agent.id}`}
             paneId={paneId}
             label={`${sub.agent.name} sub-agent`}
-            head={
-              <div className="ag-subhead" data-status={sub.agent.status}>
-                <button
-                  type="button"
-                  className="ag-back"
-                  aria-label={`Back to ${name}`}
-                  onClick={() => closeSubagent(session.id)}
-                >
-                  <ChevronLeft size={14} aria-hidden="true" />
-                  <span>{name}</span>
-                </button>
-                <span className="ag-subhead-dot" aria-hidden="true" />
-                <span className="ag-subhead-name">{sub.agent.name}</span>
-                {sub.agent.description ? (
-                  <span className="ag-subhead-what" title={sub.agent.description}>
-                    {sub.agent.description}
-                  </span>
-                ) : null}
-              </div>
-            }
+            head={<SubHead item={sub.agent} back={name} onBack={() => closeSubagent(session.id)} />}
             items={sub.items}
             loaded
             pending={null}
@@ -2170,8 +2205,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onAnswer={answer}
           />
         ) : null}
+        {chatMode && flow && session ? (
+          <WorkflowView
+            key={flow.id}
+            item={flow}
+            head={<SubHead item={flow} back={name} onBack={() => closeSubagent(session.id)} />}
+          />
+        ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
+        {chatMode && session && every ? (
+          <SwarmPanel key={session.id} chatId={session.id} items={every} />
+        ) : null}
         {chatMode && paused ? (
           // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
           <div className="ag-queue-paused" role="group" aria-label="Queue paused">
@@ -2448,6 +2493,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             >
               <Paperclip size={15} aria-hidden="true" />
             </button>
+            <Dictation
+              onText={onSpoken}
+              onError={setError}
+              disabled={worktree === null}
+              shown={visible}
+            />
             {turn && shell === null ? (
               <button
                 type="button"

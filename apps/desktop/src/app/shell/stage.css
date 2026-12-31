@@ -125,8 +125,7 @@
   container: strip / inline-size;
   position: relative;
   display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
+  align-items: flex-end;
   flex: none;
   height: 40px;
   overflow: hidden;
@@ -156,17 +155,24 @@
 
 /* More tabs than fit: the row scrolls sideways (no scrollbar; TabStrip keeps
    the active tab in view) instead of running out under the strip's edge or
-   the Environment tray. */
+   the Environment tray. The "+" is beside it, so it never lies on a tab. */
 .st-tabs {
   position: relative;
   display: flex;
   align-items: flex-end;
-  flex: none;
+  flex: 0 1 auto;
   min-width: 0;
   height: 40px;
+  /* The highlight's right corner is drawn in it. */
+  padding-right: 10px;
   overflow: auto hidden;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+}
+
+/* A dragged tab's neighbours part (GAP in stageGeometry.ts). */
+.st-tabs[data-gap] {
+  padding-right: 28px;
 }
 
 /* The sliding highlight that joins the active tab to the body, with its two
@@ -239,6 +245,11 @@
   color: var(--text-soft);
 }
 
+/* An agent's has a status dot and a mark before its name. */
+.st-tab[data-kind="agent"]:not(.st-active, [data-anim]) {
+  min-width: 108px;
+}
+
 /* With its worktree's chip a tab needs more to say who it is. */
 .st-tab:has(.st-tab-wt):not(.st-active, [data-anim]) {
   min-width: 156px;
@@ -247,9 +258,9 @@
 .st-tab.st-active {
   gap: 8px;
   /* The tab in use keeps its whole label while the others give way, up to
-     a long file name's worth and never wider than the row less the "+". */
+     a long file name's worth and never wider than the strip less the "+". */
   flex-shrink: 0;
-  max-width: min(240px, calc(100% - 32px));
+  max-width: min(240px, calc(100cqw - 44px));
   height: 30px;
   margin: 0 0 0 8px;
   padding: 0 10px 0 14px;
@@ -327,6 +338,12 @@
 
 .st-dot[data-status="done"] {
   background: var(--dim);
+}
+
+/* Finished, and nobody has looked at it yet. */
+.st-dot[data-unseen] {
+  background: var(--ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 30%, transparent);
 }
 
 .st-dot[data-status="needs"] {
@@ -428,21 +445,18 @@
   transition: opacity var(--fast) ease;
 }
 
-/* Stays at the row's right end while the tabs scroll under it. */
+/* Right after the tabs, and at the strip's end when they do not fit. */
 .st-add {
-  position: sticky;
-  right: 0;
-  z-index: 1;
   display: grid;
   place-items: center;
   flex: none;
   width: 24px;
   height: 24px;
-  margin: 0 0 4px 4px;
+  margin: 0 0 4px;
   padding: 0;
   border: 0;
   border-radius: 8px;
-  background: var(--bg);
+  background: none;
   color: var(--text-faint);
   transition:
     background-color var(--fast) ease,

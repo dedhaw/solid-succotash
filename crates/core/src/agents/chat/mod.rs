@@ -20,14 +20,18 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+mod awake;
 pub mod claude;
 mod commands;
 mod fork;
 mod housekeeping;
 mod images;
+#[cfg(unix)]
+mod leftovers;
 mod mcp;
 mod shell;
 mod store;
+mod workflow;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -54,9 +58,10 @@ use super::{
 use crate::{Context, Error, EventBus, Result};
 use commands::CommandLists;
 use fork::{Lineage, Point};
-use housekeeping::{keep_house, Housekeeper};
+use housekeeping::{keep_house, stay_awake, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
+use workflow::WorkflowProgress;
 
 /// Topic of every event published here.
 pub const TOPIC: &str = "agent_chat";
@@ -159,6 +164,16 @@ pub enum Update {
         parent: Option<String>,
         /// It was started to run in the background.
         background: bool,
+    },
+    /// The agent called for a workflow. [`Update::ToolEnd`] ends it.
+    Workflow {
+        key: String,
+        name: String,
+    },
+    /// News of a workflow.
+    WorkflowProgress {
+        key: String,
+        progress: WorkflowProgress,
     },
     /// Something a sub-agent said. `parent` is the key of its
     /// [`Update::Subagent`].
@@ -276,6 +291,8 @@ pub enum Update {
 /// What is new about a running sub-agent, in [`Update::SubagentProgress`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SubagentProgress {
+    /// The provider says it has begun.
+    pub started: bool,
     pub background: Option<bool>,
     /// What it is doing now, one line.
     pub activity: Option<String>,
@@ -856,6 +873,7 @@ impl Service {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
+                runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -910,6 +928,7 @@ impl Service {
     pub fn shutdown(&self) {
         save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
         self.commands.save();
+        self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
             entry.kill_shell();
@@ -1067,6 +1086,7 @@ impl Service {
                     forked_from: None,
                     mcp_servers: Vec::new(),
                     asleep: false,
+                    unseen: false,
                 },
                 published: None,
                 items: Vec::new(),
@@ -1255,12 +1275,15 @@ impl Service {
         Ok((state.session.clone(), !has))
     }
 
-    /// Asks the agent to stop the current turn. The process stays alive. Does
-    /// nothing when no turn is running.
+    /// Asks the agent to stop the current turn. The process stays alive.
+    /// Between turns it stops what runs in the background, if that waits for
+    /// the person, and else does nothing.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.turn_active || !state.session.running {
+        // Between turns only a background sub-agent can be waiting for the person.
+        let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
+        if !state.session.running || !(state.turn_active || asked) {
             return Ok(());
         }
         let Some(line) = state.codec.interrupt() else {
@@ -1269,8 +1292,17 @@ impl Service {
                 state.provider_name
             )));
         };
-        state.interrupting = true;
         state.write(line);
+        if state.turn_active {
+            state.interrupting = true;
+        } else {
+            // The CLI stops what runs in the background, but there is no turn
+            // whose end would say so. `interrupting` would stay set, and the
+            // next turn would count as interrupted.
+            state.settle(ToolStatus::Stopped, Outlives::Nothing);
+            state.resting = ChatStatus::Idle;
+            state.publish_session();
+        }
         Ok(())
     }
 
@@ -1584,15 +1616,30 @@ impl Service {
 
     /// Ends the agent's process and waits for it to go. The session stays
     /// listed with its transcript. A chat that is asleep has then ended.
-    /// Does nothing if it has already ended.
+    /// Does nothing if it has already ended. Whoever stops it is done with it:
+    /// it is not left as one to look at.
     pub async fn stop(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
+        let alive = {
+            let state = entry.state.lock().unwrap();
+            state.session.running || state.session.asleep
+        };
         entry.stop().await;
         let mut state = entry.state.lock().unwrap();
+        if alive {
+            state.seen();
+        }
         if state.session.asleep {
             state.settle_down(false, &self.launcher);
             state.publish_session();
         }
+        Ok(())
+    }
+
+    /// A person has looked at the chat: it is not [`ChatSession::unseen`]
+    /// until it finishes again.
+    pub fn seen(&self, id: &str) -> Result<()> {
+        self.entry(id)?.state.lock().unwrap().seen();
         Ok(())
     }
 
@@ -2035,9 +2082,33 @@ impl State {
         }
     }
 
+    /// A chat that has just finished or failed is one nobody has looked at;
+    /// one that works, waits or was interrupted is not.
+    fn note_unseen(&mut self) {
+        let before = self.published.as_ref().map(|published| published.status);
+        if before != Some(self.session.status) {
+            let over = matches!(self.session.status, ChatStatus::Done | ChatStatus::Failed);
+            self.session.unseen = over && before.is_some();
+        }
+    }
+
+    /// A person has looked at how it finished. Nothing happened in the chat,
+    /// so the time of its last change stays.
+    fn seen(&mut self) {
+        if !self.session.unseen {
+            return;
+        }
+        self.session.unseen = false;
+        self.session.seq += 1;
+        self.published = Some(self.session.clone());
+        self.store.mark_now(&self.session.id);
+        self.events.publish(TOPIC, "session", &self.session);
+    }
+
     /// Publishes the session if anything a client can see has changed.
     fn publish_session(&mut self) {
         self.session.status = self.status();
+        self.note_unseen();
         let unchanged = self.published.as_ref().is_some_and(|published| {
             // The event counter moves with every delta; that is not news.
             let mut current = self.session.clone();
@@ -2386,6 +2457,7 @@ impl State {
                     tokens,
                     duration_ms,
                     result,
+                    started_at_ms,
                     ..
                 } = &mut self.items[index].body
                 else {
@@ -2398,7 +2470,11 @@ impl State {
                     *tokens,
                     *duration_ms,
                     result.clone(),
+                    *started_at_ms,
                 );
+                if progress.started && started_at_ms.is_none() {
+                    *started_at_ms = Some(now_ms());
+                }
                 if let Some(now) = progress.background {
                     *background = now;
                 }
@@ -2418,12 +2494,62 @@ impl State {
                     *tokens,
                     *duration_ms,
                     result.clone(),
+                    *started_at_ms,
                 );
                 if before != after {
                     self.detail_bytes = self.detail_bytes.saturating_sub(had);
                     self.detail_added(index);
                     self.publish_item(index);
                 }
+            }
+            Update::Workflow { key, name } => {
+                if self.keys.contains_key(&key) {
+                    return;
+                }
+                let number = self.push(ChatItemBody::Workflow {
+                    name: name.clone(),
+                    description: None,
+                    status: ToolStatus::Running,
+                    started_at_ms: None,
+                    phases: Vec::new(),
+                    agents: Vec::new(),
+                    agents_omitted: 0,
+                    tool_uses: None,
+                    tokens: None,
+                    duration_ms: None,
+                    error: None,
+                });
+                self.keys.insert(key, number);
+                self.session.subagents.push(SubagentSummary {
+                    item_id: format!("i{number}"),
+                    name,
+                    description: None,
+                    status: ToolStatus::Running,
+                });
+            }
+            Update::WorkflowProgress { key, progress } => {
+                let Some(index) = self.index_of_key(&key) else {
+                    return;
+                };
+                let before = self.items[index].body.clone();
+                workflow::apply(&mut self.items[index].body, progress, now_ms());
+                if self.items[index].body == before {
+                    return;
+                }
+                let item = &self.items[index];
+                if let ChatItemBody::Workflow {
+                    name, description, ..
+                } = &item.body
+                {
+                    let mut summaries = self.session.subagents.iter_mut();
+                    if let Some(summary) = summaries.find(|one| one.item_id == item.id) {
+                        summary.name.clone_from(name);
+                        summary.description.clone_from(description);
+                    }
+                }
+                self.detail_bytes = self.detail_bytes.saturating_sub(detail_size(&before));
+                self.detail_added(index);
+                self.publish_item(index);
             }
             Update::ProviderSession(id) => {
                 // It ends up on a command line.
@@ -2540,6 +2666,7 @@ impl State {
                     duration_ms: None,
                     result: None,
                     subagent,
+                    started_at_ms: None,
                 });
                 self.keys.insert(key, number);
                 self.session.subagents.push(SubagentSummary {
@@ -2685,8 +2812,10 @@ impl State {
                 let interrupted = self.interrupting;
                 let ok = ok && !interrupted;
                 // A sub-agent can outlive a turn that went well (it may run in
-                // the background), and so can what it is doing; nothing else
-                // can. A call cut short by the user did not fail.
+                // the background), and so can what it is doing. What was left
+                // in the background outlives one that failed too: the CLI is
+                // still there and says how it ends. An interrupt ends all. A
+                // call cut short by the user did not fail.
                 self.settle(
                     if interrupted {
                         ToolStatus::Stopped
@@ -2695,7 +2824,13 @@ impl State {
                     } else {
                         ToolStatus::Failed
                     },
-                    !ok,
+                    if interrupted {
+                        Outlives::Nothing
+                    } else if ok {
+                        Outlives::Subagents
+                    } else {
+                        Outlives::Background
+                    },
                 );
                 if let Some(total) = cost_usd {
                     self.session.cost_usd = Some(self.lineage.own_cost(total, turn_cost_usd));
@@ -2796,6 +2931,11 @@ impl State {
                 *status = outcome;
                 self.end_subagent_summary(&item_id, outcome);
             }
+            ChatItemBody::Workflow { status, agents, .. } => {
+                *status = outcome;
+                workflow::close(agents, outcome);
+                self.end_subagent_summary(&item_id, outcome);
+            }
             _ => return,
         }
         self.publish_item(index);
@@ -2862,54 +3002,72 @@ impl State {
     }
 
     /// Closes whatever is still open: streamed text ends, unanswered requests
-    /// are cancelled, running tools get `outcome`, and running sub-agents too
-    /// when `subagents_too`. Without it a sub-agent that still runs (in the
-    /// background) is left alone, and so are its own calls and text.
-    fn settle(&mut self, outcome: ToolStatus, subagents_too: bool) {
-        self.end_worktree_calls(subagents_too);
-        for request_id in self
-            .session
-            .pending
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_permission(&request_id, PermissionStatus::Cancelled);
-        }
-        for request_id in self
-            .session
-            .questions
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_question(&request_id, None);
-        }
+    /// are cancelled, and what runs gets `outcome`, but for what `outlives`
+    /// it. A sub-agent that goes on keeps its own calls and text, and while
+    /// one does, the requests stay.
+    fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
+        self.end_worktree_calls(outlives != Outlives::Subagents);
         // Thinking and compacting last no longer than the turn.
         self.session.activity = None;
-        let still_running: Vec<String> = if subagents_too {
-            Vec::new()
-        } else {
-            self.items
+        let mut still_running: Vec<String> = Vec::new();
+        for item in &self.items {
+            let goes_on = match &item.body {
+                ChatItemBody::Subagent {
+                    status: ToolStatus::Running,
+                    background,
+                    subagent,
+                    ..
+                } => match outlives {
+                    Outlives::Nothing => false,
+                    // One that a sub-agent started goes on with that one.
+                    Outlives::Background => {
+                        *background
+                            || subagent
+                                .as_ref()
+                                .is_some_and(|id| still_running.contains(id))
+                    }
+                    Outlives::Subagents => true,
+                },
+                ChatItemBody::Workflow {
+                    status: ToolStatus::Running,
+                    ..
+                } => outlives != Outlives::Nothing,
+                _ => false,
+            };
+            if goes_on {
+                still_running.push(item.id.clone());
+            }
+        }
+        // A request of a sub-agent that goes on still waits for its answer.
+        // Whose each request is, is not kept here, so all stay while one goes
+        // on; those the CLI no longer wants answered it withdraws itself.
+        if still_running.is_empty() {
+            for request_id in self
+                .session
+                .pending
                 .iter()
-                .filter(|item| {
-                    matches!(
-                        item.body,
-                        ChatItemBody::Subagent {
-                            status: ToolStatus::Running,
-                            ..
-                        }
-                    )
-                })
-                .map(|item| item.id.clone())
-                .collect()
-        };
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_permission(&request_id, PermissionStatus::Cancelled);
+            }
+            for request_id in self
+                .session
+                .questions
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_question(&request_id, None);
+            }
+        }
         let goes_on = |subagent: &Option<String>| {
             subagent
                 .as_ref()
                 .is_some_and(|id| still_running.contains(id))
         };
         for index in 0..self.items.len() {
+            let stays = still_running.contains(&self.items[index].id);
             match &mut self.items[index].body {
                 ChatItemBody::Assistant {
                     streaming,
@@ -2926,19 +3084,25 @@ impl State {
                     subagent,
                     background,
                     ..
-                } if !goes_on(subagent) && (subagents_too || !*background) => {
+                } if !goes_on(subagent) && (outlives == Outlives::Nothing || !*background) => {
                     self.end_tool(index, outcome, None, None)
                 }
                 ChatItemBody::Subagent {
                     status: ToolStatus::Running,
                     ..
-                } if subagents_too => self.end_tool(index, outcome, None, None),
+                }
+                | ChatItemBody::Workflow {
+                    status: ToolStatus::Running,
+                    ..
+                } if !stays => self.end_tool(index, outcome, None, None),
                 _ => {}
             }
         }
-        if subagents_too {
+        if outlives != Outlives::Subagents {
             for summary in &mut self.session.subagents {
-                if summary.status == ToolStatus::Running {
+                if summary.status == ToolStatus::Running
+                    && !still_running.contains(&summary.item_id)
+                {
                     summary.status = outcome;
                 }
             }
@@ -2957,7 +3121,7 @@ impl State {
             } else {
                 ToolStatus::Failed
             },
-            true,
+            Outlives::Nothing,
         );
         if self.unproven && !self.stopping {
             // It left before it answered anything: it will not carry this
@@ -3161,7 +3325,7 @@ fn restore(
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     // Cut off by the restart, not by an error of their own.
-    state.settle(ToolStatus::Stopped, true);
+    state.settle(ToolStatus::Stopped, Outlives::Nothing);
     state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
@@ -3498,6 +3662,16 @@ const MAX_ANSWERS: usize = 20;
 /// Usage windows kept for a chat.
 const MAX_LIMITS: usize = 8;
 
+/// What goes on when a turn, or the process, ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Outlives {
+    Nothing,
+    /// Only what was left running in the background.
+    Background,
+    /// Every sub-agent and workflow, and commands in the background.
+    Subagents,
+}
+
 /// Bytes of detail an item holds: what [`drop_detail`] would free.
 fn detail_size(body: &ChatItemBody) -> usize {
     let hunks_size = |hunks: &[DiffHunk]| -> usize {
@@ -3522,6 +3696,7 @@ fn detail_size(body: &ChatItemBody) -> usize {
             | PermissionDetail::Json { text, .. } => text.len(),
         },
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
+        ChatItemBody::Workflow { agents, .. } => workflow::previews_size(agents),
         ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
         _ => 0,
     }
@@ -3558,6 +3733,7 @@ fn drop_detail(body: &mut ChatItemBody) {
         } => (*output, *diff, *diff_truncated) = (None, None, false),
         ChatItemBody::Permission { detail, .. } => *detail = None,
         ChatItemBody::Subagent { result, .. } => *result = None,
+        ChatItemBody::Workflow { agents, .. } => workflow::drop_previews(agents),
         ChatItemBody::Shell { output, .. } => *output = None,
         _ => {}
     }
@@ -3728,18 +3904,36 @@ async fn supervise(
     launcher: Arc<Launcher>,
     stop: Arc<Notify>,
 ) {
+    #[cfg(unix)]
+    let mut leftovers = leftovers::Leftovers::of(child.id());
+    #[cfg(unix)]
+    let watching = leftovers.watch(|| {
+        let state = entry.state.lock().unwrap();
+        state.turn_active || state.something_runs()
+    });
+    #[cfg(not(unix))]
+    let watching = std::future::pending::<()>();
+    let mut killed = false;
     let status = tokio::select! {
         status = child.wait() => status,
+        () = watching => unreachable!("it watches until the agent has gone"),
         _ = stop.notified() => {
             match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                 Ok(status) => status,
                 Err(_) => {
+                    killed = true;
                     let _ = child.start_kill();
                     child.wait().await
                 }
             }
         }
     };
+    // An agent that left as asked has ended its commands itself. One that
+    // crashed, or was killed because it would not go, has not.
+    #[cfg(unix)]
+    if killed || !entry.state.lock().unwrap().stopping {
+        leftovers.end().await;
+    }
     // Whatever it printed before going is part of the transcript.
     for mut task in [reader, errors] {
         if tokio::time::timeout(DRAIN_LIMIT, &mut task).await.is_err() {

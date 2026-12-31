@@ -4,10 +4,12 @@
 //! A feature pull request edits only its own module; this file and
 //! `context.rs`, `error.rs`, `events.rs` are shared and should not need edits.
 
+mod blocking;
 pub mod context;
 pub mod error;
 pub mod events;
 mod path;
+mod unseen;
 
 pub mod agents;
 pub mod changes;
@@ -84,6 +86,7 @@ impl Core {
     /// recording that as their having ended would leave nothing to bring back
     /// the next time it starts.
     pub fn shutdown(&self) {
+        self.notify.shutdown();
         self.agents.shutdown();
         self.agents.chat.shutdown();
         self.terminal.shutdown();

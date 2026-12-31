@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use workspace_protocol::worktrees::Repo;
 
 use super::{git, Inner};
+use crate::blocking::blocking;
 
 pub(super) struct Options {
     /// How long the git folder must be quiet before looking, so a worktree
@@ -227,7 +228,12 @@ impl Task {
             if !keep {
                 watched.stop_watching_worktrees(watcher.as_mut());
                 if let Some(watcher) = watcher.as_mut() {
-                    let _ = watcher.unwatch(&watched.common);
+                    // On macOS any change to what is watched stops the thread
+                    // that watches and starts another, with the system's file
+                    // event service in between.
+                    let _ = blocking("stop watching a repository", || {
+                        watcher.unwatch(&watched.common)
+                    });
                 }
             }
             keep
@@ -256,7 +262,7 @@ impl Task {
             } else {
                 RecursiveMode::Recursive
             };
-            if let Err(error) = watcher.watch(&common, mode) {
+            if let Err(error) = blocking("watch a repository", || watcher.watch(&common, mode)) {
                 tracing::debug!(repo = %repo.path, %error, "worktrees: could not watch");
                 continue;
             }

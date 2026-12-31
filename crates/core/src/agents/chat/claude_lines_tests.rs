@@ -319,6 +319,56 @@ fn a_suggestion_too_big_to_send_back_is_not_offered() {
 }
 
 #[test]
+fn a_suggestion_is_only_offered_when_its_button_says_all_it_allows() {
+    let labels = |suggestion: Value| -> Vec<String> {
+        let updates = decode(
+            &mut codec(),
+            json!({
+                "type": "control_request",
+                "request_id": "req-1",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Bash",
+                    "input": { "command": "ls" },
+                    "permission_suggestions": [suggestion],
+                },
+            }),
+        );
+        let [Update::Permission { suggestions, .. }] = updates.as_slice() else {
+            panic!("expected a permission request, got {updates:?}");
+        };
+        suggestions.iter().map(|one| one.label.clone()).collect()
+    };
+    let rules = |rules: Value| json!({ "type": "addRules", "behavior": "allow", "rules": rules });
+    let bash = |what: &str| rules(json!([{ "toolName": "Bash", "ruleContent": what }]));
+
+    // The second rule allows every command: it was cut off, and allowed.
+    let long = format!("git -C {} status", "a".repeat(180));
+    let both = json!([{ "toolName": "Bash", "ruleContent": long }, { "toolName": "Bash" }]);
+    assert_eq!(
+        labels(rules(both)),
+        [format!("Always allow `{long}`, Bash in this chat")]
+    );
+    assert_eq!(
+        labels(bash("ls # list\nrm x")),
+        ["Always allow `ls # list\nrm x` in this chat"]
+    );
+
+    for unsaid in [
+        "x".repeat(1000),
+        "x\n".repeat(11),
+        "ls\n\n\nrm x".into(),
+        "ls\n \t\nrm x".into(),
+        "echo \u{202e}x".into(),
+        "echo \u{3164}".into(),
+    ] {
+        assert!(labels(bash(&unsaid)).is_empty(), "{unsaid:?}");
+    }
+    let folders = json!({ "type": "addDirectories", "directories": ["/a", { "path": "/" }] });
+    assert!(labels(folders).is_empty());
+}
+
+#[test]
 fn a_sub_agents_report_is_read_as_plain_text_too() {
     let mut codec = codec();
     decode(
