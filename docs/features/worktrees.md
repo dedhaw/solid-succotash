@@ -29,8 +29,9 @@ its worktrees underneath.
   (uncommitted changes, or the worktree is locked), its reason is shown and the
   button becomes **Force remove**. The main worktree cannot be removed.
 - The sidebar does the everyday part without opening Settings: a workspace
-  row's **Close** removes its worktree (confirm first; a second confirm before
-  forcing when git refuses), and the palette's **New workspace** creates one
+  row's **Close** removes its worktree (confirm first, which says so if agents
+  or terminals are still running in it; a second confirm before forcing when
+  git refuses), and the palette's **New workspace** creates one
   from a branch name. The **+** beside "Workspaces" adds a workspace with no
   worktree yet: it gets one when it is given a name, or when the agent asked
   there creates one. See [../ui-shell.md](../ui-shell.md).
@@ -39,8 +40,19 @@ its worktrees underneath.
 - **x** beside a repository removes it from the list. Nothing on disk changes.
 - A dot marks a worktree with uncommitted changes. A numbered badge shows how
   many agents are running in it.
-- Git lists every worktree of a repository, whoever made it. Only some are
-  the user's workspaces: see "Which worktrees are workspaces" below.
+- **Worktrees made outside the app** (`git worktree add` in a terminal, another
+  tool) are not workspaces: the sidebar does not list them. This page lists
+  every worktree and marks those ones "not in workspaces"; such a row cannot
+  be opened from here until it is shown. Each row but the main worktree's has
+  an eye button: **Show in workspaces** on a hidden one, **Hide from
+  workspaces** on the others (nothing on disk changes; hiding the workspace on
+  screen shows the one used before it). The main worktree, worktrees made in
+  the app and those an agent of the app made are workspaces from the start.
+  The daemon says which is which (`shown` on each worktree, see "Which
+  worktrees are workspaces" below); with a daemon that does not, every
+  worktree is a workspace and there is no button.
+  `isHidden(worktree)`, `showWorktree(path)` and `hideWorktree(path)` are in
+  `api.ts`.
 
 ## Which worktrees are workspaces
 
@@ -249,15 +261,20 @@ read at the moment.
   an `Invalid` error saying why it is not one) and `worktree_root(path)` (the
   path, if it is the root of a worktree of a registered repository; the gate
   for features that run git in a directory a client names).
-- **Agent badges** come from `GET /api/agents/sessions`: sessions whose
-  `status` is `running` are counted by their `worktree` path, and re-read on
-  every `agents` event. If that endpoint is missing or fails, no badges are
-  shown and nothing is reported.
+- **Agent badges** count the agents running in a worktree (`activity()` in
+  `api.ts`): terminal agents from `GET /api/agents/sessions` whose `status` is
+  `running`, by their `worktree`, plus chats from `GET /api/agents/chats`
+  whose `running` is true (the agent's process is alive, working or not), by
+  their `home` (the one worktree the chat belongs in; `worktree` on a daemon
+  that does not say). Re-read on every `agents` event and on
+  `agent_chat`/`session` and `agent_chat`/`removed`. An endpoint that is
+  missing or fails counts as none, and nothing is reported.
 - **The "still running" note** on removal counts those agents plus running
   terminals from `GET /api/terminal` whose `cwd` is the worktree or inside it,
   leaving out each agent's own terminal (`terminal_id`). It is a warning, not
   a guard: removal is not blocked, and open editor tabs are the editor's
-  business.
+  business. The sidebar's **Close** says the same in its confirm
+  (`inUseAt(activity, path)`; it waits at most 1.5 s for the daemon to say).
 
 ## Safety
 

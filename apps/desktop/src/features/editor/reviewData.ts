@@ -87,7 +87,7 @@ export function useReviewFeed(worktree: string, live: boolean): ReviewFeed {
     let settle: ReturnType<typeof setTimeout> | null = null;
     let poll: ReturnType<typeof setTimeout> | null = null;
     const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
-    const busy = () => busyCount(agentRows(useEnv.getState(), worktree)) > 0;
+    const busy = () => busyCount(agentRows(useEnv.getState(), { path: worktree })) > 0;
 
     const schedule = () => {
       if (poll) clearTimeout(poll);

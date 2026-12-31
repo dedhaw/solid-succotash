@@ -578,7 +578,10 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
 - `sync.ts`: `useAttentionSync()`, mounted by the bell (one per workspace
   window, none in pop-outs). It is the window's one `watchChats`: it keeps
   `useAttention` current, calls `useWorkspace.syncChats`, and raises a system
-  notification when a request appears that nobody is looking at.
+  notification when a request appears that nobody is looking at
+  (`isLookingAt(chat)`: the window is in front and the selected workspace is
+  the chat's, by `chatsOf`, so a draft and the main worktree it stands on are
+  told apart).
 - `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
   `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
   permission request, all repositories, oldest first), `harnessName(id,
@@ -587,9 +590,13 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   Environment tray's Agents tab stay consistent with the bell by reading the
   same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
   of their own.
-- `AttentionList.tsx`: the popover's rows; `goToAgent(worktree)` selects that
-  workspace (opening its repository if needed) and brings its agent tab to the
-  front.
+- `AttentionList.tsx`: the popover's rows. A row names the workspace the chat
+  belongs in (`item.home`, the store's `homeOf`). `goToAgent(item)` shows the
+  chat that asked: the workspace of the tab that already has it, else the
+  draft it was started in, else its home (opening its repository if needed),
+  and there `showAgentTab` brings that chat's tab to the front. A home that is
+  gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
+  is gone." and nothing is opened.
 - `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
   what needs your attention").
 
@@ -610,9 +617,14 @@ too, and mounts `useEnvFeed(shown)`.
 - `data.ts`: the `useEnv` store (`changes` by worktree path, `chats`,
   `sessions`, `providers`) and its feed: `watchChats`, `/api/agents/sessions`
   on `agents` events, and `/api/changes` for the selected worktree while the
-  tray shows (docs/features/changes.md says when). `agentRows(state,
-  worktree)` and `busyCount(rows)` are what the Agents tab and its badge show:
-  the agents that started in the worktree and the one that created it.
+  tray shows (docs/features/changes.md says when). Only the newest request
+  for the sessions counts, so a late answer never drops an agent that just
+  started. `agentRows(state, workspace)` and `busyCount(rows)` are what the
+  Agents tab and its badge show: the agents of the selected workspace
+  (`agentsOf`), each in its one home. A worktree lists the chats and terminal
+  agents that belong in it, not those that merely created it; a workspace with
+  no worktree yet (a draft) lists only the chats started in it, and the main
+  workspace does not list a draft's chat.
 - `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
   listed when first opened, listed again when files appear or go), change dots
   from `changeMarks` (amber; green for a new file; a folder's dot shows while

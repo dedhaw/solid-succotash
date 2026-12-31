@@ -389,6 +389,19 @@ describe("Changes", () => {
     await waitFor(() => expect(changes.queryByText("logo.png")).not.toBeInTheDocument());
   });
 
+  it("asks again for a chat whose home is this worktree, however the path is spelled", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await changes.findByText("2 files changed");
+    routes["GET /api/changes"] = () => changesOf([file("app/page.tsx")]);
+    // Started elsewhere, working here; the daemon ends the path with a slash.
+    emit("agent_chat", "session", {
+      ...chat({ worktree: "/code/other", seq: 9 }),
+      home: "/code/app/",
+    });
+    expect(await changes.findByText("1 file changed")).toBeInTheDocument();
+  });
+
   it("says so when nothing changed", async () => {
     routes["GET /api/changes"] = () => changesOf([]);
     render(<EnvTray shown />);
@@ -599,7 +612,7 @@ describe("helpers", () => {
         ],
         providers: { claude: "Claude Code" },
       },
-      "/code/app",
+      { path: "/code/app" },
     );
     expect(rows.map((row) => [row.key, row.name, row.status])).toEqual([
       ["chat:c1", "Claude Code", "needs"],
@@ -626,17 +639,17 @@ describe("helpers", () => {
       ],
       providers: {},
     };
-    const keys = (worktree: string) => agentRows(state, worktree).map((row) => row.key);
+    const keys = (path: string) => agentRows(state, { path }).map((row) => row.key);
     expect(keys("/code/app")).toEqual(["chat:c1", "term:s1"]);
     expect(keys("/code/app-cart")).toEqual([]);
     expect(keys("/code/app-login")).toEqual([]);
-    expect(agentRows(state, "/code/app")[1]).toMatchObject({ provider: "codex" });
+    expect(agentRows(state, { path: "/code/app" })[1]).toMatchObject({ provider: "codex" });
     // A chat the daemon gives a home is that worktree's, and only its.
     const moved = { ...state, chats: [{ ...state.chats[0], home: "/code/app-cart/" }] };
-    expect(agentRows(moved as typeof state, "/code/app-cart").map((row) => row.key)).toEqual([
-      "chat:c1",
-    ]);
-    expect(agentRows(moved as typeof state, "/code/app").map((row) => row.key)).toEqual([
+    expect(
+      agentRows(moved as typeof state, { path: "/code/app-cart" }).map((row) => row.key),
+    ).toEqual(["chat:c1"]);
+    expect(agentRows(moved as typeof state, { path: "/code/app" }).map((row) => row.key)).toEqual([
       "term:s1",
     ]);
   });

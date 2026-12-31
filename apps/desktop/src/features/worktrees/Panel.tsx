@@ -1,8 +1,9 @@
-import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Eye, EyeOff, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
+import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { leaveRepo, leaveWorktree } from "../../app/workspace/store";
+import { leaveRepo, leaveWorktree, samePath } from "../../app/workspace/store";
 import { offerWorktrees } from "../../app/workspace/sync";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
@@ -13,13 +14,16 @@ import {
   addRepo,
   agentsIn,
   createWorktree,
+  hideWorktree,
+  inUse,
+  isHidden,
   listWorktrees,
   NO_ACTIVITY,
   type Repo,
   type RepoWorktrees,
   removeRepo,
   removeWorktree,
-  samePath,
+  showWorktree,
   terminalsIn,
   type Worktree,
 } from "./api";
@@ -54,17 +58,9 @@ function flagsOf(worktree: Worktree): string[] {
   if (worktree.detached) flags.push("detached");
   if (worktree.locked) flags.push("locked");
   if (worktree.prunable) flags.push("missing");
+  // Made outside the app: listed here, not among the workspaces, until shown.
+  if (isHidden(worktree)) flags.push("not in workspaces");
   return flags;
-}
-
-/** Says what would be left without a directory, or null when nothing would. */
-function inUse(agents: number, terminals: number): string | null {
-  const parts: string[] = [];
-  if (agents > 0) parts.push(agents === 1 ? "1 agent" : `${agents} agents`);
-  if (terminals > 0) parts.push(terminals === 1 ? "1 terminal" : `${terminals} terminals`);
-  if (parts.length === 0) return null;
-  const several = agents + terminals > 1;
-  return `${parts.join(" and ")} ${several ? "are" : "is"} still running in it and will be left without a directory.`;
 }
 
 type Listed = "yes" | "no" | "unknown";
@@ -229,8 +225,31 @@ function WorktreeRow({
   const [refused, setRefused] = useState(false);
   const label = worktreeLabel(worktree);
   const flags = flagsOf(worktree);
-  // Nothing to open in a bare repository or a directory that is gone.
-  const selectable = !worktree.bare && !worktree.prunable;
+  const hidden = isHidden(worktree);
+  // Nothing to open in a bare repository or a directory that is gone, and a
+  // worktree that is not a workspace has to be shown among them first.
+  const selectable = !worktree.bare && !worktree.prunable && !hidden;
+  // The daemon says which worktrees are workspaces (an older one does not:
+  // all are, and there is nothing to choose). The main worktree always is.
+  const choosable = typeof worktree.shown === "boolean" && !worktree.main && !worktree.bare;
+  const [moving, setMoving] = useState(false);
+
+  const setShown = async (shown: boolean) => {
+    setMoving(true);
+    try {
+      await (shown ? showWorktree(worktree.path) : hideWorktree(worktree.path));
+      // No longer a workspace: if it was on screen, the one used before it shows.
+      if (!shown) leaveWorktree(worktree.path);
+      onChanged();
+    } catch (failure) {
+      toast(
+        `Could not ${shown ? "show" : "hide"} ${label}: ${
+          failure instanceof Error ? failure.message : String(failure)
+        }`,
+      );
+    }
+    setMoving(false);
+  };
 
   useEffect(() => {
     if (ask?.kind === "remove" && ask.target === worktree.path) setConfirming(true);
@@ -261,11 +280,13 @@ function WorktreeRow({
 
   return (
     <li className="wt-item">
-      <div className={active ? "wt-row wt-active" : "wt-row"}>
+      <div className={`wt-row${active ? " wt-active" : ""}${hidden ? " wt-hidden" : ""}`}>
         <button
           type="button"
           className="wt-select"
-          title={worktree.path}
+          title={
+            hidden ? `${worktree.path}\nNot in workspaces: show it there to open it` : worktree.path
+          }
           aria-current={active ? "true" : undefined}
           disabled={!selectable}
           onClick={() => useShell.getState().setActiveWorktree(worktree.path)}
@@ -285,6 +306,24 @@ function WorktreeRow({
               {agents === 1 ? "1 agent running" : `${agents} agents running`}
             </span>
           </span>
+        ) : null}
+        {choosable ? (
+          <button
+            type="button"
+            className="icon-button wt-icon"
+            title={hidden ? "Show in workspaces" : "Hide from workspaces"}
+            onClick={() => void setShown(hidden)}
+            disabled={moving}
+          >
+            {hidden ? (
+              <Eye size={13} aria-hidden="true" />
+            ) : (
+              <EyeOff size={13} aria-hidden="true" />
+            )}
+            <span className="sr-only">
+              {hidden ? `Show ${label} in workspaces` : `Hide ${label} from workspaces`}
+            </span>
+          </button>
         ) : null}
         {worktree.main ? null : (
           <button
@@ -624,6 +663,11 @@ export function WorktreesPanel() {
         loadActivity();
         if (event.kind === "exited") refresh(true);
       }, "terminal"),
+      // A chat started, ended, was removed or got its worktree. Not its
+      // `item` and `delta` events: those are the transcript streaming.
+      subscribe((event) => {
+        if (event.kind === "session" || event.kind === "removed") loadActivity();
+      }, "agent_chat"),
       // Events sent while the stream was down are lost for good.
       subscribe((event) => {
         if (event.kind !== "open") return;

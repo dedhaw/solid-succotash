@@ -9,7 +9,7 @@
  *   while nobody is looking at it.
  */
 import { useEffect } from "react";
-import { useWorkspace } from "../../app/workspace/store";
+import { type AgentPlace, chatsOf, useWorkspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { fetchProviders } from "../agents/api";
 import { type ChatSession, reloadChats, watchChats } from "../agents/chat";
@@ -24,19 +24,23 @@ import {
   wants,
 } from "./store";
 
-function trimSlash(path: string): string {
-  return path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
-}
+/** What `isLookingAt` needs of a chat: its id and where it belongs. */
+export type Watched = AgentPlace & { id: string };
 
-/** True while this window is in front and showing that worktree's workspace. */
-export function isLookingAt(worktree: string): boolean {
+/**
+ * True while this window is in front and showing the workspace that chat
+ * belongs in (`chatsOf`): the draft it was started in while that is one,
+ * else the workspace of its home. A draft stands on the main worktree's path
+ * but does not show the main worktree's agents, and the main workspace does
+ * not stand in for a draft's.
+ */
+export function isLookingAt(chat: Watched): boolean {
   if (typeof document === "undefined" || !document.hasFocus()) return false;
   if (document.visibilityState === "hidden") return false;
   const { repo, workspaceId, workspaces } = useWorkspace.getState();
   if (!repo || workspaceId === null) return false;
-  // By path: a workspace with no worktree yet shows the agents it started in the main one.
-  const shown = workspaces.find((workspace) => workspace.id === workspaceId)?.path ?? workspaceId;
-  return trimSlash(shown) === trimSlash(worktree);
+  const shown = workspaces.find((workspace) => workspace.id === workspaceId);
+  return chatsOf(shown ?? { path: workspaceId }, [chat]).length > 0;
 }
 
 /** What the system notification says. */
@@ -61,7 +65,10 @@ export function notificationFor(
  * settings apply: "agents" off silences it, "sound" decides the sound.
  */
 async function announce(item: AttentionItem): Promise<void> {
-  if (!announcesNatively() || isLookingAt(item.worktree)) return;
+  // The chat as the daemon last gave it; the item has what is needed if it is gone already.
+  const chat = useAttention.getState().chats.find((each) => each.id === item.sessionId);
+  const watched: Watched = chat ?? { id: item.sessionId, worktree: item.worktree, home: item.home };
+  if (!announcesNatively() || isLookingAt(watched)) return;
   let sound = true;
   try {
     const settings = await getSettings();

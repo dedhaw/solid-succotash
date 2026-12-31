@@ -27,21 +27,28 @@ const STATUS_WORD: Record<AgentStatus, string> = {
 const shownWord = (status: AgentStatus) =>
   status === "needs" || status === "failed" ? STATUS_WORD[status] : "";
 
-/** The agents of the selected workspace. A new array each time the data changes. */
-function useAgentRows(): { worktree: string; rows: AgentRow[] } {
-  const worktree = useSelectedWorkspace()?.path ?? "";
+/**
+ * The agents of the selected workspace. A new array each time the data
+ * changes. `scope` names the workspace: a draft and the main worktree it
+ * stands on share a path, not their agents.
+ */
+function useAgentRows(): { scope: string; rows: AgentRow[] } {
+  const workspace = useSelectedWorkspace();
   const chats = useEnv((state) => state.chats);
   const sessions = useEnv((state) => state.sessions);
   const providers = useEnv((state) => state.providers);
-  return { worktree, rows: worktree ? agentRows({ chats, sessions, providers }, worktree) : [] };
+  return {
+    scope: workspace?.id ?? "",
+    rows: workspace ? agentRows({ chats, sessions, providers }, workspace) : [],
+  };
 }
 
 /** The number on the Agents tab: agents working or waiting. Hidden at zero. */
 export function AgentsBadge() {
-  const { worktree, rows } = useAgentRows();
+  const { scope, rows } = useAgentRows();
   const count = busyCount(rows);
   return (
-    <Tick className="env-badge" scope={worktree} hidden={count === 0}>
+    <Tick className="env-badge" scope={scope} hidden={count === 0}>
       {String(count)}
     </Tick>
   );
@@ -155,8 +162,8 @@ function Ask({ row }: { row: AgentRow }) {
 
 export function AgentsTab() {
   const workspace = useSelectedWorkspace();
-  const { worktree, rows } = useAgentRows();
-  const shown = useLingering(rows, rowKey, worktree);
+  const { scope, rows } = useAgentRows();
+  const shown = useLingering(rows, rowKey, scope);
   // Sub-agents show unless folded away by hand.
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   // The agent tab in front, when its tab names a session.
@@ -168,7 +175,7 @@ export function AgentsTab() {
 
   if (rows.length === 0 && shown.length === 0) return <div className="env-none">No agents</div>;
   return (
-    <div className="env-agents" key={worktree}>
+    <div className="env-agents" key={scope}>
       {shown.map(({ item: row, gone, fresh }) => {
         const hasSubs = row.subs.length > 0;
         const open = hasSubs && !closed[row.key];
