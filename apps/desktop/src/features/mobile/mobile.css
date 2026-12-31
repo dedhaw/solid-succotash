@@ -142,8 +142,9 @@
   background: transparent;
 }
 
+/* Not `visibility`: a tab in front sets its own back to visible. Scanner.tsx makes it inert. */
 :root[data-scanning] body > :not(.scan-view) {
-  visibility: hidden;
+  opacity: 0;
 }
 
 .scan-view {

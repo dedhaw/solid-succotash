@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isTauri } from "../../lib/daemon";
 import { openPairLink } from "./PairScreen";
@@ -81,11 +81,20 @@ export function ScanButton() {
 /** The camera picture is behind the page, so everything but this goes. */
 function Viewfinder({ onCancel }: { onCancel: () => void }) {
   const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  // Layout: the focus is back before the question about a found code takes it.
+  useLayoutEffect(() => {
+    // What is out of sight must not take a tap or a key either.
+    const behind = [...document.body.children].filter(
+      (element) => !element.contains(button.current) && !element.hasAttribute("inert"),
+    );
+    const before = document.activeElement;
     document.documentElement.dataset.scanning = "";
+    for (const element of behind) element.setAttribute("inert", "");
     button.current?.focus();
     return () => {
       delete document.documentElement.dataset.scanning;
+      for (const element of behind) element.removeAttribute("inert");
+      if (before instanceof HTMLElement) before.focus();
     };
   }, []);
   return createPortal(

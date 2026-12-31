@@ -67,6 +67,7 @@ it("asks before connecting with the code it found", async () => {
     DAEMON,
   );
   expect(fetch).not.toHaveBeenCalled();
+  expect(button()).not.toHaveFocus();
 });
 
 it("can be cancelled, without a message", async () => {
@@ -110,4 +111,22 @@ it("is not there on a Mac or in a browser", () => {
   undo();
   render(<ScanButton />);
   expect(button()).toBeNull();
+});
+
+it("puts the page behind the camera out of reach, and back", async () => {
+  const other = document.createElement("div");
+  other.setAttribute("inert", "");
+  document.body.append(other);
+  const { container } = await open();
+  expect(container).toHaveAttribute("inert");
+  expect(viewfinder()?.closest("[inert]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(viewfinder()).toBeNull());
+  expect(container).not.toHaveAttribute("inert");
+  expect(button()).toHaveFocus();
+  // What was out of reach before stays so.
+  expect(other).toHaveAttribute("inert");
+  other.remove();
 });
