@@ -99,7 +99,7 @@ impl Looks {
 /// so one where `git status` hangs (a dead network mount, a huge tree) must
 /// not hold up the list of every repository.
 pub(super) async fn is_dirty(path: &Path, limit: Duration) -> bool {
-    match git::output_within(path, ["status", "--porcelain"], limit).await {
+    match git::output_later(path, ["status", "--porcelain"], limit).await {
         Ok(output) => output.success && !output.stdout.trim().is_empty(),
         Err(error) => {
             tracing::debug!(path = %path.display(), %error, "worktrees: could not tell whether it has changes");
