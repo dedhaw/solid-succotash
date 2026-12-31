@@ -481,6 +481,12 @@ export interface ChatSession {
   limits?: RateLimit[];
   /** A usage limit refused the last turn. Missing: none did, or a message was sent since. */
   limit_stop?: LimitStop;
+  /**
+   * How often one has stopped the chat since a person last wrote to it, also
+   * when it went on by itself since. Missing: 0. Otherwise nothing that waits
+   * in a queue is sent before the person says so.
+   */
+  limit_stops?: number;
   /** The chat goes on by itself when such a limit has reset. Missing: it does not. */
   continue_at_reset?: boolean;
   /**

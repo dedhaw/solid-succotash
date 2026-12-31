@@ -63,6 +63,13 @@ export function continueLine(session: Told, name: string, now: number): Line | n
   };
 }
 
+/** Over a queue that a usage limit has stopped: it goes when the person says so. */
+export function heldText(count: number): string {
+  return count === 1
+    ? "Usage limit: 1 message is waiting"
+    : `Usage limit: ${count} messages are waiting`;
+}
+
 export function ContinueNote({
   session,
   name,

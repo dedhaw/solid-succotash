@@ -2418,7 +2418,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   [goes on by itself](#going-on-after-a-usage-limit), and the line becomes
   "Usage limit reached. Continues at 3:41 PM" with "Cancel". While it is on and
   no limit holds, the line says so and has "Turn off"; without a reset time
-  from the provider it says that the chat does not go on. The command
+  from the provider it says that the chat does not go on. Messages in the
+  queue do not go out by themselves after a limit, also when the agent went on by
+  itself: "Usage limit: 2 messages are waiting", and Send sends them,
+  one per turn (`limit_stops`). The command
   `/auto-continue [on|off]` and "Continue by itself after a usage limit" in
   the palette switch it at any time, once there is a chat. Stop while the agent
   waits, and any message, end the wait.

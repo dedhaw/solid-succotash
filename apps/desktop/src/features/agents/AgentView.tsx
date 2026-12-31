@@ -58,7 +58,7 @@ import {
 } from "./agentData";
 import { ChatHistory } from "./ChatHistory";
 import { ContextNote } from "./ContextNote";
-import { ContinueNote } from "./ContinueNote";
+import { ContinueNote, heldText } from "./ContinueNote";
 import {
   adoptWorktree,
   answerPermission,
@@ -698,7 +698,23 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * last turn failed. A queued message is not sent into that by itself.
    */
   const stalled = session !== null && (!alive || session.status === "failed");
-  const paused = queue.length > 0 && (held || stalled);
+  /**
+   * A usage limit has stopped the chat, and nobody has written since: it may
+   * have gone on by itself, but the queue goes only when the person says so,
+   * for each stop anew (ADR-016). `released`: the chat and stop they said it for.
+   */
+  const limitStops = session?.limit_stops ?? 0;
+  const [released, setReleased] = useState("");
+  const thisStop = `${session?.id}:${limitStops}`;
+  const limited = limitStops > 0 && released !== thisStop;
+  const release = () => setReleased(thisStop);
+  const unheld = queue.length > 0 && !held;
+  useEffect(() => {
+    if (limitStops === 0) setReleased("");
+    // So that it stays held once the person has written something else.
+    else if (limited && unheld) editDraft(key, (draft) => ({ ...draft, held: true }));
+  }, [limitStops, limited, unheld, key]);
+  const paused = queue.length > 0 && (held || stalled || limited);
 
   /**
    * The chat can be copied, whole (fork) or up to a message (rewind). Not
@@ -1120,6 +1136,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       return;
     }
     setError(null);
+    if (now) release();
     const entry = queuedMessage(value, withImages);
     editDraft(key, (draft) => ({
       text: "",
@@ -1147,7 +1164,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const sendNext = useRef(sendQueued);
   sendNext.current = sendQueued;
   useEffect(() => {
-    if (!next || busy || !ready || held || stalled || !chatsKnown) return;
+    if (!next || busy || !ready || held || stalled || limited || !chatsKnown) return;
     // The next one is being changed: it goes once the change is saved.
     if (next.id === editingId) return;
     // The tab is about to show another chat (the one it had before a reload,
@@ -1159,7 +1176,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       queue: draft.queue.filter((entry) => entry.id !== next.id),
     }));
     sendNext.current(next);
-  }, [next, busy, ready, held, stalled, chatsKnown, editingId, key, tab.id, tab.ref]);
+  }, [next, busy, ready, held, stalled, limited, chatsKnown, editingId, key, tab.id, tab.ref]);
 
   /** "Send" on a paused queue: its first message goes now, or when the turn that runs ends. */
   const resumeQueue = () => {
@@ -1167,6 +1184,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     editDraft(key, saveEdit);
     const head = draftOf(key).queue[0];
     if (!head) return;
+    release();
     if (busy || !ready) {
       setHeld(false);
       return;
@@ -1611,6 +1629,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       sendQueued(entry);
       return;
     }
+    release();
     editDraft(key, (draft) => ({
       ...draft,
       queue: [entry, ...draft.queue.filter((other) => other.id !== entry.id)],
@@ -2212,7 +2231,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
           <div className="ag-queue-paused" role="group" aria-label="Queue paused">
             <span className="ag-queue-paused-what" role="status">
-              Queue paused
+              {limitStops > 0 ? heldText(queue.length) : "Queue paused"}
             </span>
             <button
               type="button"
