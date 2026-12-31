@@ -1242,6 +1242,101 @@
   outline-offset: 2px;
 }
 
+/* A question of the agent: its choices, one under the other. */
+.ag-question {
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  border: 0;
+}
+
+.ag-question-text {
+  padding: 0 0 4px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-question-head {
+  margin-right: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--ag-chip);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.ag-question-many {
+  color: var(--text-faint);
+}
+
+.ag-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+
+label.ag-choice:hover {
+  background: var(--bg-hover);
+}
+
+.ag-choice input[type="radio"],
+.ag-choice input[type="checkbox"] {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.ag-choice-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ag-choice-what {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.ag-choice-other {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.ag-choice-pick {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+/* Answered: each question and its answer, which wrap. */
+.ag-asked {
+  align-items: flex-start;
+  height: auto;
+  min-height: 26px;
+  padding: 4px 0;
+  white-space: normal;
+}
+
+.ag-asked .ag-dot {
+  margin-top: 6px;
+}
+
+.ag-asked-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ag-asked-question {
+  color: var(--text-muted);
+}
+
+.ag-asked-answer {
+  color: var(--text-soft);
+}
+
 .ag-approval-cut {
   color: var(--warn);
   font-size: 12px;
@@ -1409,6 +1504,11 @@
 .ag-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.ag-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 .ag-btn:active {

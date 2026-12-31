@@ -808,6 +808,95 @@ describe("a running chat", () => {
   });
 });
 
+describe("a question of the agent", () => {
+  const questions = [
+    {
+      question: "Which colour?",
+      header: "Colour",
+      options: [
+        { label: "red", description: "Like a tomato" },
+        { label: "blue", description: null },
+      ],
+      multi_select: false,
+    },
+  ];
+  const item = {
+    id: "i2",
+    at_ms: 2,
+    type: "question",
+    request_id: "ask-1",
+    questions,
+    answers: {},
+    status: "pending",
+  } as const;
+  const posts = () => calls("POST", "/api/agents/chats/c1/questions/ask-1");
+
+  beforeEach(() => {
+    hold({
+      session: chat({
+        status: "needs",
+        seq: 8,
+        questions: [{ request_id: "ask-1", item_id: "i2", questions, at_ms: 2 }],
+      }),
+      items: [said("i1", "Paint it"), item],
+    });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  });
+
+  it("is answered through the daemon, also after the view was closed and drawn again", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByRole("form", { name: "Claude Code asks a question" });
+    // The window is reloaded while the agent waits.
+    cleanup();
+    resetAgentData();
+    await show();
+    await user.click(await screen.findByRole("radio", { name: "blue" }));
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]?.[1]).toEqual({
+      method: "POST",
+      body: { answers: { "Which colour?": "blue" } },
+    });
+    expect(box()).toHaveFocus();
+
+    emit("item", {
+      session_id: "c1",
+      seq: 9,
+      item: { ...item, status: "answered", answers: { "Which colour?": ["blue"] } },
+    });
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.getByText("blue")).toHaveClass("ag-asked-answer");
+  });
+
+  it("can be skipped, and an answer given elsewhere first is no error", async () => {
+    const user = userEvent.setup();
+    await show();
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path.includes("/questions/")) throw new DaemonError(404, "not_found", "not pending");
+      return route(path, options);
+    });
+    await user.click(await screen.findByRole("button", { name: "Skip" }));
+    await act(async () => {});
+    expect(posts()[0]?.[1]).toMatchObject({ body: { dismiss: true } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stays to be answered again when the answer did not get through", async () => {
+    const user = userEvent.setup();
+    await show();
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path.includes("/questions/")) throw new DaemonError(500, "internal", "no luck");
+      return route(path, options);
+    });
+    await user.click(await screen.findByRole("radio", { name: "red" }));
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("no luck");
+    expect(screen.getByRole("radio", { name: "red" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Answer" })).toBeEnabled();
+  });
+});
+
 describe("slash commands", () => {
   const command = (name: string, more: Partial<ChatCommand> = {}): ChatCommand => ({
     name,

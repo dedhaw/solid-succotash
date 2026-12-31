@@ -56,12 +56,14 @@ import { ChatHistory } from "./ChatHistory";
 import {
   adoptWorktree,
   answerPermission,
+  answerQuestion,
   type ChatMode,
   type ChatSession,
   type ChatTranscript,
   chatModeDoes,
   chatModeName,
   DEFAULT_CHAT_MODE,
+  dismissQuestion,
   interruptChat,
   nextChatMode,
   type PermissionDecision,
@@ -102,6 +104,7 @@ import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
+import type { AnswerQuestion } from "./Question";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
@@ -1457,6 +1460,23 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     [session, focusInput],
   );
 
+  const reply = useCallback<AnswerQuestion>(
+    (item, answers) => {
+      if (!session) return;
+      setError(null);
+      const sent = answers
+        ? answerQuestion(session.id, item.request_id, answers)
+        : dismissQuestion(session.id, item.request_id);
+      sent.catch((cause: unknown) => {
+        // Answered in another window, or withdrawn: the transcript already says so.
+        if (cause instanceof DaemonError && cause.code === "not_found") return;
+        setError(message(cause));
+      });
+      focusInput();
+    },
+    [session, focusInput],
+  );
+
   const pickModel = (next: ProviderModels, model: AgentModel | null) => {
     const id = model?.id ?? null;
     pick(tab.id, next.provider, id);
@@ -1515,6 +1535,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
             onAnswer={answer}
+            onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
           />

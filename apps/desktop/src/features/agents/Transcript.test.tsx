@@ -325,6 +325,20 @@ describe("Transcript", () => {
       expect(screen.getByRole("button", { name: "Needs your answer" })).toHaveAttribute(
         "data-asking",
       );
+      // A question that waits counts as a request does.
+      const question: ChatItem = {
+        id: "q",
+        at_ms: 0,
+        type: "question",
+        request_id: "ask-1",
+        questions: [{ question: "Which?", header: null, options: [], multi_select: false }],
+        answers: {},
+        status: "pending",
+      };
+      rerender(<Transcript {...props} items={items} onAnswer={() => {}} />);
+      expect(screen.getByRole("button", { name: "Jump to latest" })).toBeInTheDocument();
+      rerender(<Transcript {...props} items={[...items, question]} onAnswer={() => {}} />);
+      expect(screen.getByRole("button", { name: "Needs your answer" })).toBeInTheDocument();
       // Its card is on screen: nothing more to say than "latest".
       place.mockImplementation(function (this: HTMLElement) {
         return rect(this.classList.contains("ag-scroll") ? 200 : 150)();

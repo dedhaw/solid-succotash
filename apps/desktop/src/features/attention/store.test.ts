@@ -40,6 +40,27 @@ describe("attentionItems", () => {
     expect(item).toMatchObject({ key: "c1:needs", requestId: null, target: null, at: 7 });
     expect(item && wants(item)).toBe("needs you");
   });
+
+  it("lists a question once, with its words and nothing to allow or deny", () => {
+    const questions = [
+      { question: "Which colour?", header: null, options: [], multi_select: false },
+      { question: "Which toppings?", header: null, options: [], multi_select: true },
+    ];
+    const items = attentionItems([
+      chatSession({
+        status: "needs",
+        questions: [{ request_id: "q1", item_id: "i2", questions, at_ms: 9 }],
+      }),
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      key: "c1:q1",
+      requestId: null,
+      target: "Which colour?",
+      at: 9,
+    });
+    expect(items[0] && wants(items[0])).toBe("asks");
+  });
 });
 
 describe("wording", () => {
