@@ -2,7 +2,8 @@
 target/
 
 # Node
-node_modules/
+# No trailing slash: a symlinked node_modules (a worktree borrowing the main checkout's) is ignored too.
+node_modules
 dist/
 *.tsbuildinfo
 
