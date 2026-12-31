@@ -10,8 +10,8 @@ daemon: the same pairing a phone or a browser tab uses.
     make bdd-report                                   # open the last run's report
     make bdd-publish                                  # send the last run to SageOx
 
-(`just bdd features/terminal.feature` is the same.) A full run takes about
-half a minute. Adding a scenario: [CONTRIBUTING.md](CONTRIBUTING.md).
+(`just bdd features/terminal.feature` is the same.) A full run takes a
+few minutes, longer on a busy machine. Adding a scenario: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Once per machine
 
