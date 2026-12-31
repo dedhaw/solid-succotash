@@ -99,7 +99,7 @@ const press = async (name: string) => userEvent.click(await screen.findByRole("b
 const asked = () => useOverlays.getState().confirm;
 
 describe("dictating in a text bar", () => {
-  it("records at once when the recording stays here, and says that it does", async () => {
+  it("records at once when the backend is on this computer, and says where the recording goes", async () => {
     config = command;
     render(<Dictation onText={onText} onError={onError} />);
     await press("Dictate");
@@ -108,7 +108,7 @@ describe("dictating in a text bar", () => {
     expect(asked()).toBeNull();
     expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute(
       "title",
-      "Dictate. The recording stays on this computer (whisper.cpp).",
+      "Dictate. The recording goes to whisper.cpp, on this computer.",
     );
   });
 

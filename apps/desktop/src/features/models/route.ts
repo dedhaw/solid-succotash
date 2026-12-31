@@ -9,7 +9,8 @@ import type { ModelsConfig } from "./types";
 export interface AudioRoute {
   /** The backend's name. */
   backend: string;
-  /** The machines outside this one that get the recording, in order. Empty: it stays here. */
+  /** The machines outside this one that get the recording, in order. Empty: the backend is on this
+   * machine. What the backend itself does with the recording is not known. */
   away: string[];
 }
 

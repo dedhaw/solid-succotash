@@ -31,7 +31,7 @@ function agree(place: string): void {
 
 const said = (route: AudioRoute) =>
   route.away.length === 0
-    ? `Dictate. The recording stays on this computer (${route.backend}).`
+    ? `Dictate. The recording goes to ${route.backend}, on this computer.`
     : `Dictate. The recording is sent to ${route.away.join(", then to ")} (${route.backend}).`;
 
 export function Dictation({

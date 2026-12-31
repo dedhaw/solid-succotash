@@ -23,8 +23,9 @@ Where the recording goes depends on what you set up:
 
 If either does, the app names the machines and asks before it records the first
 time, once for each combination. After that the button's tooltip says where the
-recording goes. A `command` backend is a program on the daemon's machine; the app cannot
-know what that program does with the audio. The app keeps no recording: the
+recording goes. The app cannot know what a backend does with the audio: a program
+or server on this computer could still pass it on, and the app does not warn
+about that. The app keeps no recording: the
 daemon deletes its temporary file when the run ends.
 
 It needs a speech-to-text backend (below) and permission to use the microphone,
