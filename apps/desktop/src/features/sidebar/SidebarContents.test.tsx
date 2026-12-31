@@ -16,7 +16,7 @@ import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
-import { NARROW_QUERY } from "../mobile/drawer";
+import { NARROW_QUERY, useDrawerStore } from "../mobile/drawer";
 import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
@@ -972,6 +972,20 @@ describe("Terminals and Browsers", () => {
     expect(terminal).toHaveAttribute("aria-current", "true");
     expect(terminal).toHaveClass("sb-active");
     expect(browser).not.toHaveAttribute("aria-current");
+  });
+
+  it("close the phone's drawer, also for the tab that is in front already", async () => {
+    open();
+    act(() => store().openTab("term"));
+    useDrawerStore.setState({ open: true });
+    render(<SidebarContents />);
+    const terminal = within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+      name: "Terminal",
+    });
+    expect(terminal).toHaveAttribute("aria-current", "true");
+
+    await userEvent.click(terminal);
+    expect(useDrawerStore.getState().open).toBe(false);
   });
 
   it("leave the welcome screen, which is over the tabs without a repository", async () => {

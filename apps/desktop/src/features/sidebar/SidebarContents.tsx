@@ -39,7 +39,7 @@ import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
-import { useNarrow } from "../mobile/drawer";
+import { useDrawerStore, useNarrow } from "../mobile/drawer";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
@@ -762,6 +762,8 @@ function ToolRow({
             // Without a repository the welcome screen is over the tabs.
             useShell.getState().dismissWelcome();
             activateTab(paneId, tab.id);
+            // The phone's drawer closes by itself only when another kind of tab comes forward.
+            useDrawerStore.getState().setOpen(false);
           }}
           onDoubleClick={() => startRename(tab.id, "sidebar")}
           onKeyDown={(event) => {
