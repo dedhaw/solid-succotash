@@ -15,6 +15,7 @@
 //! See `docs/features/relay.md`.
 
 mod link;
+mod local;
 mod settings;
 
 use std::{
