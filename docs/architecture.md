@@ -39,8 +39,9 @@ too.
 | Native | `apps/desktop/src-tauri/src/features/<feature>.rs` | `<feature>_cmd(action, args)` |
 
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
-`notify` (UI: `notifications`), `models`, `relay`, plus UI/native-only
-`browser`, `windows`, `mobile`, `diagrams`.
+`notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
+`features/environment/changes.ts`), plus UI/native-only `browser`, `windows`,
+`mobile`, `diagrams`.
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,
 `Cargo.toml`, `package.json`) already wire every slot. A feature should not
