@@ -13,7 +13,7 @@ import {
   takeAgentTabsAlong,
 } from "../../features/agents/show";
 import { harnessName, knowsHarness, useAttention } from "../../features/attention/store";
-import type { RepoWorktrees } from "../../features/worktrees/api";
+import type { RepoWorktrees, WorktreeCopied } from "../../features/worktrees/api";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
@@ -591,6 +591,25 @@ export const useRepoPrompt = create<RepoPrompt>((set) => ({
   setOpen: (open) => set({ open }),
 }));
 
+/**
+ * Says when a new worktree did not get all the ignored files it was to get.
+ * When it did there is nothing to say.
+ */
+function sayNotCopied(copied: Partial<WorktreeCopied> | null): void {
+  const name = copied?.path?.split("/").filter(Boolean).pop();
+  if (!copied || !name) return;
+  if (copied.error) {
+    toast(`Could not copy ignored files into ${name}: ${copied.error}`);
+    return;
+  }
+  const first = copied.skipped?.[0];
+  if (!first) return;
+  const more = (copied.skipped_total ?? 1) - 1;
+  toast(
+    `Not copied into ${name}: ${first.path} (${first.reason})${more > 0 ? ` and ${more} more` : ""}`,
+  );
+}
+
 /** Keeps the workspace store in step with the daemon. */
 export function useWorkspaceSync(): void {
   const daemonStatus = useShell((state) => state.daemonStatus);
@@ -606,6 +625,7 @@ export function useWorkspaceSync(): void {
     const stops = [
       subscribe((event: DaemonEvent) => {
         void refreshWorktrees();
+        if (event.kind === "copied") sayNotCopied(event.payload as Partial<WorktreeCopied> | null);
         // The daemon forgets who created a worktree when it is removed.
         if (event.kind === "removed") void refreshOpeners();
       }, "worktrees"),

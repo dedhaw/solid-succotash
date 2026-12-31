@@ -296,6 +296,91 @@ async fn remove_also_ends_what_the_process_started() {
     }
 }
 
+/// Starts a command that runs a `sleep` in a process group of its own, as
+/// Codex does with each shell command, and returns the terminal's id and the
+/// sleep's process id.
+#[cfg(unix)]
+async fn with_a_child_in_its_own_group(fx: &Fixture) -> (String, String) {
+    let created = fx
+        .service
+        .create(fx.sh("set -m; sleep 600 & echo \"child:$!:\"; wait"))
+        .unwrap();
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    let text = output_until(&mut attachment, |text| text.contains(":\r\n")).await;
+    let pid = text.split(':').nth(1).unwrap().to_owned();
+    assert!(process_exists(&pid), "{pid} is running; saw {text:?}");
+    (created.id, pid)
+}
+
+/// Fails, and ends the process, when it is still there after a while.
+#[cfg(unix)]
+async fn ends(pid: &str) {
+    let gone = timeout(PATIENCE, async {
+        while process_exists(pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if gone.is_err() {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", pid])
+            .status();
+        panic!("the child process {pid} outlived its terminal");
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn stopping_a_command_ends_a_child_in_a_process_group_of_its_own() {
+    let mut fx = fixture();
+    let (id, pid) = with_a_child_in_its_own_group(&fx).await;
+    fx.service.kill(&id).unwrap();
+    assert_eq!(fx.exit_code(&id).await, None);
+    ends(&pid).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn shutdown_ends_commands_and_what_they_started_before_it_returns() {
+    let fx = fixture();
+    let (_, pid) = with_a_child_in_its_own_group(&fx).await;
+    let pid: i32 = pid.parse().unwrap();
+    assert!(family::member(pid).is_some());
+    fx.service.shutdown();
+    // Killed, and collected or not yet.
+    let killed = family::member(pid);
+    family::wait_until_gone(
+        killed.as_slice(),
+        std::time::Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(family::member(pid), None);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_family_is_everything_a_process_started_and_not_itself() {
+    let mut parent = std::process::Command::new("/bin/sh")
+        .args(["-c", "sh -c 'sleep 600; :' & wait"])
+        .spawn()
+        .unwrap();
+    let pid = i32::try_from(parent.id()).unwrap();
+    // The inner shell and its sleep, once both have started.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while family::descendants(pid).len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let found = family::descendants(pid);
+    assert_eq!(found.len(), 2);
+    assert!(!found.contains(&family::member(pid).unwrap()));
+
+    family::kill(&found);
+    parent.wait().unwrap();
+    family::wait_until_gone(&found, std::time::Instant::now() + PATIENCE);
+    assert!(family::descendants(pid).is_empty());
+    assert!(family::descendants(0).is_empty());
+    assert_eq!(family::member(pid), None);
+}
+
 #[tokio::test]
 async fn a_burst_of_output_reaches_an_attached_client_whole_and_in_order() {
     let mut fx = fixture();
@@ -362,6 +447,18 @@ async fn a_client_that_falls_behind_the_scrollback_is_reset_instead_of_given_a_g
     // Once the terminal is removed there is nothing more to wait for.
     fx.service.remove(&created.id).unwrap();
     assert_eq!(timeout(PATIENCE, slow.output.recv()).await, Ok(None));
+}
+
+#[tokio::test]
+async fn a_client_gets_the_modes_a_program_set_long_ago() {
+    let mut fx = fixture();
+    // Bracketed paste and mouse reports once, then more than the scrollback.
+    let script = "printf '\\033[?2004h\\033[?1003h'; seq 1 80000";
+    let created = fx.service.create(fx.sh(script)).unwrap();
+    assert_eq!(fx.exit_code(&created.id).await, Some(0));
+    let replay = fx.service.attach(&created.id).unwrap().scrollback;
+    let start = String::from_utf8_lossy(&replay[..32]).into_owned();
+    assert!(start.starts_with("\x1b[?1003h\x1b[?2004h"), "{start:?}");
 }
 
 #[tokio::test]
@@ -1177,6 +1274,11 @@ fn the_restored_note_follows_old_output_once() {
     let text = String::from_utf8_lossy(&once).into_owned();
     assert!(text.starts_with("old"), "{text:?}");
     assert!(text.ends_with(&format!("\r\n{line}")), "{text:?}");
+    // Leaving an alternate screen that is not on would move the cursor to the
+    // top, and the line and the prompt would be written over the old output.
+    assert!(!text.contains("1049"), "{text:?}");
+    let cut_off = with_note(b"\x1b[?1049h~".to_vec(), note, false);
+    assert!(String::from_utf8_lossy(&cut_off).contains("~\x1b[0m\x1b[?1049l\r\n"));
     // Restarted again before the new process printed anything.
     assert_eq!(with_note(once.clone(), note, false), once);
     assert_eq!(with_note(once.clone(), note, true), once);

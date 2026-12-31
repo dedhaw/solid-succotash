@@ -254,7 +254,7 @@ impl State {
     }
 
     /// A sub-agent or a command left in the background is still at work.
-    fn something_runs(&self) -> bool {
+    pub(super) fn something_runs(&self) -> bool {
         self.session
             .subagents
             .iter()
