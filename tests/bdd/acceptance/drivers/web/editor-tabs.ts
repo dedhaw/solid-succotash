@@ -1,44 +1,15 @@
 import type { VerbContext } from "@sageox/attest";
-import { repoPath } from "../daemon/api.js";
-import { click, q, read, see, textContaining, typeKeys } from "./page.js";
-import { showMainTab } from "./shell.js";
-import { selectWorktree } from "./worktrees.js";
+import { read, textContaining } from "./page.js";
+import { typeIntoFile } from "./editor.js";
+import { openFileFromTree, selectWorktree, tabView } from "./shell.js";
 
-// The Editor tab's open files (apps/desktop/src/features/editor): how tabs are
-// named when files come from several worktrees, the Files header, and what a
-// tab says when its worktree is gone.
+// Several files open in the editor (apps/desktop/src/features/editor): how
+// tabs are named when files come from several worktrees of the repository,
+// what the editor's header says about where a file lives, and what a tab
+// says when its worktree is gone.
 
-const DOC = ".editor-doc:not([hidden])";
-/** CodeMirror's editable area of the file in front. */
-const TEXT = `${DOC} .cm-content`;
-
-/**
- * Selects a worktree in the sidebar and opens one of its files from the tree.
- * `folder` is the last segment of the worktree's path, which is how the
- * editor names it.
- */
-async function openFileOf(
-  ctx: VerbContext,
-  target: { repo: string; branch: string; file: string; folder: string },
-): Promise<void> {
-  await selectWorktree(ctx, target.repo, target.branch);
-  await showMainTab(ctx, "Editor");
-  // The tree is redrawn for the new worktree; wait until the panel says whose
-  // files it lists before choosing one, or the click could land on the old tree.
-  await textContaining(ctx, ".editor-files-title", target.folder, "The file list is this worktree's");
-  await click(
-    ctx,
-    `.tree .tree-file[title=${q(target.file)}]`,
-    `Open ${target.file} from the file tree`,
-  );
-  await see(ctx, TEXT, `${target.file} opens in the editor`);
-}
-
-/** The folder a branch's worktree lives in: `<repo>-<branch>` beside the repository. */
-function folderOf(ctx: VerbContext, repo: string, branch: string): string {
-  const name = repoPath(ctx, repo).split("/").pop() ?? repo;
-  return branch === "main" ? name : `${name}-${branch}`;
-}
+/** The editor tab in front. */
+const FRONT = tabView("Editor");
 
 export const verbs = {
   /** Opens a file of a repository's main worktree in the editor. */
@@ -46,7 +17,18 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; file: string },
   ): Promise<{ opened: boolean }> {
-    await openFileOf(ctx, { ...body, branch: "main", folder: folderOf(ctx, body.repo, "main") });
+    await selectWorktree(ctx, body.repo, "main");
+    await openFileFromTree(ctx, body.file);
+    return { opened: true };
+  },
+
+  /** Opens a file of one worktree of a repository in the editor. */
+  async openFromWorktree(
+    ctx: VerbContext,
+    body: { repo: string; branch: string; file: string },
+  ): Promise<{ opened: boolean }> {
+    await selectWorktree(ctx, body.repo, body.branch);
+    await openFileFromTree(ctx, body.file);
     return { opened: true };
   },
 
@@ -55,31 +37,47 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; branch: string; file: string; text: string },
   ): Promise<{ unsaved: boolean }> {
-    await openFileOf(ctx, { ...body, folder: folderOf(ctx, body.repo, body.branch) });
-    await click(ctx, TEXT, "Click into the file");
-    await typeKeys(ctx, body.text, "Type the text");
-    await see(ctx, ".editor-tab.active .editor-dirty", "The tab shows unsaved changes");
+    await selectWorktree(ctx, body.repo, body.branch);
+    await typeIntoFile(ctx, body.file, body.text);
+    return { unsaved: true };
+  },
+
+  /** Opens a file of the selected worktree and types into it without saving. */
+  async typeWithoutSavingInSelected(
+    ctx: VerbContext,
+    body: { file: string; text: string },
+  ): Promise<{ unsaved: boolean }> {
+    await typeIntoFile(ctx, body.file, body.text);
     return { unsaved: true };
   },
 
   /**
-   * Reads the names of the open tabs. With `first`'s file opened before
-   * switching to `second`, the tab in front is `second`'s and goes by the
-   * file's name; the other one must say which worktree it belongs to.
+   * Reads the names of the open editor tabs. With `file` opened in the
+   * worktree whose folder is `first` and then in the one whose folder is
+   * `second` (now the selected one), the tab in front goes by the file's name
+   * alone and the other one must also say which worktree it belongs to.
    */
   async toldApart(
     ctx: VerbContext,
     body: { file: string; first: string; second: string },
   ): Promise<{ distinct: boolean; tabs: string[] }> {
-    const other = `${body.file} in ${body.first}`;
-    const project = `(list) => ({
-      tabs: Array.from(list.querySelectorAll('[role="tab"]')).map(
-        (tab) => tab.getAttribute("aria-label") ?? (tab.textContent ?? "").trim(),
-      ),
+    const other = `${body.file} ${body.first}`;
+    // A tab's name is the file's, then the worktree's folder when the file is
+    // not in the selected worktree.
+    const project = `(shell) => ({
+      tabs: Array.from(shell.querySelectorAll('.st-tab[data-kind="editor"] .ed-tab')).map((label) => {
+        const root = label.querySelector(".ed-tab-root")?.textContent ?? "";
+        const name = Array.from(label.childNodes)
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent ?? "")
+          .join("")
+          .trim();
+        return root ? name + " " + root.trim() : name;
+      }),
     })`;
     const found = await read<{ tabs: string[] }>(
       ctx,
-      ".editor-tablist",
+      ".shell",
       project,
       "Read the names of the open files",
       { done: `(value) => value.tabs.includes(${JSON.stringify(other)})` },
@@ -91,18 +89,20 @@ export const verbs = {
     };
   },
 
-  /** Whether the header above the file tree names the worktree it lists. */
+  /** Whether the header of the file in front names the worktree folder the file is in. */
   async listsFilesOf(
     ctx: VerbContext,
     body: { name: string },
   ): Promise<{ named: boolean; header: string }> {
-    const header = await textContaining(
+    const found = await read<{ path: string }>(
       ctx,
-      ".editor-files-title",
-      body.name,
-      "Read the header of the file list",
+      `${FRONT} .ed-crumbs`,
+      '(crumbs) => ({ path: crumbs.getAttribute("title") ?? "" })',
+      "Read where the editor says the file is",
+      { done: `(value) => value.path.includes(${JSON.stringify(`/${body.name}/`)})` },
     );
-    return { named: header.includes(body.name), header };
+    const header = found?.path ?? "";
+    return { named: header.includes(`/${body.name}/`), header };
   },
 
   /**
@@ -115,11 +115,16 @@ export const verbs = {
   ): Promise<{ offered: boolean; notice: string; content: string }> {
     const notice = await textContaining(
       ctx,
-      ".editor-notice",
+      `${FRONT} [role="alert"]`,
       "no longer exists",
       "Read the notice above the file",
     );
-    const content = await textContaining(ctx, TEXT, body.text, "Read the text still in the editor");
+    const content = await textContaining(
+      ctx,
+      `${FRONT} .cm-content`,
+      body.text,
+      "Read the text still in the editor",
+    );
     return {
       offered:
         notice.includes("no longer exists") &&
@@ -134,8 +139,10 @@ export const verbs = {
 
 export const verbsMeta = {
   openFromRepository: { title: "Open a file of a repository in the editor" },
+  openFromWorktree: { title: "Open a file of a worktree in the editor" },
   typeWithoutSaving: { title: "Type into a file of a worktree without saving" },
+  typeWithoutSavingInSelected: { title: "Type into a file without saving" },
   toldApart: { title: "Read how the open files are named" },
-  listsFilesOf: { title: "Read which worktree the file list is for" },
+  listsFilesOf: { title: "Read which worktree the editor says the file is in" },
   goneNotice: { title: "Read what the editor says about a file whose worktree is gone" },
 };

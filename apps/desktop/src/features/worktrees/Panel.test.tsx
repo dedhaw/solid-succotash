@@ -4,6 +4,7 @@ import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { getDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "./api";
@@ -544,6 +545,30 @@ describe("Worktrees panel", () => {
 
       expect(await screen.findByRole("button", { name: "feature" })).toBeInTheDocument();
       expect(lists()).toBe(before + 1);
+    });
+
+    it("hands a refreshed list to the sidebar, which lists the same worktrees", async () => {
+      const { state } = changing();
+      resetWorkspace();
+      useShell.setState({ daemonStatus: "online" });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "main" });
+      // The repository is open: the sidebar lists its one worktree.
+      act(() => useShell.getState().setActiveWorktree(MAIN.path));
+      expect(useWorkspace.getState().workspaces.map((workspace) => workspace.branch)).toEqual([
+        "main",
+      ]);
+
+      // `git worktree add` ran in a terminal; the daemon sent no event for it.
+      state.worktrees = [MAIN, FEATURE];
+      await userEvent.click(screen.getByRole("button", { name: "Refresh worktrees" }));
+
+      await screen.findByRole("button", { name: "feature" });
+      expect(useWorkspace.getState().workspaces.map((workspace) => workspace.branch)).toEqual([
+        "main",
+        "feature",
+      ]);
+      act(() => useShell.getState().setActiveWorktree(null));
     });
 
     it("does not reload the list for events that leave git alone", async () => {

@@ -1,19 +1,19 @@
 ---
 aliases:
   verification:
-    - '{persona} finds the main worktree of "{repo}" still selected in the top bar'
+    - '{persona} finds the main worktree of "{repo}" still selected'
 ---
 
 # Then: the worktree is still selected
 
-The top bar carries the worktree's path and shows its folder name, and the
-sidebar marks it as the selected one.
+The top bar names the worktree's repository as the open one, and the sidebar
+marks the worktree as the selected one.
 
 ```yaml runspec=verification
 version: 2
 source:
   kind: verification
-  id: worktree-still-selected-in-top-bar
+  id: worktree-still-selected
 operations:
   - call:
       surface: web

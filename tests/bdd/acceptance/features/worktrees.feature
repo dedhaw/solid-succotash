@@ -17,7 +17,7 @@ Feature: Worktrees
 
   # Git is the source of truth and the daemon does not watch it: what happens
   # to worktrees outside Workspace reaches the sidebar when the list is read
-  # again, which Dana can always ask for.
+  # again, which Dana can always ask for (Settings, Worktrees, Refresh).
 
   Scenario: Dana finds a worktree she added with git in a terminal
     Given Dana has the repository "repo-21" in Workspace
@@ -42,4 +42,4 @@ Feature: Worktrees
     And Dana has selected the "spare" worktree of "repo-23"
     And Dana has removed the "spare" worktree of "repo-23" with git in a terminal
     When Dana refreshes the worktree list
-    Then Dana sees that the "spare" worktree of "repo-23" is gone and no worktree is selected
+    Then Dana sees that the "spare" worktree of "repo-23" is gone and is no longer selected

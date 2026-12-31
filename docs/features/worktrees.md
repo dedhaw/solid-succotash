@@ -131,6 +131,11 @@ focus back or becomes visible, when the daemon comes online or is switched, and
 when the refresh button is pressed. Triggers that arrive while a request is in
 flight share one follow-up request.
 
+The sidebar's Workspaces list is fed by the shell
+(`app/workspace/sync.ts`), not by this page. Every list this page reads while
+the daemon is online (the refresh button included) is handed to the sidebar
+too, so the two never disagree after a refresh.
+
 So the dirty dot and worktrees created with git directly appear without a
 restart, but not at the instant they happen: an edit made in a terminal that
 is still running shows up at the next of the moments above.

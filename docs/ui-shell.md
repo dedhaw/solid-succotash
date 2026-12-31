@@ -588,4 +588,6 @@ tab`, `Move this tab to a new pane on the right / below`
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.
 - Placeholders: whatever the table above still lists.
-- `tests/bdd` drivers have not been updated to the new shell.
+- `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
+  which relies on the `data-*` attributes and `aria-label`s named on this page
+  (and `.st-view[data-tab][aria-label][aria-hidden]`, `.st-tab[data-tab]`). Renaming one of them means fixing that file.

@@ -1,13 +1,13 @@
 ---
 aliases:
   verification:
-    - '{persona} sees that the editor lists the files of "{name}"'
+    - '{persona} sees that the editor shows a file of the worktree "{name}"'
 ---
 
-# Then: the file list says whose files it shows
+# Then: the editor says which worktree the file is in
 
-The header above the file tree names the worktree. A popped-out editor has
-no sidebar, so this is the only place that says it.
+The header of the file in front carries the file's full path, which names
+the worktree's folder.
 
 ```yaml runspec=verification
 version: 2

@@ -7,7 +7,7 @@ aliases:
 # When: add a repository
 
 The user types the repository's path on the daemon's machine into the
-sidebar and adds it.
+welcome screen and opens it.
 
 ```yaml runspec=primary
 version: 2
