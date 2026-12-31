@@ -108,6 +108,20 @@
     padding-right: 46px;
   }
 
+  /* A worktree's row has two such buttons at its end, or one. */
+  .sb-wt-main .sb-acts-wt {
+    top: 0;
+    right: 0;
+  }
+
+  .sb-wt-main.sb-acted > .sb-row-wt {
+    padding-right: 46px;
+  }
+
+  .sb-wt-main.sb-acts-2 > .sb-row-wt {
+    padding-right: 92px;
+  }
+
   /* The pane tab strip keeps its own compact buttons. */
   .st-strip button,
   .sb-foot {
