@@ -62,8 +62,13 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(%addr, data_dir = %data_dir.display(), auth = token.is_some(), "workspaced listening");
 
     tokio::select! {
-        result = workspace_daemon::serve(core, listener, token) => result?,
-        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+        result = workspace_daemon::serve(core.clone(), listener, token) => result?,
+        _ = tokio::signal::ctrl_c() => {
+            tracing::info!("shutting down");
+            // Before the terminals die with this process, so that they are
+            // remembered as running and come back next time.
+            core.shutdown();
+        }
     }
     Ok(())
 }

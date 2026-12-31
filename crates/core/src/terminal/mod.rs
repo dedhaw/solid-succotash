@@ -19,10 +19,18 @@
 //!
 //! Other features start processes through [`Spawner`], which this service
 //! implements. See `docs/features/terminal.md`.
+//!
+//! Terminals are saved under `data_dir/terminal/` ([`store`]) and come back
+//! when the daemon starts again: the user's shells as new shells under the
+//! same id with their old output above the new prompt, everything else as
+//! ended with its output. A command is never started again by this service
+//! itself; a feature that knows how to continue one (an agent session) does it
+//! through [`Spawner::respawn`].
 
 mod scrollback;
 #[cfg(unix)]
 pub(crate) mod signal;
+mod store;
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +38,7 @@ mod tests;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -42,12 +50,23 @@ use workspace_protocol::terminal::{CreateTerminal, TerminalCreated, TerminalExit
 
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 use scrollback::Scrollback;
+use store::{Meta, Saved, Store};
 
 /// Recent output kept per terminal for clients that attach later.
 pub const SCROLLBACK_BYTES: usize = 256 * 1024;
 /// Upper bound on terminals alive in one daemon, so a client in a loop cannot
 /// exhaust ptys and processes.
 pub const MAX_TERMINALS: usize = 256;
+
+/// How long after output arrives it is written to disk. Short enough that a
+/// crash loses next to nothing, long enough that a burst is one write.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// Put between a restored terminal's old output and what its new process
+/// prints, so a full-screen program that was cut off does not leave the
+/// screen in its own mode: default colours, the normal screen, a visible
+/// cursor, no mouse reporting, no bracketed paste, normal cursor keys.
+const RESTORE_RESET: &str =
+    "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l";
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
@@ -152,13 +171,42 @@ pub struct Service {
     ctx: Context,
     terminals: Mutex<HashMap<String, Terminal>>,
     next_seq: AtomicU64,
+    store: Arc<Store>,
 }
 
-/// The parts of a terminal the service acts on. Dropping it (removal, or the
-/// service itself going away) closes the pty and makes the waiter thread kill
-/// the process, so no process outlives the daemon's interest in it.
+/// What [`Service::with_options`] lets a caller change. Tests use it to not
+/// depend on timing or on the developer's own shell.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// How long after output arrives it is written to disk. With `None`
+    /// nothing writes it in the background: call [`Service::flush`].
+    pub save_debounce: Option<Duration>,
+    /// Extra environment for the shells started in place of restored ones.
+    pub restored_shell_env: Vec<(String, String)>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            save_debounce: Some(SAVE_DEBOUNCE),
+            restored_shell_env: Vec::new(),
+        }
+    }
+}
+
+/// A terminal as the service holds it.
 struct Terminal {
     shared: Arc<Shared>,
+    /// `None` for a terminal restored as ended: it has output to show and no
+    /// process ever started in this run of the daemon.
+    process: Option<Process>,
+}
+
+/// The parts of a terminal's process the service acts on. Dropping it
+/// (removal, or the service itself going away) closes the pty and makes the
+/// waiter thread kill the process, so no process outlives the daemon's
+/// interest in it.
+struct Process {
     master: Mutex<Box<dyn MasterPty + Send>>,
     input: Mutex<mpsc::Sender<Vec<u8>>>,
     kill: Mutex<mpsc::Sender<()>>,
@@ -177,6 +225,9 @@ struct Shared {
     /// Signalled, after `state` changed, to wake attached clients.
     changed: watch::Sender<()>,
     events: EventBus,
+    store: Arc<Store>,
+    /// Set when output arrived that is not saved yet.
+    dirty: Arc<AtomicBool>,
 }
 
 struct State {
@@ -196,6 +247,19 @@ struct Spec {
     title: Option<String>,
 }
 
+/// The terminal a process is started as.
+enum Place {
+    /// A new terminal: a new id at the end of the list.
+    New,
+    /// A terminal that existed before: its id, its place in the list, and the
+    /// output to show above what the new process prints.
+    Again {
+        id: String,
+        seq: Option<u64>,
+        scrollback: Vec<u8>,
+    },
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic while holding one of these locks leaves data that is still
     // consistent (byte buffers, handles), so keep serving.
@@ -205,25 +269,136 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Service {
+    /// Brings back the terminals saved in `data_dir/terminal/`, then serves.
     pub fn new(ctx: Context) -> Self {
-        Self {
+        Self::with_options(ctx, Options::default())
+    }
+
+    /// Like [`Service::new`], with some of its behaviour replaced.
+    pub fn with_options(ctx: Context, options: Options) -> Self {
+        let (store, saved) = Store::open(ctx.data_dir.join("terminal"), options.save_debounce);
+        let service = Self {
             ctx,
             terminals: Mutex::new(HashMap::new()),
             next_seq: AtomicU64::new(0),
+            store,
+        };
+        for terminal in saved.into_iter().take(MAX_TERMINALS) {
+            service.restore(terminal, &options.restored_shell_env);
         }
+        service
+    }
+
+    /// Writes output that is not on disk yet.
+    pub fn flush(&self) {
+        self.store.flush();
+    }
+
+    /// Writes what is pending and then stops saving for good. Call it before
+    /// the daemon goes away: its processes are killed then, and that must not
+    /// be remembered as their having ended, or nothing would be restored.
+    pub fn shutdown(&self) {
+        self.store.freeze();
     }
 
     /// Starts a terminal and publishes `terminal` / `created`.
     pub fn create(&self, request: CreateTerminal) -> Result<TerminalInfo> {
-        self.start(Spec {
-            cwd: request.cwd.map(PathBuf::from),
-            program: request.program,
-            args: request.args,
-            env: request.env.into_iter().collect(),
-            cols: request.cols,
-            rows: request.rows,
-            title: request.title,
-        })
+        self.start(
+            Spec {
+                cwd: request.cwd.map(PathBuf::from),
+                program: request.program,
+                args: request.args,
+                env: request.env.into_iter().collect(),
+                cols: request.cols,
+                rows: request.rows,
+                title: request.title,
+            },
+            Place::New,
+        )
+    }
+
+    /// Brings one saved terminal back.
+    ///
+    /// The user's shell that was running gets a new shell under the same id,
+    /// in the same directory (the home directory if that one is gone), with
+    /// its old output above the new prompt. Everything else comes back ended:
+    /// a shell that had ended, and any command, whether it had ended or was
+    /// cut off by the daemon stopping. A command is never run again here.
+    fn restore(&self, saved: Saved, shell_env: &[(String, String)]) {
+        let Saved { meta, scrollback } = saved;
+        self.next_seq.fetch_max(meta.seq + 1, Ordering::Relaxed);
+        if lock(&self.terminals).contains_key(&meta.id) {
+            return;
+        }
+        let cut_off = !meta.ended;
+        if meta.shell && cut_off {
+            let cwd = PathBuf::from(&meta.cwd);
+            let (cwd, note) = if cwd.is_absolute() && cwd.is_dir() {
+                (Some(cwd), "restored: new shell".to_string())
+            } else {
+                (
+                    None,
+                    format!("restored: new shell (\"{}\" is gone)", meta.cwd),
+                )
+            };
+            let started = self.start(
+                Spec {
+                    cwd,
+                    program: None,
+                    args: Vec::new(),
+                    env: shell_env.to_vec(),
+                    cols: None,
+                    rows: None,
+                    title: Some(meta.title.clone()),
+                },
+                Place::Again {
+                    id: meta.id.clone(),
+                    seq: Some(meta.seq),
+                    scrollback: with_note(scrollback.clone(), &note),
+                },
+            );
+            match started {
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(terminal = %meta.id, %error, "could not restart a shell; restoring it as ended");
+                }
+            }
+        }
+
+        let mut seeded = Scrollback::new(SCROLLBACK_BYTES);
+        seeded.push(&scrollback);
+        if cut_off && !scrollback.is_empty() {
+            seeded.push(RESTORE_RESET.as_bytes());
+        }
+        let (changed, _) = watch::channel(());
+        let shared = Arc::new(Shared {
+            id: meta.id.clone(),
+            title: meta.title.clone(),
+            cwd: meta.cwd.clone(),
+            seq: meta.seq,
+            shell: meta.shell,
+            state: Arc::new(Mutex::new(State {
+                scrollback: seeded,
+                // Cut off counts as killed: no exit code.
+                exit: Some(meta.exit_code.filter(|_| meta.ended)),
+            })),
+            changed,
+            events: self.ctx.events.clone(),
+            store: self.store.clone(),
+            dirty: Arc::new(AtomicBool::new(false)),
+        });
+        // Not written back: the files already say all of this, and a command
+        // that was cut off stays "running" on disk until something (an agent
+        // session) continues it or the user removes it.
+        self.store
+            .keep(shared.meta(), shared.state.clone(), shared.dirty.clone());
+        lock(&self.terminals).insert(
+            meta.id,
+            Terminal {
+                shared,
+                process: None,
+            },
+        );
     }
 
     /// Every terminal that has not been removed, oldest first.
@@ -244,9 +419,9 @@ impl Service {
     /// already ended is dropped.
     pub fn write(&self, id: &str, bytes: &[u8]) -> Result<()> {
         self.with(id, |terminal| {
-            if !bytes.is_empty() {
+            if let (Some(process), false) = (&terminal.process, bytes.is_empty()) {
                 // Fails only when the writer thread is gone, i.e. the pty is closed.
-                let _ = lock(&terminal.input).send(bytes.to_vec());
+                let _ = lock(&process.input).send(bytes.to_vec());
             }
             Ok(())
         })
@@ -255,7 +430,11 @@ impl Service {
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()> {
         let size = pty_size(Some(cols), Some(rows))?;
         self.with(id, |terminal| {
-            lock(&terminal.master)
+            let Some(process) = &terminal.process else {
+                // Restored as ended: there is no pty to resize.
+                return Ok(());
+            };
+            lock(&process.master)
                 .resize(size)
                 .map_err(|error| Error::other(format!("could not resize terminal: {error}")))
         })
@@ -278,6 +457,7 @@ impl Service {
             .remove(id)
             .ok_or_else(|| not_found(id))?;
         terminal.kill();
+        self.store.forget(id);
         Ok(())
     }
 
@@ -306,13 +486,25 @@ impl Service {
         action(terminals.get(id).ok_or_else(|| not_found(id))?)
     }
 
-    fn start(&self, spec: Spec) -> Result<TerminalInfo> {
+    fn start(&self, spec: Spec, place: Place) -> Result<TerminalInfo> {
         let size = pty_size(spec.cols, spec.rows)?;
         let cwd = resolve_cwd(spec.cwd)?;
         let command = build_command(&spec.program, &spec.args, &spec.env, &cwd)?;
         let title = resolve_title(spec.title, spec.program.as_deref(), &command);
+        let (id, seq, seeded) = match place {
+            Place::New => (uuid::Uuid::new_v4().to_string(), None, Vec::new()),
+            Place::Again {
+                id,
+                seq,
+                scrollback,
+            } => (id, seq, scrollback),
+        };
 
-        if lock(&self.terminals).len() >= MAX_TERMINALS {
+        let terminals = lock(&self.terminals);
+        let replaces = terminals.contains_key(&id);
+        let full = terminals.len() >= MAX_TERMINALS;
+        drop(terminals);
+        if full && !replaces {
             return Err(Error::Invalid(format!(
                 "too many terminals (limit {MAX_TERMINALS}); close some first"
             )));
@@ -345,19 +537,23 @@ impl Service {
             }
         };
 
+        let mut scrollback = Scrollback::new(SCROLLBACK_BYTES);
+        scrollback.push(&seeded);
         let (changed, _) = watch::channel(());
         let shared = Arc::new(Shared {
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             title,
             cwd: cwd.to_string_lossy().into_owned(),
-            seq: self.next_seq.fetch_add(1, Ordering::Relaxed),
+            seq: seq.unwrap_or_else(|| self.next_seq.fetch_add(1, Ordering::Relaxed)),
             shell: spec.program.is_none(),
             state: Arc::new(Mutex::new(State {
-                scrollback: Scrollback::new(SCROLLBACK_BYTES),
+                scrollback,
                 exit: None,
             })),
             changed,
             events: self.ctx.events.clone(),
+            store: self.store.clone(),
+            dirty: Arc::new(AtomicBool::new(false)),
         });
 
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
@@ -370,11 +566,16 @@ impl Service {
             shared.id.clone(),
             Terminal {
                 shared: shared.clone(),
-                master: Mutex::new(pair.master),
-                input: Mutex::new(input_tx),
-                kill: Mutex::new(kill_tx),
+                process: Some(Process {
+                    master: Mutex::new(pair.master),
+                    input: Mutex::new(input_tx),
+                    kill: Mutex::new(kill_tx),
+                }),
             },
         );
+        // On disk before any thread runs, so the exit is never saved first.
+        self.store
+            .track(shared.meta(), shared.state.clone(), shared.dirty.clone());
         self.ctx.events.publish(
             "terminal",
             "created",
@@ -403,36 +604,121 @@ impl Service {
             // Dropping the terminal closes the channels, which stops whichever
             // threads did start and kills the process.
             lock(&self.terminals).remove(&info.id);
+            self.store.forget(&info.id);
             return Err(Error::Io(error));
         }
         Ok(info)
     }
 }
 
+impl Drop for Service {
+    fn drop(&mut self) {
+        // The terminals are dropped next, which kills their processes.
+        self.store.freeze();
+    }
+}
+
 #[async_trait]
 impl Spawner for Service {
     async fn spawn(&self, request: SpawnRequest) -> Result<String> {
-        let info = self.start(Spec {
-            cwd: Some(request.cwd),
-            program: Some(request.program),
-            args: request.args,
-            env: request.env,
-            cols: None,
-            rows: None,
-            title: request.title,
-        })?;
+        let info = self.start(spawn_spec(request), Place::New)?;
         Ok(info.id)
     }
+
+    fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
+        if !store::valid_id(id) {
+            return Err(Error::Invalid(format!("not a terminal id: {id:?}")));
+        }
+        // What the terminal showed before, and where it was in the list. A
+        // terminal nobody remembers is simply started under this id.
+        let previous = {
+            let terminals = lock(&self.terminals);
+            match terminals.get(id) {
+                Some(terminal) => {
+                    let state = lock(&terminal.shared.state);
+                    if state.exit.is_none() {
+                        return Err(Error::Invalid(format!(
+                            "terminal {id} is still running; it cannot be started again"
+                        )));
+                    }
+                    Some((terminal.shared.seq, state.scrollback.to_vec()))
+                }
+                None => None,
+            }
+        };
+        let (seq, scrollback) = match previous {
+            Some((seq, scrollback)) => (Some(seq), with_note(scrollback, "restored: continuing")),
+            None => (None, Vec::new()),
+        };
+        let mut spec = spawn_spec(request);
+        if spec.title.is_none() {
+            spec.title = self.get(id).ok().map(|info| info.title);
+        }
+        self.start(
+            spec,
+            Place::Again {
+                id: id.to_string(),
+                seq,
+                scrollback,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+fn spawn_spec(request: SpawnRequest) -> Spec {
+    Spec {
+        cwd: Some(request.cwd),
+        program: Some(request.program),
+        args: request.args,
+        env: request.env,
+        cols: None,
+        rows: None,
+        title: request.title,
+    }
+}
+
+/// Old output followed by a dim line saying what happened, for a terminal
+/// that gets a new process. Nothing at all when there was no old output, and
+/// nothing more when the output already ends with that line (restarted again
+/// before the last process printed anything).
+fn with_note(mut scrollback: Vec<u8>, note: &str) -> Vec<u8> {
+    if scrollback.is_empty() {
+        return scrollback;
+    }
+    let mut addition = RESTORE_RESET.as_bytes().to_vec();
+    addition.extend_from_slice(format!("\r\n\x1b[2m[{note}]\x1b[0m\r\n").as_bytes());
+    if !scrollback.ends_with(&addition) {
+        scrollback.extend_from_slice(&addition);
+    }
+    scrollback
 }
 
 impl Terminal {
     fn kill(&self) {
-        // Fails only when the waiter thread is gone: the process already ended.
-        let _ = lock(&self.kill).send(());
+        if let Some(process) = &self.process {
+            // Fails only when the waiter thread is gone: the process already
+            // ended.
+            let _ = lock(&process.kill).send(());
+        }
     }
 }
 
 impl Shared {
+    /// What the store keeps about this terminal. Whether it has ended is
+    /// filled in from its state each time it is written.
+    fn meta(&self) -> Meta {
+        Meta {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            cwd: self.cwd.clone(),
+            shell: self.shell,
+            seq: self.seq,
+            ended: false,
+            exit_code: None,
+        }
+    }
+
     fn info(&self) -> TerminalInfo {
         let exit = lock(&self.state).exit;
         TerminalInfo {
@@ -563,6 +849,8 @@ fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc
             Ok(read) => {
                 lock(&shared.state).scrollback.push(&buffer[..read]);
                 shared.changed.send_replace(());
+                // Only sets a flag: the write happens on another thread.
+                shared.store.touch(&shared.dirty);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             // Linux reports a closed pty as EIO rather than end-of-file.
@@ -618,6 +906,9 @@ fn wait_for_exit(
 
     lock(&shared.state).exit = Some(exit_code);
     shared.changed.send_replace(());
+    // Does nothing once the daemon is shutting down or the terminal was
+    // removed, so being killed by either is not remembered as an exit.
+    shared.store.save(&shared.id);
     shared.events.publish(
         "terminal",
         "exited",

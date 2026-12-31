@@ -28,6 +28,34 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("wt-a")).unwrap();
         std::fs::create_dir_all(tmp.path().join("wt-b")).unwrap();
+        Self::build_in(tmp, runner, spawner)
+    }
+
+    /// What restarting the daemon does to this service: the old one is gone
+    /// and a new one is built on the same data directory.
+    fn restart(self, runner: FakeRunner) -> Self {
+        self.restart_with(runner, |_| FakeSpawner::default())
+    }
+
+    fn restart_with(
+        self,
+        runner: FakeRunner,
+        spawner: impl FnOnce(&EventBus) -> FakeSpawner,
+    ) -> Self {
+        let Fixture { service, tmp, .. } = self;
+        drop(service);
+        Self::build_in(tmp, runner, spawner)
+    }
+
+    fn sessions_file(&self) -> PathBuf {
+        self.tmp.path().join("data/agents").join(SESSIONS_FILE)
+    }
+
+    fn build_in(
+        tmp: tempfile::TempDir,
+        runner: FakeRunner,
+        spawner: impl FnOnce(&EventBus) -> FakeSpawner,
+    ) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -748,4 +776,348 @@ async fn two_spellings_of_a_worktree_path_are_the_same_worktree() {
 
     next_agents_event(&mut events, "worktree_spawned").await;
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+// ---------------------------------------------------------------------------
+// Coming back after a restart.
+
+#[tokio::test]
+async fn a_running_session_is_started_again_in_its_terminal_with_the_resume_arguments() {
+    let fx = Fixture::new(all_installed().with("gemini", Some("0.9"), None));
+    let mut request = fx.request("claude");
+    request.prompt = Some("Refactor auth".into());
+    let claude = fx.service.start(request).await.unwrap();
+    let mut request = fx.request("codex");
+    request.worktree = fx.worktree("wt-b");
+    let codex = fx.service.start(request).await.unwrap();
+    let mut request = fx.request("gemini");
+    request.prompt = Some("Do it all".into());
+    request.worktree = fx.worktree("wt-b");
+    let gemini = fx.service.start(request).await.unwrap();
+    let before = fx.service.sessions().await;
+
+    let fx = fx.restart(all_installed().with("gemini", Some("0.9"), None));
+
+    // Same sessions: ids, titles, start times, terminals, still running.
+    assert_eq!(fx.service.sessions().await, before);
+    assert!(fx.spawner.requests().is_empty(), "no new terminal is made");
+    let respawns = fx.spawner.respawns();
+    let terminals: Vec<&str> = respawns.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        terminals,
+        [&claude.terminal_id, &codex.terminal_id, &gemini.terminal_id]
+    );
+    assert_eq!(
+        respawns[0].1,
+        SpawnRequest {
+            cwd: PathBuf::from(fx.worktree("wt-a")),
+            program: "/fake/bin/claude".into(),
+            // The provider's way to carry on, and never the prompt again.
+            args: vec!["--continue".into()],
+            env: vec![("PATH".into(), "/fake/bin".into())],
+            title: Some("Refactor auth".into()),
+        }
+    );
+    assert_eq!(respawns[1].1.args, ["resume", "--last"]);
+    assert_eq!(respawns[1].1.cwd, PathBuf::from(fx.worktree("wt-b")));
+    // No known way to carry on: started afresh, again without the prompt.
+    assert!(respawns[2].1.args.is_empty());
+
+    // It is tracked like any other session from here on.
+    let mut events = fx.events.subscribe();
+    fx.exit(&claude.terminal_id, Some(0));
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["id"], claude.id);
+}
+
+#[tokio::test]
+async fn a_user_provider_is_started_again_with_its_own_resume_arguments() {
+    let fx = Fixture::new(FakeRunner::default().with("aider", None, None));
+    fx.write_user_providers(
+        r#"
+        [[provider]]
+        name = "Aider"
+        program = "aider"
+        args = ["--no-auto-commits"]
+        prompt_flag = "--message"
+        resume_args = ["--restore-chat-history"]
+        "#,
+    );
+    let mut request = fx.request("aider");
+    request.prompt = Some("Fix it".into());
+    fx.service.start(request).await.unwrap();
+    assert_eq!(
+        fx.spawner.requests()[0].args,
+        ["--no-auto-commits", "--message", "Fix it"]
+    );
+
+    let fx = fx.restart(FakeRunner::default().with("aider", None, None));
+    assert_eq!(
+        fx.spawner.respawns()[0].1.args,
+        ["--no-auto-commits", "--restore-chat-history"]
+    );
+}
+
+#[tokio::test]
+async fn sessions_that_ended_come_back_ended_with_what_they_spawned() {
+    let fx = Fixture::new(all_installed());
+    let finished = fx.start_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    fx.exit(&finished.terminal_id, Some(0));
+    next_agents_event(&mut events, "finished").await;
+    let failed = fx.start_in("codex", "wt-b").await;
+    fx.exit(&failed.terminal_id, Some(2));
+    next_agents_event(&mut events, "finished").await;
+    let forgotten = fx.start_in("codex", "wt-b").await;
+    fx.exit(&forgotten.terminal_id, None);
+    next_agents_event(&mut events, "finished").await;
+    fx.service.forget(&forgotten.id).await.unwrap();
+    let before = fx.service.sessions().await;
+    assert_eq!(before.len(), 2);
+
+    let fx = fx.restart(all_installed());
+
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions, before);
+    assert_eq!(sessions[0].status, SessionStatus::Finished);
+    assert_eq!(sessions[0].exit_code, Some(0));
+    assert_eq!(sessions[0].spawned, [fx.worktree("wt-new")]);
+    assert_eq!(sessions[1].status, SessionStatus::Failed);
+    assert_eq!(sessions[1].exit_code, Some(2));
+    assert!(fx.spawner.respawns().is_empty(), "nothing is started again");
+    assert!(fx.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_started_again_comes_back_failed() {
+    let fx = Fixture::new(all_installed());
+    let uninstalled = fx.start_in("opencode", "wt-a").await;
+    std::fs::create_dir_all(fx.tmp.path().join("wt-gone")).unwrap();
+    let homeless = fx.start_in("claude", "wt-gone").await;
+    let fine = fx.start_in("claude", "wt-b").await;
+    std::fs::remove_dir(fx.tmp.path().join("wt-gone")).unwrap();
+
+    // opencode is no longer installed, and one worktree is gone.
+    let runner = || FakeRunner::default().with("claude", None, Some(0));
+    let fx = fx.restart(runner());
+
+    let sessions = fx.service.sessions().await;
+    let statuses: Vec<_> = sessions.iter().map(|s| (&s.id, s.status)).collect();
+    assert_eq!(
+        statuses,
+        [
+            (&uninstalled.id, SessionStatus::Failed),
+            (&homeless.id, SessionStatus::Failed),
+            (&fine.id, SessionStatus::Running),
+        ]
+    );
+    assert!(sessions.iter().all(|session| session.exit_code.is_none()));
+    let respawns = fx.spawner.respawns();
+    assert_eq!(respawns.len(), 1);
+    assert_eq!(respawns[0].0, fine.terminal_id);
+
+    // The terminal will not start: failed too, and that is remembered, so
+    // nothing is tried again the time after.
+    let fx = fx.restart_with(runner(), |_| FakeSpawner::failing());
+    let sessions = fx.service.sessions().await;
+    assert!(sessions
+        .iter()
+        .all(|session| session.status == SessionStatus::Failed));
+    let fx = fx.restart(runner());
+    assert!(fx.spawner.respawns().is_empty());
+    assert_eq!(fx.service.sessions().await, sessions);
+    // A failed session can be forgotten as usual.
+    fx.service.forget(&fine.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_session_whose_agent_exits_as_soon_as_it_is_started_again_is_failed() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("claude")).await.unwrap();
+
+    let fx = fx.restart_with(all_installed(), |events| {
+        FakeSpawner::exiting_at_once(events, 1)
+    });
+    settle().await;
+
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].id, session.id);
+    assert_eq!(sessions[0].status, SessionStatus::Failed);
+    assert_eq!(sessions[0].exit_code, Some(1));
+}
+
+#[tokio::test]
+async fn after_shutdown_the_terminals_dying_is_not_remembered_as_agents_ending() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("claude")).await.unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.service.shutdown();
+    // The daemon going away kills every terminal.
+    fx.exit(&session.terminal_id, None);
+    next_agents_event(&mut events, "finished").await;
+    assert_eq!(
+        fx.service.sessions().await[0].status,
+        SessionStatus::Failed,
+        "in memory the session did end"
+    );
+
+    let fx = fx.restart(all_installed());
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].id, session.id);
+    assert_eq!(sessions[0].status, SessionStatus::Running);
+    assert_eq!(fx.spawner.respawns()[0].0, session.terminal_id);
+}
+
+#[tokio::test]
+async fn saved_sessions_that_cannot_be_read_are_ignored() {
+    let fx = Fixture::new(all_installed());
+    fx.service.start(fx.request("claude")).await.unwrap();
+    std::fs::write(fx.sessions_file(), b"[{ \"id\": 7 ").unwrap();
+
+    let fx = fx.restart(all_installed());
+    assert!(fx.service.sessions().await.is_empty());
+    assert!(fx.spawner.respawns().is_empty());
+
+    // The service works, and saves over the bad file.
+    let session = fx.service.start(fx.request("codex")).await.unwrap();
+    let fx = fx.restart(all_installed());
+    assert_eq!(fx.service.sessions().await, [session]);
+}
+
+#[tokio::test]
+async fn the_saved_sessions_hold_no_prompt_and_no_environment() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("claude");
+    request.prompt = Some("the-secret-plan and more".into());
+    request.title = Some("Plan".into());
+    fx.service.start(request).await.unwrap();
+
+    let text = std::fs::read_to_string(fx.sessions_file()).unwrap();
+    assert!(!text.contains("the-secret-plan"), "{text}");
+    assert!(!text.contains("/fake/bin"), "{text}");
+}
+
+/// The whole way, with the real terminal service and a real process standing
+/// in for an agent: `sh` printing the argument it was started with.
+#[tokio::test]
+async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
+    use crate::terminal;
+
+    const PATIENCE: Duration = Duration::from_secs(20);
+    /// Waits for terminal `id` to show `wanted`; returns everything it showed.
+    async fn shows(terminals: &terminal::Service, id: &str, wanted: &str) -> String {
+        let mut attachment = terminals.attach(id).unwrap();
+        let mut seen = std::mem::take(&mut attachment.scrollback);
+        let wait = async {
+            while !String::from_utf8_lossy(&seen).contains(wanted) {
+                match attachment.output.recv().await {
+                    Some(terminal::Output::Data(bytes)) => seen.extend_from_slice(&bytes),
+                    Some(terminal::Output::Reset(bytes)) => seen = bytes,
+                    Some(terminal::Output::Exited(_)) => {}
+                    None => std::future::pending().await,
+                }
+            }
+        };
+        let arrived = tokio::time::timeout(PATIENCE, wait).await.is_ok();
+        let text = String::from_utf8_lossy(&seen).into_owned();
+        assert!(arrived, "{wanted:?} did not arrive; saw {text:?}");
+        text
+    }
+    async fn exited(events: &mut broadcast::Receiver<Event>, id: &str) {
+        let wait = async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.topic == "terminal" && event.kind == "exited" && event.payload["id"] == id
+                {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait)
+            .await
+            .expect("the terminal's process ends");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().canonicalize().unwrap().join("wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: tmp.path().join("data"),
+    };
+    let agents_dir = ctx.data_dir.join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    // Built-ins only, so it runs with any `PATH`.
+    std::fs::write(
+        agents_dir.join(providers::USER_PROVIDERS_FILE),
+        r#"
+        [[provider]]
+        name = "Echo"
+        program = "echo-agent"
+        args = ["-c", 'printf "started with <%s>" "$0"; read line']
+        resume_args = ["carry-on"]
+        "#,
+    )
+    .unwrap();
+    let build = || {
+        let terminals = Arc::new(terminal::Service::with_options(
+            ctx.clone(),
+            terminal::Options {
+                save_debounce: None,
+                ..Default::default()
+            },
+        ));
+        let runner = Arc::new(FakeRunner::default().at("echo-agent", "/bin/sh"));
+        let agents = Service::with_runner(ctx.clone(), terminals.clone(), runner);
+        (terminals, agents)
+    };
+    let mut events = ctx.events.subscribe();
+
+    let (terminals, agents) = build();
+    let session = agents
+        .start(StartSession {
+            provider: "echo".into(),
+            worktree: worktree.to_string_lossy().into_owned(),
+            prompt: Some("the-prompt".into()),
+            title: Some("Echo at work".into()),
+        })
+        .await
+        .unwrap();
+    shows(
+        &terminals,
+        &session.terminal_id,
+        "started with <the-prompt>",
+    )
+    .await;
+    terminals.flush();
+
+    // The daemon stops: told first, then everything it owns goes away.
+    agents.shutdown();
+    terminals.shutdown();
+    drop(agents);
+    drop(terminals);
+    exited(&mut events, &session.terminal_id).await;
+
+    let (terminals, agents) = build();
+    assert_eq!(agents.sessions().await, std::slice::from_ref(&session));
+    let listed = terminals.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, session.terminal_id);
+    assert_eq!(listed[0].title, "Echo at work");
+    assert!(listed[0].running);
+    let text = shows(&terminals, &session.terminal_id, "started with <carry-on>").await;
+    assert!(
+        text.starts_with("started with <the-prompt>"),
+        "what it showed before the restart is still there: {text:?}"
+    );
+    assert_eq!(text.matches("the-prompt").count(), 1, "{text:?}");
+
+    let mut agent_events = ctx.events.subscribe();
+    terminals.remove(&session.terminal_id).unwrap();
+    exited(&mut events, &session.terminal_id).await;
+    next_agents_event(&mut agent_events, "finished").await;
+    assert_eq!(agents.sessions().await[0].status, SessionStatus::Failed);
 }

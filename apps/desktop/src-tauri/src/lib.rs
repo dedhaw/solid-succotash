@@ -13,6 +13,10 @@ mod features;
 use serde::Serialize;
 use tauri::Manager;
 
+/// The embedded daemon's services, kept so that quitting can tell them.
+#[cfg(desktop)]
+type EmbeddedCore = std::sync::Arc<workspace_core::Core>;
+
 /// Where the embedded daemon is listening. Returned to the UI by `daemon_info`.
 #[derive(Clone, Serialize)]
 struct DaemonInfo {
@@ -49,7 +53,9 @@ fn init_logging() {
 /// services, binding the port) happens before this returns, so the caller can
 /// refuse to start instead of showing a UI that says "Daemon offline" forever.
 #[cfg(desktop)]
-fn start_embedded_daemon(data_dir: std::path::PathBuf) -> Result<DaemonInfo, String> {
+fn start_embedded_daemon(
+    data_dir: std::path::PathBuf,
+) -> Result<(DaemonInfo, EmbeddedCore), String> {
     let fail = |error: &dyn std::fmt::Display| {
         format!(
             "could not start the embedded daemon (data directory {}): {error}",
@@ -58,9 +64,10 @@ fn start_embedded_daemon(data_dir: std::path::PathBuf) -> Result<DaemonInfo, Str
     };
 
     // `Core::new` must run inside a Tokio runtime: services may spawn tasks.
-    let core =
+    let core: EmbeddedCore = std::sync::Arc::new(
         tauri::async_runtime::block_on(async { workspace_core::Core::new(data_dir.clone()) })
-            .map_err(|error| fail(&error))?;
+            .map_err(|error| fail(&error))?,
+    );
     // Bind synchronously so the port is known before the UI asks for it.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| fail(&error))?;
     listener
@@ -71,10 +78,11 @@ fn start_embedded_daemon(data_dir: std::path::PathBuf) -> Result<DaemonInfo, Str
     let token = uuid::Uuid::new_v4().simple().to_string();
 
     let serve_token = token.clone();
+    let serve_core = core.clone();
     tauri::async_runtime::spawn(async move {
         let result = async {
             let listener = tokio::net::TcpListener::from_std(listener)?;
-            workspace_daemon::serve(std::sync::Arc::new(core), listener, Some(serve_token)).await
+            workspace_daemon::serve(serve_core, listener, Some(serve_token)).await
         }
         .await;
         match result {
@@ -83,10 +91,21 @@ fn start_embedded_daemon(data_dir: std::path::PathBuf) -> Result<DaemonInfo, Str
         }
     });
 
-    Ok(DaemonInfo {
+    let info = DaemonInfo {
         url: format!("http://127.0.0.1:{port}"),
         token,
-    })
+    };
+    Ok((info, core))
+}
+
+/// The app is about to end, and the embedded daemon with it. Tells the daemon
+/// first, so that the terminals and agents it is about to take down are
+/// remembered as running and come back at the next launch.
+#[cfg(desktop)]
+fn shut_down_embedded_daemon(app: &tauri::AppHandle) {
+    if let Some(core) = app.try_state::<EmbeddedCore>() {
+        core.shutdown();
+    }
 }
 
 /// Label of the window declared in `tauri.conf.json`: the one with the shell.
@@ -193,12 +212,13 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 let data_dir = app.path().app_data_dir()?;
-                let info = start_embedded_daemon(data_dir).inspect_err(|error| {
+                let (info, core) = start_embedded_daemon(data_dir).inspect_err(|error| {
                     // Tauri turns a failed setup into a panic; say why first.
                     tracing::error!("Workspace cannot start: {error}");
                 })?;
                 tracing::info!(url = %info.url, "embedded daemon listening");
                 app.manage(info);
+                app.manage(core);
                 features::windows::focus_first_page(app.handle());
             }
             #[cfg(mobile)]
@@ -222,8 +242,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Workspace")
         // Quit (Cmd+Q, the app menu) is not intercepted: it ends the process,
-        // and the embedded daemon with it.
+        // and the embedded daemon with it. The daemon is told just before.
         .run(|app, event| {
+            #[cfg(desktop)]
+            if matches!(event, tauri::RunEvent::Exit) {
+                shut_down_embedded_daemon(app);
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows,
@@ -332,7 +356,7 @@ mod tests {
         use std::io::{Read, Write};
 
         let dir = temp_dir("daemon");
-        let info = start_embedded_daemon(dir.clone()).unwrap();
+        let (info, _core) = start_embedded_daemon(dir.clone()).unwrap();
         assert_eq!(info.token.len(), 32);
 
         let address = info.url.strip_prefix("http://").unwrap();
