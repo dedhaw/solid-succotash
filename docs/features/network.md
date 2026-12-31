@@ -47,7 +47,8 @@ the machine, open Settings, Machines and choose **Pair a phone** next to the
 address the phone can reach. A QR code appears.
 
 1. On the phone, install Workspace and turn on the same VPN.
-2. Point the phone's Camera at the code and open the link.
+2. Point the phone's Camera at the code and open the link, or choose "Scan a
+   pairing code" in Workspace.
 3. Workspace shows the address and asks. Choose Connect.
 
 Treat the code like the token: whoever scans it first can use the machine. It

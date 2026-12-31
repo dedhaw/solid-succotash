@@ -4,6 +4,10 @@ import { getDaemon, isTauri, setDaemon } from "../../lib/daemon";
 import { type PairTarget, readPairLink } from "../network/pairLink";
 import { checkDaemon, claimPairing, hasChosenDaemon } from "./connect";
 
+/** A link from the scanner. Nothing happens when no `PairScreen` is mounted. */
+let show: ((link: string) => void) | null = null;
+export const openPairLink = (link: string) => show?.(link);
+
 /** The link that opened the app, if one did (`src-tauri/src/features/links.rs`). */
 async function takeLink(): Promise<string | null> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -46,7 +50,14 @@ function usePairLinks(onLink: (link: string) => void) {
  */
 export function PairScreen() {
   const [link, setLink] = useState<{ target: PairTarget | null } | null>(null);
-  usePairLinks(useCallback((text) => setLink({ target: readPairLink(text) }), []));
+  const onLink = useCallback((text: string) => setLink({ target: readPairLink(text) }), []);
+  usePairLinks(onLink);
+  useEffect(() => {
+    show = onLink;
+    return () => {
+      show = null;
+    };
+  }, [onLink]);
   if (!link) return null;
   // A second link while the first is on screen starts over.
   return <PairPrompt key={link.target?.code} target={link.target} onClose={() => setLink(null)} />;

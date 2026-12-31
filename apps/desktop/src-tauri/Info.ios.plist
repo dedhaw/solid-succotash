@@ -9,6 +9,8 @@
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Workspace scans the pairing code that your computer shows.</string>
 	<!-- workspace://pair links, from a QR code on the computer (src/features/links.rs). -->
 	<key>CFBundleURLTypes</key>
 	<array>
