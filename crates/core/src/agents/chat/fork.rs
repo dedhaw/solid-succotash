@@ -407,7 +407,9 @@ fn number_of(item_id: &str) -> Option<u64> {
 fn still_runs(item: &ChatItem) -> bool {
     use workspace_protocol::agents::ToolStatus::Running;
     match &item.body {
-        ChatItemBody::Subagent { status, .. } => *status == Running,
+        ChatItemBody::Subagent { status, .. } | ChatItemBody::Workflow { status, .. } => {
+            *status == Running
+        }
         ChatItemBody::Tool {
             status, background, ..
         } => *background && *status == Running,
