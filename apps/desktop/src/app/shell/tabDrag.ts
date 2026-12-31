@@ -164,7 +164,8 @@ function measure(root: HTMLElement): PaneBox[] {
     const body = pane.querySelector<HTMLElement>(".st-body");
     const tabs = pane.querySelector<HTMLElement>(".st-tabs");
     if (!body || !tabs) return [];
-    const left = tabs.getBoundingClientRect().left;
+    // Where the row's content starts: the row scrolls when its tabs do not fit.
+    const left = tabs.getBoundingClientRect().left - tabs.scrollLeft;
     return [
       {
         id: pane.dataset.pane ?? "",
@@ -345,7 +346,7 @@ function showTarget(drag: Drag, target: DropTarget | null, panes: PaneBox[]) {
     // Neighbours slide apart around an insertion marker.
     const tabs = pane.querySelector<HTMLElement>(".st-tabs");
     if (!tabs) return;
-    const origin = tabs.getBoundingClientRect().left;
+    const origin = tabs.getBoundingClientRect().left - tabs.scrollLeft;
     const { shifted, mark } = stripGap(box.tabs, drag.tabId, target.index);
     for (const tab of liveTabs(tabs)) {
       if (!shifted.includes(tab.dataset.tab ?? "")) continue;

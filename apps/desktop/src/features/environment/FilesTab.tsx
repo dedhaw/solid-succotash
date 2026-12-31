@@ -197,7 +197,9 @@ export function FilesTab({ active }: { active: boolean }) {
   const level = (path: string, depth: number): ReactNode => {
     const dir = dirs[path];
     if (!dir) return null;
-    const pad = { paddingLeft: 8 + depth * 16 };
+    // The tray is narrow: a level steps in 12px, and past the sixth the rows
+    // stop stepping in, so a name deep in the tree keeps room to be read.
+    const pad = { paddingLeft: 8 + Math.min(depth, 6) * 12 };
     if (dir.error) {
       return (
         <div className="env-note" style={pad} role="alert">

@@ -6,6 +6,7 @@
  */
 import { type RefObject, useEffect, useState } from "react";
 import { useTrayVisible } from "../workspace/store";
+import { useTrayFits } from "./useTrayFits";
 
 /** Space kept between the tray's bottom edge and the element. */
 const GAP = 8;
@@ -17,7 +18,8 @@ const GAP = 8;
  * make it shorter.
  */
 export function useUnderTray(target: RefObject<HTMLElement | null>): boolean {
-  const trayShown = useTrayVisible();
+  const fits = useTrayFits();
+  const trayShown = useTrayVisible() && fits;
   const [under, setUnder] = useState(false);
 
   useEffect(() => {
@@ -30,8 +32,13 @@ export function useUnderTray(target: RefObject<HTMLElement | null>): boolean {
     const measure = () => {
       const trayBox = tray.getBoundingClientRect();
       const box = element.getBoundingClientRect();
+      // No tray on screen (the narrow layout removes it): nothing to clear.
+      if (trayBox.height === 0) {
+        setUnder(false);
+        return;
+      }
       // Not laid out (a hidden tab): keep the last answer.
-      if (box.height === 0 || trayBox.height === 0) return;
+      if (box.height === 0) return;
       setUnder(trayBox.bottom + GAP > box.top && trayBox.left < box.right);
     };
     measure();

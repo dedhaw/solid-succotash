@@ -180,7 +180,18 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  padding: 16px 18px;
+  /* 16px 18px around the text, as in the mocks. xterm only draws whole rows
+     and columns, and keeps 14px at the right for its scrollbar, so what is
+     left over lands on the right and the bottom. The padding there is
+     smaller to make up for it: the scrollbar sits 4px from the pane's edge
+     with the text at least 18px from it, and the last row ends 8px to 29px
+     from the bottom. */
+  padding: 16px 4px 8px 18px;
+  /* Nothing in a terminal is outside it. xterm's hidden input follows the
+     cursor and is left behind, below the pane, when the pane gets shorter:
+     without this the view around the terminal grew a scrollbar of its own.
+     `clip`, not `hidden`, which typing into that input could still scroll. */
+  overflow: clip;
   background: var(--tl-bg);
   cursor: text;
   animation: ws-fade var(--med) var(--ease);
@@ -191,8 +202,12 @@
 }
 
 /* xterm paints its viewport black and draws whole rows on top, so the height
-   left over under the last row showed as a black bar along the bottom. */
+   left over under the last row showed as a black bar along the bottom. It
+   also gives the viewport a scrollbar that nothing uses (xterm scrolls with
+   its own); where scrollbars take up room, its track showed as a grey block
+   under the real one. */
 .tl-xterm .xterm .xterm-viewport {
+  overflow: hidden;
   background-color: var(--tl-bg);
 }
 

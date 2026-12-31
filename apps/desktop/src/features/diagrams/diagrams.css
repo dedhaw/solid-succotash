@@ -60,6 +60,9 @@
   padding: 0;
   overflow-y: auto;
   list-style: none;
+  /* Where scrollbars take up room, a thin dim one, as in the sidebar. */
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
 }
 
 .dg-row {
@@ -714,6 +717,46 @@
   bottom: 64px;
 }
 
+/* There its tool strip is as wide as its eleven tools (445px) and is only
+   told to fit the window, not the pane: in a pane narrower than that (three
+   columns, or a split beside the sidebar) both ends were cut off, the select
+   tool and the eraser with them. Let it take a second row instead. It may
+   still reach to 1px from the canvas's edges. */
+.dg-canvas .excalidraw .App-top-bar {
+  container: dg-top / inline-size;
+}
+
+.dg-canvas .excalidraw .App-top-bar > section {
+  width: max-content;
+  max-width: calc(100% + 30px);
+}
+
+.dg-canvas .excalidraw .App-top-bar > section > .Stack,
+.dg-canvas .excalidraw .App-toolbar-container {
+  grid-template-columns: minmax(0, auto);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dg-canvas .excalidraw .App-toolbar--mobile {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.dg-canvas .excalidraw .App-toolbar--mobile > .Stack_horizontal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* The lock and hand buttons hang from the right edge just under one row of
+   tools: under two rows they move down by a row. */
+@container dg-top (max-width: 414px) {
+  .dg-canvas .excalidraw .mobile-misc-tools-container {
+    margin-top: 40px;
+  }
+}
+
 /* Sidebar closed: keep the zoom strip clear of the Account / Settings pill in
    the window's bottom-left corner. */
 .shell[data-sidebar="pill"] .st-pane[data-edge-left][data-edge-bottom] .dg-scratch .dg-zoom {
@@ -725,4 +768,22 @@
   .dg-root[data-narrow="true"]
   .dg-zoom {
   left: 116px;
+}
+
+/* Excalidraw's bar along the bottom of a narrow pane starts with its menu
+   button, which the pill covered: start the bar where the zoom strip does
+   (Excalidraw sets the bar's 14px margins itself, so this is padding). */
+.shell[data-sidebar="pill"]
+  .st-pane[data-edge-left][data-edge-bottom]
+  :is(.dg-scratch, .dg-root[data-narrow="true"])
+  .excalidraw
+  .App-bottom-bar {
+  padding-left: 102px;
+}
+
+/* The list reaches the pane's bottom-left corner too, in a wide pane and as
+   the overlay of a narrow one: its last rows must scroll clear of the pill,
+   whose top is 54px above the pane's bottom edge. */
+.shell[data-sidebar="pill"] .st-pane[data-edge-left][data-edge-bottom] .dg-list {
+  padding-bottom: 66px;
 }

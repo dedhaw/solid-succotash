@@ -203,6 +203,8 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
   const add = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const settled = useRef(false);
+  /** The active tab the row was last scrolled to, and the row's width then. */
+  const revealed = useRef<string | undefined>(undefined);
   const firstId = pane.tabs[0]?.id;
 
   // The highlight is one element per strip that slides under the active tab;
@@ -217,6 +219,19 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
       const width = `${active.offsetWidth}px`;
       if (bar.style.left !== left) bar.style.left = left;
       if (bar.style.width !== width) bar.style.width = width;
+      // With more tabs than fit the row scrolls: a tab that was just made
+      // active (or is still growing in) is brought into view, clear of the
+      // "+". So is the active tab when the pane changes width.
+      const growing = "anim" in active.dataset && !("src" in active.dataset);
+      const shown = `${active.dataset.tab} ${tabsElement.clientWidth}`;
+      const overflows = tabsElement.scrollWidth > tabsElement.clientWidth;
+      if (overflows && (shown !== revealed.current || growing)) {
+        revealed.current = shown;
+        const room = tabsElement.clientWidth - (add.current ? add.current.offsetWidth + 8 : 0);
+        const end = active.offsetLeft + active.offsetWidth;
+        if (active.offsetLeft < tabsElement.scrollLeft) tabsElement.scrollLeft = active.offsetLeft;
+        else if (end > tabsElement.scrollLeft + room) tabsElement.scrollLeft = end - room;
+      }
     }
     const paneElement = tabsElement.closest(".st-pane");
     if (menu.current && add.current && paneElement) {
@@ -302,7 +317,17 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
   return (
     <>
       <div className="st-strip" inert={solo} aria-hidden={solo}>
-        <div className="st-tabs" role="tablist" ref={row}>
+        <div
+          className="st-tabs"
+          role="tablist"
+          ref={row}
+          // A mouse wheel turns up and down: here that moves the row sideways.
+          onWheel={(event) => {
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+              event.currentTarget.scrollLeft += event.deltaY;
+            }
+          }}
+        >
           <span className="st-hl" aria-hidden="true" ref={highlight} />
           {tabs.map(({ item, leaving }) => (
             <TabButton

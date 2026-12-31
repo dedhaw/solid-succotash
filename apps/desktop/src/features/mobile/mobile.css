@@ -78,6 +78,8 @@
   border: 1px solid var(--danger);
   border-radius: var(--radius-m);
   color: var(--danger);
+  /* It quotes the address, which may have nowhere to break. */
+  overflow-wrap: anywhere;
 }
 
 .connect-actions {

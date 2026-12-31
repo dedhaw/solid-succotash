@@ -69,6 +69,23 @@
   border-top: 1px solid var(--border);
 }
 
+/* Narrow screens (the phone layout): the name and the three buttons use up the
+   row, so the summary gets a line of its own under them. */
+@media (max-width: 700px) {
+  .models-list li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .models-list .models-summary {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .models-name {
+    overflow-wrap: anywhere;
+  }
+}
+
 .models-choice {
   display: inline-flex;
   align-items: center;
@@ -187,6 +204,19 @@
 
 .models-form-wide {
   grid-column: 1 / -1;
+}
+
+/* Narrow screens: beside a 150px label column the fields are too narrow to
+   show a path or a URL, so each label sits above its field. */
+@media (max-width: 700px) {
+  .models-form {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .models-form > label {
+    padding-top: var(--space-2);
+  }
 }
 
 .models-voice {

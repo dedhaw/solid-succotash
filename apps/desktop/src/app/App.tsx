@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { Welcome } from "../features/welcome/Welcome";
@@ -11,6 +11,7 @@ import { EnvTray } from "./shell/EnvTray";
 import { Sidebar } from "./shell/Sidebar";
 import { Stage } from "./shell/Stage";
 import { TopBar } from "./shell/TopBar";
+import { useTrayFits } from "./shell/useTrayFits";
 import { useShell } from "./store";
 import { Loader } from "./ui/Loader";
 import { selectSidebarShown, selectTrayVisible, useWorkspace } from "./workspace/store";
@@ -75,12 +76,22 @@ function SettingsView() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, closeSettings]);
+  // On a narrow screen the sections are one scrolling strip (see mobile.css):
+  // keep the open one in view, clear of the close button over the strip's end.
+  const nav = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `settings` is the section to bring into view.
+  useEffect(() => {
+    const strip = nav.current;
+    const active = strip?.querySelector<HTMLElement>("button.active");
+    if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
+    strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+  }, [settings]);
   if (settings === null) return null;
   const current = findFeature(settings) ?? panels[0];
 
   return (
     <div className="settings" role="dialog" aria-label="Settings">
-      <nav className="settings-nav">
+      <nav className="settings-nav" ref={nav}>
         <div className="settings-title">Settings</div>
         {panels.map((feature) => (
           <button
@@ -108,7 +119,8 @@ function Shell() {
   useWorkspaceSync();
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const sidebarShown = useWorkspace(selectSidebarShown);
-  const trayVisible = useWorkspace(selectTrayVisible);
+  const trayFits = useTrayFits();
+  const trayVisible = useWorkspace(selectTrayVisible) && trayFits;
   // No repository: the welcome screen, until something asks for a panel
   // anyway (a terminal in the home folder).
   const welcome = useShell((state) => !hasRepo && !state.welcomeDismissed);

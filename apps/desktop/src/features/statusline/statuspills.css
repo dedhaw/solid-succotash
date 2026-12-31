@@ -198,3 +198,12 @@
   visibility: hidden;
   pointer-events: none;
 }
+
+/* Narrow screens (app/mobile.css makes every button at least 44px tall): the
+   grip and the stack keep the pill's height, or the line is twice as tall. */
+@media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  .sl-grip,
+  .sl-stack {
+    min-height: 0;
+  }
+}
