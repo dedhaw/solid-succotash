@@ -28,11 +28,10 @@ expect "docs only runs nothing" \
 expect "Makefile and justfile run nothing" \
   "none||none|false" Makefile justfile
 
+# Files that concern one feature whatever the code says of who uses it; who
+# does is checked further down.
 expect "one core feature runs that feature" \
-  "features|notify|none|false" crates/core/src/notify/mod.rs
-
-expect "and the features whose code uses it" \
-  "features|terminal agents statusline|none|false" crates/core/src/terminal/mod.rs
+  "features|search|none|false" crates/core/src/search/mod.rs
 
 expect "a feature's route and route test concern no other feature" \
   "features|terminal|none|false" \
@@ -59,8 +58,8 @@ for dir in crates/core/src/*/; do
 done
 
 expect "two features run both, once each" \
-  "features|fs changes search notify|none|false" \
-  crates/core/src/fs/mod.rs crates/core/src/notify/tests.rs crates/core/src/fs/tests.rs
+  "features|search changes|none|false" \
+  crates/core/src/search/mod.rs crates/core/src/changes/tests.rs crates/core/src/search/tests.rs
 
 expect "the relay crate maps to relay" \
   "features|relay|none|false" crates/relay/src/lib.rs crates/relay/tests/server.rs
@@ -108,8 +107,8 @@ expect "the Mac shell only needs the Mac job" \
   "none||none|true" apps/desktop/src-tauri/src/lib.rs
 
 expect "a feature across Rust and UI runs both sides" \
-  "features|worktrees agents changes statusline|related|false" \
-  crates/core/src/worktrees/mod.rs apps/desktop/src/features/worktrees/Panel.tsx
+  "features|search|related|false" \
+  crates/core/src/search/mod.rs apps/desktop/src/features/search/Panel.tsx
 
 expect "a CI workflow runs everything" \
   "all||all|true" .github/workflows/ci.yml
@@ -145,7 +144,7 @@ expect "a source file after config does not narrow the plan" \
   "none||all|false" apps/desktop/package.json apps/desktop/src/app/App.tsx
 
 expect "a file name with a space still finds its feature" \
-  "features|fs changes search|none|false" "crates/core/src/fs/a file.rs"
+  "features|search|none|false" "crates/core/src/search/a file.rs"
 
 full=$(printf 'README.md\n' | AFFECTED_STDIN=1 AFFECTED_FULL=1 scripts/affected.sh plan | sed 's/^[a-z_]*=//' | paste -sd '|' -)
 if [ "$full" = "all||all|true" ]; then
@@ -177,20 +176,7 @@ for feature in $(sed -n 's/^FEATURES="\(.*\)"$/\1/p' scripts/affected.sh); do
 done
 check "every feature has a core folder and a daemon test" "" "$missing"
 
-# What the code says of which feature uses which. An import can span lines.
 features=$(sed -n 's/^FEATURES="\(.*\)"$/\1/p' scripts/affected.sh)
-uses=""
-for feature in $features; do
-  code=$(find "crates/core/src/$feature" -name '*.rs' -exec cat {} + | tr '\n' ' ')
-  for other in $features; do
-    [ "$other" != "$feature" ] || continue
-    if grep -qE "crate::($other|\{([^;]*[{ ,])?$other)[^a-z_]" <<<"$code"; then
-      uses="$uses $feature:$other"
-    fi
-  done
-done
-check "USES names every feature whose code uses another" "${uses# }" \
-  "$(sed -n 's/^USES="\(.*\)"$/\1/p' scripts/affected.sh)"
 
 # A shared daemon test that no path leads to would only run after a merge.
 unreached=""
@@ -259,7 +245,7 @@ fresh
 mkdir -p crates/core/src/fs
 echo new >crates/core/src/fs/new.rs
 echo new >crates/core/src/ignored.rs
-check "finds new files, but not ignored ones" "features|fs changes search|none|false" "$(plan main)"
+check "finds new files, but not ignored ones" "features|fs|none|false" "$(plan main)"
 
 fresh
 echo new >crates/core/src/notify/é.rs
@@ -287,6 +273,29 @@ git checkout --quiet work
 echo more >>crates/core/src/notify/mod.rs
 check "leaves out what main gained since the branch left it" \
   "features|notify|none|false" "$(plan main)"
+
+fresh
+mkdir -p crates/core/src/{agents/chat,changes,search,statusline} crates/protocol/src
+echo '    let shell = crate::terminal::login_shell();' >crates/core/src/agents/chat/shell.rs
+printf 'use crate::{\n    fs, worktrees,\n    Result,\n};\n' >crates/core/src/changes/mod.rs
+echo 'use crate::{worktrees, Context};' >crates/core/src/statusline/mod.rs
+echo 'use crate::{Context, Result}; // of fs; crate::terminal_size' >crates/core/src/search/mod.rs
+git add . && git commit --quiet -m uses && git branch --quiet -f uses
+used() {
+  git reset --quiet --hard uses
+  git clean --quiet -fd
+  mkdir -p "$(dirname "$1")"
+  echo new >>"$1"
+  plan uses
+}
+check "a feature's code runs the tests of those that use it" \
+  "features|terminal agents|none|false" "$(used crates/core/src/terminal/mod.rs)"
+check "also when they import it with others" \
+  "features|worktrees changes statusline|none|false" "$(used crates/core/src/worktrees/new.rs)"
+check "or over several lines, and for its wire types" \
+  "features|fs changes|none|false" "$(used crates/protocol/src/fs.rs)"
+check "its routes concern no other feature" \
+  "features|terminal|none|false" "$(used crates/daemon/src/routes/terminal.rs)"
 
 fresh
 check "runs everything when the base does not exist" "all||all|true" "$(plan no-such-branch)"

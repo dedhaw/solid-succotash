@@ -15,7 +15,7 @@
 #
 # The rules, in short (docs/architecture.md has the table):
 #   - a file inside one feature's slot    -> that feature's tests, those of the
-#                                            features that use it (USES), and
+#                                            features that use it (users_of), and
 #                                            the shared daemon tests it can
 #                                            break (shared_tests)
 #   - a shared Rust file or Cargo file    -> every Rust test
@@ -29,10 +29,18 @@ set -euo pipefail
 
 FEATURES="agents changes fs models network notify relay search statusline terminal worktrees"
 
-# Which features' code uses another's: "<feature>:<what it uses>". A change to
-# one runs the tests of those that use it. scripts/affected.test.sh compares
-# this with the code.
-USES="agents:terminal agents:worktrees changes:fs changes:worktrees search:fs statusline:terminal statusline:worktrees"
+# The features whose core code names feature $1, as `crate::<feature>` or in a
+# `use crate::{...}`. A change to it can break them. Read from the code, so that
+# there is no list to forget.
+users_of() {
+  local feature
+  for feature in $FEATURES; do
+    [ "$feature" != "$1" ] && [ -d "crates/core/src/$feature" ] || continue
+    find "crates/core/src/$feature" -name '*.rs' -exec cat {} + | tr '\n' ' ' |
+      grep -E "crate::($1|\{([^;]*[{ ,])?$1)[^a-z_]" >/dev/null && echo "$feature"
+  done
+  return 0
+}
 
 is_feature() {
   case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
@@ -79,7 +87,7 @@ changed_files() {
 #       RUST_SHARED (daemon tests of no feature, space separated),
 #       WEB (none|related|all), DESKTOP (true|false)
 make_plan() {
-  local base=$1 file feature use name
+  local base=$1 file feature user name
   RUST=none RUST_FEATURES="" RUST_SHARED="" WEB=none DESKTOP=false
 
   if [ "${AFFECTED_FULL:-}" = "1" ]; then
@@ -99,9 +107,7 @@ make_plan() {
   # The feature, and those whose code uses it.
   add_feature_and_users() {
     add_feature "$1"
-    for use in $USES; do
-      [ "${use#*:}" != "$1" ] || add_feature "${use%%:*}"
-    done
+    ! is_feature "$1" || for user in $(users_of "$1"); do add_feature "$user"; done
   }
   web_at_least_related() { [ "$WEB" = all ] || WEB=related; }
 

@@ -348,8 +348,12 @@ fn no_route_is_declared_beside_the_token_check() {
     let app = source("lib.rs");
     assert_eq!(strings_after(&app, ".route("), ["/health"]);
     assert_eq!(strings_after(&app, ".nest("), ["/api"]);
-    for other in [".merge(", "_service("] {
-        assert!(!app.contains(other), "{other} in lib.rs");
+    assert!(!app.contains("_service("), "a service in lib.rs");
+    // What is merged in there says by its name that it needs no token.
+    let beside = app.split_once("    Router::new()\n").unwrap().1;
+    for merged in beside.split(".merge(").skip(1) {
+        let router = merged.split_once('(').unwrap().0;
+        assert!(router.ends_with("::public"), "{router} has no token check");
     }
 }
 
