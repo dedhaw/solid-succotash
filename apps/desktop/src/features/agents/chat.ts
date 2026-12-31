@@ -158,15 +158,28 @@ export interface DiffHunk {
  *   names the text it replaces, not where it is.
  * - `content`: a file to be written whole (at most 8 KiB of it).
  * - `plan`: a plan the agent wants to carry out, in Markdown (24 KiB).
- * - `command`: a command too long for `target`, whole (16 KiB).
+ * - `command`: a command `target` does not say all of, whole (16 KiB): it is
+ *   too long for it, or has `notes`.
  * - `json`: anything else, the call's input as indented JSON (4 KiB).
  */
-export type PermissionDetail =
+export type PermissionDetail = { notes?: PermissionNote[] } & (
   | { type: "diff"; path: string; hunks: DiffHunk[]; truncated?: boolean }
   | { type: "content"; path: string; text: string; truncated?: boolean }
   | { type: "plan"; text: string; truncated?: boolean }
   | { type: "command"; text: string; truncated?: boolean }
-  | { type: "json"; text: string; truncated?: boolean };
+  | { type: "json"; text: string; truncated?: boolean }
+);
+
+/**
+ * Something a request asks for that the rest of its `detail` does not show: a
+ * sentence, or a field of the call as "`name`: value". Show it wherever the
+ * request can be allowed.
+ */
+export interface PermissionNote {
+  text: string;
+  /** It makes the request allow more than it seems to. */
+  warning?: boolean;
+}
 
 /**
  * A way to allow a request and not be asked again. It only ever covers this
@@ -202,6 +215,61 @@ export interface SubagentItem extends ItemBase {
   result?: string;
   /** Id of the `subagent` item that started this one. Missing: the agent itself did. */
   subagent?: string;
+  /**
+   * When the provider said that it began. Missing while it waits to, and on an
+   * older daemon.
+   */
+  started_at_ms?: number;
+}
+
+export interface WorkflowPhase {
+  index: number;
+  title: string;
+}
+
+/**
+ * One agent of a workflow. Texts are previews: one line, at most 240
+ * characters. A number is missing until the provider has reported it.
+ */
+export interface WorkflowAgent {
+  /** Unique in its workflow. */
+  index: number;
+  label: string | null;
+  /** `index` of its phase. Missing: it belongs to none. */
+  phase?: number;
+  /** `waiting`: for a free place. `stopped`: cut short with the workflow. */
+  status: "waiting" | "running" | "done" | "failed" | "stopped";
+  model?: string;
+  prompt?: string;
+  /** While it runs: the tool it used last, and on what. */
+  tool?: string;
+  activity?: string;
+  started_at_ms?: number;
+  tool_uses?: number;
+  tokens?: number;
+  duration_ms?: number;
+  /** How its answer begins, once it is done. */
+  result?: string;
+  error?: string;
+}
+
+/** A script of the agent's that runs many agents, in phases, in the background. */
+export interface WorkflowItem extends ItemBase {
+  type: "workflow";
+  name: string;
+  description: string | null;
+  status: ToolStatus;
+  started_at_ms?: number;
+  /** Every phase the script names, also those not reached yet. */
+  phases: WorkflowPhase[];
+  /** Those started or asked for so far, at most 200: how many there will be is not known. */
+  agents: WorkflowAgent[];
+  /** How many are not in `agents`. */
+  agents_omitted?: number;
+  tool_uses?: number;
+  tokens?: number;
+  duration_ms?: number;
+  error?: string;
 }
 
 export interface PermissionItem extends ItemBase {
@@ -314,6 +382,7 @@ export type ChatItem =
   | AssistantItem
   | ToolItem
   | SubagentItem
+  | WorkflowItem
   | PermissionItem
   | ResultItem
   | ErrorItem
@@ -380,7 +449,7 @@ export interface PendingPermission {
 }
 
 export interface SubagentSummary {
-  /** The `subagent` item of the transcript. */
+  /** The `subagent` or `workflow` item of the transcript. */
   item_id: string;
   name: string;
   description: string | null;
@@ -390,8 +459,9 @@ export interface SubagentSummary {
 /**
  * How much the agent does without asking first. `auto`: it acts by itself and
  * the provider's own safety check stops what looks risky. `ask`: edits and
- * commands are asked about. `accept_edits`: file edits are made, the rest is
- * asked about. `plan`: it reads and plans, and changes nothing.
+ * commands are asked about. `accept_edits`: file edits are made, also with
+ * commands such as `mv` and `mkdir`, and the rest is asked about. `plan`: it
+ * reads and plans, and changes nothing.
  */
 export type ChatMode = "auto" | "ask" | "accept_edits" | "plan";
 
@@ -404,7 +474,10 @@ export const DEFAULT_CHAT_MODE: ChatMode = "auto";
 const MODE_LABELS: Record<ChatMode, { name: string; does: string }> = {
   auto: { name: "Auto", does: "Works by itself; only risky actions are stopped" },
   ask: { name: "Ask", does: "Asks before edits and commands" },
-  accept_edits: { name: "Accept edits", does: "Edits files by itself; asks before commands" },
+  accept_edits: {
+    name: "Accept edits",
+    does: "Edits and moves files by itself; asks before most commands",
+  },
   plan: { name: "Plan", does: "Reads and plans; changes nothing" },
 };
 
@@ -509,6 +582,8 @@ export interface ChatSession {
   rewindable_from?: string;
   /** The chat this one is a copy of. */
   forked_from?: ChatForkedFrom;
+  /** It finished or failed and nobody has looked at it since (`markChatSeen`). Missing otherwise. */
+  unseen?: boolean;
   /** The MCP servers of the running agent. Missing: it has none, or has ended. */
   mcp_servers?: McpServer[];
   /**
@@ -764,6 +839,11 @@ export function stopChat(id: string): Promise<void> {
   return api<void>(`${chatPath(id)}/stop`, { method: "POST" });
 }
 
+/** A person has looked at how the chat finished: it is not `unseen` any more, in any window. */
+export function markChatSeen(id: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/seen`, { method: "POST" });
+}
+
 /** Stops the session if needed and removes it from the daemon. */
 export function removeChat(id: string): Promise<void> {
   return api<void>(chatPath(id), { method: "DELETE" });
@@ -793,6 +873,15 @@ export function answerPermission(
       ...(suggestion ? { suggestion } : {}),
     },
   });
+}
+
+/**
+ * All that a pending request asks for, for one whose `detail` is `truncated`.
+ * Rejects with `not_found` when it no longer waits, and with `invalid` when
+ * there is too much to show.
+ */
+export function wholeRequest(id: string, requestId: string): Promise<PermissionDetail> {
+  return api<PermissionDetail>(`${chatPath(id)}/permissions/${encodeURIComponent(requestId)}`);
 }
 
 /**

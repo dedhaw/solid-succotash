@@ -1,5 +1,5 @@
 export { CommandLayer, rank, score } from "./Palette";
-export { formatShortcut, isMac, matchesShortcut, shortcutsOf } from "./shortcuts";
+export { formatShortcut, isComposing, isMac, matchesShortcut, shortcutsOf } from "./shortcuts";
 export {
   COMMANDS_PREFIX,
   listCommands,

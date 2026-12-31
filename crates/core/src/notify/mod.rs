@@ -18,6 +18,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -76,6 +77,8 @@ struct Inner {
     ctx: Context,
     store: store::Store,
     grace: Duration,
+    /// The daemon is going away: events raise nothing any more.
+    quiet: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -112,6 +115,7 @@ impl Service {
             }),
             store,
             grace,
+            quiet: AtomicBool::new(false),
             ctx,
         });
 
@@ -141,6 +145,12 @@ impl Service {
         }
 
         Self { inner }
+    }
+
+    /// Raises nothing more by itself. Call it before the daemon goes away and
+    /// takes its agents with it: they come back, so their end is no news.
+    pub fn shutdown(&self) {
+        self.inner.quiet.store(true, Ordering::Release);
     }
 
     /// Notifications, newest first, and how many are unread.
@@ -327,6 +337,9 @@ impl Inner {
     }
 
     fn handle(self: &Arc<Self>, event: Event) {
+        if self.quiet.load(Ordering::Acquire) {
+            return;
+        }
         let text = |key: &str| event.payload.get(key).and_then(Value::as_str);
         match (event.topic.as_str(), event.kind.as_str()) {
             ("agents", "started") => {

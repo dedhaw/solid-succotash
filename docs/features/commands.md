@@ -90,6 +90,12 @@ The shell's "Close this tab" holds the same key for every other kind of tab
 (an agent, a diagram): it gives the key up while one of those three is in
 front.
 
+A field that acts on Return, Escape or the arrows itself first asks
+`isComposing(event)` (from `app/commands`): while someone writes Japanese or
+Chinese, those keys pick a word and are not the field's. Checking
+`event.isComposing` alone is not enough: Safari and the Mac app report such a
+key as key code 229 instead.
+
 The keymap is assigned here, so features do not collide:
 
 | Keys | Command | Owner |
@@ -110,6 +116,7 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
 | `Mod+Shift+A` | New agent (a terminal agent, from Settings → Terminal agents) | agents |
+| `Mod+Shift+J` | Go to the next agent that needs you: approvals and questions first, then what finished and nobody has looked at, round and round, in every open repository | attention |
 | `Mod+Shift+M` | Change agent mode (while an agent chat is focused; `Shift+Tab` in its text bar does the same) | agents |
 | `Mod+T`, ``Ctrl+Shift+` `` | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |

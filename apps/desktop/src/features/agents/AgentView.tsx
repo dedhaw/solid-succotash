@@ -90,6 +90,7 @@ import {
   stopChat,
   stopShell,
   watchChat,
+  wholeRequest,
 } from "./chat";
 import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } from "./choices";
 import {
@@ -2052,6 +2053,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     [session, focusInput],
   );
 
+  const loadWhole = useMemo(
+    () => (chatId ? (requestId: string) => wholeRequest(chatId, requestId) : undefined),
+    [chatId],
+  );
+
   const reply = useCallback<AnswerQuestion>(
     (item, answers) => {
       if (!session) return;
@@ -2142,6 +2148,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
             onAnswer={answer}
+            onWhole={loadWhole}
             onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
@@ -2220,6 +2227,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             entering
             root={session.worktree ?? worktree}
             onAnswer={answer}
+            onWhole={loadWhole}
           />
         ) : null}
       </div>

@@ -16,6 +16,20 @@ export function isMac(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
 }
 
+/**
+ * True for a key that belongs to an input method: the Return that picks a word
+ * while typing Japanese or Chinese, the Escape that drops one. A field that
+ * acts on such a key must leave these alone. Safari, and so the Mac app, ends
+ * the composition before it reports the key: that one says it is not
+ * composing, with key code 229.
+ */
+export function isComposing(
+  event: Pick<KeyboardEvent, "isComposing" | "keyCode"> | { nativeEvent: KeyboardEvent },
+): boolean {
+  const key = "nativeEvent" in event ? event.nativeEvent : event;
+  return key.isComposing || key.keyCode === 229;
+}
+
 interface Parsed {
   mod: boolean;
   ctrl: boolean;
