@@ -66,7 +66,9 @@ export function AgentName({
     chat?.status === "working" || chat?.status === "needs"
       ? chat.status
       : chat?.status === "done" || chat?.status === "failed"
-        ? "done"
+        ? chat.still_working
+          ? "working"
+          : "done"
         : terminal && !chat
           ? "working"
           : "idle";

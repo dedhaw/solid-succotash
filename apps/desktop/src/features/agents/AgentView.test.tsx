@@ -641,6 +641,26 @@ describe("a running chat", () => {
     expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Stop, do this" } });
   });
 
+  it("says that a sub-agent goes on after the turn, and interrupts it", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    const sub = { item_id: "i5", name: "Sub-agent", description: null, status: "running" as const };
+    const after = { status: "done" as const, still_working: true };
+    act(() => emit("session", chat({ ...after, subagents: [sub], seq: 9 })));
+    expect(screen.getByText("A sub-agent still works")).toBeInTheDocument();
+    expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
+    await user.click(screen.getByRole("button", { name: "Interrupt" }));
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    await user.type(box(), "{Escape}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(2);
+    // A message is not held back by it.
+    await user.type(box(), "Next{Enter}");
+    expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(1);
+    act(() => emit("session", chat({ status: "done", seq: 10 })));
+    expect(screen.queryByText("A sub-agent still works")).toBeNull();
+  });
+
   it("stops with the button, and sends the next message to the same chat", async () => {
     const user = userEvent.setup();
     await show();

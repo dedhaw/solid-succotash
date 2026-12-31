@@ -640,7 +640,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   background, that sub-agent, its calls and its text stay `running`; they
   end when the CLI says so.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
-  running. The turn's end arrives afterwards as events: a `result` item with
+  running, except that it ends the sub-agents of a chat that is
+  `still_working` (Codex, below). The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.
 - `GET /permissions/{request_id}` answers with the request's `detail`, of the
   same `type`, without the limits that keep it small in the transcript. A
@@ -1142,6 +1143,7 @@ chat was last saved:
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      still_working?,  // true while a sub-agent goes on after the turn, and /interrupt ends it
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
       mcp_servers?,    // McpServer[]: of the running agent; absent when it has none
@@ -1420,7 +1422,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 | kind | payload | Means |
 |---|---|---|
 | `settings` | `ChatSettings` | How the daemon looks after chats was changed. Not about one chat: it has no `seq` |
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -1751,6 +1753,14 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   answer has no place for it.
 - An interrupted turn takes its commands along, also the ones earlier turns
   left running.
+- **A sub-agent can go on after the chat's own turn.** The session then has
+  `still_working` and keeps the status of the turn, since the chat takes a
+  message all the same. `POST /interrupt` ends the sub-agent, its commands and
+  what it asks for, with a `turn/interrupt` for its own conversation, and one
+  it had just asked for as soon as that starts. The tab, the sidebar, the
+  Agents tab and the history show the chat as working, a line above the text
+  field says why and has Interrupt (Escape does the same), and closing the tab
+  does not stop the chat (`StillWorking.tsx`).
 - The model and the effort are said when the conversation is opened, and
   changed from the next turn on. "Default" is looked up (the person's setting,
   else what Codex lists as its default), since Codex cannot be told to forget

@@ -284,6 +284,7 @@ impl State {
             // Its agent is not started before something is said to it.
             running: false,
             asleep: false,
+            still_working: false,
             status: ChatStatus::Idle,
             resumable: true,
             cost_usd: None,

@@ -939,7 +939,12 @@ function chatRun(session: ChatSession): Run {
     provider: session.provider,
     started: session.started_at_ms,
     // A request nobody answered yet is what "needs" means, whatever the status says.
-    status: session.pending.length > 0 ? "needs" : (CHAT_STATUS[session.status] ?? "idle"),
+    status:
+      session.pending.length > 0
+        ? "needs"
+        : session.still_working && session.status !== "needs"
+          ? "working"
+          : (CHAT_STATUS[session.status] ?? "idle"),
     since: chatSince[session.id] ?? session.updated_at_ms,
   };
 }
@@ -1648,7 +1653,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     syncChats: (nextChats) => {
       const since: Record<string, number> = {};
       for (const chat of nextChats) {
-        if (chat.status === "working" || chat.status === "needs" || chat.pending.length > 0) {
+        if (
+          chat.status === "working" ||
+          chat.status === "needs" ||
+          chat.still_working ||
+          chat.pending.length > 0
+        ) {
           since[chat.id] = chatSince[chat.id] ?? chat.updated_at_ms;
         }
       }

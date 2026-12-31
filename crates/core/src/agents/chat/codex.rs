@@ -20,7 +20,7 @@
 //! written to those settings.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -220,6 +220,8 @@ struct OpenItem {
 struct SubagentTurn {
     /// The turn that runs.
     turn: Option<String>,
+    /// The turn of the chat it belongs to.
+    root: Option<String>,
     /// The key of its row, once it has one and until it is over.
     row: Option<String>,
 }
@@ -271,8 +273,8 @@ struct CodexCodec {
     /// The last turn was cut short and nothing new was started: a sub-agent
     /// that starts now is a late one of that turn.
     cut_short: bool,
-    /// The id of the turn that was cut short last.
-    cut_turn: Option<String>,
+    /// The turns that were cut short, with what sub-agents do for them.
+    cut_turns: HashSet<String>,
 }
 
 impl CodexCodec {
@@ -304,7 +306,7 @@ impl CodexCodec {
             defaults: None,
             subagents: HashMap::new(),
             cut_short: false,
-            cut_turn: None,
+            cut_turns: HashSet::new(),
         }
     }
 
@@ -497,11 +499,12 @@ impl CodexCodec {
         match method {
             "turn/started" => {
                 let turn = params["turn"]["id"].as_str().map(str::to_string);
-                let one = SubagentTurn { turn, row: None };
-                self.subagents.insert(thread.into(), one);
+                let root = params["turn"]["rootTurnId"].as_str().map(str::to_string);
                 // Also when the next turn has begun in the meantime.
-                let root = params["turn"]["rootTurnId"].as_str();
-                let late = root.is_some() && root == self.cut_turn.as_deref();
+                let late = root.as_ref().is_some_and(|it| self.cut_turns.contains(it));
+                let row = None;
+                self.subagents
+                    .insert(thread.into(), SubagentTurn { turn, root, row });
                 if self.cut_short || late {
                     return vec![self.end_subagent(thread)];
                 }
@@ -845,7 +848,8 @@ impl CodexCodec {
             updates.push(self.clean(&thread));
             // Codex lets sub-agents go on.
             self.cut_short = true;
-            self.cut_turn = turn["id"].as_str().map(str::to_string);
+            self.cut_turns
+                .extend(turn["id"].as_str().map(str::to_string));
             let threads: Vec<String> = self.subagents.keys().cloned().collect();
             for thread in threads {
                 updates.push(self.end_subagent(&thread));
@@ -1535,8 +1539,27 @@ impl ChatCodec for CodexCodec {
     }
 
     fn has_work(&self) -> bool {
-        self.items.values().any(|item| item.command)
-            || self.subagents.values().any(|one| one.turn.is_some())
+        self.items.values().any(|item| item.command) || self.still_works()
+    }
+
+    fn still_works(&self) -> bool {
+        self.subagents.values().any(|one| one.turn.is_some())
+    }
+
+    /// One that starts later for the same turn of the chat is ended then.
+    fn interrupt_rest(&mut self) -> Vec<String> {
+        let working: Vec<(String, String)> = self
+            .subagents
+            .iter()
+            .filter_map(|(thread, one)| Some((thread.clone(), one.turn.clone()?)))
+            .collect();
+        let roots = self.subagents.values().filter(|one| one.turn.is_some());
+        self.cut_turns
+            .extend(roots.filter_map(|one| one.root.clone()));
+        working
+            .iter()
+            .map(|(thread, turn)| self.interrupt_in(thread, turn))
+            .collect()
     }
 }
 

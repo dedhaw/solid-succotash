@@ -48,15 +48,18 @@ describe("closing an agent tab", () => {
   it("leaves an agent in the middle of a turn, an ended one, and one another tab shows", () => {
     chats = [
       { id: "busy", running: true, status: "working", pending: [] },
+      { id: "helped", running: true, status: "done", still_working: true, pending: [] },
       { id: "ended", running: false, status: "done", pending: [] },
       { id: "twice", running: true, status: "idle", pending: [] },
     ];
     const busy = openChat("busy");
+    const helped = openChat("helped");
     const ended = openChat("ended");
     const first = openChat("twice");
     useWorkspace.getState().openTab("agent", { fresh: true, ref: "twice" });
     const { closeTab } = useWorkspace.getState();
     closeTab(busy.paneId, busy.tabId);
+    closeTab(helped.paneId, helped.tabId);
     closeTab(ended.paneId, ended.tabId);
     closeTab(first.paneId, first.tabId);
     expect(stopChat).not.toHaveBeenCalled();

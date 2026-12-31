@@ -590,6 +590,14 @@ describe("chat sessions", () => {
     expect(login()).toMatchObject({ status: "idle", harness: null });
   });
 
+  it("are at work while a sub-agent goes on after the turn", () => {
+    const after = { still_working: true, updated_at_ms: 40 };
+    workspace().syncChats([chat("/code/app-login", "done", after)]);
+    expect(login()).toMatchObject({ status: "working", since: 40 });
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90 })]);
+    expect(login()).toMatchObject({ status: "done", since: null });
+  });
+
   it("count together with agents started in a terminal", () => {
     // A finished terminal agent, then a chat that waits: the chat wins.
     workspace().syncDaemon(null, [session("/code/app-login", "finished", 1)]);

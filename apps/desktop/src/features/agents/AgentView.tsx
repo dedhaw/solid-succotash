@@ -115,12 +115,9 @@ import {
   saveEdit,
   useDrafts,
 } from "./drafts";
-
 import { EffortPick } from "./EffortPick";
 import { effortChoices, effortLevels } from "./effort";
-
 import { canRewindTo, copyChat, rewindPoints } from "./fork";
-
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { chatAlive, commandsWarning, noteTyping } from "./housekeeping";
 import { LimitNote } from "./LimitNote";
@@ -143,6 +140,7 @@ import { Queued } from "./Queued";
 import { RewindList } from "./RewindList";
 import { runningModel } from "./runningModel";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { StillWorking } from "./StillWorking";
 import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
@@ -679,6 +677,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
+  /** The turn is over and a sub-agent goes on; a message can be sent all the same. */
+  const stillWorking = !turn && session?.still_working === true;
   /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
   const activity = session?.status === "working" ? session.activity : undefined;
   const thinking = pendingShown || activity !== undefined || showsThinking(items, session?.status);
@@ -687,7 +687,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const subBusy = subLast?.type === "tool" && subLast.status === "running";
   const ended = session?.status === "done" || session?.status === "failed";
   const status =
-    session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
+    session && turn
+      ? session.status
+      : pendingShown || stillWorking
+        ? "working"
+        : ended
+          ? "done"
+          : "idle";
   const ready = worktree !== null && !loading;
   /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
   const shell = chatMode && !editing ? shellCommand(text) : null;
@@ -1383,12 +1389,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       title: `Delete ${chat.title.trim() ? `"${name}"` : name}?`,
       body: [
         midTurn(chat) ? "Its agent is in the middle of a turn and is stopped." : "",
+        !midTurn(chat) && chat.still_working ? "Its sub-agent still works and is stopped." : "",
         commands,
         removed,
       ]
         .filter(Boolean)
         .join(" "),
-      confirmLabel: midTurn(chat) ? "Stop and delete" : "Delete",
+      confirmLabel: midTurn(chat) || chat.still_working ? "Stop and delete" : "Delete",
       danger: true,
     });
     if (!sure) return;
@@ -1481,7 +1488,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         newChat();
         return true;
       case "stop":
-        if (turn) stopTurn();
+        if (turn || stillWorking) stopTurn();
         return true;
       case "fork":
       case "rewind": {
@@ -1699,7 +1706,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       title: "Stop agent",
       group: "Agents",
       keywords: ["interrupt", "cancel", "escape", "halt"],
-      enabled: focused && visible && turn,
+      enabled: focused && visible && (turn || stillWorking),
       run: stopTurn,
     },
     {
@@ -1880,7 +1887,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       return;
     }
     // Escape stops the turn. The model menu, when open, takes it for itself.
-    if (event.key === "Escape" && turn && !menuOpen && !composing) {
+    if (event.key === "Escape" && (turn || stillWorking) && !menuOpen && !composing) {
       event.preventDefault();
       stopTurn();
       return;
@@ -2277,6 +2284,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               />
             ) : null}
             {chatMode && !noServers ? <McpNote servers={servers} onOpen={showServers} /> : null}
+            {session && stillWorking ? (
+              <StillWorking subagents={session.subagents} onStop={stopTurn} />
+            ) : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {chatMode ? <ContextNote context={session?.context} /> : null}
             {worktree && chatMode ? (

@@ -924,6 +924,12 @@ pub struct ChatSession {
     /// chat it is. The next message starts its agent again. Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
+    /// True while no turn runs but a sub-agent goes on, and
+    /// `POST /api/agents/chats/{id}/interrupt` ends that. `status` stays what
+    /// the turn made it, since the chat takes a message all the same. Absent
+    /// otherwise, also for a provider that cannot end only that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still_working: bool,
 }
 
 /// Where a chat was copied from.

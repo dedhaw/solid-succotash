@@ -502,6 +502,12 @@ export interface ChatSession {
    * and the next message starts its agent. Missing otherwise.
    */
   asleep?: boolean;
+  /**
+   * True while no turn runs but a sub-agent goes on, which `interruptChat`
+   * ends. `status` is then still what the turn made it, and the chat takes a
+   * message. Missing otherwise.
+   */
+  still_working?: boolean;
 }
 
 /** Where a chat was copied from. The source may be gone since. */

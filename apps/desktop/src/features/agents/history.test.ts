@@ -69,6 +69,10 @@ describe("chatMark", () => {
     expect(chatMark(chat({ status: "done", running: false, asleep: true }))).toBeNull();
   });
 
+  it("says that a chat works while its sub-agent goes on after the turn", () => {
+    expect(chatMark(chat({ status: "done", still_working: true }))).toBe("working");
+  });
+
   it("reads a request nobody answered as waiting, whatever the status says", () => {
     const pending = [{ request_id: "r", tool: "Bash", kind: "command", target: "ls" }];
     expect(chatMark(chat({ status: "working", pending } as Partial<ChatSession>))).toBe("needs");
