@@ -17,6 +17,10 @@ setup:
 run-local:
     npm run tauri dev
 
+# Run the desktop app on main, and restart it when main gets new commits (INTERVAL=30 seconds)
+run-local-rerun:
+    scripts/run-local-rerun.sh
+
 # Run only the UI in a browser at http://localhost:1420 (needs `just daemon`)
 dev-web:
     npm run dev

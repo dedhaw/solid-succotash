@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all test-changed protect-main lint fmt fmt-check typecheck check bdd bdd-report bdd-publish build clean
+.PHONY: help setup run-local run-local-rerun dev-web daemon relay test test-rust test-web test-slow test-all test-changed protect-main lint fmt fmt-check typecheck check bdd bdd-report bdd-publish build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -16,6 +16,9 @@ setup: ## Install everything needed to build and run
 
 run-local: ## Run the desktop app (daemon embedded), with hot reload
 	npm run tauri dev
+
+run-local-rerun: ## Run the desktop app on main, and restart it when main gets new commits (INTERVAL=30 seconds)
+	scripts/run-local-rerun.sh
 
 dev-web: ## Run only the UI in a browser at http://localhost:1420 (needs `make daemon`)
 	npm run dev
