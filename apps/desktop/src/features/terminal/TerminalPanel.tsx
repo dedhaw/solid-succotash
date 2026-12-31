@@ -5,10 +5,10 @@ import { useIsFront, useShell } from "../../app/store";
 import { DaemonError, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { createTerminal, listTerminals, removeTerminal } from "./api";
-import { TerminalEmbed } from "./TerminalEmbed";
 import type { FocusTerminalDetail, TerminalInfo } from "./types";
 import "./terminal.css";
 import { Loader } from "../../app/ui/Loader";
+import { TerminalEmbed } from "./TerminalEmbed";
 
 function describe(error: unknown): string {
   if (error instanceof DaemonError) return error.message;
