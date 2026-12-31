@@ -110,9 +110,11 @@ All scenarios of a run share one daemon and run at the same time, so:
 
 | Range | Area |
 |---|---|
-| 01-09 | the baseline scenarios (01-04 in use) |
+| 01-04 | the baseline scenarios |
+| 05-06 | settings |
+| 07-09, 15 | repositories |
 | 10-12 | connection |
-| 13-15 | shell-state |
+| 13-14 | shell-state |
 | 16-18 | terminal |
 | 19-20, 37-40 | agents |
 | 21-24 | worktrees |
