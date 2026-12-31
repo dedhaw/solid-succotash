@@ -167,7 +167,7 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `GET` | `/repos` | | `Repo[]` |
 | `POST` | `/repos` | `{ path }` | `Repo` (the existing one if already registered) |
 | `DELETE` | `/repos/{id}` | | `204` |
-| `GET` | `/` | optional `?repo=<id>` | `RepoWorktrees[]` |
+| `GET` | `/` | optional `?repo=<id>`, `&dirty=false` | `RepoWorktrees[]` |
 | `POST` | `/` | `CreateWorktree` | `Worktree` |
 | `DELETE` | `/` | `?repo=<id>&path=<abs path>[&force=true]` | `204` |
 | `POST` | `/show` | `{ path }` | `Worktree`, with `shown: true` |
@@ -194,7 +194,7 @@ type Worktree = {
   locked: boolean;
   prunable: boolean;     // its directory is gone
   main: boolean;         // the main worktree; cannot be removed
-  dirty: boolean;        // uncommitted or untracked changes
+  dirty: boolean;        // uncommitted or untracked changes; always false with ?dirty=false
   shown: boolean;        // one of the user's workspaces (see above)
   workspace?: string;    // id of its WorkspaceGroup; absent when shown is false
 };
@@ -260,6 +260,11 @@ Notes for callers:
 - `dirty` comes from `git status` in each worktree, which gets 5 seconds. A
   worktree where it takes longer (a dead network mount, say) is listed as not
   dirty rather than holding up the list.
+- That is one process per worktree, against one per repository for the rest of
+  the list. A client that does not show `dirty` asks with `?dirty=false`, as
+  the window does each time something changed: with 160 worktrees the list
+  takes tens of milliseconds instead of a second. Only the Worktrees page
+  asks for `dirty`.
 - `POST /` fails with git's explanation when git reports a failure, also
   when git made the worktree first (a `post-checkout` hook that exits
   non-zero, a checkout that ran out of time). The worktree is then there all

@@ -35,7 +35,8 @@ pub struct Worktree {
     pub prunable: bool,
     /// True for the repository's main worktree, which cannot be removed.
     pub main: bool,
-    /// True when the worktree has uncommitted or untracked changes.
+    /// True when the worktree has uncommitted or untracked changes. Always
+    /// false in a listing asked for with `dirty=false`.
     pub dirty: bool,
     /// Whether the worktree is one of the user's workspaces: the main
     /// worktree, one made through the daemon, one an agent started in the app
