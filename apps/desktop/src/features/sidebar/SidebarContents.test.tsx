@@ -171,9 +171,11 @@ describe("Workspaces", () => {
       [{ ...session("/code/app", "running", Date.now()), spawned: ["/code/app-cart"] }],
     );
     render(<SidebarContents />);
-    const [, login, cart] = rows("Workspaces") as HTMLElement[];
+    const [main, login, cart] = rows("Workspaces") as HTMLElement[];
     await waitFor(() => expect(cart).toHaveTextContent("fix/cart, opened by Claude Code"));
-    expect(cart).toHaveTextContent("Claude Code · working");
+    // The agent is listed where it belongs: the workspace it opened does not say it works there.
+    expect(main).toHaveTextContent("Claude Code · working");
+    expect(cart).not.toHaveTextContent("working");
     expect(cart?.querySelector(".sb-ico-opened")).not.toBeNull();
     expect(login).not.toHaveTextContent("opened by");
     expect(login?.querySelector(".sb-ico-opened")).toBeNull();

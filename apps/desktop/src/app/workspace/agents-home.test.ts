@@ -1,13 +1,31 @@
 /**
- * Audit: agent sessions missing from, or attached to several, workspaces.
- * Each test states what a person would expect to see. A failing test is a
- * finding; the "as built" tests pass and pin down what happens today.
+ * One agent, one workspace: where the store lists an agent, what a draft does
+ * with the chats started in it, and what is left pointing at a workspace that
+ * went away or that the daemon keeps out of the app.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { chatSession } from "../../features/attention/testing";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { useShell } from "../store";
-import { draftBecame, resetWorkspace, tabWorkspace, useWorkspace, worksIn } from "./store";
+import { reopenTab } from "./model";
+import {
+  agentsOf,
+  attention,
+  chatsOf,
+  describeWorktree,
+  draftBecame,
+  draftWorktreeAnnounced,
+  draftWorktreeOfChat,
+  homeOf,
+  homeOfAgent,
+  isWorkspace,
+  leaveWorktree,
+  resetWorkspace,
+  samePath,
+  tabWorkspace,
+  useWorkspace,
+  worksIn,
+} from "./store";
 
 const worktree = (path: string, branch: string, main = false): Worktree => ({
   repo: "r1",
@@ -22,15 +40,16 @@ const worktree = (path: string, branch: string, main = false): Worktree => ({
   dirty: false,
 });
 
-const APP: RepoWorktrees = {
+const MAIN = worktree("/code/app", "main", true);
+const LOGIN = worktree("/code/app-login", "feat/login");
+const CART = worktree("/code/app-cart", "fix/cart");
+const app = (...worktrees: Worktree[]): RepoWorktrees => ({
   repo: { id: "r1", path: "/code/app", name: "app" },
-  worktrees: [worktree("/code/app", "main", true), worktree("/code/app-login", "feat/login")],
+  worktrees,
   error: null,
-};
-const WITH_CART: RepoWorktrees = {
-  ...APP,
-  worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")],
-};
+});
+const APP = app(MAIN, LOGIN);
+const WITH_CART = app(MAIN, LOGIN, CART);
 const SITE: RepoWorktrees = {
   repo: { id: "r2", path: "/code/site", name: "site" },
   worktrees: [{ ...worktree("/code/site", "main", true), repo: "r2" }],
@@ -39,8 +58,21 @@ const SITE: RepoWorktrees = {
 
 const store = () => useWorkspace.getState();
 const row = (id: string) => store().workspaces.find((workspace) => workspace.id === id);
+const ids = () => store().workspaces.map((workspace) => workspace.id);
 const statuses = () =>
   Object.fromEntries(store().workspaces.map((workspace) => [workspace.id, workspace.status]));
+const tabs = () => store().panes.flatMap((pane) => pane.tabs);
+const terminal = (path: string, spawned: string[] = []) => ({
+  id: "s1",
+  provider: "claude",
+  worktree: path,
+  terminal_id: "t1",
+  title: "",
+  status: "running" as const,
+  exit_code: null,
+  started_at_ms: 5,
+  spawned,
+});
 
 beforeEach(() => {
   localStorage.removeItem("workspace.layout");
@@ -50,100 +82,64 @@ beforeEach(() => {
   store().openRepo("r1");
 });
 
-describe("audit: a draft's chat is attached to more than its own workspace", () => {
-  it("F1 while it is a draft, its agent does not make the main workspace look busy", () => {
-    store().newDraft();
-    store().noteDraftChat("draft:1", "c1");
-    store().syncChats([chatSession({ id: "c1", worktree: "/code/app", status: "working" })]);
-    expect(row("draft:1")?.status).toBe("working");
-    // Fails: the chat runs on the main worktree's path, so main says "working" too.
-    expect(row("/code/app")?.status).toBe("idle");
+describe("where an agent belongs", () => {
+  it("is its home when the daemon says one, else the worktree it started in", () => {
+    expect(homeOf({ worktree: "/code/app" })).toBe("/code/app");
+    expect(homeOf({ worktree: "/code/app", home: "/code/app-cart" })).toBe("/code/app-cart");
+    expect(worksIn({ worktree: "/code/app", home: "/code/app-cart/" }, "/code/app-cart")).toBe(
+      true,
+    );
+    expect(worksIn({ worktree: "/code/app", home: "/code/app-cart" }, "/code/app")).toBe(false);
   });
 
-  it("F2 once it has its worktree, its agent is that workspace's and not main's", () => {
-    store().newDraft();
-    store().noteDraftChat("draft:1", "c1");
-    store().syncDaemon([WITH_CART, SITE], null);
-    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+  it("is not a worktree it only created", () => {
+    const maker = { worktree: "/code/app", spawned: ["/code/app-cart"] };
+    expect(worksIn(maker, "/code/app")).toBe(true);
+    expect(worksIn(maker, "/code/app-cart")).toBe(false);
+  });
+
+  it("compares paths give or take a trailing slash", () => {
+    expect(samePath("/code/app/", "/code/app")).toBe(true);
+    expect(samePath("/", "/")).toBe(true);
+    expect(samePath("/code/app", "/code/app-login")).toBe(false);
+  });
+
+  it("puts one request of an agent that made three worktrees on one row", () => {
+    const A = worktree("/code/app-a", "swarm/a");
+    const B = worktree("/code/app-b", "swarm/b");
+    store().syncDaemon([app(MAIN, A, B), SITE], []);
     store().syncChats([
       chatSession({
         id: "c1",
         worktree: "/code/app",
-        status: "working",
-        spawned: ["/code/app-cart"],
+        status: "needs",
+        spawned: ["/code/app-a", "/code/app-b"],
       }),
     ]);
-    expect(row("/code/app-cart")?.status).toBe("working");
-    // Fails: `worktree` stays the main one for the chat's whole life.
-    expect(row("/code/app")?.status).toBe("idle");
-  });
-
-  it("F3 a draft whose agent already made the worktree becomes it when the lists say so", () => {
-    // `worktree_spawned` was missed (the event stream was down, or the window
-    // gave up waiting for the list): only the lists carry the news.
-    store().newDraft();
-    store().noteDraftChat("draft:1", "c1");
-    store().syncChats([
-      chatSession({
-        id: "c1",
-        worktree: "/code/app",
-        status: "working",
-        spawned: ["/code/app-cart"],
-      }),
-    ]);
-    store().syncDaemon([WITH_CART, SITE], null);
-    // As built: one chat, three rows.
     expect(statuses()).toEqual({
-      "/code/app": "working",
-      "/code/app-login": "idle",
-      "/code/app-cart": "working",
-      "draft:1": "working",
+      "/code/app": "needs",
+      "/code/app-a": "idle",
+      "/code/app-b": "idle",
     });
-    // Fails: nothing but the event resolves a draft.
-    expect(store().workspaces.some((workspace) => workspace.draft)).toBe(false);
-    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+    expect(attention(store())).toHaveLength(1);
+    // The rows still say who opened them.
+    expect(row("/code/app-a")?.opener).toBe("codex");
   });
 
-  it("F4 a draft resolved while another repository is on screen keeps its pinned tab", () => {
-    store().newDraft();
-    store().openTab("agent", { ws: "draft:1", fresh: true, ref: "c1" });
-    store().noteDraftChat("draft:1", "c1");
-    store().openRepo("r2");
-    store().syncDaemon([WITH_CART, SITE], null);
-    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
-    store().openRepo("r1");
-    const tab = store()
-      .panes.flatMap((pane) => pane.tabs)
-      .find((candidate) => candidate.ref === "c1");
-    expect(tab).toBeDefined();
-    // Fails: the saved panes still say `draft:1`, which `restore` unpins.
-    expect(tab?.ws).toBe("/code/app-cart");
-    expect(tabWorkspace(store(), tab ?? {})?.id).toBe("/code/app-cart");
-  });
-});
-
-describe("audit: as built (these pass)", () => {
-  it("after a reload the draft is gone and its chat is the main workspace's alone", () => {
-    store().newDraft();
-    store().noteDraftChat("draft:1", "c1");
-    const chats = [chatSession({ id: "c1", worktree: "/code/app", status: "working" })];
-    store().syncChats(chats);
-    // A reload: nothing of the window's own is left, the daemon says the same.
-    resetWorkspace();
-    store().syncDaemon([APP, SITE], []);
-    store().openRepo("r1");
-    store().syncChats(chats);
-    expect(statuses()).toEqual({ "/code/app": "working", "/code/app-login": "idle" });
+  it("counts a terminal agent where it started, not in a worktree it made", () => {
+    store().syncDaemon([WITH_CART, SITE], [terminal("/code/app", ["/code/app-cart"])]);
+    expect(statuses()).toMatchObject({ "/code/app": "working", "/code/app-cart": "idle" });
+    expect(row("/code/app-cart")?.opener).toBe("claude");
   });
 
-  it("an agent of another repository is not counted here", () => {
+  it("does not count an agent of another repository", () => {
     store().syncChats([chatSession({ id: "c9", worktree: "/code/site", status: "working" })]);
     expect(statuses()).toEqual({ "/code/app": "idle", "/code/app-login": "idle" });
     store().openRepo("r2");
     expect(statuses()).toEqual({ "/code/site": "working" });
   });
 
-  it("chats that arrive before the worktree list are counted once it does", () => {
+  it("counts chats that arrived before the worktree list", () => {
     resetWorkspace();
     useShell.setState({ activeWorktree: "/code/app-login" });
     store().syncChats([chatSession({ id: "c1", worktree: "/code/app-login", status: "working" })]);
@@ -152,9 +148,372 @@ describe("audit: as built (these pass)", () => {
   });
 });
 
-describe("audit: paths are compared as text", () => {
-  it("F5 an agent whose path differs only by case or a symlink is still that worktree's", () => {
-    // macOS: a case-insensitive volume, and /tmp is /private/tmp.
-    expect(worksIn({ worktree: "/Code/App-Login" }, "/code/app-login")).toBe(true);
+describe("the agents of a workspace (chatsOf, agentsOf)", () => {
+  const ofDraft = chatSession({ id: "c-draft", worktree: "/code/app" });
+  const ofMain = chatSession({ id: "c-main", worktree: "/code/app" });
+  const ofLogin = chatSession({ id: "c-login", worktree: "/code/app-login" });
+  const all = [ofDraft, ofMain, ofLogin];
+  const idsOf = (list: { id: string }[]) => list.map((chat) => chat.id);
+
+  beforeEach(() => {
+    store().newDraft();
+    store().noteDraftChat("draft:1", "c-draft");
+  });
+
+  it("a draft has the chats started in it and no terminal agents", () => {
+    const draft = row("draft:1");
+    if (!draft) throw new Error("no draft");
+    const here = agentsOf(draft, { chats: all, sessions: [terminal("/code/app")] });
+    expect(idsOf(here.chats)).toEqual(["c-draft"]);
+    expect(here.sessions).toEqual([]);
+  });
+
+  it("the main workspace does not have a draft's chat, though they share a path", () => {
+    const main = row("/code/app");
+    if (!main) throw new Error("no main");
+    const here = agentsOf(main, { chats: all, sessions: [terminal("/code/app")] });
+    expect(idsOf(here.chats)).toEqual(["c-main"]);
+    expect(here.sessions).toHaveLength(1);
+    expect(idsOf(chatsOf({ path: "/code/app-login" }, all))).toEqual(["c-login"]);
+  });
+
+  it("once the draft has its worktree, its chat is that workspace's alone", () => {
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    // An older daemon: the chat still says the main worktree.
+    expect(idsOf(chatsOf({ path: "/code/app-cart" }, all))).toEqual(["c-draft"]);
+    expect(idsOf(chatsOf({ path: "/code/app" }, all))).toEqual(["c-main"]);
+    expect(draftWorktreeOfChat("c-draft")).toBe("/code/app-cart");
+    expect(homeOfAgent({ kind: "chat", id: "c-draft", worktree: "/code/app" })).toBe(
+      "/code/app-cart",
+    );
+  });
+
+  it("a chat discarded with its draft is the main workspace's again", () => {
+    store().discardDraft("draft:1");
+    expect(idsOf(chatsOf({ path: "/code/app" }, all))).toEqual(["c-draft", "c-main"]);
+  });
+});
+
+describe("a draft's chat on the rows", () => {
+  const working = (more = {}) =>
+    chatSession({ id: "c1", worktree: "/code/app", status: "working", ...more });
+
+  beforeEach(() => {
+    store().newDraft();
+    store().noteDraftChat("draft:1", "c1");
+  });
+
+  it("while it is a draft, its agent does not make the main workspace look busy", () => {
+    store().syncChats([working()]);
+    expect(statuses()).toEqual({
+      "/code/app": "idle",
+      "/code/app-login": "idle",
+      "draft:1": "working",
+    });
+  });
+
+  it("once it has its worktree, its agent is that workspace's and not main's", () => {
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    store().syncChats([working({ spawned: ["/code/app-cart"] })]);
+    expect(statuses()).toEqual({
+      "/code/app": "idle",
+      "/code/app-login": "idle",
+      "/code/app-cart": "working",
+    });
+  });
+
+  it("after a reload the draft is gone and its chat is the main workspace's alone", () => {
+    const chats = [working()];
+    store().syncChats(chats);
+    resetWorkspace();
+    store().syncDaemon([APP, SITE], []);
+    store().openRepo("r1");
+    store().syncChats(chats);
+    expect(statuses()).toEqual({ "/code/app": "working", "/code/app-login": "idle" });
+  });
+});
+
+describe("a draft becomes its worktree from what the lists say", () => {
+  beforeEach(() => {
+    store().newDraft();
+    store().noteDraftChat("draft:1", "c1");
+  });
+
+  it("when the chat lists a worktree it made and the list holds it (event missed)", () => {
+    store().syncChats([
+      chatSession({
+        id: "c1",
+        worktree: "/code/app",
+        status: "working",
+        spawned: ["/code/app-cart"],
+      }),
+    ]);
+    // Not before the list holds it.
+    expect(ids()).toContain("draft:1");
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(statuses()).toEqual({
+      "/code/app": "idle",
+      "/code/app-login": "idle",
+      "/code/app-cart": "working",
+    });
+    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+    expect(store().workspaceId).toBe("/code/app-cart");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-cart");
+  });
+
+  it("when the list came first and the chat says so afterwards", () => {
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(ids()).toContain("draft:1");
+    store().syncChats([
+      chatSession({ id: "c1", worktree: "/code/app", spawned: ["/code/app-cart"] }),
+    ]);
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart"]);
+  });
+
+  it("to the chat's home when the daemon says one, not to another worktree it made", () => {
+    const DOCS = worktree("/code/app-docs", "docs");
+    store().syncDaemon([app(MAIN, LOGIN, DOCS, CART), SITE], null);
+    // Still waiting for its own worktree: `home` is the main one.
+    store().syncChats([
+      chatSession({ id: "c1", worktree: "/code/app", home: "/code/app", awaiting_worktree: true }),
+    ]);
+    expect(ids()).toContain("draft:1");
+    store().syncChats([
+      chatSession({
+        id: "c1",
+        worktree: "/code/app",
+        home: "/code/app-cart",
+        spawned: ["/code/app-docs", "/code/app-cart"],
+      }),
+    ]);
+    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+  });
+
+  it("leaves the selection alone when another workspace is selected", () => {
+    store().selectWorkspace("/code/app-login");
+    store().syncChats([
+      chatSession({ id: "c1", worktree: "/code/app", spawned: ["/code/app-cart"] }),
+    ]);
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart"]);
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("when the event named a worktree the list did not hold yet", () => {
+    expect(draftWorktreeAnnounced("c1", "/code/app-cart")).toBe(false);
+    // Only the first worktree announced for the chat is the draft's.
+    expect(draftWorktreeAnnounced("c1", "/code/app-docs")).toBe(false);
+    store().syncDaemon([app(MAIN, LOGIN, worktree("/code/app-docs", "docs"), CART), SITE], null);
+    expect(draftBecame("draft:1")).toBe("/code/app-cart");
+    expect(draftWorktreeAnnounced("c1", "/code/app-cart")).toBe(true);
+  });
+
+  it("goes with its pinned tab though another repository was on screen", () => {
+    store().openTab("agent", { ws: "draft:1", fresh: true, ref: "c1" });
+    store().openRepo("r2");
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    store().openRepo("r1");
+    const tab = tabs().find((candidate) => candidate.ref === "c1");
+    expect(tab?.ws).toBe("/code/app-cart");
+    expect(tabWorkspace(store(), tab ?? {})?.id).toBe("/code/app-cart");
+  });
+});
+
+describe("a worktree the daemon keeps out of the app (shown: false)", () => {
+  const HIDDEN = { ...worktree("/code/app/.claude/worktrees/agent-1", "agent-1"), shown: false };
+
+  it("is not a workspace, but can still be looked up", () => {
+    store().syncDaemon([app(MAIN, LOGIN, HIDDEN), SITE], null);
+    expect(ids()).toEqual(["/code/app", "/code/app-login"]);
+    expect(isWorkspace(HIDDEN.path)).toBe(false);
+    expect(isWorkspace("/code/app-login")).toBe(true);
+    expect(describeWorktree(HIDDEN.path)).toMatchObject({ branch: "agent-1" });
+    // Not something to select.
+    store().selectWorkspace(HIDDEN.path);
+    expect(store().workspaceId).toBe("/code/app");
+  });
+
+  it("an older daemon says nothing: every worktree is a workspace", () => {
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart"]);
+  });
+
+  it("a selected workspace that becomes hidden gives way like one that went away", () => {
+    store().syncDaemon([WITH_CART, SITE], null);
+    store().selectWorkspace("/code/app-login");
+    store().selectWorkspace("/code/app-cart");
+    store().syncDaemon([app(MAIN, LOGIN, { ...CART, shown: false }), SITE], null);
+    expect(ids()).toEqual(["/code/app", "/code/app-login"]);
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+    // Nor somewhere to go back to.
+    store().openRepo("r2");
+    store().openRepo("r1");
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("a draft waits until its worktree is shown, not only listed", () => {
+    store().newDraft();
+    store().noteDraftChat("draft:1", "c1");
+    store().syncChats([
+      chatSession({ id: "c1", worktree: "/code/app", spawned: ["/code/app-cart"] }),
+    ]);
+    store().syncDaemon([app(MAIN, LOGIN, { ...CART, shown: false }), SITE], null);
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "draft:1"]);
+    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(false);
+    // The daemon marks it shown once it has credited the agent.
+    store().syncDaemon([app(MAIN, LOGIN, { ...CART, shown: true }), SITE], null);
+    expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart"]);
+  });
+});
+
+describe("a workspace that went away", () => {
+  beforeEach(() => {
+    store().syncDaemon([WITH_CART, SITE], null);
+  });
+
+  const pinned = () => tabs().filter((tab) => tab.ws === "/code/app-cart");
+
+  it("leaves no tab pinned to it when the list drops it", () => {
+    store().openTab("agent", { ws: "/code/app-cart", fresh: true, ref: "c1" });
+    store().syncDaemon([APP, SITE], null);
+    expect(pinned()).toEqual([]);
+    for (const tab of tabs()) {
+      expect(tabWorkspace(store(), tab)).toBeDefined();
+      expect(tab.ref).toBeUndefined();
+    }
+  });
+
+  it("keeps the pin on a list that cannot say it is gone", () => {
+    store().openTab("agent", { ws: "/code/app-cart", fresh: true, ref: "c1" });
+    store().syncDaemon([APP, SITE], null, false);
+    expect(pinned()).toHaveLength(1);
+    store().syncDaemon([{ ...APP, worktrees: [], error: "git failed" }, SITE], null);
+    expect(pinned()).toHaveLength(1);
+  });
+
+  it("leaves no tab pinned to it when it is closed here", () => {
+    store().openTab("agent", { ws: "/code/app-cart", fresh: true, ref: "c1" });
+    store().selectWorkspace("/code/app-cart");
+    leaveWorktree("/code/app-cart");
+    expect(pinned()).toEqual([]);
+    expect(tabs().every((tab) => tab.ref === undefined)).toBe(true);
+  });
+
+  it("is not what a remembered tab comes back pinned to", () => {
+    store().openTab("agent", { ws: "/code/app-cart", fresh: true, ref: "c1" });
+    store().openRepo("r2");
+    store().syncDaemon([APP, SITE], null);
+    store().openRepo("r1");
+    expect(pinned()).toEqual([]);
+  });
+
+  it("is not what a reopened tab comes back pinned to, nor is a discarded draft", () => {
+    store().openTab("agent", { ws: "/code/app-cart", fresh: true, ref: "c1" });
+    const pane = store().panes[0];
+    const tab = pane?.tabs.find((candidate) => candidate.ws === "/code/app-cart");
+    store().closeTab(pane?.id ?? "", tab?.id ?? "");
+    store().syncDaemon([APP, SITE], null);
+    store().reopenClosedTab();
+    expect(tabs().filter((each) => each.kind === "agent")).toHaveLength(2);
+    expect(tabs().every((each) => each.ws == null && each.ref === undefined)).toBe(true);
+
+    const draft = store().newDraft() ?? "";
+    store().openTab("agent", { ws: draft, fresh: true });
+    const again = store().panes[0];
+    const own = again?.tabs.find((candidate) => candidate.ws === draft);
+    store().closeTab(again?.id ?? "", own?.id ?? "");
+    store().discardDraft(draft);
+    store().reopenClosedTab();
+    const known = ids();
+    for (const each of tabs()) expect(each.ws == null || known.includes(each.ws)).toBe(true);
+  });
+
+  it("takes its status override with it", () => {
+    store().setWorkspaceStatus("/code/app-cart", "needs");
+    expect(row("/code/app-cart")?.status).toBe("needs");
+    store().syncDaemon([APP, SITE], null);
+    store().syncDaemon([WITH_CART, SITE], null);
+    expect(row("/code/app-cart")?.status).toBe("idle");
+  });
+});
+
+describe("reopening a closed agent tab", () => {
+  it("shows the tab that took its chat meanwhile, whatever either is pinned to", () => {
+    store().openTab("agent", { ws: "/code/app", fresh: true, ref: "c1" });
+    const pane = store().panes[0];
+    const pinned = pane?.tabs.find((tab) => tab.ref === "c1");
+    store().closeTab(pane?.id ?? "", pinned?.id ?? "");
+    // The tab that follows the selection takes the chat.
+    const follower = tabs().find((tab) => tab.kind === "agent");
+    store().updateTab(follower?.id ?? "", { ref: "c1" });
+    store().reopenClosedTab();
+    expect(tabs().filter((tab) => tab.ref === "c1")).toHaveLength(1);
+  });
+
+  it("is the model's rule: an agent tab is the same tab by its chat alone", () => {
+    const state = {
+      layout: store().layout,
+      tree: store().tree,
+      panes: store().panes,
+      focusedPane: store().focusedPane,
+    };
+    const pane = state.panes[0];
+    if (!pane) throw new Error("no pane");
+    const first = pane.tabs[0];
+    if (!first) throw new Error("no tab");
+    const bound = { ...state, panes: [{ ...pane, tabs: [{ ...first, ref: "c1" }] }] };
+    const next = reopenTab(bound, {
+      tab: { kind: "agent", ws: "/code/app", ref: "c1" },
+      paneId: pane.id,
+      index: 1,
+    });
+    expect(next.panes[0]?.tabs).toHaveLength(1);
+  });
+});
+
+describe("selecting a workspace with another workspace's agent tab in front", () => {
+  beforeEach(() => {
+    // "New agent" in main left a tab pinned to main, in front.
+    store().openTab("agent", { ws: "/code/app", fresh: true, ref: "c1" });
+  });
+
+  const front = () => {
+    const pane = store().panes.find((candidate) => candidate.id === store().focusedPane);
+    return pane?.tabs.find((tab) => tab.id === pane.active);
+  };
+
+  it("brings the tab that follows the selection to the front", () => {
+    expect(front()?.ws).toBe("/code/app");
+    store().selectWorkspace("/code/app-login");
+    expect(front()?.ws ?? null).toBeNull();
+    expect(tabWorkspace(store(), front() ?? {})?.id).toBe("/code/app-login");
+  });
+
+  it("prefers nothing over a tab pinned to the new selection only when there is no follower", () => {
+    const pane = store().panes[0];
+    const follower = pane?.tabs.find((tab) => !tab.ws);
+    store().closeTab(pane?.id ?? "", follower?.id ?? "");
+    store().openTab("agent", { ws: "/code/app-login", fresh: true });
+    store().activateTab(pane?.id ?? "", tabs().find((tab) => tab.ws === "/code/app")?.id ?? "");
+    store().selectWorkspace("/code/app-login");
+    expect(front()?.ws).toBe("/code/app-login");
+  });
+
+  it("does nothing when the pane has no agent tab of that workspace, or another kind is in front", () => {
+    const pane = store().panes[0];
+    const follower = pane?.tabs.find((tab) => !tab.ws);
+    store().closeTab(pane?.id ?? "", follower?.id ?? "");
+    store().selectWorkspace("/code/app-login");
+    expect(front()?.ws).toBe("/code/app");
+
+    store().openTab("agent", { fresh: true });
+    store().openTab("term", { fresh: true });
+    store().selectWorkspace("/code/app");
+    store().selectWorkspace("/code/app-login");
+    expect(front()?.kind).toBe("term");
   });
 });
