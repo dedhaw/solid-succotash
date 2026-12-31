@@ -989,9 +989,9 @@ describe("slash commands", () => {
     await user.keyboard("{ArrowDown}");
     expect(selected()).toHaveTextContent("/context");
     // Around the end and back.
-    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(selected()).toHaveTextContent("/compact");
-    await user.keyboard("{ArrowUp}{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(selected()).toHaveTextContent("/context");
     await user.keyboard("{Enter}");
 
@@ -2815,6 +2815,111 @@ describe("the text bar and its queue", () => {
     await user.click(pausedButton("Send"));
     await waitFor(() => expect(onlyTab().ref).toBe("new2"));
     expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { prompt: "Later" } });
+  });
+
+  describe("after a usage limit", () => {
+    const limit_stop = { resets_at_ms: Date.now() + 3_600_000, continues_at_ms: null };
+    const stopped = (seq: number, limit_stops = 1) =>
+      emit("session", running({ status: "failed", seq, limit_stop, limit_stops }));
+    /** The chat goes on by itself, and that turn goes well. */
+    const goesOn = async (seq: number, limit_stops = 1) => {
+      emit("session", running({ seq, limit_stops }));
+      await act(async () => {});
+      emit("session", running({ status: "idle", seq: seq + 1, limit_stops }));
+      await act(async () => {});
+    };
+
+    it("holds the queue when the chat went on by itself, and one press sends it all", async () => {
+      const user = userEvent.setup();
+      await ready();
+      await user.type(box(), "One{Enter}");
+      await user.type(box(), "Two{Enter}");
+      stopped(6);
+      await goesOn(7);
+      expect(messages()).toHaveLength(0);
+      expect(paused()).toHaveTextContent("Usage limit: 2 messages are waiting");
+
+      await user.click(pausedButton("Send"));
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      emit("item", { session_id: "c1", seq: 9, item: said("u-next", "One") });
+      emit("session", running({ seq: 10 }));
+      ends(11);
+      await vi.waitFor(() => expect(messages()).toHaveLength(2));
+      expect(messages().map(([, options]) => options)).toMatchObject([
+        { body: { text: "One" } },
+        { body: { text: "Two" } },
+      ]);
+    });
+
+    it("holds it too in a window that was not open meanwhile", async () => {
+      hold({ session: running({ status: "idle", limit_stops: 1 }), items: [first] });
+      const key = draftKey(onlyTab().id, workspace().workspaceId);
+      editDraft(key, (draft) => ({ ...draft, queue: [{ id: 1, text: "Later" }] }));
+      await ready();
+      await act(async () => {});
+      expect(messages()).toHaveLength(0);
+      expect(paused()).toHaveTextContent("1 message is waiting");
+    });
+
+    it("holds it again at the next limit, also after Send was pressed", async () => {
+      const user = userEvent.setup();
+      await ready();
+      await user.type(box(), "One{Enter}");
+      stopped(6);
+      emit("session", running({ seq: 7, limit_stops: 1 }));
+      // While the agent works: it goes when that turn is over.
+      await user.click(pausedButton("Send"));
+      expect(paused()).toBeNull();
+      stopped(8, 2);
+      await goesOn(9, 2);
+      expect(messages()).toHaveLength(0);
+      expect(queued()).toEqual(["One"]);
+    });
+
+    it("keeps it held when the person writes something else", async () => {
+      const user = userEvent.setup();
+      await ready();
+      await user.type(box(), "One{Enter}");
+      stopped(6);
+      await goesOn(7);
+      await user.type(box(), "First this{Enter}");
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      emit("item", { session_id: "c1", seq: 9, item: said("u-next", "First this") });
+      emit("session", running({ seq: 10 }));
+      ends(11);
+      await act(async () => {});
+      expect(messages()).toHaveLength(1);
+      expect(queued()).toEqual(["One"]);
+      expect(paused()).toHaveTextContent("Queue paused");
+    });
+
+    it("sends one from its row, and still holds the others", async () => {
+      const user = userEvent.setup();
+      await ready();
+      await user.type(box(), "One{Enter}");
+      await user.type(box(), "Two{Enter}");
+      stopped(6);
+      await goesOn(7);
+      await user.click(screen.getByRole("button", { name: "Send queued message now: Two" }));
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      emit("item", { session_id: "c1", seq: 9, item: said("u-next", "Two") });
+      emit("session", running({ seq: 10 }));
+      ends(11);
+      await act(async () => {});
+      expect(messages()).toHaveLength(1);
+      expect(queued()).toEqual(["One"]);
+    });
+
+    it("sends a message at once that the person sends now", async () => {
+      const user = userEvent.setup();
+      await ready();
+      await user.type(box(), "One{Enter}");
+      stopped(6);
+      emit("session", running({ seq: 7, limit_stops: 1 }));
+      await user.click(screen.getByRole("button", { name: "Send queued message now: One" }));
+      emit("session", running({ status: "idle", seq: 8, limit_stops: 1 }));
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    });
   });
 
   it("does not send the next queued message into the turn the one before it began", async () => {
