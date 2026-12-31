@@ -9,17 +9,24 @@
 //! Credentials: the child inherits the daemon's environment and signs in by
 //! itself, exactly as it would in a terminal. Nothing here reads, stores or
 //! logs a credential, and a line from the CLI is never logged or kept whole.
+//!
+//! Chats outlive the daemon: each is written to `data_dir/agents/chats/` (see
+//! [`store`]) and listed again under the same id when the service is built.
+//! One whose agent was alive is carried on: the CLI is started again with the
+//! adapter's [`ChatAdapter::resume_args`], and a turn that was cut short is
+//! picked up with [`CONTINUE_MESSAGE`].
 
 pub mod claude;
+mod store;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatRemoved,
@@ -31,6 +38,7 @@ use super::{
     find_definition, locate_installed, now_ms, validate_title, validate_worktree, CommandRunner,
 };
 use crate::{Context, Error, EventBus, Result};
+use store::{Saved, Store};
 
 /// Topic of every event published here.
 pub const TOPIC: &str = "agent_chat";
@@ -48,6 +56,22 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
 /// How much of the agent's error output is kept to explain a crash.
 const STDERR_TAIL_BYTES: usize = 2000;
+/// How long a changed transcript waits before it is written, so that a stream
+/// of text is a few writes and not one per piece. A change to the session
+/// itself does not wait.
+const SAVE_DELAY: Duration = Duration::from_millis(750);
+/// Added to a restored session's event counter. What was saved can be a
+/// moment behind what a client last saw; the gap keeps every new event newer
+/// than anything from before the restart.
+const RESTORE_SEQ_GAP: u64 = 100_000;
+/// Longest provider session id kept.
+const MAX_PROVIDER_SESSION_CHARS: usize = 128;
+
+/// Sent to an agent that was in the middle of a turn when the daemon stopped,
+/// once it is running again. It is shown in the transcript as the message it
+/// is, which also tells the reader what happened.
+pub const CONTINUE_MESSAGE: &str =
+    "The app was closed during this turn. Continue from where you left off.";
 
 /// A tool call in provider-neutral terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +87,9 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Model(String),
+    /// The provider's own id for this conversation: what
+    /// [`ChatAdapter::resume_args`] takes to carry it on in a new process.
+    ProviderSession(String),
     /// More text of the answer being streamed.
     TextDelta {
         key: String,
@@ -115,6 +142,13 @@ pub enum Update {
 pub trait ChatAdapter: Send + Sync {
     /// Arguments that start the CLI as a chat.
     fn args(&self) -> Vec<String>;
+    /// Arguments added after [`ChatAdapter::args`] to carry on the
+    /// conversation the provider calls `session_id` (see
+    /// [`Update::ProviderSession`]) in a new process. `None`: this provider
+    /// cannot do that, and its chats end with the daemon.
+    fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
+        None
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
 }
@@ -148,10 +182,77 @@ pub fn builtin_adapters() -> HashMap<String, Arc<dyn ChatAdapter>> {
 
 pub struct Service {
     ctx: Context,
-    runner: Arc<dyn CommandRunner>,
-    adapters: HashMap<String, Arc<dyn ChatAdapter>>,
+    launcher: Arc<Launcher>,
     /// In start order.
     sessions: Arc<StdMutex<Vec<Arc<Entry>>>>,
+    store: Arc<Store>,
+}
+
+/// What it takes to start a provider's CLI. Shared with the tasks that carry
+/// restored chats on.
+struct Launcher {
+    agents_dir: PathBuf,
+    runner: Arc<dyn CommandRunner>,
+    adapters: HashMap<String, Arc<dyn ChatAdapter>>,
+}
+
+/// A started CLI and its pipes.
+struct Agent {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+}
+
+impl Launcher {
+    /// The adapter for a provider, if it can chat. User-defined providers
+    /// cannot: nothing says which dialect they speak.
+    fn adapter(&self, provider_id: &str, builtin: bool) -> Option<Arc<dyn ChatAdapter>> {
+        builtin.then(|| self.adapters.get(provider_id).cloned())?
+    }
+
+    fn spawn(
+        &self,
+        provider_name: &str,
+        program: &str,
+        args: impl Iterator<Item = String>,
+        worktree: &str,
+    ) -> Result<Agent> {
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(args)
+            .current_dir(worktree)
+            .envs(self.runner.env())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|error| Error::other(format!("could not start {provider_name}: {error}")))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(Error::other("the agent's pipes could not be opened"));
+        };
+        Ok(Agent {
+            child,
+            stdin,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// A restored chat whose agent was alive, until it is running again.
+struct Resume {
+    entry: Arc<Entry>,
+    pending_lines: mpsc::UnboundedReceiver<String>,
+    exited: watch::Sender<bool>,
+    /// It was in the middle of a turn.
+    mid_turn: bool,
+    /// Something had been said in it before the daemon stopped.
+    asked: bool,
 }
 
 /// The chat sessions, as the agents service sees them when it works out which
@@ -190,6 +291,11 @@ struct State {
     /// Provider key -> item number.
     keys: HashMap<String, u64>,
     codec: Box<dyn ChatCodec>,
+    store: Arc<Store>,
+    /// The provider's own id for the conversation, once it has said it.
+    provider_session: Option<String>,
+    /// True while a saved chat is put back together: nothing is announced.
+    quiet: bool,
     /// Lines for the agent's standard input. `None` once it is closed.
     stdin: Option<mpsc::UnboundedSender<String>>,
     turn_active: bool,
@@ -202,16 +308,54 @@ struct State {
 }
 
 impl Service {
+    /// Builds the service and lists every saved chat again. The agents of
+    /// those that were alive are started in the background, so this returns
+    /// at once; a chat that cannot be carried on says why in its transcript.
     pub fn new(
         ctx: Context,
         runner: Arc<dyn CommandRunner>,
         adapters: HashMap<String, Arc<dyn ChatAdapter>>,
     ) -> Self {
-        Self {
-            ctx,
+        let agents_dir = ctx.data_dir.join("agents");
+        let store = Arc::new(Store::new(agents_dir.join("chats")));
+        let launcher = Arc::new(Launcher {
+            agents_dir,
             runner,
             adapters,
-            sessions: Arc::new(StdMutex::new(Vec::new())),
+        });
+        let mut entries = Vec::new();
+        let mut resumes = Vec::new();
+        for saved in store.load_all() {
+            let (entry, resume) = restore(saved, &ctx.events, &store, &launcher);
+            entries.push(entry);
+            resumes.extend(resume);
+        }
+        let sessions = Arc::new(StdMutex::new(entries));
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
+                for resume in resumes {
+                    runtime.spawn(carry_on(launcher.clone(), resume));
+                }
+            }
+            // Only when built outside a runtime, which the daemon never does.
+            Err(_) => {
+                for resume in resumes {
+                    resume
+                        .entry
+                        .state
+                        .lock()
+                        .unwrap()
+                        .could_not_continue("nothing is there to run it");
+                    let _ = resume.exited.send(true);
+                }
+            }
+        }
+        Self {
+            ctx,
+            launcher,
+            sessions,
+            store,
         }
     }
 
@@ -219,10 +363,25 @@ impl Service {
         Chats(self.sessions.clone())
     }
 
-    /// The adapter for a provider, if it can chat. User-defined providers
-    /// cannot: nothing says which dialect they speak.
     fn adapter(&self, provider_id: &str, builtin: bool) -> Option<Arc<dyn ChatAdapter>> {
-        builtin.then(|| self.adapters.get(provider_id).cloned())?
+        self.launcher.adapter(provider_id, builtin)
+    }
+
+    /// Writes every changed chat now instead of a moment later.
+    pub fn flush(&self) {
+        save_dirty(&self.store, &self.sessions, false);
+    }
+
+    /// The daemon is going away. Writes every changed chat, then stops
+    /// writing for good and asks the agents to leave. What they do from here
+    /// on (they die with the daemon) is not recorded, so a chat that was alive
+    /// is carried on by the next daemon. Does not wait for the agents.
+    pub fn shutdown(&self) {
+        save_dirty(&self.store, &self.sessions, true);
+        let entries = self.sessions.lock().unwrap().clone();
+        for entry in entries {
+            entry.ask_to_leave();
+        }
     }
 
     pub fn supports(&self, provider_id: &str, builtin: bool) -> bool {
@@ -261,7 +420,7 @@ impl Service {
     /// Starts a provider as a chat in a worktree, with a first message if
     /// `prompt` is given.
     pub async fn start(&self, request: StartChat) -> Result<ChatSession> {
-        let provider = find_definition(&self.ctx.data_dir.join("agents"), request.provider.trim())?;
+        let provider = find_definition(&self.launcher.agents_dir, request.provider.trim())?;
         let worktree = validate_worktree(&request.worktree).await?;
         let prompt = match request.prompt {
             Some(prompt) if !prompt.trim().is_empty() => Some(validate_message(&prompt)?),
@@ -274,25 +433,18 @@ impl Service {
                 provider.name
             )));
         };
-        let program = locate_installed(self.runner.as_ref(), &provider)?;
-
-        let mut command = tokio::process::Command::new(&program);
-        command
-            .args(provider.args.iter().cloned().chain(adapter.args()))
-            .current_dir(&worktree)
-            .envs(self.runner.env())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|error| Error::other(format!("could not start {}: {error}", provider.name)))?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err(Error::other("the agent's pipes could not be opened"));
-        };
+        let program = locate_installed(self.launcher.runner.as_ref(), &provider)?;
+        let Agent {
+            child,
+            stdin,
+            stdout,
+            stderr,
+        } = self.launcher.spawn(
+            &provider.name,
+            &program,
+            provider.args.iter().cloned().chain(adapter.args()),
+            &worktree,
+        )?;
 
         let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
         let (exited_tx, exited) = watch::channel(false);
@@ -327,6 +479,9 @@ impl Service {
                 next_item: 1,
                 keys: HashMap::new(),
                 codec: adapter.codec(Path::new(&worktree)),
+                store: self.store.clone(),
+                provider_session: None,
+                quiet: false,
                 stdin: Some(lines),
                 turn_active: false,
                 interrupting: false,
@@ -350,10 +505,13 @@ impl Service {
             state.session.clone()
         };
 
-        tokio::spawn(write_lines(stdin, pending_lines));
-        let reader = tokio::spawn(read_lines(stdout, entry.clone()));
-        let errors = tokio::spawn(read_stderr(stderr, entry.clone()));
-        tokio::spawn(supervise(child, entry, reader, errors, exited_tx));
+        let agent = Agent {
+            child,
+            stdin,
+            stdout,
+            stderr,
+        };
+        run(agent, entry, pending_lines, exited_tx);
         Ok(session)
     }
 
@@ -451,6 +609,11 @@ impl Service {
             sessions.retain(|other| other.id != id);
             sessions.len() != before
         };
+        {
+            // After any write of it that was under way.
+            let _writing = self.store.writing();
+            self.store.delete(id);
+        }
         if removed {
             self.ctx
                 .events
@@ -560,26 +723,33 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 impl Entry {
-    async fn stop(&self) {
-        {
-            let mut state = self.state.lock().unwrap();
-            if !state.session.running {
-                return;
-            }
-            if !state.stopping {
-                state.stopping = true;
-                if state.turn_active {
-                    if let Some(line) = state.codec.interrupt() {
-                        // If the turn still ends in time, it was interrupted.
-                        state.interrupting = true;
-                        state.write(line);
-                    }
+    /// Asks the agent to end, without waiting for it. False if it has
+    /// already gone.
+    fn ask_to_leave(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if !state.session.running {
+            return false;
+        }
+        if !state.stopping {
+            state.stopping = true;
+            if state.turn_active {
+                if let Some(line) = state.codec.interrupt() {
+                    // If the turn still ends in time, it was interrupted.
+                    state.interrupting = true;
+                    state.write(line);
                 }
-                // Closes the agent's standard input once the lines above are
-                // written: the polite way to ask it to leave.
-                state.stdin = None;
-                self.stop.notify_one();
             }
+            // Closes the agent's standard input once the lines above are
+            // written: the polite way to ask it to leave.
+            state.stdin = None;
+            self.stop.notify_one();
+        }
+        true
+    }
+
+    async fn stop(&self) {
+        if !self.ask_to_leave() {
+            return;
         }
         let mut exited = self.exited.clone();
         // An error means the supervisor is gone, which is also an end.
@@ -622,7 +792,31 @@ impl State {
         self.session.updated_at_ms = now_ms();
         self.session.seq += 1;
         self.published = Some(self.session.clone());
-        self.events.publish(TOPIC, "session", &self.session);
+        // What the session says decides what a restart does with the chat, so
+        // it does not wait. Except that the agent has gone: when the daemon is
+        // going too (a Ctrl+C reaches both), that is not the chat ending, and
+        // the daemon should be gone before it is written down as such.
+        if self.session.running {
+            self.store.mark_now(&self.session.id);
+        } else {
+            self.store.mark(&self.session.id);
+        }
+        if !self.quiet {
+            self.events.publish(TOPIC, "session", &self.session);
+        }
+    }
+
+    /// The chat as it is kept on disk.
+    fn snapshot(&self) -> Saved {
+        Saved::new(
+            self.provider_name.clone(),
+            self.provider_session.clone(),
+            self.session.clone(),
+            self.resting,
+            self.first_item,
+            self.next_item,
+            self.items.clone(),
+        )
     }
 
     fn write(&mut self, line: String) {
@@ -641,7 +835,9 @@ impl State {
         self.index_of(*self.keys.get(key)?)
     }
 
+    /// The number of the next event. Every event is a change worth saving.
     fn next_seq(&mut self) -> u64 {
+        self.store.mark(&self.session.id);
         self.session.seq += 1;
         self.session.seq
     }
@@ -652,7 +848,9 @@ impl State {
             seq: self.next_seq(),
             item: self.items[index].clone(),
         };
-        self.events.publish(TOPIC, "item", event);
+        if !self.quiet {
+            self.events.publish(TOPIC, "item", event);
+        }
     }
 
     /// Adds an item, announces it and returns its number.
@@ -690,6 +888,19 @@ impl State {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
+            Update::ProviderSession(id) => {
+                // It ends up on a command line: only what an id looks like.
+                let plain = !id.is_empty()
+                    && id.chars().count() <= MAX_PROVIDER_SESSION_CHARS
+                    && !id.starts_with('-')
+                    && id
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'));
+                if plain && self.provider_session.as_deref() != Some(id.as_str()) {
+                    self.provider_session = Some(id);
+                    self.store.mark_now(&self.session.id);
+                }
+            }
             Update::TextDelta { key, text } => match self.index_of_key(&key) {
                 Some(index) => {
                     if let ChatItemBody::Assistant { text: whole, .. } = &mut self.items[index].body
@@ -1001,6 +1212,285 @@ impl State {
         self.interrupting = false;
         self.publish_session();
     }
+
+    /// A restored chat's agent could not be started again: the chat ends, and
+    /// its last item says why.
+    fn could_not_continue(&mut self, reason: &str) {
+        self.stdin = None;
+        self.session.running = false;
+        self.turn_active = false;
+        self.interrupting = false;
+        self.resting = ChatStatus::Failed;
+        self.push(ChatItemBody::Error {
+            message: format!("This chat could not be continued after the app restarted: {reason}."),
+        });
+        self.publish_session();
+    }
+}
+
+/// Puts a saved chat back in the list, as it was but with nothing left open:
+/// the process it talked to is gone, so its unanswered requests are cancelled
+/// and its running tools and sub-agents failed. Announces nothing. Also
+/// returns what [`carry_on`] needs if the agent was alive.
+fn restore(
+    saved: Saved,
+    events: &EventBus,
+    store: &Arc<Store>,
+    launcher: &Launcher,
+) -> (Arc<Entry>, Option<Resume>) {
+    let alive = saved.session.running;
+    let mid_turn = alive
+        && matches!(
+            saved.session.status,
+            ChatStatus::Working | ChatStatus::Needs
+        );
+    let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
+    let (exited_tx, exited) = watch::channel(!alive);
+    // User-defined providers cannot chat, so a saved chat's is built in.
+    let codec = match launcher.adapter(&saved.session.provider, true) {
+        Some(adapter) => adapter.codec(Path::new(&saved.session.worktree)),
+        None => Box::new(NoCodec),
+    };
+    // Whatever the file says, numbers go on after the items that are there.
+    let first_item = saved.first_item.max(1);
+    let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
+    let id = saved.session.id.clone();
+    let asked = next_item > 1;
+    let mut state = State {
+        events: events.clone(),
+        provider_name: saved.provider_name,
+        session: saved.session,
+        published: None,
+        items: saved.items,
+        first_item,
+        next_item,
+        keys: HashMap::new(),
+        codec,
+        store: store.clone(),
+        provider_session: saved.provider_session,
+        quiet: true,
+        // Messages sent before the agent is up again wait here.
+        stdin: alive.then_some(lines),
+        turn_active: false,
+        interrupting: false,
+        stopping: false,
+        resting: saved.resting,
+        malformed: 0,
+        stderr_tail: Vec::new(),
+    };
+    state.settle(ToolStatus::Failed, true);
+    if mid_turn {
+        state.push(ChatItemBody::Result {
+            ok: false,
+            interrupted: true,
+            error: None,
+            duration_ms: None,
+        });
+        state.resting = ChatStatus::Idle;
+        // Working again from the start: the turn goes on once the agent is up,
+        // and until then no other message can be sent.
+        state.turn_active = true;
+    }
+    state.session.seq += RESTORE_SEQ_GAP;
+    state.session.status = state.status();
+    state.published = Some(state.session.clone());
+    state.quiet = false;
+    store.mark(&id);
+    let entry = Arc::new(Entry {
+        id,
+        state: StdMutex::new(state),
+        stop: Notify::new(),
+        exited,
+    });
+    let resume = alive.then(|| Resume {
+        entry: entry.clone(),
+        pending_lines,
+        exited: exited_tx,
+        mid_turn,
+        asked,
+    });
+    (entry, resume)
+}
+
+/// Starts the agent of a restored chat again, in the same worktree and on the
+/// same conversation, and has it go on with a turn that was cut short.
+async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
+    let Resume {
+        entry,
+        pending_lines,
+        exited,
+        mid_turn,
+        asked,
+    } = resume;
+    let (provider_id, worktree, provider_session) = {
+        let state = entry.state.lock().unwrap();
+        (
+            state.session.provider.clone(),
+            state.session.worktree.clone(),
+            state.provider_session.clone(),
+        )
+    };
+    {
+        // Stopped or removed by the user in the meantime: it stays ended.
+        let mut state = entry.state.lock().unwrap();
+        if state.stopping {
+            state.finish(Some(0));
+            drop(state);
+            let _ = exited.send(true);
+            return;
+        }
+    }
+    let started = async {
+        let provider = find_definition(&launcher.agents_dir, &provider_id)
+            .map_err(|_| "its agent provider is no longer set up".to_string())?;
+        let adapter = launcher
+            .adapter(&provider.id, provider.builtin)
+            .ok_or_else(|| format!("{} cannot run as a chat any more", provider.name))?;
+        let program = locate_installed(launcher.runner.as_ref(), &provider)
+            .map_err(|error| reason(&error))?;
+        validate_worktree(&worktree)
+            .await
+            .map_err(|error| reason(&error))?;
+        let resume_args = match &provider_session {
+            Some(session) => adapter.resume_args(session).ok_or_else(|| {
+                format!("{} cannot pick up an earlier conversation", provider.name)
+            })?,
+            // Nothing was ever said, so there is nothing to pick up: a new
+            // conversation is the same thing.
+            None if !asked => Vec::new(),
+            None => {
+                return Err(format!(
+                    "{} had not yet started a conversation that can be picked up",
+                    provider.name
+                ))
+            }
+        };
+        let args = provider
+            .args
+            .iter()
+            .cloned()
+            .chain(adapter.args())
+            .chain(resume_args);
+        launcher
+            .spawn(&provider.name, &program, args, &worktree)
+            .map_err(|error| reason(&error))
+    }
+    .await;
+    let agent = match started {
+        Ok(agent) => agent,
+        Err(why) => {
+            entry.state.lock().unwrap().could_not_continue(&why);
+            let _ = exited.send(true);
+            return;
+        }
+    };
+    if mid_turn {
+        let mut state = entry.state.lock().unwrap();
+        state.turn_active = false;
+        // Stopped or interrupted by the user in the meantime: they do not
+        // want it to go on.
+        if state.stopping || state.interrupting {
+            state.interrupting = false;
+            state.publish_session();
+        } else {
+            state.say(CONTINUE_MESSAGE);
+        }
+    }
+    run(agent, entry, pending_lines, exited);
+}
+
+/// An error as the end of a sentence: without its final full stop.
+fn reason(error: &Error) -> String {
+    error.to_string().trim_end_matches('.').to_string()
+}
+
+/// Stands in for a provider that can no longer chat, in a chat that is only
+/// there to be read.
+struct NoCodec;
+
+impl ChatCodec for NoCodec {
+    fn decode(&mut self, _line: &str) -> Vec<Update> {
+        Vec::new()
+    }
+
+    fn user_message(&mut self, _text: &str) -> String {
+        String::new()
+    }
+
+    fn interrupt(&mut self) -> Option<String> {
+        None
+    }
+
+    fn answer(
+        &mut self,
+        _request_id: &str,
+        _decision: PermissionDecision,
+        _message: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+}
+
+/// Writes every chat marked as changed. With `freeze`, nothing is written
+/// after this any more.
+fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, freeze: bool) {
+    let _writing = store.writing();
+    if store.frozen() {
+        return;
+    }
+    for id in store.take_dirty() {
+        let entry = sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned();
+        // Not listed: removed since it was marked.
+        let Some(entry) = entry else { continue };
+        let saved = entry.state.lock().unwrap().snapshot();
+        if let Err(error) = store.write(&saved) {
+            tracing::warn!(%error, chat = %id, "could not save a chat");
+        }
+    }
+    if freeze {
+        store.freeze();
+    }
+}
+
+/// Writes changed chats, a moment after the first change or at once when the
+/// session itself changed, for as long as the service lives.
+async fn save_when_dirty(store: Arc<Store>, sessions: Arc<StdMutex<Vec<Arc<Entry>>>>) {
+    loop {
+        store.woken().await;
+        if store.closed() {
+            return;
+        }
+        store.settle(SAVE_DELAY).await;
+        if store.closed() {
+            return;
+        }
+        let (store, sessions) = (store.clone(), sessions.clone());
+        let _ = tokio::task::spawn_blocking(move || save_dirty(&store, &sessions, false)).await;
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.store.close();
+    }
+}
+
+/// Wires a started agent to its session: its input, its output and its end.
+fn run(
+    agent: Agent,
+    entry: Arc<Entry>,
+    pending_lines: mpsc::UnboundedReceiver<String>,
+    exited: watch::Sender<bool>,
+) {
+    tokio::spawn(write_lines(agent.stdin, pending_lines));
+    let reader = tokio::spawn(read_lines(agent.stdout, entry.clone()));
+    let errors = tokio::spawn(read_stderr(agent.stderr, entry.clone()));
+    tokio::spawn(supervise(agent.child, entry, reader, errors, exited));
 }
 
 async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<String>) {

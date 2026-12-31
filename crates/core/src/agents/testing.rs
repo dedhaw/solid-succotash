@@ -156,6 +156,11 @@ impl ChatAdapter for ScriptedClaude {
         vec!["-c".to_string(), FAKE_CLAUDE_SCRIPT.to_string()]
     }
 
+    /// The script sees these as `$0` and `$1`.
+    fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
+        ClaudeAdapter.resume_args(session_id)
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         ClaudeAdapter.codec(worktree)
     }
@@ -182,12 +187,18 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `fail` | ends the turn with an error |
 /// | `crash` | starts a tool, complains on stderr and exits with code 3 |
 /// | `quit` | exits with code 0 |
+/// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
+/// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
+///
+/// Its conversation id is `fake-session-1`, or the one it was resumed with.
 ///
 /// It uses shell built-ins only, so it runs with any `PATH`. The lines are
 /// shortened copies of what Claude Code 2.1.352 printed.
 pub const FAKE_CLAUDE_SCRIPT: &str = r#"
 say() { printf '%s\n' "$1"; }
-init() { say '{"type":"system","subtype":"init","model":"claude-test-1","apiKeySource":"must never be kept"}'; }
+session='fake-session-1'; started='fresh'
+if [ "$0" = '--resume' ]; then session="$1"; started="resumed $1"; fi
+init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"claude-test-1","apiKeySource":"must never be kept"}'; }
 text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
 delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
 text_end() {
@@ -271,6 +282,10 @@ while IFS= read -r line; do
       exit 3 ;;
     *quit*)
       exit 0 ;;
+    *which*)
+      text_start; text_end "$started"; ok ;;
+    *'app was closed'*)
+      text_start; delta 'Carrying on'; text_end 'Carrying on'; ok ;;
     *)
       text_start; delta 'What?'; text_end 'What?'; ok ;;
   esac
