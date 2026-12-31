@@ -25,6 +25,7 @@ import { onDaemonChange } from "../../lib/daemon";
 import { canReveal, fileManagerName } from "../../lib/native";
 import { fetchProviders } from "../agents/api";
 import { tabKind } from "../tabKinds";
+import { newTerminalTab } from "../terminal/terminals";
 import { closeWorkspace, revealWorkspace } from "./actions";
 import { NewWorkspace } from "./NewWorkspace";
 import { type Presence, ROW_MS, Row, reducedMotion, sameRows, usePresence } from "./rows";
@@ -334,7 +335,7 @@ function ToolList({
           className="ws-iconbtn"
           aria-label={add}
           title={add}
-          onClick={() => openTab(kind, { fresh: true })}
+          onClick={() => (kind === "term" ? newTerminalTab() : openTab(kind, { fresh: true }))}
         >
           <Plus size={14} aria-hidden="true" />
         </button>
@@ -356,7 +357,15 @@ function ToolList({
                 aria-current={active ? "true" : undefined}
                 onClick={() => activateTab(paneId, tab.id)}
               >
-                {Label ? (
+                {tab.title ? (
+                  <>
+                    <span className="sb-ico">
+                      <Icon size={14} />
+                    </span>
+                    <span className="sb-title">{tab.title}</span>
+                    {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
+                  </>
+                ) : Label ? (
                   <span className="sb-tab">
                     <Label tab={tab} active={active} />
                   </span>

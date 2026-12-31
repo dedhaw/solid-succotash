@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { DaemonError } from "../../lib/daemon";
+import { DaemonError, getDaemon } from "../../lib/daemon";
 import { listDir, readFile, writeFile } from "./api";
 
 export type Eol = "\n" | "\r\n" | "\r";
@@ -38,8 +38,10 @@ export interface Tab {
   eols: Eol[] | null;
   /** The file's modification time when `saved` was current. */
   modifiedMs: number | null;
-  /** Bumped when `content` is replaced from disk, so the editor remounts. */
+  /** Bumped when `content` is replaced from disk, so the editor takes the new text. */
   revision: number;
+  /** Bumped when a change made on disk was picked up on its own (no local edits were lost). */
+  refreshed: number;
   saving: boolean;
   notice: Notice | null;
   /** The user asked to close this tab while it has unsaved changes. */
@@ -195,6 +197,74 @@ function toDisk(content: string, tab: Pick<Tab, "saved" | "eol" | "eols">): Disk
   };
 }
 
+// ---------- drafts: unsaved text survives a reload of the window ----------
+
+const DRAFTS_KEY = "editor.drafts";
+/** Longer texts are not kept: localStorage is small and written synchronously. */
+const DRAFT_LIMIT = 1_000_000;
+const DRAFT_DELAY_MS = 400;
+
+interface Draft {
+  content: string;
+  /** The file's modification time when the edits were made. */
+  modifiedMs: number | null;
+}
+
+/** Storage key by tab id. A path only means something on the daemon it was opened on. */
+const draftKeys = new Map<string, string>();
+
+function draftKey(id: string): string {
+  let daemon = "";
+  try {
+    daemon = getDaemon().url;
+  } catch {
+    // No daemon yet: the key is just the path.
+  }
+  return `${daemon}\n${id}`;
+}
+
+function readDrafts(): Record<string, Draft> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}");
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, Draft>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readDraft(id: string): Draft | null {
+  const draft = readDrafts()[draftKeys.get(id) ?? draftKey(id)];
+  return draft && typeof draft.content === "string" ? draft : null;
+}
+
+/** Brings the stored drafts in line with the open tabs. */
+function writeDrafts(tabs: Tab[], closed: Tab[]): void {
+  const drafts = readDrafts();
+  const before = JSON.stringify(drafts);
+  for (const tab of closed) {
+    // A file that never opened keeps its draft: closing its tab discards nothing.
+    if (tab.status === "ready") delete drafts[draftKeys.get(tab.id) ?? ""];
+    draftKeys.delete(tab.id);
+  }
+  for (const tab of tabs) {
+    const key = draftKeys.get(tab.id);
+    if (!key || tab.status !== "ready") continue;
+    if (isDirty(tab) && tab.content.length <= DRAFT_LIMIT) {
+      drafts[key] = { content: tab.content, modifiedMs: tab.modifiedMs };
+    } else {
+      delete drafts[key];
+    }
+  }
+  const after = JSON.stringify(drafts);
+  if (after === before) return;
+  try {
+    if (after === "{}") localStorage.removeItem(DRAFTS_KEY);
+    else localStorage.setItem(DRAFTS_KEY, after);
+  } catch {
+    // Storage is full or unavailable: the drafts are a convenience.
+  }
+}
+
 export const useEditor = create<EditorState>((set, get) => {
   const find = (id: string) => get().tabs.find((tab) => tab.id === id);
   const patch = (id: string, change: Partial<Tab>) =>
@@ -228,16 +298,27 @@ export const useEditor = create<EditorState>((set, get) => {
       const current = find(id);
       if (!current) return;
       const { content, eol, eols } = fromDisk(file.content);
+      // Unsaved text from before a reload of the window comes back as an edit.
+      const draft = current.status === "loading" ? readDraft(id) : null;
+      const restored = draft !== null && draft.content !== content;
+      // The draft was made against another version of the file: saving it
+      // would undo whatever changed since, so the save has to ask first.
+      const stale = restored && draft.modifiedMs !== file.modified_ms;
       patch(id, {
         status: "ready",
         error: null,
-        content,
+        content: restored ? draft.content : content,
         saved: content,
         eol,
         eols,
-        modifiedMs: file.modified_ms,
+        modifiedMs: stale ? draft.modifiedMs : file.modified_ms,
         revision: current.revision + 1,
-        notice: null,
+        notice: stale
+          ? {
+              kind: "conflict",
+              message: `${current.name} changed on disk while it had unsaved edits`,
+            }
+          : null,
         confirmClose: false,
       });
     } catch (error) {
@@ -277,11 +358,13 @@ export const useEditor = create<EditorState>((set, get) => {
         eols: null,
         modifiedMs: null,
         revision: 0,
+        refreshed: 0,
         saving: false,
         notice: null,
         confirmClose: false,
         gone: null,
       };
+      draftKeys.set(id, draftKey(id));
       set((state) => ({ tabs: [...state.tabs, tab], activeId: id }));
       await load(id);
     },
@@ -369,6 +452,7 @@ export const useEditor = create<EditorState>((set, get) => {
           eols,
           modifiedMs: file.modified_ms,
           revision: current.revision + 1,
+          refreshed: current.refreshed + 1,
         });
       } catch (error) {
         // A background check: the file may be gone or the daemon unreachable.
@@ -399,3 +483,28 @@ export const useEditor = create<EditorState>((set, get) => {
     daemonChanged: () => orphan(() => true, "daemon"),
   };
 });
+
+{
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let closed: Tab[] = [];
+  const flush = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    const gone = closed;
+    closed = [];
+    writeDrafts(useEditor.getState().tabs, gone);
+  };
+  useEditor.subscribe((state, previous) => {
+    if (state.tabs === previous.tabs) return;
+    const open = new Set(state.tabs.map((tab) => tab.id));
+    closed.push(...previous.tabs.filter((tab) => !open.has(tab.id)));
+    // Typing changes the tabs on every key: write once it pauses.
+    if (timer === null) timer = setTimeout(flush, DRAFT_DELAY_MS);
+  });
+  if (typeof window !== "undefined") window.addEventListener("pagehide", flush);
+}
+
+/** Writes pending drafts now. For tests. */
+export function flushDrafts(): void {
+  writeDrafts(useEditor.getState().tabs, []);
+}
