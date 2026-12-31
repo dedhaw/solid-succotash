@@ -33,6 +33,7 @@ Pass a fresh array every render, so `run` sees current props and state.
 | `shortcut` | Optional. `Mod+Shift+N`, or a list when several keys run it (the palette shows the first). `Mod` is Command on a Mac, Control elsewhere; `Ctrl` is the Control key itself on every platform. Must include `Mod` or `Ctrl`. |
 | `keywords` | Optional extra words for the palette search. |
 | `enabled` | `false` hides the command and turns its shortcut off. |
+| `over` | Optional. Covers its shortcut still works over: `"settings"`, `"palette"`. See "Shortcuts". |
 
 ## Palette modes
 
@@ -89,6 +90,14 @@ Terminal, Editor and Browser, each enabled only while its own tab is showing.
 The shell's "Close this tab" holds the same key for every other kind of tab
 (an agent, a diagram): it gives the key up while one of those three is in
 front.
+
+While Settings, the palette or a dialog is open, keys that act on what is
+hidden behind it do nothing: `Mod+W` must not close a tab nobody can see. A
+command whose keys make sense there says so with `over: ["settings"]` or
+`over: ["palette"]`: `Mod+K`, `Mod+O`, `Mod+,` and `Mod+Shift+N` work over
+Settings, and `Mod+P`, `Mod+Shift+F` and `Ctrl+G` change what an open palette
+lists. Over a confirmation or the connect screen no shortcut runs. A command
+picked in the palette always runs. See "Covers" in docs/ui-shell.md.
 
 A field that acts on Return, Escape or the arrows itself first asks
 `isComposing(event)` (from `app/commands`): while someone writes Japanese or
