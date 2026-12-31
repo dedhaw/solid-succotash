@@ -1070,3 +1070,16 @@ async fn the_transcript_is_taken_from_the_json_shapes_servers_send() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_json_answer_past_the_limit_is_an_error_not_raw_json() {
+    let body = format!("{{\"text\":\"{}\"}}", "a".repeat(2 * 1024 * 1024));
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+    let (base_url, server) = serve_raw([head, body].concat().into_bytes(), true).await;
+    let error = ask_server(&base_url, Duration::from_secs(20)).await;
+    server.abort();
+    assert_eq!(
+        error.map(|text| text.len()).unwrap_err().to_string(),
+        "the server's answer is too long"
+    );
+}
