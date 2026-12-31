@@ -46,7 +46,8 @@ What agy does differently, and the owner accepted:
   message answers it.
 - The turn, and so "working", goes on while a command runs in the background.
 - `agy acp` does not tell the account's usage limits. The daemon asks for them
-  with `agy usage --json` after a turn.
+  with `agy usage --json` after a turn that did not fail. Without a sign-in
+  that command ends with an error and does not start one.
 - With `toolPermission` at `always-proceed` in the person's own agy settings,
   agy asks in no mode. The owner decided on 2026-12-31 that a chat then runs
   without asking, as the person set it, with a note that is always visible. The
