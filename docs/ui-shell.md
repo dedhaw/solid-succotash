@@ -86,38 +86,40 @@ stylesheet with its component, `mobile.css` last.
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
 | `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. After the worktrees come the **drafts** (`draft: { chats }`), workspaces that have no worktree yet: see "Workspaces without a worktree" below. |
 | `workspaceId` | `string \| null` | The selected workspace. |
+| `parked` | `Record<string, PaneState>` | The stages (`layout`, `tree`, `panes`, `focusedPane`) of the open repository's other workspaces, by workspace id. **Each workspace has its own stage**; the four fields below are the selected workspace's. See "A stage per workspace". |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
-| `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref?, title?, sub? }` (`title` and `sub`: the name and second line a feature gave its tab, e.g. "Terminal 1" / "zsh"; saved with the layout). |
+| `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref?, title?, sub?, name? }` (`title` and `sub`: the name and second line a feature gave its tab, e.g. "Terminal 1" / "zsh"; `name`: the name the user typed, which wins: print a tab's name with `tabTitle(tab)` from `model.ts`; all saved with the layout). The selected workspace's panes only. |
 | `focusedPane` | `string` | The pane keyboard commands act on. (Not in the spec's model; the prototype has it.) |
 | `trayTab` | `TrayTab` | `files \| agents \| changes`. |
-| `closedTabs` | `(ClosedTab & { repo })[]` | The tabs closed in this window, newest last, at most 20, each with the id of the repository it was closed in. `closeTab` adds to it. Not saved. |
+| `closedTabs` | `(ClosedTab & { repo, ws })[]` | The tabs closed in this window, newest last, at most 20, each with the ids of the repository and the workspace it was closed in. `closeTab` adds to it. Not saved. |
 | `trayOpen` | `boolean \| null` | The Environment tray as the person left it: open or pushed away. `null` until they choose: it then follows the window's size. Remembered. Read it through `useTray()` (`app/shell/useTray.ts`), which also knows the layout and the window. |
 
 | Action | Does |
 |---|---|
 | `openRepo(repoId)` | Opens a known repository: in the workspace last selected there while it has been open, else in its main worktree. |
 | `closeRepo()` | Closes the repository on screen and shows the open repository used before it, in its last workspace. The welcome screen only when no repository is left open. |
-| `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. |
+| `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. The stage on screen is parked and that workspace's shows: as it was left, else one agent tab. |
 | `newDraft()` | Adds a workspace with no name and no worktree to the open repository, selects it and shows the agent tab that follows the selection. Nothing is created on disk. Returns its id (`draft:<n>`), or null without a confirmed repository. |
 | `noteDraftChat(draftId, chatId)` | A chat was started in a draft: it is that draft's. The agent tab calls it. |
 | `discardDraft(draftId)` | Drops a draft. If it was selected, the workspace used before it shows. A chat started in it stays in the main worktree, where its agent ran. |
 | `resolveDraft(draftId, path)` | The draft got its worktree: its row becomes that workspace, the tabs pinned to it go along, and it stays selected if it was. False while the daemon's list does not hold `path` (`worktreeListed(path)` in `sync.ts` waits for it). |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
-| `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. |
+| `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. Works on a tab of a parked stage too. |
 | `closeOtherTabs(paneId, tabId)` / `closeAllTabs()` | Close every other tab of a pane, or every tab of every pane, one `closeTab` at a time: a close guard can keep a tab. After `closeAllTabs` one agent tab is left, and whatever a guard kept. |
-| `reopenClosedTab()` | Brings back the tab closed last in the open repository: same kind, `ws`, `ref`, `title` and `sub`, a new id, at its old place in its pane (last in the focused pane when that pane is gone). If a tab showing the same thing (`ref`; agents: `ws` too) was opened since, that one is shown. A terminal tab comes back by name with a new shell, because closing it ended the old one. An editor tab with no file is not remembered. |
+| `reopenClosedTab()` | Brings back the tab closed last in the selected workspace: same kind, `ws`, `ref`, `title`, `sub` and `name`, a new id, at its old place in its pane (last in the focused pane when that pane is gone). If a tab showing the same thing (`ref`; agents: `ws` too) was opened since, that one is shown. A terminal tab comes back by name with a new shell, because closing it ended the old one. An editor tab with no file is not remembered. |
 | `cycleTab(1 \| -1)` | Shows the next or previous tab of the focused pane, wrapping. |
 | `cyclePane(1 \| -1)` | Focuses the next or previous pane in reading order (`treePanes`), wrapping. |
-| `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. |
+| `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. Reaches a tab of a parked stage (a hidden terminal still names itself). |
+| `renameTab(tabId, name \| null)` | The user's own name for a tab (trimmed), which wins over `title`. Null or empty: back to the feature's name. Any stage. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
 | `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). Within its pane the visible tab does not change; in another pane the moved tab shows. A source pane left empty is removed. The view is not remounted. |
 | `splitPane(targetPaneId, side, tabId)` | The tab leaves its pane and opens in a new pane on that side (`left \| right \| top \| bottom`) of the target. A pane's only tab cannot split its own pane. |
 | `setSplitRatio(splitId, ratio)` | Moves a divider; clamped to 0.2–0.8. |
-| `setTabDirty(tabId, dirty)` | Marks a tab as holding unsaved changes (`tab.dirty`): its close x shows a dot. Not remembered. |
+| `setTabDirty(tabId, dirty)` | Marks a tab as holding unsaved changes (`tab.dirty`): its close x shows a dot. Not remembered. Any stage. |
 | `focusPane(paneId)` | |
-| `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
+| `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else a new, empty agent tab of this workspace. |
 | `setTrayTab(tab)` | |
 | `setTrayOpen(open \| null)` | Opens the Environment tray or pushes it away; `null` hands it back to the window's size. The arrow tab and the command go through `useTray().toggle`. |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
@@ -130,14 +132,19 @@ a single agent or editor pane, `menu` for split panes, or `null`),
 `selectTrayVisible` (the layout has a tray, open or not),
 `selectTrayHost` (where the layout has no tray: the only pane's agent or
 editor tab that would bring one, if any), `selectCanReopen` (a tab closed in
-the open repository can be brought back),
+the selected workspace can be brought back),
 `selectSidebarShown`, `selectWorkspace` (selectors for `useWorkspace(…)`);
 hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
 `needs`; returns a new array, so do not use it as a selector) and
-`tabWorkspace(state, tab)` (the workspace an agent tab shows: its `ws`, else
-the selected one; a tab pinned to a draft that is gone shows the worktree the
-draft became, else the selected one), `isDraftId(id)`, `draftBecame(draftId)`
+`tabWorkspace(state, tab)` (the workspace a tab is in: an agent tab's `ws`,
+else the workspace whose stage holds the tab, which is the selected one for
+a tab on screen; a tab pinned to a draft that is gone shows the worktree the
+draft became, else the selected one), `everyPane(state)` / `everyTab(state)`
+(the panes and tabs of every stage, shown ones first), `tabHome(state,
+tabId)` (id of the workspace whose stage holds the tab, or null),
+`findTabAnywhere(state, match)` (`{ tab, pane, ws }`) and `showTab(tabId)`
+(selects the tab's workspace if another one is, then shows the tab), `isDraftId(id)`, `draftBecame(draftId)`
 (the worktree a draft turned into) and `draftOfChat(chatId)` (the draft a chat
 was started in, while it is one), `worksIn(agent, path)` (the agent started in that worktree
 or created it: it belongs in both) and `describeWorktree(path)` (repository and branch of a
@@ -158,11 +165,52 @@ divides, for handles and drop zones), `treePanes(tree)`, `presetTree`,
 pane action.
 
 Persistence (`localStorage["workspace.layout"]`, first workspace window only):
-`sidebarOpen`; per daemon + repository path: `layout`, `tree`, `panes`,
-`focusedPane`, `trayTab`; and per daemon key (`open`): the open repositories,
+`sidebarOpen`; per daemon + repository path: `stages` (by workspace id, each
+`layout`, `tree`, `panes`, `focusedPane`; a draft's is not saved) and
+`trayTab`; and per daemon key (`open`): the open repositories,
 `[{ path, recent }]`, most recently used first, `recent` being that
 repository's workspace paths with the last selected first. Unreadable storage
-is the same as none.
+is the same as none. A layout saved before stages were per workspace (the
+four fields flat, per repository) is read as the stage of the workspace the
+repository is first shown in.
+
+### A stage per workspace
+
+The tabs that are open belong to a workspace. Each workspace of the open
+repository has its own stage: its panes, their tabs, the layout and the
+focused pane. `layout`, `tree`, `panes` and `focusedPane` are always the
+selected workspace's, so every pane action works on what is on screen; the
+other workspaces' stages wait in `parked`.
+
+- **Selecting a workspace** (the sidebar, Mod+n, `useShell().activeWorktree`
+  from anywhere) parks the stage on screen under its workspace and takes the
+  other one out, in the same store change as `workspaceId`. A workspace with
+  nothing open yet shows the default: one agent tab. Never another
+  workspace's terminal.
+- **Parked views stay mounted.** The stage draws a hidden, inert layer
+  (`.st-panes.st-parked`) per parked stage with the same geometry, so a
+  terminal keeps its size and its shell, a page stays loaded and unsaved
+  text stays. Such a view gets `visible = false` and `focused = false`, and
+  its host is `aria-hidden`. Nothing moves in the DOM on a switch.
+- **"Is this tab still open?" is `everyTab(state)` / `everyPane(state)`, not
+  `panes`.** A tab that left `panes` because another workspace was selected
+  is still open. Code that ends something when its tab closes (a shell, a
+  page) must compare every stage.
+- **"Which workspace am I in?" is `tabWorkspace(state, tab)`** (or
+  `tabHome(state, tab.id)` for the id), not the selected workspace: a parked
+  view keeps rendering while another workspace is selected, and must not
+  follow the selection.
+- **To show a tab that may be parked** call `showTab(tabId)`;
+  `findTabAnywhere` finds one by what it shows. `openTab`'s "jump to the
+  open tab" looks at the selected workspace's stage only.
+- `updateTab`, `renameTab`, `setTabDirty` and `closeTab` work on a tab of any
+  stage. The other pane actions act on the shown stage.
+- **A draft** has a stage like any workspace (not saved). When it gets its
+  worktree the stage becomes that workspace's; discarded, its stage goes.
+  **A workspace the daemon stops listing** loses its stage: its tabs are
+  then closed, as `everyTab` says.
+- Switching **repository** still replaces everything: the other repository's
+  stages come back from storage and its views are mounted again.
 
 ### Open repositories, and what closing shows
 
@@ -343,10 +391,14 @@ Facts a `View` can rely on:
 
 - It is mounted once per tab and stays mounted, hidden with `visibility`
   (so it keeps its size), until the tab closes. Moving the tab to another
-  pane or changing the layout does not remount it (the view lives in its own
-  host element, `.st-view[data-tab][data-kind]`, which panes adopt).
-- `visible` is false while another tab is in front or the welcome screen
-  covers the stage; `focused` is `visible` and in the focused pane.
+  pane, changing the layout or selecting another workspace does not remount
+  it (the view lives in its own host element,
+  `.st-view[data-tab][data-kind]`, which panes adopt).
+- `visible` is false while another tab is in front, the welcome screen
+  covers the stage, or another workspace is selected (the tab's stage is
+  parked); `focused` is `visible` and in the focused pane.
+- While its stage is parked the view still renders: it reads its workspace
+  with `tabWorkspace(state, tab)`, not the selected one.
 - The host is `position: absolute; inset: 0; overflow: auto` inside the pane
   body (`.st-body`, radius 14, `--surf`; transparent with no padding for a
   solo agent pane, which sits directly on the stage with the Environment tray
@@ -577,6 +629,13 @@ Panes are absolutely positioned by `paneRects(tree)` in %, keyed by pane id
 (`data-pane`), with `data-edge-*`, `data-kind`, `.st-solo`, `.st-multi`,
 `.st-focused`, `.st-first-active`. A pane that lost its last tab stays for
 200ms as `.st-leaving` (inert, holding no views) while it fades.
+
+There is one `.st-panes` layer per workspace that has a stage, keyed by
+workspace id and kept in the order they first appeared. The selected one is
+on screen, with the `.st-handles` of its splits; the others are
+`.st-panes.st-parked` (hidden, inert, `aria-hidden`): the same panes at the
+same rects, each with an empty `.st-strip` in place of its tab strip, so the
+views keep their size. Tab drags and split handles see the shown layer only.
 
 The strip (`.st-strip > .st-tabs[role=tablist]`) holds one `.st-hl` (the
 highlight that slides under the active tab and joins it to the body), the

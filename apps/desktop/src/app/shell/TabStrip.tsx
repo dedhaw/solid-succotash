@@ -15,7 +15,7 @@ import {
 import { newAgentTab } from "../../features/agents/show";
 import { tabKind, tabKinds } from "../../features/tabKinds";
 import { PlusIcon, XIcon } from "../icons/ws";
-import type { Pane, Tab, TabKind } from "../workspace/model";
+import { type Pane, type Tab, type TabKind, tabTitle } from "../workspace/model";
 import { useWorkspace } from "../workspace/store";
 import { type Kept, keepLeaving, menuPlace } from "./stageGeometry";
 import { armTabDrag, growTab, motionOk, registerStrip, startTrack } from "./tabDrag";
@@ -43,9 +43,10 @@ export function useLeaving<T extends { id: string }>(
   return [list, gone];
 }
 
-/** The tab's title where its kind gives no `Label`: its own, or an editor tab's file. */
+/** The tab's title where its kind gives no `Label`: the user's name for it, the feature's, or an editor tab's file. */
 function titleOf(tab: Tab, label: string): string {
-  if (tab.title) return tab.title;
+  const own = tabTitle(tab);
+  if (own) return own;
   if (tab.kind === "editor" && tab.ref) return tab.ref.split("/").pop() || label;
   return label;
 }
