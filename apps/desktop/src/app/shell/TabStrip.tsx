@@ -181,7 +181,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
             />
           </>
         ) : Label ? (
-          <Label tab={tab} active={active} />
+          <Label tab={tab} active={active} worktree={worktree} />
         ) : (
           <>
             <span className="st-tab-icon">

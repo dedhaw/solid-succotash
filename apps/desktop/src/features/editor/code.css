@@ -1,0 +1,64 @@
+/*
+ * The colours of code, by role: the editor's (theme.ts) and the review tab's
+ * (diffColour.ts). The dark ones are the prototype's (design/prototype/css/editor.css).
+ */
+:root {
+  --code-text: var(--text-soft);
+  --code-type: #7fb7c9;
+  --code-name: #7fb7c9;
+  --code-operator: #918979;
+  --code-function: #ecdcbd;
+  --code-string: #a9c08f;
+  --code-constant: #d0a868;
+  --code-keyword: #ffb3c1;
+  --code-comment: #6f685c;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --code-type: #2f7388;
+    --code-name: #2f7388;
+    --code-operator: #5b6169;
+    --code-function: #6b5325;
+    --code-string: #3f6b35;
+    --code-constant: #865d0c;
+    --code-keyword: #b0305a;
+    --code-comment: #6c727a;
+  }
+}
+
+.code-text {
+  color: var(--code-text);
+}
+
+.code-type {
+  color: var(--code-type);
+}
+
+.code-name {
+  color: var(--code-name);
+}
+
+.code-operator {
+  color: var(--code-operator);
+}
+
+.code-function {
+  color: var(--code-function);
+}
+
+.code-string {
+  color: var(--code-string);
+}
+
+.code-constant {
+  color: var(--code-constant);
+}
+
+.code-keyword {
+  color: var(--code-keyword);
+}
+
+.code-comment {
+  color: var(--code-comment);
+}

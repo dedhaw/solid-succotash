@@ -6,11 +6,13 @@
  * run in a terminal are plain rows. "New agent" above them opens another
  * agent tab. The sidebar lists agents only on a narrow screen, which has no tray.
  */
+
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { formatShortcut } from "../../app/commands";
 import { PlusIcon, XIcon } from "../../app/icons/ws";
 import { toast } from "../../app/overlays";
+import { leaveTrayMenu } from "../../app/shell/leaveTrayMenu";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { reveal } from "../../lib/unseen";
@@ -219,7 +221,10 @@ function NewAgent() {
       className="env-new"
       title={`New agent (${formatShortcut(NEW_AGENT_SHORTCUT[0] ?? "")})`}
       disabled={!hasRepo}
-      onClick={() => newAgentTab()}
+      onClick={() => {
+        newAgentTab();
+        leaveTrayMenu();
+      }}
     >
       <PlusIcon size={14} />
       New agent
@@ -289,6 +294,11 @@ function AgentList() {
         const open = hasSubs && !closed[row.key];
         const word = shownWord(row.status);
         const selected = frontRef === row.id;
+        const show = () => {
+          if (!workspace) return;
+          showAgentTab(workspace.id, row);
+          leaveTrayMenu();
+        };
         /** Two chats of one harness are told apart by their titles. */
         const named = row.title ? `${row.title}, ${row.name}` : row.name;
         /** In a workspace of several worktrees, the branch it works in too. */
@@ -310,7 +320,7 @@ function AgentList() {
                   }
                   title={row.title ? `${row.title}, ${row.name}` : undefined}
                   aria-current={selected ? "true" : undefined}
-                  onClick={() => workspace && showAgentTab(workspace.id, row)}
+                  onClick={show}
                 >
                   <span className="env-sdot" aria-hidden="true" />
                   <AgentLogo name={row.name} />
@@ -350,13 +360,8 @@ function AgentList() {
                   <XIcon size={12} />
                 </button>
               </div>
-              <Ask row={row} onShow={() => workspace && showAgentTab(workspace.id, row)} />
-              <Subs
-                row={row}
-                open={open}
-                selected={selected}
-                onShow={() => workspace && showAgentTab(workspace.id, row)}
-              />
+              <Ask row={row} onShow={show} />
+              <Subs row={row} open={open} selected={selected} onShow={show} />
             </div>
           </Fold>
         );
