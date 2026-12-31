@@ -745,3 +745,11 @@
     width: calc(100cqw - 48px);
   }
 }
+
+/* A sliver of a pane: a second line, where a row would run out at the left. */
+@container rv (max-width: 280px) {
+  .rv-notes-bar,
+  .rv-note-acts {
+    flex-wrap: wrap;
+  }
+}
