@@ -54,7 +54,7 @@ export function refreshWorktrees(): Promise<void> {
   const selected = useShell.getState().activeWorktree;
   const mine = (async () => {
     try {
-      const list = await listWorktrees();
+      const list = await listWorktrees({ dirty: false });
       if (request !== latestWorktrees) return await newestWorktrees;
       // Anything that is not a list (an older daemon, a proxy's error page) says nothing.
       if (!Array.isArray(list)) return;

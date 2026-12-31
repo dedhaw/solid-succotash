@@ -288,6 +288,14 @@ async fn removing_a_dirty_worktree_is_refused_until_forced() {
 
     let listed: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees", None).await;
     assert!(listed[0].worktrees[1].dirty);
+    // Without the look for changes: the same list, and nothing says dirty.
+    let quick: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees?dirty=false", None).await;
+    assert!(!quick[0].worktrees[1].dirty);
+    let mut same = listed.clone();
+    same[0].worktrees[1].dirty = false;
+    assert_eq!(quick, same);
+    let asked: Vec<RepoWorktrees> = fx.ok(Method::GET, "/api/worktrees?dirty=true", None).await;
+    assert_eq!(asked, listed);
 
     let uri = format!(
         "/api/worktrees?repo={}&path={}",

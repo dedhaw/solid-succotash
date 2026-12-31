@@ -107,6 +107,15 @@ struct Made<'a> {
     workspace: Option<&'a str>,
 }
 
+/// Whether a listing says which worktrees have uncommitted changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changes {
+    /// Ask `git status` in each worktree.
+    Look,
+    /// Do not ask: [`Worktree::dirty`] is false on every worktree.
+    Skip,
+}
+
 /// What one look at a repository found.
 #[derive(Debug, Default, Clone, Copy)]
 struct Look {
@@ -262,13 +271,24 @@ impl Service {
     /// fail the call: it comes back with `error` set, so one broken
     /// repository cannot hide the others.
     pub async fn list(&self, repo: Option<&str>) -> Result<Vec<RepoWorktrees>> {
+        self.list_with(repo, Changes::Look).await
+    }
+
+    /// [`Service::list`], saying whether to look for uncommitted changes.
+    /// That is one `git status` per worktree of every repository, against one
+    /// git command per repository for all the rest.
+    pub async fn list_with(
+        &self,
+        repo: Option<&str>,
+        changes: Changes,
+    ) -> Result<Vec<RepoWorktrees>> {
         let repos = match repo {
             Some(id) => vec![self.repo(id)?],
             None => self.repos(),
         };
         let inner = &self.inner;
         let listed = join_all(repos.into_iter().map(|repo| async move {
-            match inner.listing_of(&repo).await {
+            match inner.listing_of(&repo, changes).await {
                 Ok(Some((repo, worktrees, workspaces))) => Some(RepoWorktrees {
                     repo,
                     worktrees,
@@ -527,7 +547,7 @@ impl Service {
         let wanted = absolute(&request.path, "worktree path")?;
         let (repo, worktrees, _) = self
             .inner
-            .listing_of(&repo)
+            .listing_of(&repo, Changes::Skip)
             .await?
             .ok_or_else(|| unknown_repo(&repo.id))?;
         let worktree = worktrees
@@ -587,7 +607,8 @@ impl Service {
     pub async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Result<String> {
         let wanted = absolute(path, "worktree path")?;
         for repo in self.repos() {
-            let Ok(Some((repo, worktrees, _))) = self.inner.listing_of(&repo).await else {
+            let Ok(Some((repo, worktrees, _))) = self.inner.listing_of(&repo, Changes::Skip).await
+            else {
                 continue;
             };
             let Some(worktree) = worktrees
@@ -982,7 +1003,7 @@ impl Inner {
     /// as it is registered now. `None` as for [`Inner::resolved`].
     async fn worktrees_of(&self, repo: &Repo) -> Result<Option<(Repo, Vec<Worktree>)>> {
         Ok(self
-            .listing_of(repo)
+            .listing_of(repo, Changes::Look)
             .await?
             .map(|(repo, worktrees, _)| (repo, worktrees)))
     }
@@ -993,6 +1014,7 @@ impl Inner {
     async fn listing_of(
         &self,
         repo: &Repo,
+        changes: Changes,
     ) -> Result<Option<(Repo, Vec<Worktree>, Vec<WorkspaceGroup>)>> {
         let entries = list_entries(Path::new(&repo.path)).await?;
         let Some(repo) = self.resolved(repo, &entries) else {
@@ -1002,7 +1024,8 @@ impl Inner {
         let worktrees = join_all(entries.into_iter().enumerate().map(
             |(index, entry)| async move {
                 // Nothing to inspect in a bare repository or a missing directory.
-                let dirty = !entry.bare
+                let dirty = changes == Changes::Look
+                    && !entry.bare
                     && !entry.prunable
                     && is_dirty(Path::new(&entry.path), DIRTY_LIMIT).await;
                 let main = index == 0;

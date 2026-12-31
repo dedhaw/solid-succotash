@@ -62,7 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   answerPermission.mockResolvedValue(undefined);
   vi.spyOn(Date, "now").mockReturnValue(NOW);
-  useShell.setState({ activeWorktree: null, welcomeDismissed: false });
+  useShell.setState({ settings: null, activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
   resetAttention();
   useWorkspace.getState().syncDaemon([APP, SITE], []);
@@ -112,6 +112,16 @@ describe("Bell", () => {
     const badge = bell().querySelector(".at-badge");
     expect(badge).not.toHaveClass("at-on");
     expect(badge).toHaveTextContent("1");
+  });
+
+  it("closes Settings when a person goes to an agent from it", () => {
+    render(<Bell />);
+    say([login()]);
+    act(() => useShell.getState().openSettings());
+    fireEvent.click(bell());
+    fireEvent.click(within(list()).getByTitle("Go to workspace"));
+    expect(useShell.getState().settings).toBeNull();
+    expect(bell()).toHaveAttribute("aria-expanded", "false");
   });
 
   it("lists each request: the task, what is asked, where and when", () => {
