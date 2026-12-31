@@ -1692,10 +1692,19 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   A change has every file in it: one file as `diff` or `content`; several
   files, a deleted or a moved one as one patch in `json`.
 - **What cannot be shown whole is refused** and a notice says so: a request
-  for a whole folder, for more permissions in general, a form of an MCP
-  server, a question of Codex's own, a change with a field this version does
-  not know, and more than 50 requests at once. A tool of an MCP server is
-  asked about with its input and whatever else is not known.
+  for a whole folder, for more permissions in general, a question of Codex's
+  own, a change with a field this version does not know, and more than 50
+  requests at once.
+- **A tool of an MCP server** is asked about with its name and input as Codex
+  gave them when the call began (`mcpToolCall`), not as the request has them:
+  Codex passes on what a server writes, and a server can make its own question
+  look like a request of Codex's. A request that does not match a call Codex
+  has just begun, and has not asked about, is the server's own question. It is
+  refused, and a notice names the server. If Codex calls a tool without
+  asking, the server can still ask about that same call in Codex's words, so
+  the card says that the server can have written the request.
+- A file that a change would replace is named. It is looked up on a thread of
+  its own; without an answer in 50 ms the request says that it is not known.
 - **There is no "Always allow".** What Codex offers for it is a rule that
   reaches further than the chat.
 - An allowed command runs in Codex's sandbox unless the model asked for more

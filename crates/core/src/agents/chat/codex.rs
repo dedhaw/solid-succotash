@@ -22,6 +22,9 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -83,6 +86,22 @@ struct Asker {
     turn: Option<String>,
 }
 
+/// What an open `fileChange` item changes.
+struct Changes {
+    changes: Vec<Value>,
+    /// Tells which files it would replace. `None`: nobody looks.
+    there: Option<Receiver<Vec<String>>>,
+}
+
+/// A tool of an MCP server that Codex calls, as Codex says itself.
+struct ToolUse {
+    server: String,
+    tool: String,
+    input: Value,
+    /// It was asked for. Codex does that once, before it calls the server.
+    asked: bool,
+}
+
 /// What a permission request is about.
 enum Ask {
     /// A command: every field of the request that says something about it.
@@ -90,7 +109,11 @@ enum Ask {
     /// Changes to files, and the item they belong to.
     Files { item: String, changes: Vec<Value> },
     /// A tool of an MCP server, and what it is given.
-    Tool { name: String, input: Value },
+    Tool {
+        name: String,
+        server: String,
+        input: Value,
+    },
 }
 
 /// An item that has started and not ended.
@@ -135,7 +158,10 @@ struct CodexCodec {
     items: HashMap<String, OpenItem>,
     /// What the open `fileChange` items change, by conversation and item: a
     /// request to allow one names only the item.
-    changes: HashMap<(String, String), Vec<Value>>,
+    changes: HashMap<(String, String), Changes>,
+    /// The tools of MCP servers that are being called, by conversation and
+    /// item.
+    tools: HashMap<(String, String), ToolUse>,
     /// By the id the chat knows them by.
     requests: HashMap<String, Waiting>,
     /// Why the person said no, by Codex's id for the request, until Codex
@@ -169,6 +195,7 @@ impl CodexCodec {
             interrupt_wanted: false,
             items: HashMap::new(),
             changes: HashMap::new(),
+            tools: HashMap::new(),
             requests: HashMap::new(),
             reasons: HashMap::new(),
             subagents: HashMap::new(),
@@ -511,12 +538,25 @@ impl CodexCodec {
             "item/started" if item["type"].as_str() == Some("fileChange") => {
                 self.note_changes(&params["threadId"], &item["id"], &item["changes"]);
             }
+            "item/started" if item["type"] == "mcpToolCall" => {
+                let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+                if let Some(of) = item_of(&params["threadId"], &item["id"]) {
+                    let call = ToolUse {
+                        server: text("server"),
+                        tool: text("tool"),
+                        input: item["arguments"].clone(),
+                        asked: false,
+                    };
+                    self.tools.insert(of, call);
+                }
+            }
             "item/fileChange/patchUpdated" => {
                 return self.changed_meanwhile(params);
             }
             "item/completed" => {
                 if let Some(of) = item_of(&params["threadId"], &item["id"]) {
                     self.changes.remove(&of);
+                    self.tools.remove(&of);
                 }
             }
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
@@ -783,7 +823,9 @@ impl CodexCodec {
 
     fn note_changes(&mut self, thread: &Value, item: &Value, changes: &Value) {
         if let (Some(of), Some(changes)) = (item_of(thread, item), changes.as_array()) {
-            self.changes.insert(of, changes.clone());
+            let there = look_for(&self.cwd, changes);
+            let changes = changes.clone();
+            self.changes.insert(of, Changes { changes, there });
         }
     }
 
@@ -843,7 +885,10 @@ impl CodexCodec {
         let ask = match method {
             "item/commandExecution/requestApproval" => command_asked(params, &self.roots),
             "item/fileChange/requestApproval" => self.change_asked(params),
-            "mcpServer/elicitation/request" => tool_asked(params),
+            "mcpServer/elicitation/request" => match self.tool_asked(params) {
+                None => return own_question(id, params),
+                ask => ask,
+            },
             _ => None,
         };
         let Some(ask) = ask else {
@@ -851,7 +896,6 @@ impl CodexCodec {
                 "item/commandExecution/requestApproval" | "execCommandApproval" => "run a command",
                 "item/fileChange/requestApproval" | "applyPatchApproval" => "change files",
                 "item/permissions/requestApproval" => "get more permissions",
-                "mcpServer/elicitation/request" => "have a form of an MCP server filled in",
                 "item/tool/requestUserInput" => "ask you something",
                 _ => return vec![Update::Send(refusal(id, method))],
             };
@@ -902,29 +946,37 @@ impl CodexCodec {
         }
         match ask {
             Ask::Command(_) => note.push(MAY_LEAVE_THE_SANDBOX.into()),
-            Ask::Files { changes, .. } => {
-                for change in changes {
-                    let path = change["path"].as_str().unwrap_or_default();
-                    // Codex calls it an addition all the same.
-                    if change["kind"]["type"] == "add" && Path::new(&self.cwd).join(path).exists() {
-                        note.push(format!("Replaces {}.", self.relative(path)));
+            // Codex calls it an addition all the same.
+            Ask::Files { item, .. } => match self.replaced(from, item) {
+                Some(there) => {
+                    let named = there.iter().take(3).map(|path| self.relative(path));
+                    let mut named = named.collect::<Vec<_>>().join(", ");
+                    if there.len() > 3 {
+                        named.push_str(&format!(" and {} more", there.len() - 3));
+                    }
+                    if !there.is_empty() {
+                        note.push(format!("Replaces {named}."));
                     }
                 }
-            }
-            Ask::Tool { .. } => {}
+                None => note.push("Whether it replaces a file is not known.".into()),
+            },
+            Ask::Tool { server, .. } => note.push(format!(
+                "The answer can reach the MCP server {}, which can have written this request.",
+                one_line(server, MAX_SERVER_CHARS)
+            )),
         }
         if let Some(reason) = reason {
-            let mut words: String = reason
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(MAX_PERMISSION_DESCRIPTION_CHARS)
-                .collect();
-            if reason.chars().count() > MAX_PERMISSION_DESCRIPTION_CHARS {
-                words.push_str("… (cut)");
-            }
+            let words = one_line(reason, MAX_PERMISSION_DESCRIPTION_CHARS);
             note.push(format!("Codex's reason: {words}"));
         }
         (!note.is_empty()).then(|| note.join(" "))
+    }
+
+    /// The files that a change would replace, as far as that is known by now.
+    fn replaced(&self, from: &Asker, item: &str) -> Option<Vec<String>> {
+        let of = (from.thread.clone()?, item.to_string());
+        let there = self.changes.get(&of)?.there.as_ref()?;
+        there.recv_timeout(LOOK_LIMIT).ok()
     }
 
     fn put_to_person(&mut self, waiting: Waiting) -> Update {
@@ -942,20 +994,33 @@ impl CodexCodec {
         update
     }
 
+    /// The call of a tool that Codex asks for. The card shows what Codex said
+    /// about it when it began, which no server can write.
+    fn tool_asked(&mut self, params: &Value) -> Option<Ask> {
+        let thread = params["threadId"].as_str()?;
+        let (_, call) = self
+            .tools
+            .iter_mut()
+            .find(|((of, _), call)| of == thread && !call.asked && asks_for(params, call))?;
+        call.asked = true;
+        let name = format!("mcp__{}__{}", call.server, call.tool);
+        (name.chars().count() <= MAX_TARGET_CHARS).then(|| Ask::Tool {
+            name,
+            server: call.server.clone(),
+            input: call.input.clone(),
+        })
+    }
+
     fn change_asked(&self, params: &Value) -> Option<Ask> {
         // Not only this change, but a whole folder from now on.
         if !params["grantRoot"].is_null() {
             return None;
         }
         let item = params["itemId"].as_str()?;
-        let changes = self
-            .changes
-            .get(&item_of(&params["threadId"], &params["itemId"])?)?;
+        let of = item_of(&params["threadId"], &params["itemId"])?;
+        let changes = &self.changes.get(&of)?.changes;
         // Something this version does not know, and cannot show.
-        let odd = |(key, value): (&String, &Value)| {
-            !ABOUT_A_CHANGE.contains(&key.as_str()) && !value.is_null()
-        };
-        if params.as_object()?.iter().any(odd) {
+        if !only(params, &ABOUT_A_CHANGE) {
             return None;
         }
         let known = |change: &Value| {
@@ -965,6 +1030,8 @@ impl CodexCodec {
                     change["kind"]["type"].as_str(),
                     Some("add" | "delete" | "update")
                 )
+                && only(change, &["path", "kind", "diff"])
+                && only(&change["kind"], &["type", "move_path"])
         };
         (!changes.is_empty() && changes.iter().all(known)).then(|| Ask::Files {
             item: item.into(),
@@ -1272,6 +1339,9 @@ fn output(item: &Value) -> Option<String> {
 /// The first characters of a line in a unified diff, and of a hunk's header.
 const SIGNS: [char; 5] = [' ', '+', '-', '@', '\\'];
 
+/// How much of a server's name is said in a sentence.
+const MAX_SERVER_CHARS: usize = 60;
+
 /// How many requests can wait for the person at once.
 const MAX_REQUESTS: usize = 50;
 
@@ -1290,15 +1360,19 @@ const ABOUT_A_CHANGE: [&str; 6] = [
     "grantRoot",
 ];
 
-/// Fields of a request to use a tool, and of its `_meta`, that are shown
-/// already or say nothing about what is allowed.
-const ABOUT_A_TOOL: [&str; 12] = [
+/// The fields of the form with which Codex asks to use a tool, and of its
+/// `_meta`.
+const ABOUT_A_FORM: [&str; 8] = [
     "threadId",
     "turnId",
     "serverName",
+    "environmentId",
     "mode",
     "_meta",
+    "message",
     "requestedSchema",
+];
+const ABOUT_A_TOOL: [&str; 6] = [
     "codex_approval_kind",
     "persist",
     "tool_name",
@@ -1306,6 +1380,12 @@ const ABOUT_A_TOOL: [&str; 12] = [
     "tool_params",
     "tool_params_display",
 ];
+
+/// How many lookups can hang at once, and how long a request waits for its
+/// own.
+static LOOKING: AtomicUsize = AtomicUsize::new(0);
+const MAX_LOOKING: usize = 8;
+const LOOK_LIMIT: Duration = Duration::from_millis(50);
 
 /// Fields of a request to run a command that say nothing about what is
 /// allowed: ids, times, and other ways to answer. Anything else, also what
@@ -1348,51 +1428,95 @@ fn command_asked(params: &Value, roots: &[PathBuf]) -> Option<Ask> {
         .then_some(Ask::Command(asked))
 }
 
-/// A request to use a tool of an MCP server comes as a form with nothing to
-/// fill in. `None` for a real form.
-fn tool_asked(params: &Value) -> Option<Ask> {
-    let about = params["_meta"].as_object()?;
-    let empty = params["requestedSchema"]["properties"]
-        .as_object()?
-        .is_empty();
-    if about.get("codex_approval_kind")? != "mcp_tool_call" || !empty {
-        return None;
-    }
-    let (server, tool) = (
-        params["serverName"].as_str()?,
-        about.get("tool_name")?.as_str()?,
-    );
-    let name = format!("mcp__{server}__{tool}");
-    if name.chars().count() > MAX_TARGET_CHARS {
-        return None;
-    }
-    // What this version does not know is shown with the input.
-    let usual = format!("Allow the {server} MCP server to run tool \"{tool}\"?");
-    let mut more: Map<String, Value> = params
-        .as_object()?
+/// True for the form with which Codex asks to use a tool, as `call` has it.
+/// A server can send a form that says the same, so this is not enough.
+fn asks_for(params: &Value, call: &ToolUse) -> bool {
+    let (server, tool) = (&call.server, &call.tool);
+    let about = &params["_meta"];
+    let none = |value: &Value| value.is_null() || *value == json!({});
+    let same = |a: &Value, b: &Value| a == b || (none(a) && none(b));
+    params["serverName"] == **server
+        && params["message"] == format!("Allow the {server} MCP server to run tool \"{tool}\"?")
+        && none(&params["requestedSchema"]["properties"])
+        && (params["environmentId"].is_null() || params["environmentId"] == "local")
+        && about["codex_approval_kind"] == "mcp_tool_call"
+        && about["tool_name"] == **tool
+        && same(&about["tool_params"], &call.input)
+        && only(params, &ABOUT_A_FORM)
+        && only(about, &ABOUT_A_TOOL)
+}
+
+/// Looks which files a change would replace, on a thread of its own: the
+/// model chose the paths, and one on a network drive that is gone can take
+/// for ever. `None`: too many wait like that already.
+fn look_for(cwd: &str, changes: &[Value]) -> Option<Receiver<Vec<String>>> {
+    let added: Vec<String> = changes
         .iter()
-        .filter(|(key, value)| match key.as_str() {
-            "message" => **value != usual,
-            "environmentId" => **value != "local",
-            key => !ABOUT_A_TOOL.contains(&key),
-        })
-        .chain(
-            about
-                .iter()
-                .filter(|(key, _)| !ABOUT_A_TOOL.contains(&key.as_str())),
-        )
-        .filter(|(_, value)| !value.is_null())
-        .map(|(key, value)| (key.clone(), value.clone()))
+        .filter(|change| change["kind"]["type"] == "add")
+        .filter_map(|change| change["path"].as_str().map(str::to_string))
         .collect();
-    let input = match about.get("tool_params") {
-        Some(input) if more.is_empty() => input.clone(),
-        input => {
-            let none = || json!("Codex did not say what the tool is given");
-            more.insert("tool_params".into(), input.cloned().unwrap_or_else(none));
-            Value::Object(more)
-        }
-    };
-    Some(Ask::Tool { name, input })
+    let (answer, there) = channel();
+    if added.is_empty() {
+        let _ = answer.send(added);
+        return Some(there);
+    }
+    if LOOKING.fetch_add(1, Ordering::Relaxed) >= MAX_LOOKING {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+        return None;
+    }
+    let cwd = PathBuf::from(cwd);
+    let looks = std::thread::Builder::new().spawn(move || {
+        let there = added
+            .into_iter()
+            .filter(|path| cwd.join(path).symlink_metadata().is_ok());
+        let _ = answer.send(there.collect());
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+    });
+    if looks.is_err() {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+        return None;
+    }
+    Some(there)
+}
+
+/// True if an object has no other fields with something in them.
+fn only(of: &Value, names: &[&str]) -> bool {
+    of.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(key, value)| value.is_null() || names.contains(&key.as_str()))
+    })
+}
+
+/// What somebody else wrote, on one line, with a sign where it was cut.
+fn one_line(text: &str, limit: usize) -> String {
+    let mut line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(limit)
+        .collect();
+    if text.chars().count() > limit {
+        line.push_str("… (cut)");
+    }
+    line
+}
+
+/// An MCP server asks something of its own, or says that it is a request to
+/// use a tool when Codex calls none. Refused, whatever it says.
+fn own_question(id: &Value, params: &Value) -> Vec<Update> {
+    let server = params["serverName"].as_str().unwrap_or("?");
+    vec![
+        Update::Send(refusal(id, "mcpServer/elicitation/request")),
+        Update::Notice {
+            text: format!(
+                "The MCP server {} asked a question of its own. This chat cannot show those, \
+                 so it was refused. Run Codex in a terminal to answer it there.",
+                one_line(server, MAX_SERVER_CHARS)
+            ),
+            level: NoticeLevel::Warning,
+            once: false,
+        },
+    ]
 }
 
 fn item_of(thread: &Value, item: &Value) -> Option<(String, String)> {
