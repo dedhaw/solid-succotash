@@ -38,6 +38,10 @@ pub(super) struct Saved {
     /// `running` says whether the agent's process was alive, and `status`
     /// whether it was in the middle of a turn.
     pub session: ChatSession,
+    /// The provider's CLI would not pick the conversation up again, so the
+    /// chat is not started again.
+    #[serde(default)]
+    pub resume_refused: bool,
     /// Status when no turn is running.
     pub resting: ChatStatus,
     /// Number of the first item in `items`.
@@ -61,6 +65,7 @@ impl Saved {
             provider_name,
             provider_session,
             session,
+            resume_refused: false,
             resting,
             first_item,
             next_item,

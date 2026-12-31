@@ -233,6 +233,12 @@ export interface ChatSession {
   home?: string;
   /** Started with `make_worktree` and has no worktree of its own yet. Missing on an older daemon. */
   awaiting_worktree?: boolean;
+  /**
+   * True for an ended chat (`running` false) that `sendChatMessage` starts
+   * again: the agent runs anew on the same conversation and the transcript
+   * goes on. False while it runs. Missing on an older daemon: read as false.
+   */
+  resumable?: boolean;
 }
 
 export interface ChatTranscript {
@@ -341,8 +347,11 @@ export async function fetchChatCommands(
 }
 
 /**
- * Sends a user message, which starts a turn. Rejects (`invalid`) while a turn
- * is running, and once the session has ended (`running` false).
+ * Sends a user message, which starts a turn. In an ended chat that is
+ * `resumable` the daemon first starts the agent again on the same
+ * conversation: a `session` event (`running` true, `working`) comes before
+ * the message's own item. Rejects (`invalid`) while a turn is running, and in
+ * an ended chat that is not `resumable` ("this chat has ended...").
  */
 export function sendChatMessage(id: string, text: string): Promise<UserItem> {
   return api<UserItem>(`${chatPath(id)}/messages`, { method: "POST", body: { text } });
@@ -355,19 +364,27 @@ export function interruptChat(id: string): Promise<void> {
 
 /**
  * Changes how much the agent does without asking, from its next action on.
- * Works in the middle of a turn. Rejects (`invalid`) once the session has
- * ended.
+ * Works in the middle of a turn. In an ended chat that is `resumable` nothing
+ * is started: the mode is kept for when a message starts it again. Rejects
+ * (`invalid`) in an ended chat that is not `resumable`.
  */
 export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/mode`, { method: "POST", body: { mode } });
 }
 
 /**
- * Changes the model of a live chat; null goes back to the CLI's own default.
- * Rejects (`invalid`) once the session has ended.
+ * Changes the model of a chat; null goes back to the CLI's own default. In an
+ * ended chat that is `resumable` nothing is started: the model is kept for
+ * when a message starts it again. Rejects (`invalid`) in an ended chat that
+ * is not `resumable`.
  */
 export function setChatModel(id: string, model: string | null): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/model`, { method: "POST", body: { model } });
+}
+
+/** Gives the chat another title: one line, at most 120 characters, not empty. */
+export function renameChat(id: string, title: string): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/title`, { method: "POST", body: { title } });
 }
 
 /** Ends the agent's process. The session and its transcript stay listed. */

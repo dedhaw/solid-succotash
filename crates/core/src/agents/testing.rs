@@ -326,6 +326,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `fail` | ends the turn with an error |
 /// | `crash` | starts a tool, complains on stderr and exits with code 3 |
 /// | `quit` | exits with code 0 |
+/// | `bye` | answers "Bye", ends the turn, then exits with code 0 |
 /// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
@@ -333,6 +334,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// Asked to `initialize`, it lists two slash commands, `compact` and `usage`.
 ///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
+/// Started with `--resume` in a directory that has a file `.refuse-resume`,
+/// it says on stderr that it has no such conversation and exits with code 1.
 /// Its permission mode is the one after `--permission-mode` in its arguments,
 /// until a `set_permission_mode` request changes it; it answers such a
 /// request, between turns, the way the CLI does.
@@ -349,6 +352,9 @@ pub const FAKE_CLAUDE_SCRIPT: &str = r#"
 say() { printf '%s\n' "$1"; }
 session='fake-session-1'; started='fresh'
 if [ "$0" = '--resume' ]; then session="$1"; started="resumed $1"; fi
+if [ "$0" = '--resume' ] && [ -e "$PWD/.refuse-resume" ]; then
+  printf '%s\n' "No conversation found with session ID: $1" >&2; exit 1
+fi
 mode=''; model='claude-test-1'; prev="$0"
 for arg in "$@"; do
   if [ "$prev" = '--permission-mode' ]; then mode="$arg"; fi
@@ -473,6 +479,9 @@ while IFS= read -r line; do
       printf '%s\n' 'fatal: something broke' >&2
       exit 3 ;;
     *quit*)
+      exit 0 ;;
+    *bye*)
+      text_start; text_end 'Bye'; ok
       exit 0 ;;
     *'"text":"mode"'*)
       text_start; text_end "mode $mode"; ok ;;

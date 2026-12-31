@@ -438,6 +438,14 @@ pub struct ChatSession {
     /// Number of this session's last event. Every `session`, `item` and
     /// `delta` event of a session takes the next number, starting at 1.
     pub seq: u64,
+    /// True for an ended chat (`running: false`) that a message can start
+    /// again: `POST /api/agents/chats/{id}/messages` then runs the agent anew
+    /// on the same conversation, and the transcript goes on. False while the
+    /// agent is alive, and for an ended chat that cannot be carried on (the
+    /// provider is gone or cannot resume, the worktree is gone, the agent
+    /// never said which conversation it was in, or it refused to resume).
+    #[serde(default)]
+    pub resumable: bool,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
@@ -480,6 +488,13 @@ pub struct SetChatModel {
     /// Null or absent: back to the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/title`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameChat {
+    /// The new title: one line, at most 120 characters, not empty.
+    pub title: String,
 }
 
 /// One entry of `GET /api/agents/commands`: a slash command the provider's
