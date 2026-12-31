@@ -2728,7 +2728,7 @@ fn background_work(transcript: &ChatTranscript) -> (ToolStatus, ToolStatus) {
 impl Harness {
     /// A chat whose turn ended while its sub-agent still runs in the
     /// background.
-    async fn with_background_agent(&self) -> ChatSession {
+    pub(super) async fn with_background_agent(&self) -> ChatSession {
         let session = self.start(Some("background")).await;
         self.until_status(&session.id, ChatStatus::Done)
             .await
@@ -2736,7 +2736,7 @@ impl Harness {
     }
 
     /// Any line lets the fake go on; this one changes nothing that matters.
-    fn nudge(&self, id: &str) {
+    pub(super) fn nudge(&self, id: &str) {
         self.agents.chat.set_mode(id, ChatMode::Auto).unwrap();
     }
 }
