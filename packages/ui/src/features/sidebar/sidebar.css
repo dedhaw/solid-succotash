@@ -62,13 +62,76 @@
   list-style: none;
 }
 
-/* Workspaces can be many. The list stops growing and scrolls, so Terminals
-   and Browsers below it stay in view. */
+/* The lists share the tray's height, and Workspaces is the one that gives:
+   it takes all the room the lists below it leave, and scrolls inside that.
+   It gives way only down to 55% of the tray (or to its own rows, when they
+   are fewer: --sb-ws-need, which SidebarContents.tsx measures); past that
+   the lists below run off the tray's end and the tray scrolls as a whole. */
+.sb-lists {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.sb-tools {
+  flex: none;
+}
+
+.sb-ws-sec {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: min(var(--sb-ws-need, 0px), 55%);
+}
+
+.sb-ws-scroll {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .sb-ws-list {
-  max-height: 40vh;
+  flex: 0 1 auto;
+  min-height: 0;
   overflow: hidden auto;
+  /* A row reached with the keyboard stops clear of the fades (.sb-more). */
+  scroll-padding-block: 30px;
   scrollbar-width: thin;
   scrollbar-color: var(--bg-active) transparent;
+}
+
+/* More workspaces out of sight: the list's edge fades into the tray and a
+   chevron points that way. Gone at the list's end. */
+.sb-more {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  height: 30px;
+  color: var(--text-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--fast) ease;
+}
+
+.sb-more-above {
+  top: 0;
+  align-items: flex-start;
+  background: linear-gradient(to top, transparent, var(--tray) 85%);
+}
+
+.sb-more-below {
+  bottom: 0;
+  align-items: flex-end;
+  background: linear-gradient(to bottom, transparent, var(--tray) 85%);
+}
+
+.sb-ws-scroll[data-more-above] > .sb-more-above,
+.sb-ws-scroll[data-more-below] > .sb-more-below {
+  opacity: 1;
 }
 
 .sb-label {
@@ -94,6 +157,11 @@
 
 .sb-head-empty .sb-label {
   opacity: 0.55;
+}
+
+/* And takes less room, which the Workspaces list gets. */
+.sb-tools > .sb-head-empty {
+  padding-top: 2px;
 }
 
 /* The first heading has no list above it to keep clear of. */

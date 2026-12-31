@@ -11,7 +11,7 @@
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
  * hover actions slide in over the row's right edge.
  */
-import { GitBranchPlus } from "lucide-react";
+import { ChevronDown, ChevronUp, GitBranchPlus } from "lucide-react";
 import {
   type ComponentType,
   type CSSProperties,
@@ -506,6 +506,22 @@ function DraftRow({
   );
 }
 
+/**
+ * Whether a scrolling list has rows out of sight above and below what it
+ * shows. Two pixels of slack: sizes are rounded, and a list at its end must
+ * not say there is more.
+ */
+export function scrollHints(list: {
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+}): { above: boolean; below: boolean } {
+  return {
+    above: list.scrollTop > 2,
+    below: list.scrollHeight - list.clientHeight - list.scrollTop > 2,
+  };
+}
+
 /** The Workspaces list, with the highlight that slides to the selected row. */
 function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
   const workspaceId = useWorkspace((state) => state.workspaceId);
@@ -566,32 +582,70 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     state.frame = requestAnimationFrame(tick);
   }, [place]);
 
+  // The list scrolls inside the section, which is as tall as the tray lets
+  // it be (sidebar.css). Two things CSS cannot know: whether rows are out of
+  // sight (the fades and chevrons), and how tall all the rows are together
+  // (the section gives way to the lists below it only down to that, or to
+  // its share of the tray).
+  const scroller = useRef<HTMLUListElement>(null);
+  const measure = useCallback(() => {
+    const list = scroller.current;
+    const wrap = list?.parentElement;
+    if (!list || !wrap) return;
+    const { above, below } = scrollHints(list);
+    wrap.toggleAttribute("data-more-above", above);
+    wrap.toggleAttribute("data-more-below", below);
+    const section = wrap.parentElement;
+    if (!section) return;
+    // Where the list starts, not the section's height less the list's: that
+    // height follows from this number, so it would only ever grow.
+    const head = wrap.offsetTop - section.offsetTop;
+    section.style.setProperty("--sb-ws-need", `${head + list.scrollHeight + 1}px`);
+  }, []);
+
   const before = useRef<Presence<Workspace>[] | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the selection and every row change move the highlight
   useLayoutEffect(() => {
+    measure();
     const previous = before.current;
     before.current = rows;
     if (previous === null) snap();
     else if (!sameRows(previous, rows) && !reducedMotion()) follow();
     else if (following.current.frame === 0) place();
-  }, [rows, workspaceId, names, now, follow, place, snap]);
+  }, [rows, workspaceId, names, now, follow, place, snap, measure]);
 
   // A row grows or shrinks by itself too: its worktrees nested under it come
   // and go, and its "Add worktree" field opens. The highlight follows.
   const observer = useRef<ResizeObserver | null>(null);
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
+    // A frame later: measuring can resize the list, which is observed too, and
+    // the browser reports that as an error ("ResizeObserver loop").
+    let frame = 0;
+    const remeasure = () => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
     const watching = new ResizeObserver(() => {
+      remeasure();
       if (!reducedMotion()) follow();
       else if (following.current.frame === 0) place();
     });
     observer.current = watching;
     for (const element of elements.current.values()) watching.observe(element);
+    // The list's own box changes with the tray and with the lists below it.
+    const boxed = new ResizeObserver(remeasure);
+    if (scroller.current) boxed.observe(scroller.current);
     return () => {
       watching.disconnect();
+      boxed.disconnect();
+      cancelAnimationFrame(frame);
       observer.current = null;
     };
-  }, [follow, place]);
+  }, [follow, place, measure]);
 
   useEffect(() => {
     const state = following.current;
@@ -615,47 +669,56 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
 
   let live = 0;
   return (
-    <ul className="sb-list sb-ws-list">
-      <li className="sb-hl" ref={highlight} aria-hidden="true" />
-      {rows.map((row, position) => {
-        const workspace = row.item;
-        const index = row.leaving ? -1 : live++;
-        const rowRef = (element: HTMLLIElement | null) => {
-          const before = elements.current.get(workspace.id);
-          if (before && before !== element) observer.current?.unobserve(before);
-          if (element) {
-            elements.current.set(workspace.id, element);
-            observer.current?.observe(element);
-          } else elements.current.delete(workspace.id);
-        };
-        if (workspace.draft) {
+    <div className="sb-ws-scroll">
+      <ul className="sb-list sb-ws-list" ref={scroller} onScroll={measure}>
+        <li className="sb-hl" ref={highlight} aria-hidden="true" />
+        {rows.map((row, position) => {
+          const workspace = row.item;
+          const index = row.leaving ? -1 : live++;
+          const rowRef = (element: HTMLLIElement | null) => {
+            const before = elements.current.get(workspace.id);
+            if (before && before !== element) observer.current?.unobserve(before);
+            if (element) {
+              elements.current.set(workspace.id, element);
+              observer.current?.observe(element);
+            } else elements.current.delete(workspace.id);
+          };
+          if (workspace.draft) {
+            return (
+              <DraftRow
+                key={workspace.id}
+                row={row}
+                index={index}
+                at={1 + position}
+                harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+                now={now}
+                rowRef={rowRef}
+              />
+            );
+          }
           return (
-            <DraftRow
+            <WorkspaceRow
               key={workspace.id}
               row={row}
               index={index}
               at={1 + position}
               harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+              opener={workspace.opener ? (names[workspace.opener] ?? workspace.opener) : null}
               now={now}
+              reveal={reveal}
               rowRef={rowRef}
             />
           );
-        }
-        return (
-          <WorkspaceRow
-            key={workspace.id}
-            row={row}
-            index={index}
-            at={1 + position}
-            harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
-            opener={workspace.opener ? (names[workspace.opener] ?? workspace.opener) : null}
-            now={now}
-            reveal={reveal}
-            rowRef={rowRef}
-          />
-        );
-      })}
-    </ul>
+        })}
+      </ul>
+      {/* Shown while rows are out of sight that way (data-more-above, -below). */}
+      <span className="sb-more sb-more-above" aria-hidden="true">
+        <ChevronUp size={12} />
+      </span>
+      <span className="sb-more sb-more-below" aria-hidden="true">
+        <ChevronDown size={12} />
+      </span>
+    </div>
   );
 }
 
@@ -886,7 +949,7 @@ function ToolList({
   const openTab = useWorkspace((state) => state.openTab);
 
   return (
-    <section aria-label={title}>
+    <section className="sb-tools" aria-label={title}>
       <div
         className={
           rows.some((row) => !row.leaving) ? "sb-item sb-head" : "sb-item sb-head sb-head-empty"
@@ -974,7 +1037,7 @@ function Lists() {
   useCommands(commands);
   return (
     <>
-      <section aria-label="Workspaces">
+      <section className="sb-ws-sec" aria-label="Workspaces">
         <div className="sb-item sb-head sb-head-first" style={order(0)}>
           <h2 className="sb-label">Workspaces</h2>
           <button
