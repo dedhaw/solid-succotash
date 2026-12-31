@@ -94,6 +94,16 @@ describe("applyChatEvent", () => {
     expect(chat.applyChatEvent(state, event("item", null))).toBe(state);
   });
 
+  it("keeps its items over a kind of event it does not know", () => {
+    const state = transcript();
+    const after = chat.applyChatEvent(
+      state,
+      event("hologram", { session_id: "c1", seq: 3, item: answer }),
+    );
+    expect(after.items).toEqual([user]);
+    expect(after.session.status).toBe("working");
+  });
+
   it("is working from a new message of the user on, before the daemon says so", () => {
     const idle = transcript({ status: "idle" });
     const next: ChatItem = { id: "i9", at_ms: 9, type: "user", text: "And the tests" };
@@ -423,6 +433,26 @@ describe("watchChats when a request for the list fails", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("forgets the list at once when the window talks to another daemon", async () => {
+    api.mockResolvedValueOnce([session()]);
+    const seen: ChatSession[][] = [];
+    const stop = chat.watchChats((sessions) => seen.push(sessions));
+    await settle();
+    expect(ids(seen.at(-1))).toEqual(["c1"]);
+
+    api.mockResolvedValueOnce([session({ id: "theirs" })]);
+    chat.reloadChats();
+    // One that joins before the answer is not handed the old daemon's chats.
+    expect(chat.knownChats()).toBeNull();
+    const joined = vi.fn();
+    const leave = chat.watchChats(joined);
+    await settle();
+    expect(ids(seen.at(-1))).toEqual(["theirs"]);
+    expect(joined).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ id: "theirs" })]);
+    leave();
+    stop();
   });
 
   it("does not hand back a chat its own route said is gone", async () => {
