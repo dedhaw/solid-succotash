@@ -1546,7 +1546,19 @@ mod tests {
     #[tokio::test]
     async fn a_config_that_cannot_be_read_in_time_says_nothing_about_a_branch() {
         let tmp = tempfile::tempdir().unwrap();
-        let config = Config::read(tmp.path(), Duration::ZERO).await;
+        let dir = tmp.path();
+        for args in [
+            &["init", "--quiet"][..],
+            &["config", "remote.origin.url", "https://github.com/o/r"],
+            &["config", "branch.main.remote", "origin"],
+        ] {
+            git::run(dir, args).await.unwrap();
+        }
+        let config = Config::read(dir, Duration::from_secs(30)).await;
+        assert_ne!(config.pushes("main"), Pushes::default());
+
+        crate::worktrees::tests::get_git_stuck(dir);
+        let config = Config::read(dir, Duration::from_millis(50)).await;
         assert_eq!(config.pushes("main"), Pushes::default());
     }
 }

@@ -42,6 +42,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// Makes every later git command in the repository at `dir` hang: its config
+/// includes a pipe that nobody writes to. Stands in for a dead network mount.
+pub(super) fn get_git_stuck(dir: &Path) {
+    let pipe = dir.join(".git/stuck");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    git(dir, &["config", "include.path", pipe.to_str().unwrap()]);
+}
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     /// Canonical, because git reports canonical paths.
@@ -977,13 +986,15 @@ async fn repositories_registered_earlier_are_watched_from_the_start() {
     );
     // Its first look: what is already there is not news.
     let seen = restarted.inner.seen(&repo.id);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // The limit only stops a test that will never get there: starting to
+    // watch folders can take seconds on a busy Mac.
+    tokio::time::timeout(Duration::from_secs(60), async {
         while seen.lock().await.is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("a first look within 5s");
+    .expect("a first look");
     // Only the list itself is published, for whoever remembers paths.
     let listed = events.try_recv().unwrap();
     assert_eq!(listed.kind, "listed");
@@ -1488,11 +1499,11 @@ async fn a_stuck_gh_is_stopped_and_is_a_reason_not_an_error() {
 #[tokio::test]
 async fn a_repository_git_is_stuck_in_is_unavailable_without_asking_gh() {
     let mut fx = Fixture::new();
-    let (_dir, repo) = fx.registered("alpha").await;
-    // No time at all stands in for a `git worktree list` that hangs.
+    let (dir, repo) = fx.registered("alpha").await;
     let gh = FakeGh::install_with(&mut fx, "[]", "[]", |options| {
-        options.git_timeout = Duration::ZERO;
+        options.git_timeout = Duration::from_millis(50);
     });
+    get_git_stuck(&dir);
     let found = pulls_of(&fx, &repo, false).await;
     assert!(found.pulls.is_empty());
     assert_eq!(
@@ -1703,8 +1714,8 @@ async fn a_worktree_whose_changes_cannot_be_read_in_time_counts_as_clean() {
     let dir = fx.repo("alpha");
     std::fs::write(dir.join("untracked.txt"), "new\n").unwrap();
     assert!(is_dirty(&dir, DIRTY_LIMIT).await);
-    // No time at all stands in for a `git status` that hangs.
-    assert!(!is_dirty(&dir, Duration::ZERO).await);
+    get_git_stuck(&dir);
+    assert!(!is_dirty(&dir, Duration::from_millis(50)).await);
 }
 
 // ---------------------------------------------------------------------------
