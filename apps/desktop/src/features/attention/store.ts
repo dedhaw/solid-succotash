@@ -1,6 +1,6 @@
 /**
- * What needs a person: every unanswered permission request of every chat
- * session the daemon reports, across all repositories.
+ * What needs a person: every unanswered permission request and every
+ * unanswered question of every chat session the daemon reports, across all repositories.
  *
  * There is one source: the daemon's chat sessions (`watchChats`), kept here by
  * `useAttentionSync`. The bell, its list and the system notification are all
@@ -19,6 +19,8 @@ export interface AttentionItem {
   sessionId: string;
   /** Null when the agent waits without a permission request: nothing to allow or deny. */
   requestId: string | null;
+  /** The agent asks the person to choose: answered in the chat. `target` is the question. */
+  question?: true;
   /** The chat's title: the task. */
   title: string;
   /** Provider id. */
@@ -73,7 +75,20 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
         at: request.at_ms,
       });
     }
-    if (chat.pending.length === 0 && chat.status === "needs") {
+    // Missing from a daemon older than questions.
+    const questions = chat.questions ?? [];
+    for (const asked of questions) {
+      items.push({
+        ...base,
+        key: `${chat.id}:${asked.request_id}`,
+        requestId: null,
+        question: true,
+        kind: null,
+        target: asked.questions[0]?.question ?? null,
+        at: asked.at_ms,
+      });
+    }
+    if (chat.pending.length === 0 && questions.length === 0 && chat.status === "needs") {
       items.push({
         ...base,
         key: `${chat.id}:needs`,
@@ -116,8 +131,9 @@ const VERBS: Record<ToolKind, string> = {
   other: "use",
 };
 
-/** "wants approval to run", to go before the target; "needs you" when there is no request. */
-export function wants(item: Pick<AttentionItem, "kind" | "requestId">): string {
+/** "wants approval to run" or "asks", to go before the target; "needs you" when there is neither. */
+export function wants(item: Pick<AttentionItem, "kind" | "requestId" | "question">): string {
+  if (item.question) return "asks";
   if (item.requestId === null) return "needs you";
   return `wants approval to ${VERBS[item.kind ?? "other"] ?? "use"}`;
 }

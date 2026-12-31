@@ -9,7 +9,7 @@
  *     // view.items goes to <Transcript>; mainItems(items) is the chat itself.
  */
 import { create } from "zustand";
-import type { ChatItem, SubagentItem } from "./chat";
+import type { ChatItem, SubagentItem, ToolItem } from "./chat";
 
 interface SubagentViewState {
   /** The sub-agent on show, by chat id: the id of its `subagent` item. */
@@ -49,6 +49,24 @@ export interface SubagentView {
   items: ChatItem[];
 }
 
+/**
+ * An item as the sub-agent's own view has it: by the agent on show, so a
+ * plain row. The same object each time, so a row is not drawn again for it.
+ */
+const owned = new WeakMap<ChatItem, ChatItem>();
+function own(item: ToolItem | SubagentItem): ChatItem {
+  let mine = owned.get(item);
+  if (!mine) {
+    if (item.type === "tool") mine = { ...item, subagent: null };
+    else {
+      const { subagent: _, ...rest } = item;
+      mine = rest;
+    }
+    owned.set(item, mine);
+  }
+  return mine;
+}
+
 /** The transcript of one sub-agent. Null when the chat no longer has its item. */
 export function subagentView(items: ChatItem[], id: string): SubagentView | null {
   const agent = items.find((item) => item.id === id);
@@ -56,17 +74,22 @@ export function subagentView(items: ChatItem[], id: string): SubagentView | null
   const out: ChatItem[] = [];
   const prompt = agent.prompt?.trim() || agent.description?.trim();
   if (prompt) out.push({ id: `${id}:task`, at_ms: agent.at_ms, type: "user", text: prompt });
+  /** The sub-agent, and those it started, and those they started. */
+  const inside = new Set([id]);
   for (const [index, item] of items.entries()) {
     if (item.type === "assistant" && item.subagent === id) out.push(item);
-    // Its own calls are plain rows here, not rows under a sub-agent.
-    else if (item.type === "tool" && item.subagent === id) out.push({ ...item, subagent: null });
-    else if (item.type === "permission") {
+    else if (item.type === "tool" || item.type === "subagent") {
+      if (!item.subagent || !inside.has(item.subagent)) continue;
+      if (item.type === "subagent") inside.add(item.id);
+      // Its own calls are plain rows here; those of a sub-agent it started stay under that one.
+      out.push(item.subagent === id ? own(item) : item);
+    } else if (item.type === "permission") {
       // A request follows the call it is about: the nearest one for the same thing.
       for (let at = index - 1; at >= 0; at -= 1) {
         const call = items[at];
         if (call?.type !== "tool" || call.tool !== item.tool || call.target !== item.target)
           continue;
-        if (call.subagent === id) out.push(item);
+        if (call.subagent && inside.has(call.subagent)) out.push(item);
         break;
       }
     }

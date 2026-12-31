@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem, PermissionItem, SubagentItem, ToolItem } from "./chat";
-import { blocks, fold, stripCd, summarize, toolLabel, type Unit } from "./tools";
+import {
+  agentStats,
+  blocks,
+  fold,
+  formatTokens,
+  stripAnsi,
+  stripCd,
+  summarize,
+  toolLabel,
+  toolName,
+  type Unit,
+} from "./tools";
 
 const tool = (id: string, more: Partial<ToolItem> = {}): ToolItem => ({
   id,
@@ -122,9 +133,68 @@ describe("toolLabel", () => {
       command: null,
       title: "cd.md",
     });
-    expect(toolLabel(tool("t", { tool: "mcp__x__y", kind: "other", target: null })).text).toBe(
-      "mcp__x__y",
+    expect(toolLabel(tool("t", { tool: "Skill", kind: "other", target: null })).text).toBe("Skill");
+  });
+
+  it("says what a tool without a target was given", () => {
+    const other = (name: string, summary?: string) =>
+      toolLabel(tool("t", { tool: name, kind: "other", target: null, summary: summary ?? null }));
+    expect(other("Skill", "review")).toMatchObject({
+      text: "Skill · review",
+      described: false,
+      title: "Skill: review",
+    });
+    expect(other("mcp__github__create_issue")).toMatchObject({
+      text: "github · create_issue",
+      title: "mcp__github__create_issue",
+    });
+    expect(other("mcp__github__create_issue", "Fix it").text).toBe(
+      "github · create_issue · Fix it",
     );
+  });
+});
+
+describe("toolName", () => {
+  it("makes an MCP tool's name readable and leaves others alone", () => {
+    expect(toolName("mcp__claude_ai_Mail__send__now")).toBe("claude_ai_Mail · send__now");
+    expect(toolName("mcp__broken")).toBe("mcp__broken");
+    expect(toolName("TodoWrite")).toBe("TodoWrite");
+  });
+});
+
+describe("stripAnsi", () => {
+  it("takes out colours, cursor moves, titles and links", () => {
+    expect(stripAnsi("\u001b[1;31mFAIL\u001b[0m a.test.ts\u001b[2K")).toBe("FAIL a.test.ts");
+    expect(
+      stripAnsi("\u001b]0;title\u0007ok \u001b]8;;http://x\u001b\\link\u001b]8;;\u001b\\"),
+    ).toBe("ok link");
+    expect(stripAnsi("\u001b(Bplain\u001b7")).toBe("plain");
+  });
+
+  it("leaves plain text, brackets included, and evens out line ends", () => {
+    expect(stripAnsi("a[0m] = [31]\r\nb\rc\n")).toBe("a[0m] = [31]\nb\nc\n");
+  });
+});
+
+describe("agentStats", () => {
+  it("says what is known of a sub-agent's run", () => {
+    expect(agentStats({ tool_uses: 12, tokens: 18_400, duration_ms: 62_000 })).toBe(
+      "12 tool uses · 18.4k tokens · 1m 02s",
+    );
+    expect(agentStats({ tool_uses: 1, duration_ms: 3_900_000 })).toBe("1 tool use · 1h 05m");
+    expect(agentStats({ tokens: 0, duration_ms: 900 })).toBe("0 tokens · 1s");
+    expect(agentStats({})).toBeNull();
+  });
+
+  it("keeps counts of tokens short", () => {
+    expect([999, 1000, 18_000, 999_949, 999_950, 2_340_000].map(formatTokens)).toEqual([
+      "999",
+      "1k",
+      "18k",
+      "999.9k",
+      "1M",
+      "2.3M",
+    ]);
   });
 });
 
@@ -181,6 +251,25 @@ describe("blocks", () => {
     expect(ids(first.units[0]?.children ?? [])).toEqual(["a", "p", "c"]);
     expect(ids(first.units[1]?.children ?? [])).toEqual(["b"]);
     expect(ids(last.units)).toEqual(["late"]);
+  });
+});
+
+describe("blocks, with a sub-agent started by a sub-agent", () => {
+  it("nests it under the one that started it, with its own calls", () => {
+    const inner = { ...agent("g2", "running"), subagent: "g1" };
+    const [run] = blocks([
+      agent("g1", "running"),
+      tool("a", { subagent: "g1" }),
+      inner,
+      tool("b", { subagent: "g2" }),
+      tool("mine"),
+    ]);
+    if (run?.type !== "run") throw new Error("expected a run");
+    expect(ids(run.units)).toEqual(["g1", "mine"]);
+    expect(ids(run.units[0]?.children ?? [])).toEqual(["a", "g2"]);
+    expect(ids(run.units[0]?.children[1]?.children ?? [])).toEqual(["b"]);
+    // Folded, it counts as part of the one that started it.
+    expect(summarize(run.units).text).toBe("Ran 1 agent, ran 1 command");
   });
 });
 

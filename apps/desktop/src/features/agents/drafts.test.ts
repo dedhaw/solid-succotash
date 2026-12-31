@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   draftKey,
   draftOf,
+  dropEdit,
   dropTabDrafts,
   EMPTY_DRAFT,
   editDraft,
   moveDraft,
   queuedMessage,
   resetDrafts,
+  saveEdit,
   useDrafts,
 } from "./drafts";
 
@@ -77,5 +79,42 @@ describe("a draft", () => {
     moveDraft("t1", "/code/app", "/code/app-cart");
     expect(draftOf(cart).text).toBe("and the totals");
     expect(draftOf(main).text).toBe("for main");
+  });
+});
+
+describe("changing a queued message", () => {
+  const key = draftKey("t1", "w1");
+  const one = { id: 1, text: "One" };
+  const two = { id: 2, text: "Two" };
+  const editingTwo = {
+    text: "Two more",
+    queue: [one, two],
+    held: false,
+    editing: { id: 2, typed: "half" },
+  };
+
+  it("saves the change in place, and gives the text bar back what was typed", () => {
+    expect(saveEdit(editingTwo)).toEqual({
+      text: "half",
+      queue: [one, { id: 2, text: "Two more" }],
+      held: false,
+      editing: null,
+    });
+  });
+
+  it("takes an emptied message out of the queue", () => {
+    expect(saveEdit({ ...editingTwo, text: "  " }).queue).toEqual([one]);
+  });
+
+  it("drops the change", () => {
+    expect(dropEdit(editingTwo)).toMatchObject({ text: "half", queue: [one, two], editing: null });
+  });
+
+  it("forgets a change whose message left the queue, and keeps no empty editing", () => {
+    editDraft(key, () => editingTwo);
+    editDraft(key, (draft) => ({ ...draft, queue: [one] }));
+    expect(draftOf(key)).toEqual({ text: "half", queue: [one], held: false });
+    editDraft(key, (draft) => saveEdit({ ...draft, editing: { id: 1, typed: "" } }));
+    expect("editing" in draftOf(key)).toBe(false);
   });
 });

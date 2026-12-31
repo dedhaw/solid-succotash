@@ -26,7 +26,7 @@ export const CHAT_TOPIC = "agent_chat";
 /**
  * - `idle`: nothing asked yet, or the last turn was interrupted or stopped
  * - `working`: the agent is working on a turn
- * - `needs`: it waits for a person; `ChatSession.pending` says for what
+ * - `needs`: it waits for a person; `ChatSession.pending` and `questions` say for what
  * - `done`: the last turn finished and its answer is in the transcript
  * - `failed`: the last turn ended in an error, or the agent's process died
  */
@@ -241,7 +241,7 @@ export type QuestionStatus = "pending" | "answered" | "cancelled";
 
 /**
  * The agent asks the person to choose. Answer with `answerQuestion` while
- * `pending`. Only a daemon whose question tool is switched on sends these.
+ * `pending`: the agent's turn waits for it.
  */
 export interface QuestionItem extends ItemBase {
   type: "question";

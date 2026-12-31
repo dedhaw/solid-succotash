@@ -297,3 +297,243 @@ describe("an opened command", () => {
     expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 });
+
+describe("a row that opens to what happened", () => {
+  const RED = "\u001b[31m";
+  const outputs = () => [...document.querySelectorAll(".ag-out-text")].map((e) => e.textContent);
+
+  it("shows a command and, under it, what it printed", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    show([tool("a", { target: "npm test", output: `${RED}2 passed\u001b[0m\n` })], true);
+    expect(rows()).toEqual(["Ran...npm test"]);
+    expect(outputs()).toEqual([]);
+
+    const row = screen.getByRole("button", { name: "npm test" });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    await user.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect([...document.querySelectorAll(".ag-cmd-text")].map((e) => e.textContent)).toEqual([
+      "npm test",
+      "2 passed\n",
+    ]);
+    await user.click(screen.getByRole("button", { name: "Copy output" }));
+    expect(writeText).toHaveBeenCalledWith("2 passed\n");
+    await user.click(row);
+    expect(document.querySelector(".ag-cmd")).toBeNull();
+  });
+
+  it("shows an edit's diff from its arrow; the path still opens the file", async () => {
+    const user = userEvent.setup();
+    openInEditor.mockClear();
+    show(
+      [
+        tool("a", {
+          tool: "Edit",
+          kind: "edit",
+          target: "lib/a.ts",
+          added: 1,
+          removed: 1,
+          diff: [{ old_start: 3, new_start: 3, lines: ["-old", "+new"] }],
+          diff_truncated: true,
+        }),
+      ],
+      true,
+      undefined,
+      "/repo/wt",
+    );
+    expect(rows()).toEqual(["Edited...lib/a.ts+1 −1"]);
+    const arrow = screen.getByRole("button", { name: "Changes to lib/a.ts" });
+    await user.click(arrow);
+    expect(arrow).toHaveAttribute("aria-expanded", "true");
+    expect(document.querySelector(".ag-diff-add")).toHaveTextContent("+new");
+    expect(document.querySelector(".ag-diff-more")).toBeInTheDocument();
+    expect(openInEditor).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "lib/a.ts" }));
+    expect(openInEditor).toHaveBeenCalledWith("/repo/wt", "lib/a.ts");
+  });
+
+  it("shows a search's hits, and says where it looked", async () => {
+    const user = userEvent.setup();
+    show(
+      [tool("a", { kind: "search", target: "login", summary: "in src, *.ts", output: "src/a.ts" })],
+      true,
+    );
+    expect(rows()).toEqual(["Searched...loginin src, *.ts"]);
+    await user.click(screen.getByRole("button", { name: "login" }));
+    expect(outputs()).toEqual(["src/a.ts"]);
+  });
+
+  it("says what a tool without a target did, and stays plain with nothing to show", () => {
+    show([tool("a", { tool: "Skill", kind: "other", target: null, summary: "review" })], true);
+    expect(rows()).toEqual(["Used...Skill · review"]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("a call that failed", () => {
+  const failed = tool("a", { target: "npm test", status: "failed", output: "1 failed" });
+  const peek = () => document.querySelector(".ag-peek");
+  const draw = (items: ChatItem[]) => {
+    const block = blocks(items)[0];
+    if (block?.type !== "run") throw new Error("expected a run");
+    return (
+      <div>
+        {runRows({
+          units: block.units,
+          active: true,
+          isFresh: () => false,
+          permission: () => null,
+        })}
+      </div>
+    );
+  };
+
+  it("opens by itself to a few lines when it is the newest, and only once", async () => {
+    const user = userEvent.setup();
+    const view = render(draw([{ ...failed, status: "running", output: null }]));
+    expect(peek()).toBeNull();
+    view.rerender(draw([failed]));
+    expect(peek()).toHaveTextContent("1 failed");
+    // The reason alone: the row already says the command.
+    expect(document.querySelectorAll(".ag-cmd")).toHaveLength(1);
+
+    const row = screen.getByRole("button", { name: "npm test" });
+    await user.click(row);
+    expect(peek()).toBeNull();
+    view.rerender(draw([{ ...failed }]));
+    expect(document.querySelector(".ag-out")).toBeNull();
+    // Opened by hand, it shows all.
+    await user.click(row);
+    expect(document.querySelectorAll(".ag-cmd")).toHaveLength(2);
+    expect(peek()).toBeNull();
+  });
+
+  it("stays open when the next call starts, so nothing above moves back", () => {
+    const view = render(draw([failed]));
+    view.rerender(draw([failed, tool("b", { status: "running" })]));
+    expect(peek()).toHaveTextContent("1 failed");
+  });
+
+  it("stays shut when it is not the newest or a sub-agent made it", () => {
+    const { unmount } = show([failed, tool("b", { status: "running" })]);
+    expect(peek()).toBeNull();
+    unmount();
+    show([agent("g", "running"), { ...failed, subagent: "g" }]);
+    expect(peek()).toBeNull();
+  });
+
+  it("says why when the fold it is in is opened", async () => {
+    const user = userEvent.setup();
+    show([failed, tool("b", { output: "fine" })], true);
+    expect(peek()).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Ran 2 commands/ }));
+    expect(peek()).toHaveTextContent("1 failed");
+    // What went well stays shut.
+    expect(document.querySelectorAll(".ag-out")).toHaveLength(1);
+  });
+});
+
+describe("a command in the background", () => {
+  it("says so while it runs, without the look of a call the agent waits for", () => {
+    show([tool("a", { target: "npm run dev", status: "running", background: true })], true);
+    expect(rows()).toEqual(["Running in the background:...npm run dev"]);
+    const row = document.querySelector(".ag-tool");
+    expect(row).toHaveClass("ag-behind");
+    expect(row).not.toHaveClass("ag-live");
+  });
+
+  it("says so for a described command too, and how it ended", () => {
+    const dev = { target: "npm run dev", description: "Start the server", background: true };
+    const { unmount } = show([tool("a", { ...dev, status: "running" })], true);
+    expect(rows()).toEqual(["Running in the background:...Start the server"]);
+    unmount();
+    show([tool("a", { ...dev, output: "Completed (exit code 0)" })], true);
+    expect(rows()).toEqual(["Start the serverCompleted (exit code 0)..."]);
+  });
+});
+
+describe("a sub-agent's detail", () => {
+  const detail = () => document.querySelector(".ag-detail");
+
+  it("has the task and what it does now, then its numbers and its report", async () => {
+    const user = userEvent.setup();
+    const onAgent = vi.fn();
+    const running: SubagentItem = {
+      ...agent("g", "running"),
+      prompt: "Find every caller",
+      activity: "Running rg",
+      tool_uses: 3,
+    };
+    const block = (item: SubagentItem) => {
+      const run = blocks([item])[0];
+      if (run?.type !== "run") throw new Error("expected a run");
+      return (
+        <div>
+          {runRows({
+            units: run.units,
+            active: true,
+            isFresh: () => false,
+            permission: () => null,
+            onAgent,
+          })}
+        </div>
+      );
+    };
+    const view = render(block(running));
+    const arrow = screen.getByRole("button", { name: "Details of Explore: Find the callers" });
+    await user.click(arrow);
+    expect(arrow).toHaveAttribute("aria-expanded", "true");
+    expect(onAgent).not.toHaveBeenCalled();
+    expect([...(detail()?.children ?? [])].map((e) => e.textContent)).toEqual([
+      "Find every caller",
+      "Running rg",
+    ]);
+
+    view.rerender(
+      block({
+        ...running,
+        status: "done",
+        tool_uses: 12,
+        tokens: 18_400,
+        duration_ms: 62_000,
+        result: "**Two** callers.",
+      }),
+    );
+    expect([...(detail()?.children ?? [])].map((e) => e.textContent)).toEqual([
+      "Find every caller",
+      "12 tool uses · 18.4k tokens · 1m 02s",
+      "Two callers.",
+    ]);
+    expect(screen.getByText("Two").tagName).toBe("STRONG");
+
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    expect(onAgent).toHaveBeenCalledWith("g");
+  });
+
+  it("is marked when it runs in the background", () => {
+    show([{ ...agent("g", "running"), background: true }]);
+    expect(rows()).toEqual(["ExploreFind the callersin the background"]);
+    expect(document.querySelector(".ag-tool")).not.toHaveClass("ag-live");
+  });
+
+  it("sits under the sub-agent that started it, one step further in", () => {
+    show([
+      agent("g", "running"),
+      { ...agent("h", "running"), name: "Inner", subagent: "g" },
+      tool("a", { status: "running", subagent: "h" }),
+      tool("b", { target: "pwd", status: "running" }),
+    ]);
+    const depths = [...document.querySelectorAll<HTMLElement>(".ag-tool")].map((row) => [
+      row.querySelector(".ag-what")?.previousElementSibling?.textContent,
+      row.style.getPropertyValue("--ag-depth"),
+    ]);
+    expect(depths).toEqual([
+      ["Explore...", "0"],
+      ["Inner...", "1"],
+      ["Running...", "2"],
+      ["Running...", "0"],
+    ]);
+  });
+});

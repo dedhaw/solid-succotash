@@ -57,7 +57,8 @@
 //!   `AskUserQuestion` with `input.questions`. It is answered by allowing it
 //!   with `updatedInput`: the input plus `answers`, from each question's text
 //!   to a label, or to a list of labels where several may be chosen (checked
-//!   for both). The tool is off unless [`ASK_USER_QUESTION_ENABLED`].
+//!   for both, also with words that are no label), or by denying it when it
+//!   was dismissed (checked). See [`ASK_USER_QUESTION_ENABLED`].
 //! - What runs beside the agent is a task, told in `system` lines by the
 //!   `tool_use_id` of the call that started it: `task_started`,
 //!   `task_progress` (a sub-agent's `description` and `usage`) and
@@ -147,13 +148,13 @@ const MAX_FOREIGN_NAME_CHARS: usize = 60;
 /// Whether the agent may ask the person a question with choices to pick from
 /// (Claude Code's `AskUserQuestion` tool).
 ///
-/// The daemon can carry such a question and its answer: a `question` item,
+/// The daemon carries such a question and its answer: a `question` item,
 /// `ChatSession::questions`, `POST /chats/{id}/questions/{request_id}`. The
-/// chat view cannot show one yet, and a question nobody can answer would
-/// hang the chat, so until it can the tool stays switched off
-/// (`--disallowed-tools AskUserQuestion`) and the agent asks in plain text.
-/// Set this to `true` together with the interface that answers.
-pub const ASK_USER_QUESTION_ENABLED: bool = false;
+/// chat view draws it as a card that answers or skips it (`Question.tsx`). A
+/// question nobody can answer would hang the turn: an interface without such
+/// a card needs this `false`, which switches the tool off
+/// (`--disallowed-tools AskUserQuestion`), and the agent asks in plain text.
+pub const ASK_USER_QUESTION_ENABLED: bool = true;
 
 /// Id of the request [`ChatCodec::hello`] sends.
 const HELLO_REQUEST: &str = "hello-1";
@@ -3697,12 +3698,13 @@ mod tests {
     // The lines below are as Claude Code 2.1.352 printed them, cut short.
 
     #[test]
-    fn the_question_tool_is_off_until_the_app_can_show_a_question() {
+    fn the_agent_may_ask_questions_unless_the_tool_is_switched_off() {
         let off = chat_args(false);
         let at = off.iter().position(|arg| arg == "--disallowed-tools");
         assert_eq!(off[at.unwrap() + 1], "AskUserQuestion");
         assert!(!chat_args(true).iter().any(|arg| arg.contains("AskUser")));
-        assert_eq!(ClaudeAdapter.args(), chat_args(ASK_USER_QUESTION_ENABLED));
+        // The chat view has a card that answers them.
+        assert_eq!(ClaudeAdapter.args(), chat_args(true));
     }
 
     #[test]
