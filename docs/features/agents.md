@@ -1574,6 +1574,19 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   latest" button floats over the bottom of the transcript, clear of the
   Environment tray; it reads "Needs your answer", in the accent colour, when
   the card of a pending request or question is further down than what is on screen.
+  - **A long chat** (`useEarlier.ts`): a chat opens with its newest 200
+    blocks in the page (a block is a message, a card, or a run of tool
+    calls). Earlier ones come in above them, 100 at a time, as the reader
+    scrolls up to within 1200px of the first, or presses "Show earlier
+    messages" at the top. What the reader sees stays where it is: the row
+    that was first is measured before and after, and the scroll position
+    corrected before the paint, because the app's web view (WebKit) does no
+    scroll anchoring. For the same reason rows must not change height as they
+    come into view (`content-visibility: auto`). What is drawn stays drawn
+    until the chat is opened again, so an opened row, a selection and the
+    reader's place are never lost to new messages. A request or question that
+    waits for an answer is always in the page, with all that follows it.
+    Copying or selecting everything takes what is drawn.
   - **The end of a turn** (`turnSummary`, `usage.ts`): "Done · 1m 12s · 18.4k
     tokens · $0.0025", from the `result` item's `duration_ms`,
     `output_tokens` and `cost_usd`, each only when it is there (and not 0);

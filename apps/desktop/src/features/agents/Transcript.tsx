@@ -23,6 +23,7 @@ import { type AnswerQuestion, QuestionRow } from "./Question";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
 import { activityText, turnSummary, whenText } from "./usage";
+import { useEarlier } from "./useEarlier";
 import { useTrayExclusion } from "./useTrayExclusion";
 
 /** Within this many pixels of the end counts as "at the end". */
@@ -296,6 +297,11 @@ export function Transcript({
   /** Whether each item rises in: decided once, when it is first drawn. */
   const fresh = useRef(new Map<string, boolean>());
   const wasLoaded = useRef(false);
+  // Arranged once for each transcript, not on every render.
+  const arranged = useMemo(() => blocks(arrange(items)), [items]);
+  // Of a long chat only the newest part is in the page, and what the reader asked for above it.
+  const { start, showEarlier, onScrolledUp } = useEarlier(scroller, arranged);
+  const drawn = useMemo(() => (start > 0 ? arranged.slice(start) : arranged), [arranged, start]);
   // The rows level with the Environment tray end to its left.
   useTrayExclusion(scroller);
 
@@ -349,8 +355,6 @@ export function Transcript({
     ),
     [harness, answer, answerQuestion, root],
   );
-  // Arranged once for each transcript, not on every render.
-  const arranged = useMemo(() => blocks(arrange(items)), [items]);
   const waits = useMemo(
     () =>
       items.some(
@@ -447,12 +451,18 @@ export function Transcript({
         else if (up) stick.current = false;
         setAway(!stick.current);
         setAsking(waits && !stick.current && askBelow());
+        if (up) onScrolledUp();
       }}
     >
       {loading ? <Loader label="Loading conversation…" fill /> : null}
       <div className="ag-chat" role="log" aria-live="polite" aria-label={label}>
         {head}
-        {arranged.flatMap<ReactNode>((block) =>
+        {start > 0 ? (
+          <button type="button" className="ag-earlier" onClick={showEarlier}>
+            Show earlier messages
+          </button>
+        ) : null}
+        {drawn.flatMap<ReactNode>((block) =>
           block.type === "item"
             ? [
                 <Row
