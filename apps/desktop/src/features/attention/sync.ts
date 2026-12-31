@@ -201,13 +201,17 @@ export function startAttentionSync(): () => void {
   };
 
   let asked = 0;
+  /** Answers to questions before this one are out of date. */
+  let wanted = 1;
   const loadSessions = async () => {
     asked += 1;
     const mine = asked;
     try {
       const sessions = await fetchSessions();
-      // Only the newest answer counts, and none that comes after the end.
-      if (mine !== asked || !Array.isArray(sessions)) return;
+      // Not only the newest: asked again faster than it answers, a slow daemon
+      // would never be heard.
+      if (mine < wanted || !Array.isArray(sessions)) return;
+      wanted = mine;
       useAttention.setState({ sessions });
       learnNames(sessions);
       terminalNews.tell(sessions);
@@ -231,13 +235,14 @@ export function startAttentionSync(): () => void {
     useAttention.setState({ chats: [], sessions: [], names: {}, loaded: false });
     useWorkspace.getState().syncChats([]);
     reloadChats();
+    wanted = asked + 1;
     void loadSessions();
   });
   return () => {
     unwatch();
     stopSessions();
     terminalNews.reset();
-    asked += 1;
+    wanted = Number.POSITIVE_INFINITY;
     stop();
   };
 }

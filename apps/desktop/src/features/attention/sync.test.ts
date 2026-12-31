@@ -309,6 +309,23 @@ describe("an agent in a terminal", () => {
     expect(showNative).toHaveBeenCalledTimes(1);
   });
 
+  it("is listed though it is asked about again before each answer comes", async () => {
+    const answers: ((sessions: Session[]) => void)[] = [];
+    fetchSessions.mockImplementation(() => new Promise((answer) => answers.push(answer)));
+    for (let i = 0; i < 3; i++) publish({ topic: "agents", kind: "status" });
+    answers[1]?.([terminalAgent({ state: "needs" })]);
+    await pass(0);
+    expect(waiting()).toHaveLength(1);
+    // An older answer that comes late does not count any more.
+    answers[0]?.([]);
+    await pass(0);
+    expect(waiting()).toHaveLength(1);
+    stop();
+    answers[2]?.([]);
+    await pass(0);
+    expect(waiting()).toHaveLength(1);
+  });
+
   it("does not hold back another agent's", async () => {
     const two = (second: Partial<AgentReport>) => [
       terminalAgent({ state: "needs", at_ms: 1 }),
