@@ -1,0 +1,471 @@
+//! Lines from Claude Code that are cut short, lack a field or say something
+//! unusual: each is read for what it does say and never stops the chat.
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+use workspace_protocol::agents::{
+    ActivityKind, ChatActivity, ChatMode, ContextUsage, NoticeLevel, ToolStatus,
+};
+
+use super::claude::ClaudeCodec;
+use super::{ChatCodec, Update};
+
+fn codec() -> ClaudeCodec {
+    ClaudeCodec::new(Path::new("/repo/wt"))
+}
+
+fn decode(codec: &mut ClaudeCodec, value: Value) -> Vec<Update> {
+    codec.decode(&value.to_string())
+}
+
+/// A line in which the agent calls `name` with `input`.
+fn uses(id: &str, name: &str, input: Value) -> Value {
+    json!({
+        "type": "assistant",
+        "message": { "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] },
+    })
+}
+
+/// The target and the summary of the row a call of `name` gets.
+fn row(codec: &mut ClaudeCodec, name: &str, input: Value) -> (Option<String>, Option<String>) {
+    let updates = decode(codec, uses("t1", name, input));
+    match updates.as_slice() {
+        [Update::Tool { call, .. }] => (call.target.clone(), call.summary.clone()),
+        other => panic!("expected one tool call, got {other:?}"),
+    }
+}
+
+fn stream(event: Value) -> Value {
+    json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event })
+}
+
+#[test]
+fn a_line_without_the_id_it_is_about_changes_nothing() {
+    let mut codec = codec();
+    for line in [
+        json!({ "type": "system", "subtype": "task_started", "is_backgrounded": true }),
+        json!({ "type": "system", "subtype": "task_progress", "description": "Busy" }),
+        json!({ "type": "system", "subtype": "task_notification", "status": "completed" }),
+        json!({ "type": "control_response", "response": { "subtype": "success" } }),
+        json!({ "type": "control_cancel_request" }),
+        json!({ "type": "user", "message": { "content": [{ "type": "tool_result" }] } }),
+        json!({ "type": "user", "message": { "content": [{ "type": "text", "text": "hi" }] } }),
+        // News of a call nobody heard of, which is not a sub-agent.
+        json!({ "type": "system", "subtype": "task_progress", "tool_use_id": "x", "description": "Busy" }),
+        json!({ "type": "system", "subtype": "task_notification", "tool_use_id": "x", "status": "completed" }),
+    ] {
+        assert_eq!(decode(&mut codec, line.clone()), vec![], "{line}");
+    }
+}
+
+#[test]
+fn a_block_that_lacks_a_field_does_not_cost_the_ones_beside_it() {
+    let mut codec = codec();
+    let updates = decode(
+        &mut codec,
+        json!({
+            "type": "assistant",
+            "message": { "content": [
+                { "type": "text" },
+                { "type": "tool_use", "name": "Bash", "input": {} },
+                { "type": "tool_use", "id": "t0", "input": {} },
+                { "type": "from_the_future" },
+                { "type": "text", "text": "Still here" },
+            ] },
+        }),
+    );
+    assert!(
+        matches!(updates.as_slice(), [Update::TextEnd { text: Some(text), .. }] if text == "Still here"),
+        "{updates:?}"
+    );
+
+    // The same for results: the one that says which call it ends, ends it.
+    decode(&mut codec, uses("t1", "Bash", json!({ "command": "ls" })));
+    let updates = decode(
+        &mut codec,
+        json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "text", "text": "not a result" },
+                { "type": "tool_result", "content": "whose?" },
+                { "type": "tool_result", "tool_use_id": "t1", "content": "a.txt" },
+            ] },
+        }),
+    );
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::ToolEnd { key, status: ToolStatus::Done, output: Some(output), .. }]
+                if key == "t1" && output == "a.txt"
+        ),
+        "{updates:?}"
+    );
+}
+
+#[test]
+fn a_text_block_that_never_stopped_is_closed_by_the_next_one() {
+    let mut codec = codec();
+    let start = || {
+        stream(json!({
+            "type": "content_block_start", "content_block": { "type": "text", "text": "" },
+        }))
+    };
+    let delta = |text: &str| {
+        stream(json!({
+            "type": "content_block_delta", "delta": { "type": "text_delta", "text": text },
+        }))
+    };
+    decode(&mut codec, start());
+    let first = decode(&mut codec, delta("One"));
+    let [Update::TextDelta { key: first, .. }] = first.as_slice() else {
+        panic!("expected a piece of text, got {first:?}");
+    };
+    assert_eq!(
+        decode(&mut codec, start()),
+        vec![Update::TextEnd {
+            key: first.clone(),
+            text: None
+        }]
+    );
+    let second = decode(&mut codec, delta("Two"));
+    assert!(
+        matches!(second.as_slice(), [Update::TextDelta { key, text }] if key != first && text == "Two"),
+        "{second:?}"
+    );
+}
+
+#[test]
+fn a_request_that_cannot_be_answered_is_not_shown_as_one() {
+    let mut codec = codec();
+    // Without an id there is nothing to answer.
+    let nameless = json!({
+        "type": "control_request",
+        "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "ls" } },
+    });
+    assert_eq!(decode(&mut codec, nameless), vec![Update::Malformed]);
+
+    // One that does not say what it asks is refused, and the person told.
+    let updates = decode(
+        &mut codec,
+        json!({ "type": "control_request", "request_id": "odd-1", "request": {} }),
+    );
+    let [Update::Send(line), Update::Notice { text, level, once }] = updates.as_slice() else {
+        panic!("expected a refusal and a notice, got {updates:?}");
+    };
+    let sent: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(sent["response"]["subtype"], "error");
+    assert_eq!(sent["response"]["request_id"], "odd-1");
+    assert_eq!(
+        text,
+        "The agent asked the app for something it cannot do here. The request was refused."
+    );
+    assert_eq!((*level, *once), (NoticeLevel::Warning, true));
+}
+
+#[test]
+fn a_result_that_does_not_say_whether_it_failed_goes_by_its_name() {
+    for (subtype, went_well, why) in [
+        ("success", true, None),
+        ("error_max_turns", false, Some("error_max_turns")),
+    ] {
+        let updates = decode(
+            &mut codec(),
+            json!({ "type": "result", "subtype": subtype }),
+        );
+        assert!(
+            updates.iter().any(|update| matches!(
+                update,
+                Update::TurnEnd { ok, error, .. } if *ok == went_well && error.as_deref() == why
+            )),
+            "{subtype}: {updates:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_mode_with_none_known_before_it_claims_nothing() {
+    let mut codec = codec();
+    let asked: Value = serde_json::from_str(&codec.set_mode(ChatMode::Plan).unwrap()).unwrap();
+    let refusal = json!({
+        "type": "control_response",
+        "response": { "subtype": "error", "request_id": asked["request_id"], "error": "no" },
+    });
+    assert_eq!(decode(&mut codec, refusal.clone()), vec![]);
+
+    // Once the CLI has named one, a refusal goes back to that.
+    decode(
+        &mut codec,
+        json!({ "type": "system", "subtype": "status", "permissionMode": "acceptEdits" }),
+    );
+    assert_eq!(
+        decode(&mut codec, refusal),
+        vec![Update::Mode(ChatMode::AcceptEdits)]
+    );
+}
+
+#[test]
+fn a_context_window_of_no_size_is_not_divided_by() {
+    let usage = |numbers: Value| {
+        decode(
+            &mut codec(),
+            json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": "context-1", "response": numbers },
+            }),
+        )
+    };
+    let context = |used_tokens, max_tokens, percent| {
+        vec![Update::Context(ContextUsage {
+            used_tokens,
+            max_tokens,
+            percent,
+        })]
+    };
+    assert_eq!(
+        usage(json!({ "totalTokens": 10, "maxTokens": 0 })),
+        context(10, 0, 0)
+    );
+    // Without the CLI's own figure it is worked out, and never over 100.
+    assert_eq!(
+        usage(json!({ "totalTokens": 50, "maxTokens": 200 })),
+        context(50, 200, 25)
+    );
+    assert_eq!(
+        usage(json!({ "totalTokens": 900, "maxTokens": 200 })),
+        context(900, 200, 100)
+    );
+    assert_eq!(usage(json!({ "totalTokens": 50 })), vec![]);
+}
+
+#[test]
+fn rows_say_what_was_read_and_how_many_tasks_there_are() {
+    let mut codec = codec();
+    let read = json!({ "file_path": "/repo/wt/a.rs", "limit": 40 });
+    assert_eq!(
+        row(&mut codec, "Read", read),
+        (Some("a.rs".into()), Some("lines 1-40".into()))
+    );
+    // The worktree itself has no shorter name.
+    let all = json!({ "file_path": "/repo/wt" });
+    assert_eq!(
+        row(&mut codec, "Read", all),
+        (Some("/repo/wt".into()), None)
+    );
+    let tasks = |count: usize| json!({ "todos": vec![json!({ "content": "x" }); count] });
+    assert_eq!(
+        row(&mut codec, "TodoWrite", tasks(1)).1.as_deref(),
+        Some("1 task")
+    );
+    assert_eq!(
+        row(&mut codec, "TodoWrite", tasks(3)).1.as_deref(),
+        Some("3 tasks")
+    );
+}
+
+/// The CLI names files the way the file system does, whatever path the chat
+/// was started with.
+#[test]
+fn files_of_a_worktree_reached_through_a_link_are_named_from_its_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().canonicalize().unwrap().join("real");
+    let link = tmp.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut codec = ClaudeCodec::new(&link);
+    for root in [&real, &link] {
+        let input = json!({ "file_path": root.join("src/a.rs") });
+        assert_eq!(
+            row(&mut codec, "Read", input).0.as_deref(),
+            Some("src/a.rs"),
+            "{root:?}"
+        );
+    }
+}
+
+#[test]
+fn a_suggestion_too_big_to_send_back_is_not_offered() {
+    let set_mode =
+        |mode: &str| json!({ "type": "setMode", "mode": mode, "destination": "session" });
+    let huge = json!({
+        "type": "addRules",
+        "behavior": "allow",
+        "rules": [{ "toolName": "Bash", "ruleContent": "x".repeat(10_000) }],
+    });
+    let updates = decode(
+        &mut codec(),
+        json!({
+            "type": "control_request",
+            "request_id": "req-1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": { "command": "ls" },
+                "permission_suggestions": [huge, set_mode("auto"), set_mode("plan")],
+            },
+        }),
+    );
+    let [Update::Permission { suggestions, .. }] = updates.as_slice() else {
+        panic!("expected a permission request, got {updates:?}");
+    };
+    let offers: Vec<(&str, &str)> = suggestions
+        .iter()
+        .map(|one| (one.id.as_str(), one.label.as_str()))
+        .collect();
+    assert_eq!(offers, vec![("s1", "Switch this chat to auto mode")]);
+}
+
+#[test]
+fn a_sub_agents_report_is_read_as_plain_text_too() {
+    let mut codec = codec();
+    decode(
+        &mut codec,
+        uses("a1", "Agent", json!({ "subagent_type": "Explore" })),
+    );
+    let ends = |content: Value| {
+        json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "a1", "content": content },
+            ] },
+        })
+    };
+    let report = |updates: &[Update]| match updates {
+        [Update::SubagentProgress { progress, .. }, Update::ToolEnd {
+            status: ToolStatus::Done,
+            ..
+        }] => progress.result.clone(),
+        other => panic!("expected a report and an end, got {other:?}"),
+    };
+    let updates = decode(&mut codec, ends(json!("  Two files.  ")));
+    assert_eq!(report(&updates).as_deref(), Some("Two files."));
+    // No report is no reason not to end.
+    let updates = decode(&mut codec, ends(Value::Null));
+    assert_eq!(report(&updates), None);
+}
+
+#[test]
+fn more_questions_than_fit_are_cut_not_refused() {
+    let many: Vec<Value> = (0..30)
+        .map(|number| json!({ "question": format!("Question {number}?"), "options": [] }))
+        .collect();
+    let updates = decode(
+        &mut codec(),
+        json!({
+            "type": "control_request",
+            "request_id": "ask-1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "input": { "questions": many },
+            },
+        }),
+    );
+    let [Update::Question { questions, .. }] = updates.as_slice() else {
+        panic!("expected a question, got {updates:?}");
+    };
+    assert_eq!(questions.len(), 8);
+    assert_eq!(questions[0].question, "Question 0?");
+}
+
+/// Cutting in the middle of a letter would panic. The odd and the even
+/// offsets put every cut inside one in one of the two rounds.
+#[test]
+fn long_text_is_cut_between_letters() {
+    let mut codec = codec();
+    for (before, after) in [("", ""), ("a", ""), ("", "a"), ("a", "a")] {
+        let long = format!("{before}{}{after}", "é".repeat(20_000));
+
+        decode(&mut codec, uses("t1", "Bash", json!({ "command": "ls" })));
+        let updates = decode(
+            &mut codec,
+            json!({
+                "type": "user",
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1" }] },
+                "tool_use_result": { "stdout": long, "stderr": "" },
+            }),
+        );
+        let [Update::ToolEnd {
+            output: Some(output),
+            ..
+        }] = updates.as_slice()
+        else {
+            panic!("expected what it printed, got {updates:?}");
+        };
+        let (start, rest) = output.split_once("\n[… ").unwrap();
+        let (gap, end) = rest.split_once(" bytes not shown …]\n").unwrap();
+        assert!(long.starts_with(start) && long.ends_with(end));
+        let left_out: usize = gap.parse().unwrap();
+        assert_eq!(start.len() + left_out + end.len(), long.len());
+
+        // A file to be written, asked permission for.
+        let updates = decode(
+            &mut codec,
+            json!({
+                "type": "control_request",
+                "request_id": "req-1",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "Write",
+                    "input": { "file_path": "/repo/wt/a.txt", "content": long },
+                },
+            }),
+        );
+        let [Update::Permission {
+            detail:
+                Some(super::PermissionDetail::Content {
+                    text, truncated, ..
+                }),
+            ..
+        }] = updates.as_slice()
+        else {
+            panic!("expected the file's text, got {updates:?}");
+        };
+        assert!(*truncated && !text.is_empty() && long.starts_with(text.as_str()));
+    }
+}
+
+#[test]
+fn an_edit_that_changed_nothing_counts_no_lines() {
+    let mut codec = codec();
+    let updates = decode(
+        &mut codec,
+        json!({
+            "type": "user",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "ok" }] },
+            "tool_use_result": { "type": "update", "structuredPatch": [] },
+        }),
+    );
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::ToolEnd {
+                status: ToolStatus::Done,
+                added: None,
+                removed: None,
+                diff: None,
+                ..
+            }]
+        ),
+        "{updates:?}"
+    );
+}
+
+#[test]
+fn a_turn_that_ends_while_the_agent_thinks_ends_the_thinking() {
+    let mut codec = codec();
+    let thinking = Some(ChatActivity {
+        kind: ActivityKind::Thinking,
+        tokens: None,
+    });
+    let start = stream(json!({
+        "type": "content_block_start", "content_block": { "type": "thinking", "thinking": "" },
+    }));
+    assert_eq!(decode(&mut codec, start), vec![Update::Activity(thinking)]);
+    // The block never stopped: the turn was cut short.
+    let updates = decode(
+        &mut codec,
+        json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }),
+    );
+    assert_eq!(updates.first(), Some(&Update::Activity(None)));
+}
