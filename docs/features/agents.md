@@ -39,8 +39,8 @@ The app never reads, copies, stores, logs or sends a provider's credentials.
   (some carry account details), and nothing is passed to the CLI but the
   messages you type and your answers to its permission requests.
 - **Listing models** runs the provider's own command for it (never its status
-  command). Its output is read for each model's id, name and description and
-  for nothing else, then dropped: it is not stored, and not logged, also not
+  command). Its output is read for each model's id, name, description and
+  effort levels and for nothing else, then dropped: it is not stored, and not logged, also not
   when it cannot be read (the log then names the provider and no more). Claude
   Code's answer has an `account` object beside its models; that part is
   skipped as the line is parsed and is never held.
@@ -66,13 +66,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
 
-    ProviderModels { provider, name, chat, default_label, models }
+    ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
       provider, name, chat: the Provider's id, name and chat
       default_label: name of the model the CLI uses when none is asked for
                      ("Opus 5.5"); null when it does not say
       models: AgentModel[]; empty when the CLI gave no list
-    AgentModel { id, name, description }
+      default_effort_levels: the effort levels of the CLI's default model; absent
+                     when it has none or the CLI does not say
+    AgentModel { id, name, description, effort_levels? }
       id: what follows the CLI's model flag, verbatim
+      effort_levels: how hard it can be told to think, least first, in the CLI's
+                     words ("low", "xhigh"); absent when it has no levels
       name: the id again when the CLI gives no name; description: null when it gives none
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home }
@@ -358,7 +362,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, effort?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
@@ -366,6 +370,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
+| `POST /chats/{id}/effort` | `{ effort }` (a string, or null) | Changes how hard the agent thinks | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
@@ -550,6 +555,32 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   what it was and a `session` event says so; nothing is added to the
   transcript. For Claude Code this is a `set_model` control request. A
   restored chat is started again with its `requested_model`.
+- `effort` is a level of the chat's model (`effort_levels`), at the start or
+  with `POST /effort`: `{ "effort": "low" }`, or `{ "effort": null }` for the
+  CLI's own default. It works like the model: the session's `effort` is the
+  one asked for (absent: the default), a live agent takes it from its next
+  request to the model on, also in the middle of a turn, an ended chat that is
+  `resumable` only keeps it, and a restored or continued chat is started with
+  it. `400 invalid` for a level the model does not have, for a provider
+  without levels, and in an ended chat that is not `resumable`. For a model
+  the CLI does not list, any level the CLI has is accepted.
+  The session's `effort_in_use` is what the agent says it works at, so the
+  default can be named; it is asked for after a chat's first turn and after
+  each change of effort or model.
+  When `POST /model` changes to a model without the chat's level, the effort
+  goes back to the default once the agent has taken the model, and a `notice`
+  in the transcript says so.
+  For Claude Code this is `--effort <level>` at the start and an
+  `apply_flag_settings` control request afterwards. Checked with Claude Code
+  2.1.352: the request changes `output_config.effort` of the next API request
+  (seen by a stand-in API), `null` goes back to the default, no settings file
+  is written, a level that does not exist is answered with `success` and
+  ignored (which is why the daemon checks it), `--resume` alone does not bring
+  the level back, and a level the model lacks becomes the nearest one it has,
+  or none. (`/effort low` as a message works too, "this session only", but
+  costs a turn.) Through a daemon: a change on a running chat, a turn after
+  it, a change to a model without levels, a restart, and a chat continued
+  after it was stopped.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
@@ -757,6 +788,8 @@ chat was last saved:
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      effort?,         // the effort level asked for; absent for the CLI's default
+      effort_in_use?,  // the level the agent says it works at
       can_fork?,       // true: POST /chats/{id}/fork works for this provider
       rewindable_from?, // id of the first user item the chat can be rewound to
       forked_from?     // ChatForkedFrom: the chat this one is a copy of
@@ -1557,6 +1590,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   opens the model menu, and with one picks the listed model whose id or name
   it is (or has in it), `default` being the harness's own; a name the list
   does not have is sent to the agent as it stands, for its CLI to take.
+  `/effort <level>` changes the effort where the model has levels (a word
+  that is not one of them goes to the agent, as does every `/effort` of a
+  model without),
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`
