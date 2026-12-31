@@ -125,8 +125,7 @@ async function mount(more: Partial<ComponentProps<typeof DiagramCanvas>> = {}) {
   await act(async () => {});
   const host = view.container.querySelector(".diagram-canvas") as HTMLElement;
   const handle = onReady.mock.calls.at(-1)?.[0] as CanvasHandle;
-  const again = (next: Partial<typeof all>) =>
-    view.rerender(<DiagramCanvas {...all} {...next} />);
+  const again = (next: Partial<typeof all>) => view.rerender(<DiagramCanvas {...all} {...next} />);
   return { ...view, host, handle, onChange, onReady, onZoom, again };
 }
 
