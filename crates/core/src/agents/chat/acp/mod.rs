@@ -8,18 +8,22 @@
 //!   and set up. Until then messages wait here.
 //! - The answer to `session/prompt` is the end of the turn. It comes when all
 //!   is done: sub-agents, and commands in the background.
+//! - What a sub-agent does comes in the same conversation. The id of a call
+//!   then has the sub-agent's in front: `<sub-agent>:<call>`.
 //!
-//! What agy does and asks comes with a later change: until then every request
-//! is refused, and the chat is not offered.
+//! What agy asks comes with a later change: until then every request is
+//! refused, and the chat is not offered.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use super::super::antigravity;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
-use workspace_protocol::agents::{ContextUsage, PermissionDecision};
+use workspace_protocol::agents::{ContextUsage, PermissionDecision, ToolKind, ToolStatus};
+
+mod rows;
 
 const PROTOCOL: u64 = 1;
 const MAX_ERROR_CHARS: usize = 2000;
@@ -77,7 +81,8 @@ enum Asked {
 struct AcpCodec {
     /// What the person knows the agent by.
     name: &'static str,
-    /// The worktree.
+    /// The worktree as given and as the file system names it.
+    roots: Vec<PathBuf>,
     cwd: String,
     beginning: Beginning,
     next_id: u64,
@@ -105,12 +110,21 @@ struct AcpCodec {
     text: Option<(Option<String>, String)>,
     /// The text has had something to show.
     said: bool,
+    /// The calls that have not ended.
+    calls: HashMap<String, ToolKind>,
+    /// The sub-agents that have a row in this turn, by their id.
+    subagents: HashSet<String>,
+    /// The roles of the sub-agents that were started and have no row yet.
+    roles: VecDeque<String>,
 }
 
 impl AcpCodec {
     fn new(name: &'static str, worktree: &Path) -> Self {
+        let mut roots = vec![worktree.to_path_buf()];
+        roots.extend(worktree.canonicalize().ok());
         Self {
             name,
+            roots,
             cwd: worktree.to_string_lossy().into_owned(),
             beginning: Beginning::default(),
             next_id: 0,
@@ -127,6 +141,9 @@ impl AcpCodec {
             interrupted: false,
             text: None,
             said: false,
+            calls: HashMap::new(),
+            subagents: HashSet::new(),
+            roles: VecDeque::new(),
         }
     }
 
@@ -354,10 +371,28 @@ impl AcpCodec {
     }
 
     fn turn_ends(&mut self, end: Update) -> Vec<Update> {
+        let ok = matches!(end, Update::TurnEnd { ok: true, .. });
         let mut updates = self.end_text();
+        for key in self.subagents.drain() {
+            let status = if ok {
+                ToolStatus::Done
+            } else {
+                ToolStatus::Stopped
+            };
+            updates.push(ended_as(key, status));
+        }
+        if ok {
+            // A command that was started to stay.
+            self.calls.retain(|_, kind| *kind == ToolKind::Command);
+            let left = self.calls.keys().cloned();
+            updates.extend(left.map(|key| Update::ToolBackground { key }));
+        } else {
+            self.calls.clear();
+        }
         updates.push(end);
         self.busy = false;
         self.interrupted = false;
+        self.roles.clear();
         updates.extend(self.next_turn().map(Update::Send));
         updates
     }
@@ -374,6 +409,7 @@ impl AcpCodec {
         let update = &params["update"];
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => self.streamed(update),
+            Some("tool_call" | "tool_call_update") => self.called(update),
             // Not only we can change it. It is set back at once.
             Some("current_mode_update") => {
                 self.asks = update["currentModeId"] == ASKS;
@@ -440,6 +476,18 @@ fn context(update: &Value) -> Option<Update> {
         max_tokens: max,
         percent: percent as u32,
     }))
+}
+
+fn ended_as(key: String, status: ToolStatus) -> Update {
+    Update::ToolEnd {
+        key,
+        status,
+        added: None,
+        removed: None,
+        output: None,
+        diff: None,
+        diff_truncated: false,
+    }
 }
 
 fn turn_end(ok: bool, error: Option<String>) -> Update {
@@ -550,6 +598,11 @@ impl ChatCodec for AcpCodec {
         _suggestion: Option<&str>,
     ) -> Option<String> {
         None
+    }
+
+    /// A command that was started to stay.
+    fn has_work(&self) -> bool {
+        self.calls.values().any(|kind| *kind == ToolKind::Command)
     }
 }
 

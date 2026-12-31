@@ -31,6 +31,7 @@ mod images;
 #[cfg(unix)]
 mod leftovers;
 mod limit;
+mod line_diff;
 mod mcp;
 mod plan;
 mod shell;
