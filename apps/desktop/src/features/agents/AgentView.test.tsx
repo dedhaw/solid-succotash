@@ -371,13 +371,18 @@ describe("a running chat", () => {
 
     expect(await screen.findByText("Fix the redirect after login.")).toHaveClass("ag-user");
     expect(screen.getByText("stale").tagName).toBe("STRONG");
-    const rows = [...document.querySelectorAll(".ag-tool")].map((row) => row.textContent);
-    expect(rows).toEqual([
-      "Read...lib/auth.ts",
-      "Edited...lib/auth.ts+9 −4",
+    const rows = () => [...document.querySelectorAll(".ag-tool")].map((row) => row.textContent);
+    // The calls that are over are one row; what still runs is shown as it is.
+    expect(rows()).toEqual([
+      "Read 1 file, edited 1 file+9 −4",
       "Explore...Find the callers",
       "Searching...redirect(",
     ]);
+    const fold = screen.getByRole("button", { name: /Read 1 file, edited 1 file/ });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(rows().slice(1, 3)).toEqual(["Read...lib/auth.ts", "Edited...lib/auth.ts+9 −4"]);
     // The command that waits to be allowed is the card, not also a "Running" row.
     expect(screen.getAllByText("npm install next-auth@latest")).toHaveLength(1);
     expect(document.querySelectorAll(".ag-tool.ag-live")).toHaveLength(2);
