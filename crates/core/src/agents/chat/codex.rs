@@ -796,6 +796,9 @@ impl CodexCodec {
                 let Some(id) = result["thread"]["id"].as_str() else {
                     return self.cannot_open("Codex did not name the conversation".into());
                 };
+                if self.beginning.copy.is_some() && self.beginning.session.as_deref() == Some(id) {
+                    return self.cannot_open("Codex opened the conversation, not a copy".into());
+                }
                 self.thread = Some(id.to_string());
                 let mut updates = vec![Update::ProviderSession(id.to_string())];
                 if let Some(model) = result["model"].as_str() {
@@ -1709,6 +1712,10 @@ impl CodexCodec {
 }
 
 impl ChatCodec for CodexCodec {
+    fn copies_ended_turns_only(&self) -> bool {
+        true
+    }
+
     fn begin(&mut self, how: Beginning) {
         self.beginning = how;
     }

@@ -487,6 +487,11 @@ pub trait ChatCodec: Send {
     /// The line that interrupts the current turn, if the provider has one.
     /// Empty: the codec sends it when it can, with [`Update::Send`].
     fn interrupt(&mut self) -> Option<String>;
+    /// Whether a copy of a conversation can only end with a turn that has
+    /// ended. [`Update::At`] then comes at the end of each, and only there.
+    fn copies_ended_turns_only(&self) -> bool {
+        false
+    }
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
     fn set_mode(&mut self, _mode: ChatMode) -> Option<String> {
@@ -3667,6 +3672,14 @@ fn restore(
     // They were of a process that is gone.
     saved.session.mcp_servers.clear();
     let mut lineage = saved.lineage;
+    let tip = lineage.tip.as_ref();
+    let untold = tip.is_some_and(|tip| tip.session.is_none()) && saved.provider_session.is_some();
+    if used && untold && codec.copies_ended_turns_only() {
+        // Saved before the daemon knew where such a conversation is, or cut
+        // off in its first turn: not known, and not where nothing was said.
+        lineage.tip = None;
+        lineage.points.clear();
+    }
     if !used && lineage.start.is_none() {
         // Nothing was said in it: whatever saved it, this is where it is.
         lineage.tip = Some(Point::default());

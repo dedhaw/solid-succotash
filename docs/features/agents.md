@@ -2107,7 +2107,12 @@ What a Codex chat does and does not do (`chat/codex.rs`,
 - **Fork and rewind** start the copy with `thread/fork`, up to a turn
   (`lastTurnId`) or whole, with the same settings as a new chat. The id of each
   turn that ends is what the daemon keeps to go back to (`Update::At`). Codex
-  copies only the conversation: files stay as they are. (Checked with 0.180.0
+  copies only the conversation: files stay as they are. It cannot copy up to a
+  turn that was cut off (the agent was stopped, or crashed), so such a turn is
+  not in the copy, and a notice there says so. Once the chat has gone on after
+  it, a whole copy has it again. A chat from before the daemon kept the turns
+  can be forked whole, and rewound to messages sent since then; for the others
+  the daemon says that it cannot. (Checked with 0.180.0
   and a stand-in for the model: also from a copy, during a turn, after an
   interrupted one, before and after `/compact`, and after a daemon restart.)
 - Not there: cost and modes.
