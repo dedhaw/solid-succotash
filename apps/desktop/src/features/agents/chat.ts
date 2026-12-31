@@ -230,9 +230,9 @@ export interface ChatSession {
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
   /**
-   * The worktree the chat belongs to: `worktree` at the start; for a chat
-   * started with `make_worktree`, the first worktree credited or handed to it.
-   * Missing on an older daemon: `worktree` then.
+   * The worktree the chat belongs to: `worktree` at the start, then the
+   * worktree its agent made for itself or was handed. Back to where it was
+   * when that one is removed. Missing on an older daemon: `worktree` then.
    */
   home?: string;
   /** Started with `make_worktree` and has no worktree of its own yet. Missing on an older daemon. */

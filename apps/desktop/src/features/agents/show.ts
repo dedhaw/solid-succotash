@@ -1,12 +1,14 @@
 /**
- * Brings an agent's tab to the front in a workspace. An agent has one home
- * workspace (`agentsOf`, app/workspace/store.ts): the worktrees it created
- * do not list it.
+ * Brings an agent's tab to the front in a workspace, and says which tabs show
+ * an agent. An agent has one home workspace (`agentsOf`,
+ * app/workspace/store.ts): the worktree it made for itself once it has moved
+ * there, and never a worktree it only created.
  */
-import { findTab, type Tab } from "../../app/workspace/model";
+import { activeTab, findTab, type Pane, type Tab } from "../../app/workspace/model";
 import { agentsOf, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import { useAgentData } from "./agentData";
 import { knownChats } from "./chat";
+import { moveDraft } from "./drafts";
 
 /** Keys of "New agent tab". The first is the one buttons show. */
 export const NEW_AGENT_SHORTCUT = ["Mod+N", "Ctrl+N"];
@@ -34,6 +36,35 @@ export interface ShownAgent {
   kind: "chat" | "terminal";
   /** Provider id, to give a terminal agent's tab the right harness. */
   provider?: string;
+}
+
+/** The agent tabs bound to this chat or terminal agent (`tab.ref`), with their panes. */
+export function agentTabs(agentId: string): { pane: Pane; tab: Tab }[] {
+  if (agentId === "") return [];
+  return useWorkspace
+    .getState()
+    .panes.flatMap((pane) =>
+      pane.tabs
+        .filter((tab) => tab.kind === "agent" && tab.ref === agentId)
+        .map((tab) => ({ pane, tab })),
+    );
+}
+
+/** A tab bound to this agent is the one in front in its pane: the person can see it. */
+export function agentInFront(agentId: string): boolean {
+  return agentTabs(agentId).some(({ pane, tab }) => activeTab(pane)?.id === tab.id);
+}
+
+/**
+ * The window is about to follow an agent from one workspace into another:
+ * what was typed for it in the tabs that follow the selection goes along. (A
+ * tab pinned to a workspace takes its own along when it is pinned to the new
+ * one: `useTabAgent`, AgentView.tsx.)
+ */
+export function takeTypedAlong(agentId: string, from: string, to: string): void {
+  for (const { tab } of agentTabs(agentId)) {
+    if (typeof tab.ws !== "string") moveDraft(tab.id, from, to);
+  }
 }
 
 /**

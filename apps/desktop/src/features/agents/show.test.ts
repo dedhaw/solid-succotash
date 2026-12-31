@@ -6,7 +6,8 @@ import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
-import { newAgentTab, showAgentTab } from "./show";
+import { draftKey, draftOf, editDraft, resetDrafts } from "./drafts";
+import { agentInFront, agentTabs, newAgentTab, showAgentTab, takeTypedAlong } from "./show";
 import type { Session } from "./types";
 
 const worktree = (path: string, branch: string, main = false): Worktree => ({
@@ -52,6 +53,7 @@ beforeEach(() => {
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
   resetAgentData();
+  resetDrafts();
   store().syncDaemon([APP], []);
   store().openRepo("r1");
   // The chat's home is fix/cart, which is selected.
@@ -222,5 +224,43 @@ describe("a new agent tab", () => {
     const now = store().panes.find((pane) => pane.id === left?.id);
     expect(now?.tabs.map((tab) => tab.kind)).toEqual(["agent", "agent"]);
     expect(store().focusedPane).toBe(left?.id);
+  });
+});
+
+describe("the tabs that show an agent", () => {
+  it("are the ones bound to it, and in front when one is its pane's visible tab", () => {
+    expect(agentTabs("c1")).toEqual([]);
+    expect(agentInFront("c1")).toBe(false);
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+    expect(agentTabs("c1").map(({ tab }) => tab.id)).toEqual([first?.id]);
+    expect(agentInFront("c1")).toBe(true);
+    // An agent without an id is nobody's.
+    expect(agentTabs("")).toEqual([]);
+
+    store().openTab("term");
+    expect(agentInFront("c1")).toBe(false);
+    // In front in another pane than the focused one is still on screen.
+    store().splitPane(store().panes[0]?.id ?? "", "right", tabs()[1]?.id ?? "");
+    expect(store().panes).toHaveLength(2);
+    expect(agentInFront("c1")).toBe(true);
+  });
+
+  it("take what was typed for the agent along when the window follows it", () => {
+    const [first] = tabs();
+    const id = first?.id ?? "";
+    store().updateTab(id, { ref: "c1" });
+    newAgentTab();
+    const pinned = tabs()[1]?.id ?? "";
+    store().updateTab(pinned, { ref: "c2" });
+    editDraft(draftKey(id, "/code/app-cart"), (draft) => ({ ...draft, text: "and the totals" }));
+    editDraft(draftKey(pinned, "/code/app-cart"), (draft) => ({ ...draft, text: "pinned" }));
+
+    takeTypedAlong("c1", "/code/app-cart", "/code/app");
+    expect(draftOf(draftKey(id, "/code/app")).text).toBe("and the totals");
+    expect(draftOf(draftKey(id, "/code/app-cart")).text).toBe("");
+    // A tab opened for one workspace takes its own along when it is pinned to the new one.
+    takeTypedAlong("c2", "/code/app-cart", "/code/app");
+    expect(draftOf(draftKey(pinned, "/code/app-cart")).text).toBe("pinned");
   });
 });

@@ -6,8 +6,9 @@
  *
  * Kept in localStorage (by the first workspace window, whose tabs are the
  * ones remembered): a draft is still there after a reload. It is renamed
- * when a workspace without a worktree becomes its worktree, and removed when
- * its tab is closed.
+ * when a workspace without a worktree becomes its worktree, goes with a tab
+ * that follows its agent into another workspace (`moveDraft`), and is removed
+ * when its tab is closed.
  *
  *     const key = draftKey(tab.id, workspace.id);
  *     const draft = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
@@ -137,6 +138,22 @@ export function dropTabDrafts(tabId: string): void {
   const all = useDrafts.getState().drafts;
   const kept = Object.entries(all).filter(([key]) => partsOf(key)[0] !== tabId);
   if (kept.length < Object.keys(all).length) put(Object.fromEntries(kept));
+}
+
+/**
+ * A tab went with its agent from one workspace to another (the agent moved
+ * into a worktree it made): what was typed for that agent goes along. One
+ * that is already there wins.
+ */
+export function moveDraft(tabId: string, from: string, to: string): void {
+  const all = useDrafts.getState().drafts;
+  const source = draftKey(tabId, from);
+  const target = draftKey(tabId, to);
+  const draft = all[source];
+  if (draft === undefined || source === target || target in all) return;
+  const next = { ...all, [target]: draft };
+  delete next[source];
+  put(next);
 }
 
 /**

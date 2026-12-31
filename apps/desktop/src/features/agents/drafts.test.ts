@@ -5,6 +5,7 @@ import {
   dropTabDrafts,
   EMPTY_DRAFT,
   editDraft,
+  moveDraft,
   queuedMessage,
   resetDrafts,
   useDrafts,
@@ -56,5 +57,25 @@ describe("a draft", () => {
     dropTabDrafts("t1");
     expect(Object.keys(useDrafts.getState().drafts)).toEqual([draftKey("t2", "/code/app")]);
     expect(saved()).toEqual(useDrafts.getState().drafts);
+  });
+
+  it("goes with a tab that follows its agent into another workspace, unless one is there", () => {
+    const main = draftKey("t1", "/code/app");
+    const cart = draftKey("t1", "/code/app-cart");
+    editDraft(main, (draft) => ({ ...draft, text: "and the totals" }));
+    editDraft(draftKey("t2", "/code/app"), (draft) => ({ ...draft, text: "another tab's" }));
+
+    moveDraft("t1", "/code/app", "/code/app-cart");
+    expect(draftOf(cart).text).toBe("and the totals");
+    expect(draftOf(main)).toBe(EMPTY_DRAFT);
+    expect(draftOf(draftKey("t2", "/code/app")).text).toBe("another tab's");
+    expect(saved()).toEqual(useDrafts.getState().drafts);
+
+    // Nothing to take, or something already written there: both stay as they are.
+    moveDraft("t1", "/code/app", "/code/app-cart");
+    editDraft(main, (draft) => ({ ...draft, text: "for main" }));
+    moveDraft("t1", "/code/app", "/code/app-cart");
+    expect(draftOf(cart).text).toBe("and the totals");
+    expect(draftOf(main).text).toBe("for main");
   });
 });
