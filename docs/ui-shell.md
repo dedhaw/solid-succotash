@@ -235,7 +235,9 @@ other workspaces' stages wait in `parked`.
   worktree the stage becomes that workspace's; discarded, its tabs move to
   the main workspace (see "Workspaces without a worktree").
   **A workspace the daemon's fresh list no longer holds** loses its stage:
-  its tabs are then closed, as `everyTab` says. A worktree git calls
+  its tabs are then closed, as `everyTab` says, but for those with unsaved
+  changes (`tab.dirty`): they move to the workspace on screen, in front if
+  the person was on one, where the editor offers the text. A worktree git calls
   prunable is still held, and nothing is judged while the repository cannot
   be read. A saved stage of a worktree that was removed while the repository
   was not on screen is not brought back.

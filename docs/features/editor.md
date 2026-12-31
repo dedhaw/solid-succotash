@@ -55,7 +55,8 @@ and a remote one.
 - When a tab's worktree is removed, or the app is pointed at another daemon,
   the tab is closed if it has no unsaved changes. If it has, it stays, says
   the file can no longer be saved, and offers **Copy text** or **Discard
-  changes**; nothing more is sent to the daemon for it.
+  changes**; nothing more is sent to the daemon for it. If its workspace went
+  with the worktree, the tab moves to the workspace that shows instead.
 - Saving keeps the file's line endings: `\r\n`, `\n` or `\r`. In a file that
   mixes them, every line that was not edited keeps its own ending and new or
   changed lines get the file's most common one, so a one-line edit is a
