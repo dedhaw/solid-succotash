@@ -372,6 +372,47 @@ fn input_for_a_running_command_is_shown() {
 }
 
 #[test]
+fn the_accounts_usage_limits_are_told() {
+    let mut codec = working();
+    let mut told = |limits: Value| {
+        let params = json!({ "rateLimits": limits });
+        codec.decode(
+            &json!({ "method": "account/rateLimits/updated", "params": params }).to_string(),
+        )
+    };
+    let limit = |window: &str, used, resets_at_ms, status: &str| RateLimit {
+        window: window.into(),
+        utilization: Some(used),
+        resets_at_ms,
+        status: status.into(),
+    };
+    // As Codex 0.180.0 wrote it, without a conversation's id.
+    let updates = told(json!({
+        "limitId": "codex", "limitName": null, "normalModelSlug": null,
+        "primary": { "usedPercent": 92, "windowDurationMins": 300, "resetsAt": 1798740827 },
+        "secondary": { "usedPercent": 31, "windowDurationMins": 10080, "resetsAt": 1799137227 },
+        "credits": null, "individualLimit": null, "spendControlReached": null,
+        "planType": null, "rateLimitReachedType": null,
+    }));
+    let five = limit(
+        "five_hour",
+        0.92,
+        Some(1_798_740_827_000),
+        "allowed_warning",
+    );
+    let week = limit("seven_day", 0.31, Some(1_799_137_227_000), "allowed");
+    assert_eq!(updates, vec![Update::Limits(vec![five, week])]);
+    // Another limit does not take the place of the account's.
+    let updates = told(json!({
+        "limitId": "codex_other", "limitName": "Fast",
+        "primary": { "usedPercent": 100, "windowDurationMins": 1440, "resetsAt": null },
+    }));
+    let own = limit("1_day_Fast", 1.0, None, "rejected");
+    assert_eq!(updates, vec![Update::Limits(vec![own])]);
+    assert!(told(json!({ "limitId": "codex", "primary": null, "secondary": null })).is_empty());
+}
+
+#[test]
 fn it_says_that_the_conversation_is_compacted() {
     let mut codec = working();
     let item = json!({ "item": { "type": "contextCompaction", "id": "01a2cd15" } });

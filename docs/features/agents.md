@@ -1975,8 +1975,12 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   while it runs, and a line says afterwards that the conversation was
   compacted. Codex does not say how long it was. (Recorded with 0.180.0 and a
   stand-in for the model.)
-- Not there: usage limits, cost, slash commands,
-  modes, forking and rewinding.
+- **Usage limits** come with each turn (`account/rateLimits/updated`). Codex
+  says how long a window is, and the daemon names it: `five_hour`,
+  `seven_day`, else e.g. `30_day`. A limit that is not the account's own has its
+  name added. The status is the daemon's: `allowed_warning` from 80%,
+  `rejected` at 100%. (Recorded with 0.180.0 and a stand-in for the service.)
+- Not there: cost, slash commands, modes, forking and rewinding.
 
 ### Adding a provider
 

@@ -41,7 +41,7 @@ use super::{
 };
 use workspace_protocol::agents::{
     ActivityKind, ChatActivity, ChatQuestion, ContextUsage, DiffHunk, PermissionDecision,
-    PermissionDetail, QuestionOption, ToolKind, ToolStatus,
+    PermissionDetail, QuestionOption, RateLimit, ToolKind, ToolStatus,
 };
 
 const MAX_ERROR_CHARS: usize = 2000;
@@ -842,6 +842,11 @@ impl CodexCodec {
                 }
             }
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
+            // The account's, so it names no conversation.
+            "account/rateLimits/updated" => {
+                let limits = limits(&params["rateLimits"]);
+                return Vec::from_iter((!limits.is_empty()).then_some(Update::Limits(limits)));
+            }
             _ => {}
         }
         self.passed_on(method, params)
@@ -1823,6 +1828,55 @@ fn refusal(id: &Value, method: &str) -> String {
 }
 
 /// The end of a row there is nothing more to say about.
+/// Percent of a usage limit from which on the chat warns. Codex has no word
+/// of its own for "nearly".
+const LIMIT_WARNS_FROM: f64 = 80.0;
+
+/// The windows of the account's usage limit, named as Claude Code's are:
+/// Codex only says how long each is. A window that is not there says nothing:
+/// Codex sends what is new.
+fn limits(from: &Value) -> Vec<RateLimit> {
+    // `codex` is the one that all work counts against. Others are for a model.
+    let of = from["limitId"].as_str().filter(|id| *id != "codex");
+    let of = of.map(|id| short_line(from["limitName"].as_str().unwrap_or(id), 20));
+    let mut limits = Vec::new();
+    for place in ["primary", "secondary"] {
+        let window = &from[place];
+        let Some(used) = window["usedPercent"].as_f64() else {
+            continue;
+        };
+        let mut name = match window["windowDurationMins"].as_u64() {
+            Some(300) => "five_hour".to_string(),
+            Some(10_080) => "seven_day".to_string(),
+            Some(minutes) if minutes > 0 && minutes % 1440 == 0 => {
+                format!("{}_day", minutes / 1440)
+            }
+            Some(minutes) if minutes > 0 && minutes % 60 == 0 => format!("{}_hour", minutes / 60),
+            Some(minutes) => format!("{minutes}_minute"),
+            None => format!("{place}_usage"),
+        };
+        if let Some(of) = &of {
+            name = format!("{name}_{of}");
+        }
+        let status = if used >= 100.0 {
+            "rejected"
+        } else if used >= LIMIT_WARNS_FROM {
+            "allowed_warning"
+        } else {
+            "allowed"
+        };
+        limits.push(RateLimit {
+            window: name,
+            utilization: Some((used / 100.0).clamp(0.0, 1.0)),
+            resets_at_ms: window["resetsAt"]
+                .as_u64()
+                .map(|seconds| seconds.saturating_mul(1000)),
+            status: status.into(),
+        });
+    }
+    limits
+}
+
 /// Codex replaces the conversation so far with a summary, to make room.
 fn compacts(item: &Value) -> bool {
     item["type"] == "contextCompaction"
