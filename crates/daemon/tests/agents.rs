@@ -1003,6 +1003,11 @@ async fn how_idle_agents_are_looked_after_is_set_over_http() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = h.send("POST", "/api/agents/chats/nope/typing", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let seen = format!("/api/agents/chats/{id}/seen");
+    let (status, _) = h.send("POST", &seen, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.send("POST", "/api/agents/chats/nope/seen", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

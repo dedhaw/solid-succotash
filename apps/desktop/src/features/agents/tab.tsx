@@ -9,6 +9,7 @@ import { SparkIcon } from "../../app/icons/ws";
 import { findTab } from "../../app/workspace/model";
 import { tabHome, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
+import { AgentLogo } from "./AgentLogo";
 import { AgentView } from "./AgentView";
 import { harnessFor, providerName, useAgentData } from "./agentData";
 import { chatTitle } from "./history";
@@ -67,8 +68,10 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   return (
     <>
       <span className="st-tab-icon">
-        <span className="st-dot" data-status={status} />
+        <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
+        {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
+      <AgentLogo name={name} />
       {/* A name the user typed wins over the harness's. */}
       <span className="st-tab-title" title={title ? `${shown}: ${title}` : undefined}>
         {shown}

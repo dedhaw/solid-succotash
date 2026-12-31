@@ -332,7 +332,16 @@ screen only when no repository is open**:
 - **Close repository** (the switcher, the `shell.welcome` command): the
   repository leaves the open set, and the open repository used before it
   shows in the workspace last selected there. With none left, the welcome
-  screen; the next launch then starts there too.
+  screen; the next launch then starts there too. The closed one is out of
+  the switcher's menu, and no refresh, reconnect or relaunch puts it back:
+  the menu lists the open set, not what the daemon knows. **Closing is only
+  about the window.** The daemon keeps the repository and its workspaces,
+  nothing on disk changes, and nothing running in it stops: its agents and
+  terminals go on, and the bell still says when one of them needs a person.
+  It opens again by its path or folder, from the welcome screen's list, with
+  the palette's "Open repository: <name>", or by going to one of its agents,
+  and has its workspaces and tabs again. To take a repository off the daemon's
+  list, use the x on the Worktrees settings page.
 - **The repository on screen is removed from the daemon, or has no worktree
   left to show**: as Close repository.
 - **Switching to an open repository** (`openRepo`) returns to the workspace
@@ -848,11 +857,12 @@ toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
 The centre always holds both the "Workspace" label and the switcher (the
 hidden one `aria-hidden`, the switcher also `inert`), so they cross-slide. The
 switcher keeps the last repository's name while it fades out. Its menu
-(`role="menu"`, "Repositories") lists `repos` with the one on screen checked
-and a small dot (`.tb-open-dot`, `data-open` on the row) on the others that
-are open, then "Open a repository…" (the system folder dialog; where there is
-none, a path field, which Mod+O focuses) and "Close repository" (to the open
-repository used before this one, else the welcome screen). Arrow keys, Home and End
+(`role="menu"`, "Repositories") lists the open repositories (those of `repos`
+in `openRepos`) with the one on screen checked, then "Open a repository…" (the
+system folder dialog; where there is none, a path field, which Mod+O focuses,
+and which offers the repositories that are not open once part of a name or
+path is typed) and "Close repository" (to the open repository used before this
+one, else the welcome screen). Arrow keys, Home and End
 move through it, Escape and Tab close it and hand focus back to the switcher;
 it stays mounted for `MENU_LEAVE_MS` after closing (`.tb-closing`) to animate
 out. `/ branch` (`.tb-branch`, `.tb-on` while the sidebar is closed) is always
@@ -887,8 +897,20 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is

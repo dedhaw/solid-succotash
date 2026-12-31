@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "../../app/shell/TopBar";
 import { useShell } from "../../app/store";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { forgetDaemon, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { useRepoPrompt } from "../../app/workspace/sync";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { BRANCH_SWAP_MS, MENU_LEAVE_MS } from "./RepoSwitcher";
@@ -48,6 +48,20 @@ function openApp() {
     useWorkspace.getState().openRepo("r1");
   });
 }
+
+/** Both open, `app` on screen. */
+function openBoth() {
+  openApp();
+  act(() => {
+    useWorkspace.getState().openRepo("r2");
+    useWorkspace.getState().openRepo("r1");
+  });
+}
+
+const rowNames = () =>
+  within(screen.getByRole("menu", { name: "Repositories" }))
+    .getAllByRole("menuitemradio")
+    .map((row) => row.querySelector(".tb-repo-name")?.textContent);
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]", { status: 200 })));
@@ -150,7 +164,7 @@ describe("sidebar toggle", () => {
 describe("repository menu", () => {
   it("lists the repositories, marks the open one, and switches", async () => {
     render(<TopBar />);
-    openApp();
+    openBoth();
     await userEvent.click(switcher());
     expect(switcher()).toHaveAttribute("aria-expanded", "true");
     const menu = within(screen.getByRole("menu", { name: "Repositories" }));
@@ -183,7 +197,7 @@ describe("repository menu", () => {
 
   it("is driven from the keyboard", async () => {
     render(<TopBar />);
-    openApp();
+    openBoth();
     switcher().focus();
     await userEvent.keyboard("{ArrowDown}");
     const menu = within(screen.getByRole("menu", { name: "Repositories" }));
@@ -249,25 +263,34 @@ describe("repository menu", () => {
     expect(useWorkspace.getState().openRepos).toEqual(["/code/app"]);
   });
 
-  it("marks the repositories that are open besides the one on screen", async () => {
+  it("lists only the open repositories: one the daemon merely knows is not there", async () => {
     render(<TopBar />);
     openApp();
     await userEvent.click(switcher());
-    const row = (name: string) =>
-      within(screen.getByRole("menu", { name: "Repositories" })).getByRole("menuitemradio", {
-        name: new RegExp(name),
-      });
-    // Known to the daemon, not open: no mark.
-    expect(row("site")).not.toHaveAttribute("data-open");
-    expect(row("site").querySelector(".tb-open-dot")).toBeNull();
-    expect(row("app")).toHaveAttribute("data-open", "true");
+    expect(rowNames()).toEqual(["app"]);
+  });
 
-    await userEvent.click(row("site"));
+  it("a closed repository leaves the menu and stays out of it until it is opened again", async () => {
+    render(<TopBar />);
+    openBoth();
     await userEvent.click(switcher());
-    expect(row("site")).toHaveAttribute("aria-checked", "true");
-    expect(row("site").querySelector(".tb-open-dot")).toBeNull();
-    expect(row("app")).toHaveAttribute("aria-checked", "false");
-    expect(row("app").querySelector(".tb-open-dot")).toHaveAttribute("title", "Open");
+    expect(rowNames()).toEqual(["app", "site"]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Close repository" }));
+    expect(switcher()).toHaveTextContent("site");
+    await userEvent.click(switcher());
+    expect(rowNames()).toEqual(["site"]);
+
+    // The daemon goes on listing it: on an event, and after a reconnect.
+    act(() => useWorkspace.getState().syncDaemon([APP, SITE], []));
+    expect(rowNames()).toEqual(["site"]);
+    act(() => {
+      forgetDaemon();
+      useWorkspace.getState().syncDaemon([APP, SITE], []);
+    });
+    expect(rowNames()).toEqual(["site"]);
+
+    act(() => useWorkspace.getState().openRepo("r1"));
+    expect(rowNames()).toEqual(["app", "site"]);
   });
 
   it("switches back to a repository in the workspace last used there", async () => {
@@ -368,6 +391,24 @@ describe("repository menu", () => {
       await waitFor(() => expect(switcher()).toHaveTextContent("docs"));
       expect(useWorkspace.getState().repo?.id).toBe("r3");
       await waitFor(() => expect(switcher()).toHaveAttribute("aria-expanded", "false"));
+    });
+
+    it("offers a repository that is not open once part of its name is typed", async () => {
+      render(<TopBar />);
+      openApp();
+      await userEvent.click(switcher());
+      const menu = within(screen.getByRole("menu", { name: "Repositories" }));
+      const offer = () => menu.queryByRole("menuitem", { name: /site/ });
+      expect(offer()).not.toBeInTheDocument();
+      const field = menu.getByLabelText("Path of the repository to open");
+      await userEvent.type(field, "ap");
+      // Already in the list above.
+      expect(menu.queryByRole("menuitem", { name: /app/ })).not.toBeInTheDocument();
+      await userEvent.clear(field);
+      await userEvent.type(field, "SIT");
+      await userEvent.click(offer() as HTMLElement);
+      expect(useWorkspace.getState().repo?.id).toBe("r2");
+      expect(switcher()).toHaveAttribute("aria-expanded", "false");
     });
 
     it("says why the daemon refused, and lets the path be corrected", async () => {

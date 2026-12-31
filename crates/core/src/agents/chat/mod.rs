@@ -1070,6 +1070,7 @@ impl Service {
                     forked_from: None,
                     mcp_servers: Vec::new(),
                     asleep: false,
+                    unseen: false,
                 },
                 published: None,
                 items: Vec::new(),
@@ -1587,15 +1588,30 @@ impl Service {
 
     /// Ends the agent's process and waits for it to go. The session stays
     /// listed with its transcript. A chat that is asleep has then ended.
-    /// Does nothing if it has already ended.
+    /// Does nothing if it has already ended. Whoever stops it is done with it:
+    /// it is not left as one to look at.
     pub async fn stop(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
+        let alive = {
+            let state = entry.state.lock().unwrap();
+            state.session.running || state.session.asleep
+        };
         entry.stop().await;
         let mut state = entry.state.lock().unwrap();
+        if alive {
+            state.seen();
+        }
         if state.session.asleep {
             state.settle_down(false, &self.launcher);
             state.publish_session();
         }
+        Ok(())
+    }
+
+    /// A person has looked at the chat: it is not [`ChatSession::unseen`]
+    /// until it finishes again.
+    pub fn seen(&self, id: &str) -> Result<()> {
+        self.entry(id)?.state.lock().unwrap().seen();
         Ok(())
     }
 
@@ -2038,9 +2054,33 @@ impl State {
         }
     }
 
+    /// A chat that has just finished or failed is one nobody has looked at;
+    /// one that works, waits or was interrupted is not.
+    fn note_unseen(&mut self) {
+        let before = self.published.as_ref().map(|published| published.status);
+        if before != Some(self.session.status) {
+            let over = matches!(self.session.status, ChatStatus::Done | ChatStatus::Failed);
+            self.session.unseen = over && before.is_some();
+        }
+    }
+
+    /// A person has looked at how it finished. Nothing happened in the chat,
+    /// so the time of its last change stays.
+    fn seen(&mut self) {
+        if !self.session.unseen {
+            return;
+        }
+        self.session.unseen = false;
+        self.session.seq += 1;
+        self.published = Some(self.session.clone());
+        self.store.mark_now(&self.session.id);
+        self.events.publish(TOPIC, "session", &self.session);
+    }
+
     /// Publishes the session if anything a client can see has changed.
     fn publish_session(&mut self) {
         self.session.status = self.status();
+        self.note_unseen();
         let unchanged = self.published.as_ref().is_some_and(|published| {
             // The event counter moves with every delta; that is not news.
             let mut current = self.session.clone();

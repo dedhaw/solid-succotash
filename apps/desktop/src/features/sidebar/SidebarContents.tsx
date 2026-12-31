@@ -33,6 +33,7 @@ import { everyTab, tabWorkspace, useWorkspace, type Workspace } from "../../app/
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { canReveal, fileManagerName } from "../../lib/native";
+import { AgentLogo } from "../agents/AgentLogo";
 import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
@@ -76,6 +77,25 @@ export function subtitle(workspace: Workspace, harness: string | null, now: numb
     if (time) words = `${words} ${time}`;
   }
   return harness ? `${harness} · ${words}` : words;
+}
+
+/** `subtitle`, with the agent's mark before it where it names the agent. */
+function Subtitle({
+  workspace,
+  harness,
+  now,
+}: {
+  workspace: Workspace;
+  harness: string | null;
+  now: number;
+}) {
+  const line = subtitle(workspace, harness, now);
+  return (
+    <>
+      {harness && line.startsWith(harness) ? <AgentLogo name={harness} size={14} /> : null}
+      <span className="sb-sub">{line}</span>
+    </>
+  );
 }
 
 /** `--i` staggers the items as the tray opens. */
@@ -221,7 +241,9 @@ function WorkspaceRow({
                   setRenaming(false);
                 }}
               />
-              <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
+              <span className="sb-subline">
+                <Subtitle workspace={workspace} harness={harness} now={now} />
+              </span>
             </span>
           </div>
         ) : (
@@ -250,13 +272,21 @@ function WorkspaceRow({
               <span className="sb-branch">{workspace.name}</span>
               {opener ? <span className="sr-only">, opened by {opener}</span> : null}
               <span className="sb-subline">
-                <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
+                <Subtitle workspace={workspace} harness={harness} now={now} />
                 {/* With several worktrees each draws its own, under the row. */}
                 {pull && !nested ? <PullBadge pull={pull} /> : null}
               </span>
             </span>
             <span className="sb-meta">
-              <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+              <span
+                className="sb-dot"
+                data-status={workspace.status}
+                data-unseen={workspace.unseen || undefined}
+                aria-hidden="true"
+              />
+              {workspace.unseen ? (
+                <span className="sr-only">finished, not looked at yet</span>
+              ) : null}
               {index < 9 && !row.leaving ? (
                 <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
               ) : null}
@@ -427,14 +457,21 @@ function DraftRow({
               <span className="sb-sub sb-name-error" id={errorId} role="alert">
                 {error}
               </span>
+            ) : busy ? (
+              <span className="sb-sub">Creating the worktree…</span>
             ) : (
-              <span className="sb-sub">
-                {busy ? "Creating the worktree…" : subtitle(workspace, harness, now)}
+              <span className="sb-subline">
+                <Subtitle workspace={workspace} harness={harness} now={now} />
               </span>
             )}
           </span>
           <span className="sb-meta">
-            <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+            <span
+              className="sb-dot"
+              data-status={workspace.status}
+              data-unseen={workspace.unseen || undefined}
+              aria-hidden="true"
+            />
             {index >= 0 && index < 9 ? (
               <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
             ) : null}

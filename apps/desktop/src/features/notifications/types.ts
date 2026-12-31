@@ -10,6 +10,8 @@ export interface Notification {
   level: Level;
   /** What raised it: `agents`, `terminal`, `external` or `test`. */
   source: string;
+  /** Id of the agent (provider) it is about. Absent for anything else, and from an older daemon. */
+  provider?: string;
   /** Milliseconds since the Unix epoch. */
   ts_ms: number;
   read: boolean;

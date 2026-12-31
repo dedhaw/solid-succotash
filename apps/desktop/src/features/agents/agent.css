@@ -1986,17 +1986,17 @@ label.ag-choice:hover {
   background: var(--dim);
 }
 
-.ag-sel svg {
+.ag-sel svg:not(.ag-logo) {
   flex: none;
   color: var(--text-faint);
   transition: transform var(--fast) var(--ease);
 }
 
-.ag-sel[aria-expanded="true"] svg {
+.ag-sel[aria-expanded="true"] svg:not(.ag-logo) {
   transform: rotate(180deg);
 }
 
-.ag-sel:hover svg {
+.ag-sel:hover svg:not(.ag-logo) {
   color: var(--text);
 }
 
@@ -2656,6 +2656,9 @@ label.ag-choice:hover {
 
 /* A provider's name over its models. It stays in view while they scroll under it. */
 .ag-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -2664,9 +2667,6 @@ label.ag-choice:hover {
   color: var(--text-faint);
   font-size: 11px;
   font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .ag-menu-name {

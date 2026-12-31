@@ -11,7 +11,8 @@ import { useDismiss } from "../../app/shell/useDismiss";
 import { useShell } from "../../app/store";
 import { useWorkspace } from "../../app/workspace/store";
 import { AttentionList } from "../attention/AttentionList";
-import { attentionItems, useAttention } from "../attention/store";
+import { goToNextAgent } from "../attention/next";
+import { attentionItems, finishedItems, useAttention } from "../attention/store";
 import { useAttentionSync } from "../attention/sync";
 import "../attention/attention.css";
 
@@ -21,6 +22,7 @@ export function Bell() {
   const loaded = useAttention((state) => state.loaded);
   const items = useMemo(() => attentionItems(chats), [chats]);
   const count = items.length;
+  const finished = useMemo(() => finishedItems(chats), [chats]);
 
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const [open, setOpen] = useState(false);
@@ -63,6 +65,15 @@ export function Bell() {
       enabled: hasRepo,
       run: () => setOpen(true),
     },
+    {
+      id: "attention.next",
+      title: "Go to the next agent that needs you",
+      group: "Agents",
+      shortcut: "Mod+Shift+J",
+      keywords: ["jump", "approval", "question", "waiting", "finished", "done", "unseen", "unread"],
+      enabled: hasRepo,
+      run: goToNextAgent,
+    },
   ];
   useCommands(commands);
 
@@ -72,7 +83,7 @@ export function Bell() {
         ref={button}
         type="button"
         className="ws-iconbtn at-bell"
-        aria-label={count > 0 ? `Needs your attention: ${count}` : "Needs your attention"}
+        aria-label={`Needs your attention${count > 0 ? `: ${count}` : ""}${finished.length > 0 ? `, ${finished.length} finished` : ""}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         title="Needs your attention"
@@ -81,6 +92,9 @@ export function Bell() {
         <span key={shakes} className={shakes > 0 ? "at-bell-icon at-shake" : "at-bell-icon"}>
           <BellIcon size={15} aria-hidden="true" />
         </span>
+        {count === 0 && finished.length > 0 ? (
+          <span className="at-news" aria-hidden="true" />
+        ) : null}
         <span className={count > 0 ? "at-badge at-on" : "at-badge"} aria-hidden="true">
           <span key={digit.current} className="at-badge-digit">
             {digit.current > 0 ? digit.current : null}
@@ -102,6 +116,7 @@ export function Bell() {
       >
         <AttentionList
           items={items}
+          finished={finished}
           open={open}
           onGo={() => {
             setOpen(false);
