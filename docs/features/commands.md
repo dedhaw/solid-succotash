@@ -64,7 +64,7 @@ a feature adds a mode with its own prefix.
 - Keep the mode object stable (a module constant, or memoised).
 
 Prefixes are assigned here: `>` commands (shell), `""` files (editor), `%`
-text search (search), `:` go to line (editor).
+text search (search, [search.md](search.md)), `:` go to line (editor).
 
 ## Where to register
 
@@ -106,6 +106,7 @@ The keymap is assigned here, so features do not collide:
 | `Mod+P` | Go to file (the palette's `files` mode) | editor |
 | `Ctrl+G` | Go to line (the palette's `:` mode) | editor |
 | `Mod+F` | Find in the file. Not a command: CodeMirror's own key, while an editor has the focus | editor |
+| `Mod+Shift+F` | Search in files (the palette's `%` mode) | search |
 | `Mod+R` | Reload page | browser |
 | `Mod+L` | Focus address bar | browser |
 | `Mod+[` / `Mod+]` | Back / forward | browser |

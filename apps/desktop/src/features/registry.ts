@@ -11,6 +11,7 @@ import models from "./models";
 import network from "./network";
 import notifications from "./notifications";
 import relay from "./relay";
+import search from "./search";
 import shortcuts from "./shortcuts";
 import terminal from "./terminal";
 import type { FeatureArea, FeatureDef, FeatureModule } from "./types";
@@ -22,6 +23,7 @@ const modules: FeatureModule[] = [
   agents,
   terminal,
   editor,
+  search,
   browser,
   diagrams,
   network,

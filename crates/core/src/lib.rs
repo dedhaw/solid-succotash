@@ -16,6 +16,7 @@ pub mod models;
 pub mod network;
 pub mod notify;
 pub mod relay;
+pub mod search;
 pub mod statusline;
 pub mod terminal;
 pub mod worktrees;
@@ -38,6 +39,7 @@ pub struct Core {
     pub notify: Arc<notify::Service>,
     pub models: Arc<models::Service>,
     pub relay: Arc<relay::Service>,
+    pub search: Arc<search::Service>,
     pub changes: Arc<changes::Service>,
     pub statusline: Arc<statusline::Service>,
 }
@@ -67,6 +69,7 @@ impl Core {
             notify: Arc::new(notify::Service::new(ctx.clone())),
             models: Arc::new(models::Service::new(ctx.clone())),
             relay: Arc::new(relay::Service::new(ctx.clone())),
+            search: Arc::new(search::Service::new(ctx.clone())),
             terminal,
             ctx,
         })
