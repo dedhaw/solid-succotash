@@ -3,6 +3,7 @@
  * and the ways to answer it. A plan the agent wants to carry out is such a
  * request too, and is drawn as the plan itself.
  */
+
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -11,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isComposing } from "../../app/commands";
 import { reveal, revealFile } from "../../lib/unseen";
 import type { DiffHunk, PermissionDecision, PermissionItem, ToolKind } from "./chat";
 import { DiffView } from "./Diff";
@@ -393,7 +395,7 @@ export function ApprovalRow({
               autoComplete="off"
               onChange={(event) => setReason(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
+                if (event.key !== "Escape" || isComposing(event)) return;
                 event.preventDefault();
                 event.stopPropagation();
                 openField(false);
