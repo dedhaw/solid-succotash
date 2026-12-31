@@ -602,14 +602,11 @@ mod tests {
         let unreachable = "the daemon could not reach its own HTTP port";
         let unanswered = "the daemon closed the connection without answering";
         let too_large = "the response is larger than the relay's body limit";
-        let cases: [(&str, &[(&str, &str)], &str); 5] = [
-            (&closed, &[], unreachable),
+        let invalid = "the forwarded request is not valid HTTP";
+        let cases = [
+            (&closed, &[][..], unreachable),
             (&silent, &[], unanswered),
-            (
-                &silent,
-                &line_break,
-                "the forwarded request is not valid HTTP",
-            ),
+            (&silent, &line_break, invalid),
             (&oversize, &[], too_large),
             (&declared, &[], too_large),
         ];
