@@ -989,9 +989,9 @@ describe("slash commands", () => {
     await user.keyboard("{ArrowDown}");
     expect(selected()).toHaveTextContent("/context");
     // Around the end and back.
-    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(selected()).toHaveTextContent("/compact");
-    await user.keyboard("{ArrowUp}{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(selected()).toHaveTextContent("/context");
     await user.keyboard("{Enter}");
 

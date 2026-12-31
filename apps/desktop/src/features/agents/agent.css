@@ -1744,6 +1744,23 @@ label.ag-choice:hover {
   white-space: nowrap;
 }
 
+/* What becomes of the chat after a usage limit. The time in it is the point:
+   it wraps where there is no room. */
+.ag-continue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0 6px 0 12px;
+  color: var(--text-muted);
+  font: 11.5px / 18px var(--font-ui);
+}
+
+.ag-continue-what {
+  flex: 1;
+  min-width: 0;
+}
+
 .ag-queue-act {
   flex: none;
   height: 22px;

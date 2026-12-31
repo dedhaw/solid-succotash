@@ -58,6 +58,7 @@ import {
 } from "./agentData";
 import { ChatHistory } from "./ChatHistory";
 import { ContextNote } from "./ContextNote";
+import { ContinueNote } from "./ContinueNote";
 import {
   adoptWorktree,
   answerPermission,
@@ -68,6 +69,7 @@ import {
   type ChatTranscript,
   chatModeDoes,
   chatModeName,
+  continueAtReset,
   DEFAULT_CHAT_MODE,
   dismissQuestion,
   interruptChat,
@@ -724,14 +726,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const [mcpOf, setMcpOf] = useState<string | null>(null);
   const mcpOpen = mcpOf !== null && mcpOf === session?.id && !noServers;
   const noEffort = levels.length === 0;
+  const noChat = session === null;
   const commands = useMemo(
     () =>
       slashCommands(listed, [
         ...(noEffort ? (["effort"] as const) : []),
         ...(noServers ? (["mcp"] as const) : []),
+        ...(noChat ? (["continue"] as const) : []),
         ...(canFork ? [] : (["fork", "rewind"] as const)),
       ]),
-    [listed, noEffort, canFork, noServers],
+    [listed, noEffort, canFork, noServers, noChat],
   );
   const matches = useMemo(
     () => (slashWanted ? matchCommands(commands, slash ?? "") : []),
@@ -1229,6 +1233,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .catch((cause: unknown) => setError(message(cause)));
   };
 
+  /** Whether the chat goes on by itself after a usage limit. */
+  const switchContinue = (on: boolean) => {
+    if (!session) {
+      setError("There is no chat yet. Send a message first.");
+      return;
+    }
+    setError(null);
+    continueAtReset(session.id, on)
+      .then(noteChat)
+      .catch((cause: unknown) => setError(message(cause)));
+  };
+
   /** Opens the chat history over the text bar, its filter starting with `filter`. */
   const showHistory = (filter = "") => {
     setMcpOf(null);
@@ -1523,6 +1539,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
         return true;
       }
+      case "continue": {
+        const wanted = args.toLowerCase();
+        if (wanted === "") switchContinue(!session?.continue_at_reset);
+        else if (wanted === "on" || wanted === "off") switchContinue(wanted === "on");
+        else setError(`"${args}" is not on or off.`);
+        return true;
+      }
       case "mcp":
         // With words after it (`/mcp enable x`), or without servers: the agent's.
         if (noServers || args !== "") return false;
@@ -1714,6 +1737,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       keywords: ["tools", "connect", "reconnect", "failed", "plugins"],
       enabled: focused && visible && chatMode && !noServers,
       run: showServers,
+    },
+    {
+      id: "agents.continueAtReset",
+      title: session?.continue_at_reset
+        ? "Stop continuing by itself after a usage limit"
+        : "Continue by itself after a usage limit",
+      group: "Agents",
+      keywords: ["rate limit", "reset", "resume", "auto", "wait", "overnight"],
+      enabled: focused && visible && chatMode && session !== null,
+      run: () => switchContinue(!session?.continue_at_reset),
     },
     {
       id: "agents.rename",
@@ -2172,6 +2205,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
+        {chatMode && session ? (
+          <ContinueNote session={session} name={name} onSwitch={switchContinue} />
+        ) : null}
         {chatMode && paused ? (
           // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
           <div className="ag-queue-paused" role="group" aria-label="Queue paused">
