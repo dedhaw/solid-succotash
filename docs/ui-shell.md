@@ -726,7 +726,8 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   told apart).
 - `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
   `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
-  permission request, all repositories, oldest first), `harnessName(id,
+  permission request or question, all repositories, oldest first; a question
+  has nothing to allow or deny there and is answered in the chat), `harnessName(id,
   names?)`, `wants(item)`, `ago(at, now)`. **Pending requests have one source,
   the daemon's chat sessions**: the chat's Allow / Deny card and the
   Environment tray's Agents tab stay consistent with the bell by reading the

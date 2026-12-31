@@ -1,6 +1,6 @@
 /**
  * A chat's transcript: messages, tool activity (`ToolRows`), the inline
- * approval card (`Approval`), and the ends of turns. It keeps the end in view while the
+ * approval card (`Approval`) and question card (`Question`), and the ends of turns. It keeps the end in view while the
  * agent writes, unless the reader has scrolled up.
  */
 import {
@@ -19,6 +19,7 @@ import { CopyButton } from "./Copy";
 import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
 import { Markdown } from "./Markdown";
 import { reducedMotion } from "./motion";
+import { type AnswerQuestion, QuestionRow } from "./Question";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
 import { activityText, turnSummary, whenText } from "./usage";
@@ -110,6 +111,7 @@ interface RowProps {
   fresh: boolean;
   harness: string;
   onAnswer: Answer;
+  onQuestion: AnswerQuestion;
   root: string | null;
   /** On the last row only: sends the turn's message again. */
   onRetry?: () => void;
@@ -140,6 +142,7 @@ const Row = memo(function Row({
   fresh,
   harness,
   onAnswer,
+  onQuestion,
   root,
   onRetry,
 }: RowProps): ReactNode {
@@ -164,6 +167,8 @@ const Row = memo(function Row({
       return (
         <ApprovalRow item={item} fresh={fresh} harness={harness} root={root} onAnswer={onAnswer} />
       );
+    case "question":
+      return <QuestionRow item={item} fresh={fresh} harness={harness} onAnswer={onQuestion} />;
     case "result":
       if (item.ok) {
         const summary = turnSummary(item);
@@ -237,6 +242,8 @@ export interface TranscriptProps {
   root?: string | null;
   /** `message` comes with a denial that says what to do instead. */
   onAnswer: Answer;
+  /** Answers a question of the agent; null skips it. */
+  onQuestion?: AnswerQuestion;
   /** Shows a sub-agent: its rows are then buttons. */
   onAgent?: (id: string) => void;
   /**
@@ -265,6 +272,7 @@ export function Transcript({
   entering,
   root = null,
   onAnswer,
+  onQuestion,
   onAgent,
   onRetry,
   label = "Chat",
@@ -303,6 +311,12 @@ export function Transcript({
   const answerNow = useRef(onAnswer);
   answerNow.current = onAnswer;
   const answer = useCallback<Answer>((...answered) => answerNow.current(...answered), []);
+  const questionNow = useRef(onQuestion);
+  questionNow.current = onQuestion;
+  const answerQuestion = useCallback<AnswerQuestion>(
+    (...answered) => questionNow.current?.(...answered),
+    [],
+  );
   const agentNow = useRef(onAgent);
   agentNow.current = onAgent;
   const hasAgent = onAgent !== undefined;
@@ -323,22 +337,27 @@ export function Transcript({
         fresh={isNew}
         harness={harness}
         onAnswer={answer}
+        onQuestion={answerQuestion}
         root={root}
       />
     ),
-    [harness, answer, root],
+    [harness, answer, answerQuestion, root],
   );
   // Arranged once for each transcript, not on every render.
   const arranged = useMemo(() => blocks(arrange(items)), [items]);
   const waits = useMemo(
-    () => items.some((item) => item.type === "permission" && item.status === "pending"),
+    () =>
+      items.some(
+        (item) =>
+          (item.type === "permission" || item.type === "question") && item.status === "pending",
+      ),
     [items],
   );
 
-  /** True when a pending request's card ends below the part that is on screen. */
+  /** True when the card of a pending request or question ends below the part that is on screen. */
   const askBelow = useCallback(() => {
     const node = scroller.current;
-    const card = node?.querySelector('[data-approval="pending"]');
+    const card = node?.querySelector('[data-approval="pending"], [data-question="pending"]');
     if (!node || !card) return false;
     return card.getBoundingClientRect().bottom > node.getBoundingClientRect().bottom;
   }, []);
@@ -436,6 +455,7 @@ export function Transcript({
                   fresh={isFresh(block.item.id)}
                   harness={harness}
                   onAnswer={answer}
+                  onQuestion={answerQuestion}
                   root={root}
                   {...(retry && block.item.id === last?.id ? { onRetry: retry } : {})}
                 />,
