@@ -35,6 +35,16 @@ expect "a feature's protocol, route and route test map to it" \
   "features|agents|none|false" \
   crates/protocol/src/agents.rs crates/daemon/src/routes/agents.rs crates/daemon/tests/agents.rs
 
+expect "search has its own tests" \
+  "features|search|none|false" \
+  crates/protocol/src/search.rs crates/core/src/search/mod.rs crates/daemon/src/routes/search.rs
+
+# A feature missing from FEATURES runs every Rust test: safe, but slow.
+for dir in crates/core/src/*/; do
+  feature=$(basename "$dir")
+  expect "the $feature folder is a known feature" "features|$feature|none|false" "${dir}mod.rs"
+done
+
 expect "two features run both, once each" \
   "features|fs notify|none|false" \
   crates/core/src/fs/mod.rs crates/core/src/notify/tests.rs crates/core/src/fs/tests.rs
