@@ -1,5 +1,5 @@
 //! The steps an agent has set itself, and how far it is: Claude Code's
-//! `TodoWrite` and Codex's plan, in the same words. Only information: a plan
+//! `TodoWrite`, Codex's plan and agy's `update_steps`, in the same words. Only information: a plan
 //! asks for nothing and allows nothing.
 
 use serde_json::Value;
@@ -9,13 +9,17 @@ enum How {
     Open,
     Now,
     Done,
+    Skipped,
+    Failed,
 }
 
 /// The steps in `list`, whose text is in the field `text`.
 fn steps<'a>(list: &'a [Value], text: &'a str) -> impl Iterator<Item = (How, &'a str)> + 'a {
     list.iter().map(move |step| {
         let how = match step["status"].as_str() {
-            Some("completed") => How::Done,
+            Some("completed" | "done") => How::Done,
+            Some("skipped") => How::Skipped,
+            Some("failed") => How::Failed,
             Some("in_progress" | "inProgress") => How::Now,
             _ => How::Open,
         };
@@ -45,6 +49,8 @@ pub(super) fn listed(list: &[Value], text: &str) -> String {
             How::Done => "[x]",
             How::Now => "[>]",
             How::Open => "[ ]",
+            How::Skipped => "[-] Skipped:",
+            How::Failed => "[!] Failed:",
         };
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         format!("{mark} {text}")
