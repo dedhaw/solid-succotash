@@ -168,7 +168,56 @@
     padding-right: 46px;
   }
 
-  /* The pane tab strip keeps its own compact buttons. */
+  /* Tabs as tall as a finger needs. More than fit scroll, by a swipe along the row. */
+  .st-strip,
+  .st-tabs {
+    height: 48px;
+  }
+
+  .st-solo > .st-strip {
+    height: 0;
+  }
+
+  .st-hl {
+    height: 44px;
+  }
+
+  .st-tab,
+  .st-tab.st-active {
+    flex: none;
+    max-width: 60vw;
+    height: 44px;
+    margin-bottom: 0;
+    font-size: 14px;
+    touch-action: pan-x;
+  }
+
+  .st-tab.st-active {
+    padding-right: 0;
+  }
+
+  .st-tab.st-active .st-tab-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* Only the tab in front has a close button: on the others it would lie over
+     the name. Their dot for unsaved changes stays. */
+  .st-tab:not(.st-active) .st-tab-x {
+    top: 13px;
+    visibility: hidden;
+  }
+
+  .st-tab.st-dirty:not(.st-active) .st-tab-dirty {
+    visibility: visible;
+  }
+
+  .st-add {
+    width: 44px;
+    height: 44px;
+    margin-bottom: 0;
+  }
+
   .st-strip button,
   .sb-foot {
     min-height: 0;
