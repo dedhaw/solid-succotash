@@ -44,6 +44,11 @@ pub struct Provider {
     /// ([`SendChatMessage::images`]). False: name their paths in the text.
     #[serde(default)]
     pub images: bool,
+    /// True when a chat with this provider has a [`ChatMode`]. False: it has
+    /// none, and [`StartChat::mode`] does nothing. Missing on a daemon older
+    /// than this field, where every chat has one.
+    #[serde(default)]
+    pub modes: bool,
 }
 
 /// One model a provider's CLI offers.

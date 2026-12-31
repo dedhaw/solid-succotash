@@ -76,3 +76,9 @@ is recorded.
   [#73](https://github.com/dedhaw/solid-succotash/pull/73) chats survive a
   restart, [#155](https://github.com/dedhaw/solid-succotash/pull/155) idle
   agents go to sleep
+
+## Amendment (2026-12-31)
+
+Codex can run as a chat too, through `codex app-server`:
+[ADR-017](017-codex-chats-through-app-server.md), once it is accepted. What
+this record says about how a chat runs holds for it.

@@ -475,6 +475,7 @@ pub trait ChatCodec: Send {
 pub fn builtin_adapters() -> HashMap<String, Arc<dyn ChatAdapter>> {
     let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
     adapters.insert("claude".to_string(), Arc::new(claude::ClaudeAdapter));
+    adapters.insert("codex".to_string(), Arc::new(codex::CodexAdapter));
     adapters
 }
 
@@ -1019,6 +1020,12 @@ impl Service {
     pub fn takes_images(&self, provider_id: &str, builtin: bool) -> bool {
         self.adapter(provider_id, builtin)
             .is_some_and(|adapter| adapter.takes_images())
+    }
+
+    /// Whether chats with this provider have a mode.
+    pub fn has_modes(&self, provider_id: &str, builtin: bool) -> bool {
+        self.adapter(provider_id, builtin)
+            .is_some_and(|adapter| adapter.default_mode().is_some())
     }
 
     fn entry(&self, id: &str) -> Result<Arc<Entry>> {
