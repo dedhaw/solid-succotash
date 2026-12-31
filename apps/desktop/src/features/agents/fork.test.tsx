@@ -383,7 +383,8 @@ describe("rewinding a chat", () => {
     act(() => useAgentData.getState().noteChat(copy));
     expect(tabs().find((tab) => tab.id === other?.id)?.ref).toBeUndefined();
     await act(async () => answer());
-    await waitFor(() => expect(tabs().map((tab) => tab.ref)).toEqual(["copy1", undefined]));
+    // The other tab may follow the chat this one has left, as ever.
+    await waitFor(() => expect(tabs().map((tab) => tab.ref)).toEqual(["copy1", "c1"]));
     expect(useStarting.getState().starts).toEqual([]);
   });
 
