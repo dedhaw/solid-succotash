@@ -1598,6 +1598,26 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
         }));
 }
 
+/// The rule holds only as long as the CLI's process: each one is told.
+#[tokio::test]
+async fn a_chat_is_told_to_ask_before_it_leaves_the_sandbox_also_after_a_restart() {
+    let h = Harness::new();
+    let session = h.start(Some("would you leave the sandbox")).await;
+    let first = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&first), vec!["I would ask"]);
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    let chat = &again.agents.chat;
+    chat.send(&session.id, "would you leave the sandbox now")
+        .await
+        .unwrap();
+    let second = again
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&second), vec!["I would ask", "I would ask"]);
+}
+
 #[tokio::test]
 async fn an_ended_chat_comes_back_ended_and_is_not_started_by_the_restart() {
     let h = Harness::new();

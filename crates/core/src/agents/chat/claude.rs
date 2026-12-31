@@ -53,6 +53,12 @@
 //!   `--effort` with a level the model lacks takes the nearest it has.
 //!   (Checked with a stand-in API that noted each request's
 //!   `output_config.effort`. `--resume` does not bring the level back.)
+//!   Its `permissions.ask` adds rules to ask, which win over every rule that
+//!   allows and over what a mode allows by itself, for as long as the process
+//!   runs. They come on top of a `--settings` flag and stay when the effort
+//!   changes. `Bash(dangerouslyDisableSandbox:true)` was checked so in all
+//!   four modes, after `--resume`, a fork and a change of mode. Of two
+//!   `--settings` flags the CLI uses only the last, so we do not pass one.
 //!
 //! - `init` names the MCP servers (`mcp_servers`: `name`, `status`). A
 //!   `control_request` with subtype `mcp_status` is answered with
@@ -215,6 +221,7 @@ pub const ASK_USER_QUESTION_ENABLED: bool = true;
 
 /// Id of the request [`ChatCodec::hello`] sends.
 const HELLO_REQUEST: &str = "hello-1";
+const RULE_REQUEST: &str = "ask-outside-sandbox";
 
 pub struct ClaudeAdapter;
 
@@ -489,6 +496,18 @@ impl ClaudeCodec {
             return;
         };
         let refused = response["subtype"] == "error";
+        if request_id == RULE_REQUEST {
+            if refused {
+                updates.push(Update::Notice {
+                    text: "This Claude Code did not take the app's rule to ask before a command \
+                           leaves its sandbox. Such a command may run without a request."
+                        .into(),
+                    level: NoticeLevel::Warning,
+                    once: true,
+                });
+            }
+            return;
+        }
         if request_id.starts_with("context-") {
             // Only the three numbers are read.
             let usage = &response["response"];
@@ -1714,12 +1733,21 @@ impl ChatCodec for ClaudeCodec {
     }
 
     fn hello(&mut self) -> Vec<String> {
-        vec![json!({
-            "type": "control_request",
-            "request_id": HELLO_REQUEST,
-            "request": { "subtype": "initialize" },
-        })
-        .to_string()]
+        let ask = |id: &str, request: Value| {
+            json!({ "type": "control_request", "request_id": id, "request": request }).to_string()
+        };
+        // Accept-edits and auto mode, and any rule that allows a command, let
+        // it run outside the sandbox too, unasked. A rule to ask wins over
+        // all of them. It holds as long as the process, so each one gets it.
+        let rule = format!("Bash({OUTSIDE_SANDBOX}:true)");
+        vec![
+            ask(HELLO_REQUEST, json!({ "subtype": "initialize" })),
+            ask(
+                RULE_REQUEST,
+                json!({ "subtype": "apply_flag_settings",
+                        "settings": { "permissions": { "ask": [rule] } } }),
+            ),
+        ]
     }
 
     fn user_message(&mut self, text: &str) -> String {
@@ -1856,18 +1884,11 @@ impl ChatCodec for ClaudeCodec {
             .find(|(id, _)| Some(id.as_str()) == suggestion)
             .map(|(_, entry)| entry);
         let response = match (decision, always) {
-            (PermissionDecision::Allow, Some(entry)) => {
-                // The CLI lets a matching rule allow a command outside the
-                // sandbox too, unasked. A rule to ask wins over it. In auto
-                // mode the CLI judges each call, as when chosen in the menu.
-                let ask = (entry["mode"] != "auto").then(ask_outside_sandbox);
-                let entries: Vec<Value> = [entry].into_iter().chain(ask).collect();
-                json!({
-                    "behavior": "allow",
-                    "updatedInput": input,
-                    "updatedPermissions": entries,
-                })
-            }
+            (PermissionDecision::Allow, Some(entry)) => json!({
+                "behavior": "allow",
+                "updatedInput": input,
+                "updatedPermissions": [entry],
+            }),
             (PermissionDecision::Allow, None) => {
                 json!({ "behavior": "allow", "updatedInput": input })
             }
@@ -2395,17 +2416,6 @@ fn outside_sandbox(input: &Value) -> Option<PermissionNote> {
     asked.then(|| PermissionNote {
         text: "Runs outside the sandbox: its limits on files and the network do not apply.".into(),
         warning: true,
-    })
-}
-
-/// Makes the CLI ask about every command outside the sandbox in this
-/// conversation, whatever other rules allow.
-fn ask_outside_sandbox() -> Value {
-    json!({
-        "type": "addRules",
-        "behavior": "ask",
-        "destination": "session",
-        "rules": [{ "toolName": "Bash", "ruleContent": format!("{OUTSIDE_SANDBOX}:true") }],
     })
 }
 
@@ -3706,13 +3716,12 @@ mod tests {
                 "updatedInput": { "command": "touch x1", "description": "Create file x1" },
                 "updatedPermissions": [{ "type": "addRules", "behavior": "allow",
                     "rules": [{ "toolName": "Bash", "ruleContent": "touch x1 *" }],
-                    "destination": "session" }, ask_outside_sandbox()] })
+                    "destination": "session" }] })
         );
         asks(&mut codec, "r2", request.clone());
         assert_eq!(
             answer(&mut codec, "r2", Some("s2"))["updatedPermissions"],
-            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" },
-                ask_outside_sandbox()])
+            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }])
         );
         // Without one, and with one that was never offered: allowed once.
         asks(&mut codec, "r3", request.clone());
@@ -3916,7 +3925,7 @@ mod tests {
     #[test]
     fn the_cli_is_asked_for_its_slash_commands_and_only_they_are_kept() {
         let mut codec = codec();
-        let [hello] = codec.hello().try_into().unwrap();
+        let [hello, _] = codec.hello().try_into().unwrap();
         let hello: Value = serde_json::from_str(&hello).unwrap();
         assert_eq!(hello["type"], "control_request");
         assert_eq!(hello["request"]["subtype"], "initialize");
