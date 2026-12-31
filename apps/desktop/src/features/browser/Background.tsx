@@ -9,7 +9,7 @@ import { toast } from "../../app/overlays";
 import { useIsFront, useShell } from "../../app/store";
 import { focusedTab, type Pane, type Tab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
-import { browserTabLabel, browserTabUrl, navigateTab, useBrowserPages } from "./pages";
+import { browserTabLabel, browserTabUrl, navigateTab } from "./pages";
 import { normalizeUrl } from "./url";
 
 function browserTabs(panes: Pane[]): { pane: Pane; tab: Tab }[] {
@@ -41,7 +41,7 @@ export function openUrl(url: string): void {
   } else if (empty) {
     workspace.activateTab(empty.pane.id, empty.tab.id);
     // A view that is not mounted yet starts on its tab's address.
-    if (!navigateTab(empty.tab.id, url)) workspace.setTabRef(empty.tab.id, url);
+    if (!navigateTab(empty.tab.id, url)) workspace.updateTab(empty.tab.id, { ref: url });
   } else {
     newTab(url);
   }
@@ -50,7 +50,6 @@ export function openUrl(url: string): void {
 export function BrowserBackground() {
   const panes = useWorkspace((state) => state.panes);
   const current = useWorkspace((state) => focusedTab(state));
-  const titles = useBrowserPages((state) => state.titles);
   // The tab shortcuts are shared with the terminal and the editor: whichever
   // is in front answers them. The welcome screen covers all three.
   const front = useIsFront("browser");
@@ -108,7 +107,7 @@ export function BrowserBackground() {
       .map(
         ({ pane, tab }): Command => ({
           id: `browser.show.${tab.id}`,
-          title: `Switch to browser tab: ${titles[tab.id] || browserTabLabel(tab)}`,
+          title: `Switch to browser tab: ${tab.sub || browserTabLabel(tab)}`,
           group: "Browser",
           keywords: [browserTabUrl(tab)],
           run: () => {

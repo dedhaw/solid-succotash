@@ -19,6 +19,40 @@
     transform var(--med) var(--ease) calc(240ms + var(--i, 0) * 26ms);
 }
 
+/* The lists are mounted as a repository opens, in the same frame the box
+   starts to grow: without a starting style the rows would simply be there. */
+@starting-style {
+  .shell[data-sidebar="open"] .sb-item,
+  .shell[data-drawer] .sb-item {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  .shell[data-sidebar="open"] .sb-hl.sb-on,
+  .shell[data-drawer] .sb-hl.sb-on {
+    opacity: 0;
+  }
+}
+
+/* A row being removed collapses and fades; a row just added grows from
+   nothing. rows.tsx sets the heights, from the row's measured height. */
+.sb-box .sb-item.sb-leaving {
+  margin-bottom: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    height var(--med) var(--ease),
+    margin-bottom var(--med) var(--ease),
+    opacity var(--fast) ease;
+}
+
+.sb-box .sb-item.sb-entering {
+  overflow: hidden;
+  transition: height var(--med) var(--ease);
+  animation: ws-rise var(--med) var(--ease);
+}
+
 .sb-list {
   position: relative;
   margin: 0;
@@ -44,6 +78,38 @@
 
 .sb-head-add {
   padding: 13px 2px 1px 10px;
+}
+
+/* The highlight that slides behind the selected workspace. */
+.sb-hl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0;
+  border-radius: 10px;
+  background: var(--bg-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--med) var(--ease),
+    height var(--med) var(--ease),
+    opacity var(--fast) ease;
+}
+
+.shell[data-sidebar="open"] .sb-hl.sb-on,
+.shell[data-drawer] .sb-hl.sb-on {
+  opacity: 1;
+  transition:
+    transform var(--med) var(--ease),
+    height var(--med) var(--ease),
+    opacity var(--med) ease 240ms;
+}
+
+/* A workspace row: a wide button, and hover actions laid over its right edge. */
+.sb-ws {
+  position: relative;
+  border-radius: 10px;
 }
 
 .sb-row {
@@ -75,6 +141,11 @@
 }
 
 .sb-row.sb-sel {
+  color: var(--text);
+}
+
+.sb-row.sb-sel:hover {
+  background: none;
   color: var(--text);
 }
 
@@ -129,12 +200,29 @@
   white-space: nowrap;
 }
 
+.sb-row > .sb-sub {
+  flex: none;
+  max-width: 110px;
+}
+
+/* A tab kind's own label (its icon and live title) inside a row. */
+.sb-tab {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
 .sb-meta {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding-top: 2px;
+  transition: opacity var(--fast) ease;
 }
 
 .sb-dot {
@@ -168,4 +256,107 @@
 .sb-hint {
   color: var(--text-faint);
   font-size: 11px;
+}
+
+.sb-acts {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transform: translateX(4px);
+  pointer-events: none;
+  transition:
+    opacity var(--fast) ease,
+    transform var(--fast) ease;
+}
+
+.sb-ws:hover .sb-acts,
+.sb-ws:focus-within .sb-acts {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.sb-acted:hover .sb-meta,
+.sb-acted:focus-within .sb-meta {
+  opacity: 0;
+}
+
+/* The actions are a little wider than the dot and hint they replace: fade
+   the end of long names under them. */
+.sb-acted:hover .sb-text,
+.sb-acted:focus-within .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 10px, #000 30px);
+  mask-image: linear-gradient(to left, transparent 10px, #000 30px);
+}
+
+.sb-act {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.sb-act:hover {
+  background: var(--bg-active);
+}
+
+.sb-act-close:hover {
+  color: var(--danger);
+}
+
+/* "New workspace": the branch field, where the command palette was. */
+.sb-new-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 14vh 16px 16px;
+  background: rgba(5, 4, 3, 0.62);
+  animation: ws-fade var(--med) var(--ease);
+}
+
+.sb-new {
+  width: min(100%, 440px);
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-raised);
+  box-shadow: 0 28px 70px rgba(5, 4, 3, 0.7);
+  animation: ws-pop var(--fast) var(--ease);
+}
+
+.sb-new-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-left: 8px;
+  color: var(--text-faint);
+}
+
+.sb-new-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.sb-new-input::placeholder {
+  color: var(--text-faint);
+  font-family: var(--font-ui);
+}
+
+.sb-new-error {
+  margin: 6px 8px 2px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }

@@ -1,8 +1,9 @@
 /**
  * The "browser" tab kind: one pane tab is one page. The tab's `ref` is the
- * page's address (absent: an empty tab), kept in step as the page navigates,
- * so it comes back after a restart and the sidebar can list it. The tab is
- * named after the page's host, as in `localhost:3000`. See docs/ui-shell.md.
+ * page's address (absent: an empty tab), its `title` the page's host, as in
+ * `localhost:3000`, and its `sub` the document title. The view keeps them in
+ * step as the page navigates, so the tab comes back on its page after a
+ * restart and the sidebar can list it. See docs/ui-shell.md.
  */
 import { Globe } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -10,7 +11,7 @@ import { findTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps, TabViewProps } from "../tabs";
 import { BrowserView, type BrowserViewHandle } from "./BrowserView";
-import { browserTabLabel, browserTabUrl, registerNavigator, reportTitle } from "./pages";
+import { browserTabLabel, browserTabUrl, pageName, registerNavigator } from "./pages";
 
 // Webview names are app-wide, and two windows can hold a tab with the same id.
 const WINDOW = Math.random().toString(36).slice(2, 8);
@@ -26,7 +27,15 @@ function BrowserTabView({ tab, visible, focused }: TabViewProps) {
   const view = useRef<BrowserViewHandle>(null);
 
   useEffect(() => registerNavigator(tabId, (url) => view.current?.open(url)), [tabId]);
-  useEffect(() => () => reportTitle(tabId, ""), [tabId]);
+  // A tab opened on a page (`openTab("browser", { ref })`) has no name yet,
+  // and one whose saved address is no longer allowed starts empty.
+  useEffect(() => {
+    useWorkspace.getState().updateTab(tabId, {
+      ref: initialUrl || undefined,
+      title: pageName(initialUrl) || undefined,
+      ...(initialUrl ? {} : { sub: undefined }),
+    });
+  }, [tabId, initialUrl]);
 
   return (
     <BrowserView
@@ -35,8 +44,15 @@ function BrowserTabView({ tab, visible, focused }: TabViewProps) {
       initialUrl={initialUrl}
       visible={visible}
       focused={focused}
-      onUrl={(url) => useWorkspace.getState().setTabRef(tabId, url || undefined)}
-      onTitle={(title) => reportTitle(tabId, title)}
+      // Another page: its title is not known until it says.
+      onUrl={(url) =>
+        useWorkspace.getState().updateTab(tabId, {
+          ref: url || undefined,
+          title: pageName(url) || undefined,
+          sub: undefined,
+        })
+      }
+      onTitle={(title) => useWorkspace.getState().updateTab(tabId, { sub: title || undefined })}
       onOpen={(url) =>
         useWorkspace.getState().openTab("browser", { ref: url, paneId: paneOf(tabId), fresh: true })
       }

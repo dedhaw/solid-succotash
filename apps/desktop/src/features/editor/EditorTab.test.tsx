@@ -1,0 +1,579 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer, listCommands, runCommand } from "../../app/commands";
+import { settleConfirm, useOverlays } from "../../app/overlays";
+import { useShell } from "../../app/store";
+import type { Tab } from "../../app/workspace/model";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { resetDaemon } from "../../lib/daemon";
+import type { DaemonEvent } from "../../lib/events";
+import { EditorBackground } from "./Background";
+import type { CodeEditorProps } from "./CodeEditor";
+import { EditorTabLabel, EditorTabView, saveDoc } from "./EditorTab";
+import { marksFromDiff } from "./marks";
+import { fileRef, openFile, parseFileRef } from "./open";
+import { flushDrafts, isDirty, tabId, useEditor } from "./store";
+// Registers the editor kind's close guard, as the app does.
+import "./tab";
+
+// CodeMirror needs real layout; the tab only relies on this small contract.
+vi.mock("./CodeEditor", () => ({
+  CodeEditor: ({ path, initialValue, value, revision, onChange }: CodeEditorProps) => (
+    <textarea
+      key={revision}
+      aria-label={`Contents of ${path}`}
+      defaultValue={value ?? initialValue}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
+
+const handlers = new Map<string, Set<(event: DaemonEvent) => void>>();
+
+// The real stream opens a WebSocket; tests never touch the network.
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: (event: DaemonEvent) => void, topic = "*") => {
+    const set = handlers.get(topic) ?? new Set();
+    handlers.set(topic, set);
+    set.add(handler);
+    return () => set.delete(handler);
+  },
+}));
+
+interface Call {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: Record<string, unknown> | null;
+}
+
+type Reply = { status?: number; json: unknown };
+
+/** A stand-in daemon with `src/main.rs` and `README.md`; `routes` replaces replies. */
+function repo(routes: Record<string, (call: Call) => Reply> = {}) {
+  const contents: Record<string, string> = {
+    "src/main.rs": "fn main() {}\n",
+    "README.md": "# Hello\n",
+  };
+  let clock = 1000;
+  const all: Record<string, (call: Call) => Reply> = {
+    "GET /api/fs/tree": ({ query }) => ({
+      json: { path: query.path ?? "", entries: [], truncated: false },
+    }),
+    "GET /api/fs/file": ({ query }) => {
+      const content = contents[query.path ?? ""] ?? "";
+      return { json: { path: query.path, content, size: content.length, modified_ms: clock } };
+    },
+    "PUT /api/fs/file": ({ body }) => {
+      clock += 1000;
+      return { json: { path: body?.path, size: 1, modified_ms: clock } };
+    },
+    ...routes,
+  };
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      const call: Call = {
+        method: init?.method ?? "GET",
+        path: url.pathname,
+        query: Object.fromEntries(url.searchParams),
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+      };
+      calls.push(call);
+      const route = all[`${call.method} ${call.path}`];
+      const reply = route
+        ? route(call)
+        : { status: 404, json: { code: "not_found", message: "no such route" } };
+      return new Response(JSON.stringify(reply.json), { status: reply.status ?? 200 });
+    }),
+  );
+  return {
+    sent: (method: string, path: string) =>
+      calls.filter((call) => call.method === method && call.path === path),
+  };
+}
+
+const conflict: Reply = {
+  status: 409,
+  json: { code: "conflict", message: "src/main.rs changed on disk since it was opened" },
+};
+
+const MAIN = fileRef("/repo", "src/main.rs");
+const mainId = tabId("/repo", "src/main.rs");
+const doc = (id = mainId) => useEditor.getState().tabs.find((item) => item.id === id);
+
+/** Opens a file through the workspace store, as the Files tab does. */
+function openTabFor(root: string, path: string): { paneId: string; tab: Tab } {
+  act(() => openFile(root, path));
+  const ref = fileRef(root, path);
+  for (const pane of useWorkspace.getState().panes) {
+    const tab = pane.tabs.find((candidate) => candidate.ref === ref);
+    if (tab) return { paneId: pane.id, tab };
+  }
+  throw new Error(`no tab for ${path}`);
+}
+
+const editorTabs = () =>
+  useWorkspace
+    .getState()
+    .panes.flatMap((pane) => pane.tabs)
+    .filter((tab) => tab.kind === "editor");
+
+function View({ at, visible = true }: { at: { paneId: string; tab: Tab }; visible?: boolean }) {
+  return <EditorTabView tab={at.tab} paneId={at.paneId} visible={visible} focused={visible} />;
+}
+
+async function renderMain() {
+  const at = openTabFor("/repo", "src/main.rs");
+  const view = render(<View at={at} />);
+  const editor = (await screen.findByLabelText("Contents of src/main.rs")) as HTMLTextAreaElement;
+  return { at, editor, ...view };
+}
+
+beforeEach(async () => {
+  await resetDaemon();
+  useEditor.setState({ tabs: [], activeId: null });
+  useOverlays.setState({ toasts: [], confirm: null });
+  resetWorkspace();
+  useShell.setState({ activeWorktree: "/repo", welcomeDismissed: true });
+});
+
+describe("file refs", () => {
+  it("names a file by its root and the path inside it", () => {
+    expect(fileRef("/repo/", "src/a.ts")).toBe("/repo\nsrc/a.ts");
+    expect(parseFileRef("/repo\nsrc/a.ts")).toEqual({ root: "/repo", path: "src/a.ts" });
+    expect(parseFileRef(undefined)).toBeNull();
+    expect(parseFileRef("README.md")).toBeNull();
+  });
+
+  it("opens one tab per file and comes back to it", () => {
+    repo();
+    const first = openTabFor("/repo", "src/main.rs");
+    openTabFor("/repo", "README.md");
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([MAIN, fileRef("/repo", "README.md")]);
+
+    const again = openTabFor("/repo", "src/main.rs");
+    expect(again.tab.id).toBe(first.tab.id);
+    expect(editorTabs()).toHaveLength(2);
+    const pane = useWorkspace.getState().panes.find((item) => item.id === again.paneId);
+    expect(pane?.active).toBe(first.tab.id);
+  });
+
+  it("uses up an editor tab that has no file", () => {
+    repo();
+    act(() => useWorkspace.getState().openTab("editor"));
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([undefined]);
+    openTabFor("/repo", "README.md");
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "README.md")]);
+  });
+});
+
+describe("EditorTabView", () => {
+  it("shows the file under a header with its folders, state and language", async () => {
+    repo();
+    const { editor, container } = await renderMain();
+    expect(editor).toHaveValue("fn main() {}\n");
+    expect(container.querySelector(".ed-dirs")).toHaveTextContent("src/");
+    expect(container.querySelector(".ed-file")).toHaveTextContent("main.rs");
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+    expect(screen.getByText("Rust")).toBeInTheDocument();
+    // The tree is the Files tab's now.
+    expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
+  });
+
+  it("says Edited while there are unsaved changes, and saves", async () => {
+    const daemon = repo();
+    const { editor } = await renderMain();
+    await userEvent.type(editor, "// more");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Edited"));
+
+    await act(async () => {
+      expect(await saveDoc(mainId)).toBe(true);
+    });
+    const [put] = daemon.sent("PUT", "/api/fs/file");
+    expect(put?.body).toMatchObject({
+      root: "/repo",
+      path: "src/main.rs",
+      content: "fn main() {}\n// more",
+      expected_modified_ms: 1000,
+    });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+  });
+
+  it("marks the tab while the file has unsaved changes", async () => {
+    repo();
+    const { at, editor } = await renderMain();
+    const label = render(<EditorTabLabel tab={at.tab} active />);
+    expect(label.container.querySelector(".ed-tab")).toHaveAttribute("data-dirty", "false");
+    expect(label.container.querySelector(".ed-tab")).toHaveTextContent("main.rs");
+    await userEvent.type(editor, "x");
+    expect(label.container.querySelector(".ed-tab")).toHaveAttribute("data-dirty", "true");
+    expect(label.container).toHaveTextContent("unsaved changes");
+  });
+
+  it("names the worktree of a file from another one", async () => {
+    repo();
+    const at = openTabFor("/elsewhere/feature", "a.txt");
+    const { container } = render(
+      <>
+        <View at={at} />
+        <EditorTabLabel tab={at.tab} active />
+      </>,
+    );
+    await screen.findByLabelText("Contents of a.txt");
+    expect(container.querySelector(".ed-dir-root")).toHaveTextContent("feature");
+    expect(container.querySelector(".ed-tab-root")).toHaveTextContent("feature");
+  });
+
+  it("offers to reload or overwrite when the file changed on disk", async () => {
+    let refuse = true;
+    const daemon = repo({
+      "PUT /api/fs/file": ({ body }) =>
+        refuse && body?.expected_modified_ms !== undefined
+          ? conflict
+          : { json: { path: "src/main.rs", size: 1, modified_ms: 5000 } },
+    });
+    const { editor } = await renderMain();
+    await userEvent.type(editor, "mine");
+    await act(async () => {
+      expect(await saveDoc(mainId)).toBe(false);
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This file changed on disk while you were editing.",
+    );
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Not saved"));
+
+    // Saving again is refused until the banner is answered.
+    await act(async () => {
+      expect(await saveDoc(mainId)).toBe(false);
+    });
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Overwrite" }));
+    await waitFor(() => expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(2));
+    expect(daemon.sent("PUT", "/api/fs/file")[1]?.body).not.toHaveProperty("expected_modified_ms");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    refuse = false;
+  });
+
+  it("reloads the version on disk after a conflict when asked", async () => {
+    let onDisk = "fn main() {}\n";
+    repo({
+      "GET /api/fs/file": ({ query }) => ({
+        json: { path: query.path, content: onDisk, size: onDisk.length, modified_ms: 1000 },
+      }),
+      "PUT /api/fs/file": () => conflict,
+    });
+    const { editor } = await renderMain();
+    await userEvent.type(editor, "mine");
+    onDisk = "// rewritten by an agent\n";
+    await act(async () => {
+      await saveDoc(mainId);
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Reload from disk" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Contents of src/main.rs")).toHaveValue(
+        "// rewritten by an agent\n",
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("picks up a change on disk when the tab comes back, and says so", async () => {
+    let onDisk = "fn main() {}\n";
+    let modified = 1000;
+    repo({
+      "GET /api/fs/file": ({ query }) => ({
+        json: { path: query.path, content: onDisk, size: onDisk.length, modified_ms: modified },
+      }),
+    });
+    const { at, rerender } = await renderMain();
+    rerender(<View at={at} visible={false} />);
+    onDisk = "fn main() { run() }\n";
+    modified = 2000;
+    rerender(<View at={at} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Contents of src/main.rs")).toHaveValue("fn main() { run() }\n"),
+    );
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Updated from disk"));
+  });
+
+  it("leaves local edits alone when the file changes on disk", async () => {
+    let onDisk = "fn main() {}\n";
+    let modified = 1000;
+    repo({
+      "GET /api/fs/file": ({ query }) => ({
+        json: { path: query.path, content: onDisk, size: onDisk.length, modified_ms: modified },
+      }),
+    });
+    const { at, editor, rerender } = await renderMain();
+    await userEvent.type(editor, "mine");
+    rerender(<View at={at} visible={false} />);
+    onDisk = "other\n";
+    modified = 2000;
+    rerender(<View at={at} />);
+    await act(async () => {});
+    expect(screen.getByLabelText("Contents of src/main.rs")).toHaveValue("fn main() {}\nmine");
+  });
+
+  it("says why a file cannot be opened and tries again", async () => {
+    let broken = true;
+    repo({
+      "GET /api/fs/file": ({ query }) =>
+        broken
+          ? { status: 400, json: { code: "invalid", message: "src/main.rs is a binary file" } }
+          : { json: { path: query.path, content: "ok\n", size: 3, modified_ms: 1 } },
+    });
+    render(<View at={openTabFor("/repo", "src/main.rs")} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("src/main.rs is a binary file");
+    broken = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Contents of src/main.rs")).toHaveValue("ok\n");
+  });
+
+  it("closes the tab of a removed worktree when nothing is unsaved", async () => {
+    let gone = false;
+    repo({
+      "GET /api/fs/tree": ({ query }) =>
+        gone
+          ? { status: 404, json: { code: "not_found", message: "/repo does not exist" } }
+          : { json: { path: query.path ?? "", entries: [], truncated: false } },
+    });
+    await renderMain();
+    gone = true;
+    await act(async () => {
+      await useEditor.getState().checkRoots();
+    });
+    expect(editorTabs()).toHaveLength(0);
+  });
+
+  it("keeps unsaved text when its worktree is removed, to copy or discard", async () => {
+    let gone = false;
+    const daemon = repo({
+      "GET /api/fs/tree": ({ query }) =>
+        gone
+          ? { status: 404, json: { code: "not_found", message: "/repo does not exist" } }
+          : { json: { path: query.path ?? "", entries: [], truncated: false } },
+    });
+    const { editor } = await renderMain();
+    await userEvent.type(editor, "keep me");
+    gone = true;
+    await act(async () => {
+      await useEditor.getState().checkRoots();
+    });
+    expect(editorTabs()).toHaveLength(1);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The worktree repo no longer exists, so main.rs can’t be saved.",
+    );
+    await act(async () => {
+      expect(await saveDoc(mainId)).toBe(false);
+    });
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(editorTabs()).toHaveLength(0);
+    expect(doc()).toBeUndefined();
+  });
+
+  it("opens or creates a file from a tab that has none", async () => {
+    const daemon = repo({
+      "POST /api/fs/create": ({ body }) => ({
+        json: { name: "new.ts", path: body?.path, kind: "file", size: 0, symlink: false },
+      }),
+    });
+    act(() => useWorkspace.getState().openTab("editor"));
+    const [blank] = editorTabs();
+    const paneId = useWorkspace.getState().focusedPane;
+    if (!blank) throw new Error("no editor tab");
+    render(<EditorTabView tab={blank} paneId={paneId} visible focused />);
+
+    await userEvent.type(screen.getByLabelText("File path"), "src/new.ts");
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "src/new.ts")]),
+    );
+    expect(daemon.sent("POST", "/api/fs/create")[0]?.body).toEqual({
+      root: "/repo",
+      path: "src/new.ts",
+      kind: "file",
+    });
+  });
+});
+
+describe("closing an editor tab", () => {
+  it("closes a saved file at once and forgets it", async () => {
+    repo();
+    const { at, unmount } = await renderMain();
+    act(() => useWorkspace.getState().closeTab(at.paneId, at.tab.id));
+    expect(editorTabs()).toHaveLength(0);
+    expect(useOverlays.getState().confirm).toBeNull();
+    unmount();
+    expect(doc()).toBeUndefined();
+  });
+
+  it("asks before closing a file with unsaved changes", async () => {
+    repo();
+    const { at, editor } = await renderMain();
+    await userEvent.type(editor, "x");
+
+    act(() => useWorkspace.getState().closeTab(at.paneId, at.tab.id));
+    expect(editorTabs()).toHaveLength(1);
+    expect(useOverlays.getState().confirm).toMatchObject({
+      title: "Close main.rs?",
+      confirmLabel: "Discard",
+    });
+    await act(async () => settleConfirm(false));
+    expect(editorTabs()).toHaveLength(1);
+    expect(doc()?.content).toBe("fn main() {}\nx");
+
+    act(() => useWorkspace.getState().closeTab(at.paneId, at.tab.id));
+    await act(async () => settleConfirm(true));
+    expect(editorTabs()).toHaveLength(0);
+    expect(doc()).toBeUndefined();
+  });
+});
+
+describe("EditorBackground", () => {
+  const command = (id: string) => listCommands().find((candidate) => candidate.id === id);
+  /** `listCommands` leaves out the ones that are turned off. */
+  const on = (id: string) => command(id) !== undefined;
+
+  it("opens the file another feature asks for", async () => {
+    repo();
+    render(<EditorBackground />);
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("workspace:open-file", { detail: { path: "/repo/src/main.rs" } }),
+      );
+      window.dispatchEvent(new CustomEvent("workspace:open-file", { detail: { path: 7 } }));
+      window.dispatchEvent(
+        new CustomEvent("workspace:open-file", { detail: { path: "/other/notes.md" } }),
+      );
+    });
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([MAIN, fileRef("/other", "notes.md")]);
+    await act(async () => {});
+  });
+
+  it("saves, cycles and closes against the focused editor tab", async () => {
+    const daemon = repo();
+    const at = openTabFor("/repo", "src/main.rs");
+    render(
+      <>
+        <CommandLayer />
+        <EditorBackground />
+        <View at={at} />
+      </>,
+    );
+    const editor = await screen.findByLabelText("Contents of src/main.rs");
+    expect(on("editor.save")).toBe(true);
+    expect(on("editor.next")).toBe(false);
+    expect(command(`editor.show./repo/src/main.rs`)?.title).toBe("Open file: src/main.rs");
+
+    await userEvent.type(editor, "y");
+    await act(async () => {
+      await runCommand("editor.save");
+    });
+    await waitFor(() => expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1));
+
+    openTabFor("/repo", "README.md");
+    expect(on("editor.next")).toBe(true);
+    await act(async () => {
+      await runCommand("editor.next");
+    });
+    const pane = () => useWorkspace.getState().panes.find((item) => item.id === at.paneId);
+    expect(pane()?.active).toBe(at.tab.id);
+
+    await act(async () => {
+      await runCommand("editor.close");
+    });
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "README.md")]);
+
+    // Another kind of tab in front: the editor's keys are not taken.
+    act(() => useWorkspace.getState().openTab("term"));
+    expect(on("editor.save")).toBe(false);
+  });
+});
+
+describe("drafts", () => {
+  it("keeps unsaved text across a reload of the window", async () => {
+    repo();
+    await useEditor.getState().open("/repo", "src/main.rs");
+    useEditor.getState().edit(mainId, "fn main() { draft }\n");
+    flushDrafts();
+    const stored = localStorage.getItem("editor.drafts");
+    expect(stored).toContain("draft");
+
+    // A new window: the store is empty, the storage is not.
+    useEditor.setState({ tabs: [], activeId: null });
+    localStorage.setItem("editor.drafts", stored ?? "");
+    await useEditor.getState().open("/repo", "src/main.rs");
+    const restored = doc();
+    expect(restored?.content).toBe("fn main() { draft }\n");
+    expect(restored?.saved).toBe("fn main() {}\n");
+    expect(restored && isDirty(restored)).toBe(true);
+    expect(restored?.notice).toBeNull();
+
+    // Saved: nothing left to keep.
+    await useEditor.getState().save(mainId);
+    flushDrafts();
+    expect(localStorage.getItem("editor.drafts")).toBeNull();
+  });
+
+  it("asks before saving a draft over a file that changed meanwhile", async () => {
+    let modified = 1000;
+    repo({
+      "GET /api/fs/file": ({ query }) => ({
+        json: { path: query.path, content: "disk\n", size: 5, modified_ms: modified },
+      }),
+      "PUT /api/fs/file": ({ body }) =>
+        body?.expected_modified_ms === modified
+          ? { json: { path: body?.path, size: 1, modified_ms: modified } }
+          : conflict,
+    });
+    await useEditor.getState().open("/repo", "src/main.rs");
+    useEditor.getState().edit(mainId, "mine\n");
+    flushDrafts();
+    const stored = localStorage.getItem("editor.drafts") ?? "";
+
+    useEditor.setState({ tabs: [], activeId: null });
+    localStorage.setItem("editor.drafts", stored);
+    modified = 2000;
+    await useEditor.getState().open("/repo", "src/main.rs");
+    expect(doc()?.content).toBe("mine\n");
+    expect(doc()?.notice?.kind).toBe("conflict");
+    expect(await useEditor.getState().save(mainId)).toBe(false);
+  });
+});
+
+describe("marksFromDiff", () => {
+  it("tells added lines from ones that replace others", () => {
+    const diff = [
+      "diff --git a/a.ts b/a.ts",
+      "index 1..2 100644",
+      "--- a/a.ts",
+      "+++ b/a.ts",
+      "@@ -1,4 +1,5 @@",
+      " one",
+      "-two",
+      "+TWO",
+      "+two and a half",
+      " three",
+      "+four",
+      "@@ -10,2 +11,1 @@ fn x()",
+      " ten",
+      "-eleven",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
+    expect([...marksFromDiff(diff)]).toEqual([
+      [2, "m"],
+      [3, "a"],
+      [5, "a"],
+    ]);
+    expect(marksFromDiff("").size).toBe(0);
+  });
+});

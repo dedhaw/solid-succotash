@@ -4,17 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import {
-  activeTab,
-  initialPanes,
-  type PaneState,
-  setTabRef,
-  type Tab,
-} from "../../app/workspace/model";
+import { activeTab, type Tab } from "../../app/workspace/model";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { tabKind } from "../tabKinds";
 import { BrowserBackground } from "./Background";
-import { browserTabLabel, browserTabUrl, useBrowserPages } from "./pages";
+import { browserTabLabel, browserTabUrl } from "./pages";
 import tab from "./tab";
 
 const tauri = vi.hoisted(() => ({
@@ -118,43 +112,11 @@ beforeEach(() => {
   resetWorkspace();
   useShell.setState({ settings: null, activeWorktree: null, welcomeDismissed: true });
   useOverlays.setState({ toasts: [], confirm: null });
-  useBrowserPages.setState({ titles: {} });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-});
-
-describe("setTabRef", () => {
-  const state = (): PaneState => {
-    const start = initialPanes();
-    const pane = start.panes[0];
-    if (!pane) throw new Error("no pane");
-    return { ...start, panes: [{ ...pane, tabs: [...pane.tabs, { id: "b1", kind: "browser" }] }] };
-  };
-
-  it("changes one tab's ref and nothing else", () => {
-    const before = state();
-    const after = setTabRef(before, "b1", "http://localhost:5173/");
-    expect(after.panes[0]?.tabs).toEqual([
-      before.panes[0]?.tabs[0],
-      { id: "b1", kind: "browser", ref: "http://localhost:5173/" },
-    ]);
-    expect(after.panes[0]?.active).toBe(before.panes[0]?.active);
-    expect(after.tree).toBe(before.tree);
-
-    const cleared = setTabRef(after, "b1", undefined);
-    expect(cleared.panes[0]?.tabs[1]).toEqual({ id: "b1", kind: "browser" });
-  });
-
-  it("returns the same state when there is nothing to change", () => {
-    const before = state();
-    expect(setTabRef(before, "nobody", "x")).toBe(before);
-    expect(setTabRef(before, "b1", undefined)).toBe(before);
-    const after = setTabRef(before, "b1", "x");
-    expect(setTabRef(after, "b1", "x")).toBe(after);
-  });
 });
 
 describe("browser tab kind", () => {
@@ -192,20 +154,39 @@ describe("browser tab kind", () => {
     expect(frames()).toHaveLength(0);
 
     await visit("localhost:5173/cart");
+    // The address, and the host as the tab's name: what the sidebar lists.
     expect(browserTabs()).toEqual([
-      { id: "b1", kind: "browser", ref: "http://localhost:5173/cart" },
+      { id: "b1", kind: "browser", ref: "http://localhost:5173/cart", title: "localhost:5173" },
     ]);
     await visit("example.com");
-    expect(browserTabs()[0]?.ref).toBe("https://example.com/");
+    expect(browserTabs()[0]).toMatchObject({ ref: "https://example.com/", title: "example.com" });
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(browserTabs()[0]?.ref).toBe("http://localhost:5173/cart");
   });
 
   it("comes back on the page it was left on", () => {
     render(<Views />);
-    show({ id: "b1", kind: "browser", ref: "http://localhost:5173/checkout" });
+    show({
+      id: "b1",
+      kind: "browser",
+      ref: "http://localhost:5173/checkout",
+      title: "localhost:5173",
+      sub: "storefront",
+    });
     expect(frames()[0]).toHaveAttribute("src", "http://localhost:5173/checkout");
     expect(address()).toHaveValue("http://localhost:5173/checkout");
+    // The last known document title stays until the page says otherwise.
+    expect(browserTabs()[0]).toMatchObject({ title: "localhost:5173", sub: "storefront" });
+  });
+
+  it("names a tab that was opened on a page, and empties one whose address is not allowed", () => {
+    render(<Views />);
+    show({ id: "b1", kind: "browser", ref: "http://localhost:5173/" });
+    expect(browserTabs()[0]).toMatchObject({ title: "localhost:5173" });
+
+    show({ id: "b2", kind: "browser", ref: "file:///etc/passwd", title: "old", sub: "old" });
+    expect(browserTabs()).toEqual([{ id: "b2", kind: "browser" }]);
+    expect(frames()).toHaveLength(0);
   });
 
   it("shows several pages at once, each in its own tab", async () => {
@@ -262,7 +243,7 @@ describe("browser tab kind", () => {
     expect(focused()?.id).toBe("a1");
   });
 
-  it("opens a page's new-window request as a tab beside it, and forgets titles of closed tabs", async () => {
+  it("keeps the document title as the tab's second line, and opens a page's new-window request as a tab beside it", async () => {
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     const rect = { x: 10, y: 10, width: 800, height: 600 };
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
@@ -285,7 +266,7 @@ describe("browser tab kind", () => {
     expect(id).toMatch(/^b1-[A-Za-z0-9]{1,16}$/);
 
     act(() => tauri.handlers.get("browser:title")?.({ payload: { id, title: "storefront" } }));
-    expect(useBrowserPages.getState().titles).toEqual({ b1: "storefront" });
+    expect(browserTabs()[0]).toMatchObject({ title: "localhost:5173", sub: "storefront" });
     expect(listCommands().map((command) => command.title)).toContain(
       "Switch to browser tab: storefront",
     );
@@ -300,8 +281,15 @@ describe("browser tab kind", () => {
     expect(focused()?.ref).toBe("https://example.com/docs");
     await waitFor(() => expect(opens()).toHaveLength(2));
 
-    act(() => useWorkspace.getState().closeTab("p1", "b1"));
-    expect(useBrowserPages.getState().titles).toEqual({});
+    // Another page: the old title goes with the old page.
+    act(() =>
+      tauri.handlers.get("browser:page")?.({
+        payload: { id, url: "http://localhost:5173/cart", loading: true },
+      }),
+    );
+    const first = browserTabs()[0];
+    expect(first).toMatchObject({ ref: "http://localhost:5173/cart", title: "localhost:5173" });
+    expect(first?.sub).toBeUndefined();
   });
 });
 

@@ -26,6 +26,7 @@ vi.mock("./Xterm", () => ({
           ),
         reset: () => xterm.calls.push("reset"),
         focus: () => xterm.calls.push("focus"),
+        fit: () => xterm.calls.push("fit"),
         size: () => xterm.size,
       }),
       [],
@@ -236,6 +237,25 @@ describe("TerminalView", () => {
     expect(xterm.calls).not.toContain("focus");
     view.rerender(<TerminalView id="t1" title="zsh" active={true} />);
     expect(xterm.calls).toContain("focus");
+  });
+
+  it("leaves the keyboard with someone typing elsewhere", () => {
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    render(<TerminalView id="t1" title="zsh" active={true} />);
+    expect(xterm.calls).not.toContain("focus");
+    field.remove();
+  });
+
+  it("fits again each time it comes back to the front", () => {
+    const view = render(<TerminalView id="t1" title="zsh" active={false} visible={false} />);
+    expect(xterm.calls).not.toContain("fit");
+    view.rerender(<TerminalView id="t1" title="zsh" active={false} visible={true} />);
+    expect(xterm.calls.filter((call) => call === "fit")).toHaveLength(1);
+    view.rerender(<TerminalView id="t1" title="zsh" active={false} visible={false} />);
+    view.rerender(<TerminalView id="t1" title="zsh" active={false} visible={true} />);
+    expect(xterm.calls.filter((call) => call === "fit")).toHaveLength(2);
   });
 
   it("hands links to the browser feature", () => {

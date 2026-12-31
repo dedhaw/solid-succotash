@@ -3,7 +3,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--bg);
+  background: var(--surf);
 }
 
 .terminal-empty {
@@ -170,33 +170,107 @@
   display: none;
 }
 
-.terminal-view {
+/* ---------- one terminal (prefix tl-, from design/prototype/css/tools.css) ---------- */
+/* `--tl-bg` is the surface the terminal sits on; xterm paints itself with it. */
+.tl-term {
+  --tl-bg: var(--surf);
   position: relative;
+  box-sizing: border-box;
+  width: 100%;
   height: 100%;
-  padding: var(--space-2) 0 0 var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 18px;
+  background: var(--tl-bg);
+  cursor: text;
+  animation: ws-fade var(--med) var(--ease);
 }
 
-.terminal-xterm {
+.tl-xterm {
   height: 100%;
 }
 
 /* xterm paints its viewport black and draws whole rows on top, so the height
    left over under the last row showed as a black bar along the bottom. */
-.terminal-xterm .xterm .xterm-viewport {
-  background-color: var(--bg);
+.tl-xterm .xterm .xterm-viewport {
+  background-color: var(--tl-bg);
 }
 
-.terminal-notice {
+/* Floating at the bottom right: the connection dropped, or the process ended. */
+.tl-notice,
+.tl-ended {
   position: absolute;
-  right: var(--space-3);
-  bottom: var(--space-3);
+  right: 14px;
+  bottom: 14px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0;
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-s);
+  border-radius: 10px;
   background: var(--bg-raised);
+  color: var(--text-muted);
+  font: 12px var(--font-ui);
+  animation: ws-rise var(--med) var(--ease);
+}
+
+.tl-notice {
+  height: 30px;
+  padding: 0 12px;
   color: var(--warn);
-  font-size: var(--text-s);
+}
+
+.tl-ended {
+  height: 38px;
+  padding: 0 6px 0 12px;
+}
+
+.tl-ended[data-failed="true"] .tl-ended-text {
+  color: var(--warn);
+}
+
+/* ---------- a terminal tab (TerminalTab.tsx) ---------- */
+.tl-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* No terminal to draw: starting, could not start, or gone. */
+.tl-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px 18px;
+  color: var(--dim);
+  font-size: 12.5px;
+  text-align: center;
+  animation: ws-fade var(--med) var(--ease);
+}
+
+.tl-empty p {
+  max-width: 46ch;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.tl-empty [role="alert"] {
+  color: var(--text-muted);
+}
+
+/* Sidebar closed: the account pill floats over the stage's bottom-left
+   corner. Keep the prompt, and the note about an ended shell, clear of it. */
+@media (min-width: 701px) {
+  .shell[data-sidebar="pill"] .st-pane[data-edge-left][data-edge-bottom] .tl-term {
+    padding-bottom: 76px;
+  }
 }
 
 /* Narrow screens (the same condition as app/mobile.css), where every button is

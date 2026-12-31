@@ -320,7 +320,10 @@ export function BrowserView({
     callbacks.current.onUrl?.(url);
   }, [url]);
   const title = page.title;
+  const reportedTitle = useRef("");
   useEffect(() => {
+    if (reportedTitle.current === title) return;
+    reportedTitle.current = title;
     callbacks.current.onTitle?.(title);
   }, [title]);
 

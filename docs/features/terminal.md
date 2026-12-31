@@ -28,9 +28,35 @@ through `Spawner`, which this feature implements.
     window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id } }));
     useShell.getState().setActiveMain("terminal");
 
-The Terminal tab selects that terminal, loading it first if it is new. If the
-terminal no longer exists (its tab was closed), the tab keeps showing what it
-was showing and says "That terminal was closed."
+The terminal's tab comes to the front; if it has none, one is opened for it
+(a terminal that was started a moment ago is shown without waiting for the
+list). If the terminal no longer exists, nothing is opened and a toast says
+"That terminal was closed." Either order of the two lines works.
+
+Or call it directly: `openTerminalTab(id)` from `features/terminal/terminals`,
+and `newTerminalTab(paneId?)` for a new shell in a new tab.
+
+### Put a terminal inside your own view (UI)
+
+    import { TerminalEmbed } from "../terminal/TerminalEmbed";
+    <div style={{ height: 300 }}><TerminalEmbed id={terminalId} title="codex" active={focused} /></div>
+
+`TerminalEmbed` is one daemon terminal by id (`TerminalView` behind a lazy
+import, so xterm.js loads only when one is drawn). It fills its parent.
+
+| Prop | Meaning |
+|---|---|
+| `id` | the terminal id |
+| `title` | accessible name ("Terminal: <title>") |
+| `active` | true: it takes the keyboard focus (unless someone is typing in a field elsewhere) |
+| `visible?` | for a view that stays mounted while hidden: fitted again each time this turns true |
+| `shell?` | true for the user's own shell: its exit code is not shown |
+| `onDisconnect?` | the connection dropped; the terminal may be gone |
+
+Set the CSS variable `--tl-bg` on the parent when the terminal sits on
+something other than a pane's surface (`--surf`): xterm paints itself with it.
+Mount it with `key={id}` if the id can change. It never ends the terminal:
+whoever started the process does that.
 
 ### End a process but keep its output
 
@@ -148,10 +174,48 @@ exactly what a client attaching at that moment would see.
   not depend on `libc`.
 - When the daemon stops, or a terminal is removed, its pty is closed and its
   process is killed. Terminals do not survive a daemon restart.
-- `apps/desktop/src/features/terminal/`: `TerminalPanel` is the tab row,
-  `TerminalView` connects one terminal's WebSocket to the screen, and `Xterm`
-  is the only file that uses xterm.js (tests mock it). xterm.js is loaded when
-  the first terminal is shown.
+- `apps/desktop/src/features/terminal/`: `TerminalView` connects one
+  terminal's WebSocket to the screen, and `Xterm` is the only file that uses
+  xterm.js (tests mock it). xterm.js is loaded when the first terminal is
+  shown. `TerminalTab` is a pane tab, `terminals.ts` the window's list of the
+  daemon's terminals and what tabs do with them, `Background` the commands.
+  `TerminalPanel` (its own row of terminals) is what a pop-out window
+  (`?view=terminal`) and widgets show.
+
+## In the workspace window
+
+One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
+
+- **New terminal** (`Mod+T`, the palette, or any `openTab("term", { fresh:
+  true })`): the tab opens at once and starts a shell in the selected
+  workspace's worktree, or in the home folder when no repository is open (the
+  welcome screen gives way). The tab is named "Terminal N" (`tab.title`), with
+  the shell's name as its second line (`tab.sub`, "zsh"); both are in the
+  workspace store for the tab strip and the sidebar.
+- **Closing the tab ends its shell** (no question asked, as in the
+  prototype). A command something else started (an agent, a login) that is
+  still running is left alone: closing only takes the tab away.
+- **Ended**: when the process exits, what it printed stays and a note says
+  "Ended" (or "Exit 2" for a command that failed) with **Restart**, which
+  starts a new shell in the same folder in the same tab and removes the old
+  terminal.
+- **Reload**: tabs are saved with the layout. A restored tab attaches to its
+  terminal again and the daemon replays the scrollback. If the terminal is
+  gone (the daemon restarted), the tab says "Terminal ended" with Restart; it
+  does not start a shell by itself.
+- **Terminals without a tab** (started by an agent or another window) are in
+  the command palette: "Open terminal: <name> (<folder>)", one per terminal
+  the daemon has.
+- Commands: `terminal.new` (`Mod+T`), `terminal.close` (`Mod+W` on a Mac),
+  `terminal.next` / `terminal.previous` (`Mod+Shift+]` / `[`, across panes),
+  `terminal.show.<id>`. The last three need a terminal tab in front.
+- A hidden tab stays mounted (the stage hides it with `visibility`), so output
+  keeps arriving. The terminal is fitted when it is first laid out, when its
+  tab comes to the front, and 80 ms after its pane stops changing size, so a
+  pane gliding into a split resizes the process once.
+- Look: Geist Mono 12.5px, 16px 18px padding, the palette's colours (muted
+  text on the pane surface; green, bone, blush, blue, red). Line height is
+  1.35, not the mocks' 1.5, so that boxes drawn by programs join up.
 
 ## Limits, on purpose for now
 

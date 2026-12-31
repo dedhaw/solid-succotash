@@ -13,24 +13,36 @@ and a remote one.
 
 ## What the user gets
 
-- A file tree for the active worktree, named in the "Files" header (a
-  popped-out Editor window has no sidebar to say which one it is). Folders
-  load when opened. Files hidden
-  by `.gitignore` are left out unless "Show ignored files" is on; `.git` is
-  never shown.
-- Files open in tabs in a CodeMirror editor, with syntax highlighting chosen by
-  extension (JS/TS/JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python,
-  Rust; anything else is plain text).
-- Tabs stay open when the active worktree changes. A tab whose file is not in
-  the active worktree also shows the name of the worktree (the last segment of
-  its root), so `a.txt` from two worktrees are two different-looking tabs.
+- **One tab per file.** A file opens in an editor tab of its own in a pane
+  (from the Environment tray's Files tab, or any feature: see below). Opening
+  a file that already has a tab goes to that tab. The tab is named after the
+  file; a file outside the selected worktree also shows the worktree's name
+  (the last segment of its root), in the tab and in the header.
+- A header over the code: the folders and the file name, a status word
+  (**Saved**, **Edited**, **Saving…**, **Not saved**, **Updated from disk**)
+  and the language. With a lone editor tab the Environment tray shows beside
+  it.
+- A CodeMirror editor with syntax highlighting chosen by extension (JS/TS/
+  JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python, Rust; anything else
+  is plain text), in Geist Mono with the prototype's colours.
+- Lines that differ from the last commit carry a thin bar beside their number:
+  green for added, amber for changed (from `/api/changes/diff`, refetched when
+  the file is loaded, saved or picked up from disk; edits not saved yet are
+  not marked).
 - A dot on the tab marks unsaved changes. Cmd+S / Ctrl+S saves. Closing a tab
-  with unsaved changes asks first.
+  with unsaved changes asks first (**Discard** or Cancel), wherever the close
+  came from.
+- Unsaved text survives a reload of the window: it is kept in
+  `localStorage["editor.drafts"]` (per daemon and file, up to 1 MB each) and
+  comes back as an edit when the file is opened again. If the file changed on
+  disk in between, the changed-on-disk banner shows straight away.
 - If the file changed on disk since it was opened (an agent rewrote it), the
-  save is refused and the editor offers **Reload from disk** or **Overwrite**.
+  save is refused and a banner offers **Reload from disk** or **Overwrite**.
+  Saving again before answering only shakes the banner.
 - An open file with no local edits is refreshed from disk when you come back
-  to the Editor tab, the window, or that file's tab. The tree refreshes at the
-  same moments, and with the refresh button.
+  to its tab or the window. The text is replaced in place (scroll position
+  and undo history stay), the lines that changed flash, and the header says
+  **Updated from disk** for a moment.
 - When a tab's worktree is removed, or the app is pointed at another daemon,
   the tab is closed if it has no unsaved changes. If it has, it stays, says
   the file can no longer be saved, and offers **Copy text** or **Discard
@@ -39,26 +51,45 @@ and a remote one.
   mixes them, every line that was not edited keeps its own ending and new or
   changed lines get the file's most common one, so a one-line edit is a
   one-line diff.
-- On a narrow screen (under 700px, as in `app/mobile.css`) the tree and the
-  open files are shown one at a time: the tree first, the file once one is
-  opened, with a back button to the tree.
 - Binary files, files that are not UTF-8, and files over 5 MB are not opened;
   the tab says why.
-- "New file" creates an empty file (and any missing folders) and opens it.
+- An editor tab with no file (the new-tab menu's "Editor", or the **New file**
+  command) shows a path field: it creates the file (and any missing folders)
+  in the selected worktree, or opens it if it is already there.
+- Commands, against the focused editor tab: Save file (Mod+S), Close file
+  (Mod+W), Next / Previous open file (Mod+Shift+] / [), New file, and "Open
+  file: <path>" for every open one.
+
+A window of its own (`?view=editor`, "Open Editor in a new window") has no
+Environment tray, so it still shows the older panel: a file tree for the
+active worktree beside inner file tabs (`EditorPanel.tsx`, `FileTree.tsx`),
+with its own "Show ignored files", refresh, and a tree/file switch on narrow
+screens. The two share the store, the API client and `CodeEditor`.
 
 ## Opening a file from another feature
 
-Dispatch a window event with an absolute path on the daemon's machine, then
-show the editor:
+In the workspace window, call `openFile` (it has no editor code behind it, so
+it is cheap to import):
+
+```ts
+import { openFile, openFileAt } from "../editor/open";
+openFile(worktreePath, "src/app.tsx");      // root + path inside it
+openFileAt("/abs/path/file.rs");            // absolute path on the daemon's machine
+```
+
+That is `useWorkspace.getState().openTab("editor", { ref })` with the ref
+`fileRef(root, path)` = `<root>\n<path>` (docs/ui-shell.md, "Editor tabs").
+
+From anywhere, pop-out windows included, the window event still works:
 
 ```ts
 window.dispatchEvent(new CustomEvent("workspace:open-file", { detail: { path: "/abs/path/file.rs" } }));
-useShell.getState().setActiveMain("editor");
 ```
 
 A path inside the active worktree opens relative to it. Any other path opens
 relative to its own folder. Requests without an absolute string `path` are
-ignored.
+ignored. (Following it with `useShell.getState().setActiveMain("editor")`, as
+older callers do, is harmless.)
 
 ## API
 
@@ -126,31 +157,46 @@ active worktree.
 
 The feature publishes nothing. It listens to `worktrees` (`changed`) and to
 `connection` (`open`, sent by `lib/events.ts` when the stream reconnects), and
-on either asks the daemon whether the root of each open tab still exists (a
+on either asks the daemon whether the root of each open file still exists (a
 listing of the root; `404 not_found` with `<root> does not exist` means it is
 gone). The same check runs when the active worktree changes, and a read or
 save that fails that way has the same effect. A change of daemon URL
-(`onDaemonChange`) orphans every open tab.
+(`onDaemonChange`) orphans every open file.
 
 ## UI notes
 
+- `tab.tsx` is the tab kind; `EditorTab.tsx` has its view (header, banner,
+  code; the path field of a tab with no file), its label and its close guard.
+  `Background.tsx` is mounted once per workspace window: the
+  `workspace:open-file` listener, the commands, the root checks. `open.ts` is
+  what other features import.
 - `CodeEditor.tsx` is the only file that touches CodeMirror. It takes
-  `path`, `initialValue` and `onChange`, and is replaced by a textarea in the
-  panel tests.
-- `store.ts` (`useEditor`) holds the open tabs. Text is kept with `\n` line
-  endings. For a file with mixed endings the tab remembers the ending of each
-  line as saved; on save the lines are matched against the saved ones (common
-  start and end, then longest common subsequence for the edited region) to
-  carry the endings over. A tab with `gone` set is one that can no longer be
-  saved.
-- `theme.ts` builds the editor theme from the CSS variables in
-  `app/tokens.css`. Syntax colours reuse One Dark's mapping of syntax tags,
-  with each of its colours swapped for a token.
-- Every open tab keeps its own mounted editor (hidden with `hidden`), so
-  cursor, scroll position and undo history survive switching tabs and panels.
+  `path`, `initialValue` and `onChange`, plus optionally `value` + `revision`
+  (replace the text in place), `marks`, `visible` and `takeFocus`, and is
+  replaced by a textarea in the view tests. Tab views stay mounted and are
+  hidden with `visibility`, so the editor keeps its size; it measures again
+  when its tab is shown and whenever its box changes (a `ResizeObserver`: a
+  split being dragged, a pane gliding, the tray opening).
+- `store.ts` (`useEditor`) holds the open documents (its `tabs`; the name is
+  from the panel). Text is kept with `\n` line endings. For a file with mixed
+  endings the document remembers the ending of each line as saved; on save
+  the lines are matched against the saved ones (common start and end, then
+  longest common subsequence for the edited region) to carry the endings
+  over. A document with `gone` set is one that can no longer be saved. A
+  document is dropped when its tab closes, except one with unsaved text whose
+  tab went away without being closed (its repository was switched): that one
+  is kept, and shows again when the file is reopened.
+- `theme.ts` is the editor's look: sizes and colours from
+  `design/prototype/css/editor.css`, on the tokens in `app/tokens.css`.
+  Syntax colours reuse One Dark's mapping of syntax tags, with each of its
+  colours swapped for the prototype's. The fold gutter is hidden (line
+  numbers only).
+- `marks.ts` turns a unified diff into the gutter's change bars.
 
 ## Not built yet
 
-- Rename and delete have API routes but no buttons in the tree.
-- The tree does not watch the disk; it refreshes when you return to it.
-- No search across files, no diff view for conflicts.
+- Rename and delete have API routes but no buttons.
+- Change bars do not cover edits that are not saved yet.
+- No search across files, no side-by-side diff for conflicts.
+- Closing a file with unsaved changes offers Discard or Cancel, not "Save and
+  close" (the shared confirm dialog has two answers).

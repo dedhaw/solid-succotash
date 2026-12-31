@@ -15,24 +15,22 @@ There is no daemon or core part. The feature is UI
 | `BrowserView.tsx`, `browser.css` | One page: the address row, the loading bar, the frame (classes `tl-…`, from the prototype's `tools` module). |
 | `Background.tsx` | Per workspace window: the tab commands and `workspace:open-url`. |
 | `Browser.tsx` | The pop-out window's panel (`?view=browser`): one page. |
-| `pages.ts` | What other features may read about open browser tabs. |
+| `pages.ts` | A browser tab's address and name, worked out from the pane tab. |
 | `native.ts`, `follow.ts` | The native webviews: commands, events, keeping them in place. |
 | `url.ts` | Address rules. |
 
 ## Tabs
 
 A browser tab is a pane tab of kind `browser` in the workspace store
-(docs/ui-shell.md). Its `ref` is the address of the page it shows, kept in
-step as the page navigates (`setTabRef`), so:
+(docs/ui-shell.md). The view keeps three of the tab's fields in step with its
+page (`updateTab`): `ref` is the page's address, `title` its host
+(`localhost:3000`) and `sub` its document title. So:
 
 - the saved layout brings every browser tab back on its page;
-- the tab is named after the page's host (`localhost:3000`; "New tab" while
-  empty), which anything that lists tabs can work out too:
-  `browserTabLabel(tab)`, `browserTabUrl(tab)` and, for the document title
-  while the page is loaded, `useBrowserPages((s) => s.titles[tab.id])`, all
-  from `pages.ts`;
+- the tab strip and the sidebar's Browsers list name the tab after the host
+  ("New tab" while empty), and the sidebar shows the document title beside it;
 - a `ref` that is not a full http(s) URL the browser may load (see Addresses)
-  is treated as no page.
+  is treated as no page (`browserTabUrl(tab)` in `pages.ts`).
 
 A new browser tab is empty, with the caret in its address row. Back and
 forward history is not saved: after a restart a tab has its page only.

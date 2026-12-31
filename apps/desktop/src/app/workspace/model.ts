@@ -33,6 +33,10 @@ export interface Tab {
   ws?: string | null;
   /** What the tab shows within its feature: a terminal id, a browser page's URL, a file path. */
   ref?: string;
+  /** What the tab is called, when its feature has a name for it ("Terminal 1"). Kept by the feature. */
+  title?: string;
+  /** A second, quieter line for lists that show one (the sidebar): "zsh". Kept by the feature. */
+  sub?: string;
 }
 
 export interface Pane {
@@ -291,26 +295,28 @@ export function focusPane(state: PaneState, paneId: string): PaneState {
   return { ...state, focusedPane: paneId };
 }
 
+/** What a feature may change about one of its tabs once it is open. */
+export type TabPatch = Partial<Pick<Tab, "ref" | "title" | "sub">>;
+
+/** Changes a tab's `ref`, `title` or `sub` in place. The tab keeps its id, so its view is not remounted. */
+export function patchTab(state: PaneState, tabId: string, patch: TabPatch): PaneState {
+  const hit = findTab(state, (tab) => tab.id === tabId);
+  if (!hit) return state;
+  const keys = Object.keys(patch) as (keyof TabPatch)[];
+  if (keys.every((key) => hit.tab[key] === patch[key])) return state;
+  const next: Tab = { ...hit.tab, ...patch };
+  for (const key of keys) if (patch[key] === undefined) delete next[key];
+  return replacePane(state, {
+    ...hit.pane,
+    tabs: hit.pane.tabs.map((tab) => (tab.id === tabId ? next : tab)),
+  });
+}
+
 export function activateTab(state: PaneState, paneId: string, tabId: string): PaneState {
   const pane = findPane(state, paneId);
   if (!pane?.tabs.some((tab) => tab.id === tabId)) return state;
   if (pane.active === tabId && state.focusedPane === paneId) return state;
   return { ...replacePane(state, { ...pane, active: tabId }), focusedPane: paneId };
-}
-
-/**
- * Changes what an open tab shows (its `ref`) without touching anything else:
- * a browser tab that went to another page. `undefined` clears it.
- */
-export function setTabRef(state: PaneState, tabId: string, ref: string | undefined): PaneState {
-  const hit = findTab(state, (tab) => tab.id === tabId);
-  if (!hit || hit.tab.ref === ref) return state;
-  const { ref: _dropped, ...rest } = hit.tab;
-  const next: Tab = ref === undefined ? rest : { ...rest, ref };
-  return replacePane(state, {
-    ...hit.pane,
-    tabs: hit.pane.tabs.map((tab) => (tab.id === tabId ? next : tab)),
-  });
 }
 
 export interface OpenOptions extends TabOptions {
@@ -581,6 +587,8 @@ export function sanitizePanes(value: unknown): PaneState | null {
       const clean: Tab = { id: tab.id, kind: tab.kind as TabKind };
       if (clean.kind === "agent") clean.ws = typeof tab.ws === "string" ? tab.ws : null;
       if (typeof tab.ref === "string") clean.ref = tab.ref;
+      if (typeof tab.title === "string") clean.title = tab.title;
+      if (typeof tab.sub === "string") clean.sub = tab.sub;
       tabs.push(clean);
     }
     if (tabs.length === 0 || seen.has(pane.id)) continue;
