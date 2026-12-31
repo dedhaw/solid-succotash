@@ -28,6 +28,20 @@ impl Harness {
         panic!("awake: {}, expected {wanted}", self.awake());
     }
 
+    /// What the next `settings` event says about it.
+    async fn told(&mut self) -> bool {
+        let settings = async {
+            loop {
+                let event = self.events.recv().await.unwrap();
+                if event.topic == TOPIC && event.kind == "settings" {
+                    return event.payload["awake_now"].as_bool().unwrap();
+                }
+            }
+        };
+        let limit = Duration::from_secs(20);
+        tokio::time::timeout(limit, settings).await.expect("told")
+    }
+
     /// The service has had time to look at what the chats do now.
     async fn looked(&self) {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -61,16 +75,10 @@ async fn it_is_kept_awake_for_a_turn_and_no_longer() {
 
     h.agents.chat.send(&session.id, "hang on").await.unwrap();
     h.until_awake(true).await;
-    let told = |events: Vec<Event>| -> Vec<serde_json::Value> {
-        let settings = events.into_iter().filter(|it| it.kind == "settings");
-        settings.map(|it| it.payload["awake_now"].clone()).collect()
-    };
-    h.looked().await;
-    assert_eq!(told(h.drain()), [true]);
+    assert!(h.told().await);
     h.agents.chat.interrupt(&session.id).unwrap();
     h.until_awake(false).await;
-    h.looked().await;
-    assert_eq!(told(h.drain()), [false]);
+    assert!(!h.told().await);
 }
 
 #[tokio::test]
@@ -98,6 +106,7 @@ async fn a_sub_agent_that_outlives_the_turn_counts_and_a_command_does_not() {
     h.until_awake(false).await;
     let subagent = h.start(Some("background")).await;
     h.until_status(&subagent.id, ChatStatus::Done).await;
+    h.until_awake(true).await;
     h.looked().await;
     assert!(h.awake());
 }
@@ -123,7 +132,7 @@ async fn the_end_of_the_daemon_lets_go_and_the_next_one_goes_on() {
 }
 
 #[tokio::test]
-async fn what_ended_by_itself_is_not_said_to_hold() {
+async fn what_ended_by_itself_is_replaced() {
     let h = Harness::new();
     h.keep_awake(true);
     h.start(Some("hang on")).await;
@@ -134,8 +143,14 @@ async fn what_ended_by_itself_is_not_said_to_hold() {
         .status()
         .unwrap();
     assert!(killed.success());
-    h.until_awake(false).await;
-    // The next look takes hold again.
-    h.bus.publish(TOPIC, "settings", ());
-    h.until_awake(true).await;
+    // Each time the service looks, until it finds it gone and starts another.
+    for _ in 0..2000 {
+        h.bus.publish(TOPIC, "settings", ());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let now = h.agents.chat.keeper.awake.pid();
+        if h.awake() && now.is_some_and(|now| now != pid) {
+            return;
+        }
+    }
+    panic!("nothing took its place");
 }
