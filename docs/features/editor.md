@@ -87,6 +87,9 @@ active worktree beside inner file tabs (`EditorPanel.tsx`, `FileTree.tsx`),
 with its own "Show ignored files", refresh, and a tree/file switch on narrow
 screens. The two share the store, the API client and `CodeEditor`.
 
+The file tree shows the same icon for a file as the Environment tray does, by
+its extension (`fileLook` in `features/environment/FilesTab.tsx`).
+
 ## Markdown
 
 A `.md` or `.markdown` file is shown as what it means (headings, bold, lists,

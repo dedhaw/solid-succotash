@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Loader } from "../../app/ui/Loader";
+import { FileIcon } from "../environment/FilesTab";
 import { type Entry, listDir } from "./api";
 
 interface DirState {
@@ -134,6 +135,9 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
                   ) : (
                     <ChevronRight size={13} aria-hidden="true" />
                   )}
+                  <span className="tree-folder" aria-hidden="true">
+                    <Folder size={14} />
+                  </span>
                   <span className="tree-name">{entry.name}</span>
                 </button>
               ) : (
@@ -145,6 +149,7 @@ export function FileTree({ root, showIgnored, refreshKey, activePath, onOpen }: 
                   title={entry.path}
                   onClick={() => onOpen(entry.path)}
                 >
+                  <FileIcon path={entry.path} />
                   <span className="tree-name">{entry.name}</span>
                 </button>
               )}

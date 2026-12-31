@@ -52,6 +52,10 @@ const LOOKS: Record<string, Look> = {
   yml: DATA,
   css: [Braces, "var(--pop)"],
   excalidraw: [Shapes, "var(--ok)"],
+  mts: CODE,
+  cts: CODE,
+  cjs: CODE,
+  jsonc: DATA,
   md: TEXT,
   txt: TEXT,
 };

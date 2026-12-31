@@ -101,9 +101,25 @@
   text-overflow: ellipsis;
 }
 
-/* Files line up with folder names, past the chevron. */
-.tree-file .tree-name {
-  margin-left: 17px;
+/* A file's icon lines up with the folders' icons, past the chevron. */
+.tree-file::before {
+  flex: none;
+  width: 13px;
+  content: "";
+}
+
+.tree-row > svg,
+.tree-row > [aria-hidden="true"] {
+  display: flex;
+  flex: none;
+}
+
+.tree-folder {
+  color: var(--accent);
+}
+
+.tree-folder svg {
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .tree-note {
