@@ -1058,6 +1058,70 @@ describe("the event stream coming back", () => {
   });
 });
 
+describe("the first list while the window starts", () => {
+  /** Holds every answer to a list request until it is let go, oldest first. */
+  function holdLists() {
+    const held: (() => void)[] = [];
+    const fetched = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const answer = await fetched(input, init);
+      if (new URL(String(input)).pathname === "/api/worktrees") {
+        await new Promise<void>((resolve) => held.push(resolve));
+      }
+      return answer;
+    });
+    const release = async (index: number) => act(async () => held[index]?.());
+    return { held, release };
+  }
+
+  it("shows at once, though the window has asked again since", async () => {
+    const { held, release } = holdLists();
+    render(<Window />);
+    emit("connection", "open", {});
+    await waitFor(() => expect(held).toHaveLength(2));
+    await release(0);
+    expect(store().repos).toHaveLength(1);
+
+    // From then on an answer that was overtaken is dropped, as always.
+    listed = [app(MAIN), { ...app(MAIN), repo: { id: "r2", path: "/code/old", name: "old" } }];
+    emit("worktrees", "changed", {});
+    await waitFor(() => expect(held).toHaveLength(3));
+    listed = [app(MAIN, LOGIN)];
+    emit("worktrees", "changed", {});
+    await waitFor(() => expect(held).toHaveLength(4));
+    await release(2);
+    expect(store().repos).toHaveLength(1);
+    await release(3);
+    expect(store().repos).toHaveLength(1);
+  });
+
+  it("does not say the worktree selected at launch is gone", async () => {
+    useShell.setState({ activeWorktree: "/code/app-new" });
+    const { held, release } = holdLists();
+    render(<Window />);
+    listed = [app(MAIN, LOGIN, worktree("/code/app-new", "new"))];
+    emit("connection", "open", {});
+    await waitFor(() => expect(held).toHaveLength(2));
+    await release(0);
+    expect(useShell.getState().activeWorktree).toBe("/code/app-new");
+    await release(1);
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-new"));
+  });
+
+  it("is never one from the daemon the window has left", async () => {
+    const { held, release } = holdLists();
+    render(<Window />);
+    await waitFor(() => expect(held).toHaveLength(1));
+    listed = [{ ...app(MAIN), repo: { id: "r2", path: "/srv/site", name: "site" } }];
+    act(() => setDaemon({ url: "http://other.test" }));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await release(0);
+    expect(store().repos).toEqual([]);
+    await release(1);
+    expect(store().repos).toMatchObject([{ id: "r2" }]);
+  });
+});
+
 describe("an answer that is not a list of worktrees", () => {
   it("changes nothing, read here or handed over by another part of the window", async () => {
     await openWindow();

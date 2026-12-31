@@ -14,9 +14,10 @@ build has been produced yet** (see [What is verified](#what-is-and-is-not-verifi
 
 | Piece | Where |
 |---|---|
-| One-column layout, drawer, bottom tabs, safe areas, touch targets | `apps/desktop/src/app/mobile.css` |
+| One-column layout, drawer, tab strip, safe areas, touch targets | `apps/desktop/src/app/mobile.css` |
+| Room for the on-screen keyboard | `features/mobile/keyboard.ts` |
 | Drawer state and its top-bar button | `apps/desktop/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
-| First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (the feature's `Background`) |
+| First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (in the feature's `Background`) |
 | Settings → Connection | `features/mobile/ConnectionPanel.tsx` |
 | The pre-save checks | `features/mobile/connect.ts` |
 | Address parsing, shared with the Machines panel | `features/network/address.ts` |
@@ -41,16 +42,30 @@ In that layout:
 - The sidebar is a drawer that slides over the page. The button at the left of
   the top bar opens it; tapping outside it, pressing Escape, picking a worktree,
   or anything that switches the main tab closes it. While closed it is `inert`.
-- The main tabs (Terminal, Editor, Browser) are a bar at the bottom. The
-  pop-out button is hidden.
+- Panes keep their tab strip, 44px tall. More tabs than fit scroll with a swipe
+  along the row. Only the tab in front has a close button: to close another,
+  go to it first, or use its row in the drawer.
+- The Environment tray (Files, Agents, Changes) drops down from its button in
+  the top bar, over the page. Choosing a file or **Review changes** closes it.
 - Settings covers everything below the top bar, which says "Settings", with its
-  sections in a scrolling row.
+  sections in a scrolling row that ends before the close button.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
-  so iOS does not zoom the page on focus.
+  so that what you type is easy to read.
 - Safe-area insets (notch, home indicator) are padded on every edge.
+- The layout ends where the on-screen keyboard begins, so the message box, the
+  end of a terminal and the top bar stay in view. iOS only lays the keyboard
+  over the page; `features/mobile/keyboard.ts` measures what it covers and sets
+  `--keyboard-h` (its height) and `data-keyboard` on `<html>`. Use
+  `var(--safe-bottom)` for the home indicator: it is 0 while the keyboard is up.
+- The page does not zoom in on a focused field (`maximum-scale` in
+  `index.html`), whatever the size of its text.
 
 On any touch device, at any width (`(hover: none) and (pointer: coarse)`, e.g.
 an iPad), the top bar drops the 84px it reserves for macOS window buttons.
+
+On a touch device the keyboard opens when you tap a field, not because a tab
+came to the front or an approval was answered: call `focusForTyping` from
+`lib/touch.ts` instead of `focus()` for a field the person did not tap.
 
 For other features: the shell element carries `data-drawer="open" | "closed"`
 on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
@@ -253,8 +268,7 @@ Not verified:
   desktop. On a phone it belongs in the Keychain / Keystore.
 - **Entering the token.** Typing a long secret on a phone is unpleasant; a QR
   code shown by the desktop app would fix that.
-- **Features not designed for touch yet.** Terminal (no Ctrl / Esc / arrow
-  keys on the on-screen keyboard), editor, and the browser panel (a native
-  child webview on desktop) each need their own small-screen pass.
+- **Features not designed for touch yet.** The editor and the browser panel (a
+  native child webview on desktop) each need their own small-screen pass.
 - **Launch screen and store metadata**, and an Android icon.
 - **CI** does not build mobile targets.

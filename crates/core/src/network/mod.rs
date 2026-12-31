@@ -39,6 +39,8 @@ use crate::{Context, Error, Result};
 /// providers, peers and this machine at the same moment; one scan serves all.
 const SCAN_TTL: Duration = Duration::from_secs(3);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// What clients call this machine, instead of its host name.
+const MACHINE_NAME: &str = "WORKSPACE_MACHINE_NAME";
 
 pub struct Service {
     #[allow(dead_code)]
@@ -158,11 +160,7 @@ impl Service {
             .probe_all(candidates.iter().map(|(_, a)| a.clone()).collect(), port)
             .await;
         SelfInfo {
-            hostname: hostname::get()
-                .ok()
-                .and_then(|name| name.into_string().ok())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "this machine".into()),
+            hostname: machine_name(std::env::var(MACHINE_NAME).ok()),
             port,
             addresses: candidates
                 .into_iter()
@@ -176,6 +174,16 @@ impl Service {
                 .collect(),
         }
     }
+}
+
+/// The name `given` in the environment, else the machine's host name.
+fn machine_name(given: Option<String>) -> String {
+    given
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| hostname::get().ok()?.into_string().ok())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "this machine".into())
 }
 
 /// The peers of every scan, without any that carries one of this machine's
@@ -373,6 +381,14 @@ mod tests {
 
         // Offline peers are not asked at all.
         assert_eq!(by_name("asleep").workspace, None);
+    }
+
+    #[test]
+    fn a_name_given_in_the_environment_replaces_the_host_name() {
+        assert_eq!(machine_name(Some(" studio ".into())), "studio");
+        let host = machine_name(None);
+        assert!(!host.is_empty());
+        assert_eq!(machine_name(Some("  ".into())), host);
     }
 
     #[tokio::test]

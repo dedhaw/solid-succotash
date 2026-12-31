@@ -1,0 +1,127 @@
+/* The setup notice over the top of the stage (SetupNotice.tsx). Prefix su-. */
+.su-layer {
+  position: absolute;
+  top: 52px;
+  right: 0;
+  left: 272px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+  pointer-events: none;
+  transition: left var(--med) var(--ease);
+}
+
+.shell[data-sidebar="pill"] .su-layer {
+  left: 0;
+}
+
+/* Clear of the Environment tray where it lies over the stage. */
+.shell[data-tray="shown"] .su-layer {
+  right: 256px;
+}
+
+.shell[data-welcome="shown"] .su-layer {
+  display: none;
+}
+
+.su-notice {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+  box-shadow: 0 14px 32px rgba(5, 4, 3, 0.35);
+  color: var(--text-soft);
+  font-size: var(--text-s);
+  pointer-events: auto;
+  animation: ws-fade var(--med) var(--ease);
+}
+
+/* To the right: what it lies over, a terminal's output above all, starts at the left. */
+.su-line {
+  display: flex;
+  align-self: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px 6px 12px;
+}
+
+.su-line .ws-btn {
+  flex: none;
+}
+
+.su-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.su-line[data-state="failed"] .su-text {
+  color: var(--danger);
+}
+
+.su-ask {
+  width: 520px;
+  padding: var(--space-4);
+}
+
+.su-ask p {
+  margin: 0;
+}
+
+.su-title {
+  color: var(--text);
+  font-size: var(--text-m);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.su-ask .su-hint {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+/* All of it, however long: what is approved must be readable. */
+.su-command {
+  max-height: 240px;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.su-actions .ws-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.su-actions {
+  margin-top: var(--space-3);
+  display: flex;
+  gap: var(--space-2);
+}
+
+@media (max-width: 760px) {
+  .su-layer,
+  .shell[data-tray="shown"] .su-layer {
+    right: 0;
+    left: 0;
+    padding: 0 var(--space-2);
+  }
+
+  .su-line {
+    flex-wrap: wrap;
+  }
+}
