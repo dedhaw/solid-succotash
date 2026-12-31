@@ -191,9 +191,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
           </>
         )}
         {worktree !== null && !renaming ? (
-          <span className="st-tab-wt">
-            {shortBranch(worktree)}
-          </span>
+          <span className="st-tab-wt">{shortBranch(worktree)}</span>
         ) : null}
       </div>
       <button
