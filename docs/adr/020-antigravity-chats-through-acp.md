@@ -56,14 +56,18 @@ What agy does differently, and the owner accepted:
   less.
 
 ### Negative
+- A person who has agy never ask gets no chat until they change that.
 - An agy release can break the chat. A person then has the terminal.
 - What a call is given has agy's own field names. A field that is not known is
   shown as raw text until the codec learns it.
 
 ### Rules
 - The conversation MUST be in the mode that asks (`default`) before a message
-  is sent, whatever the person's settings say. If agy refuses that, nothing is
-  sent.
+  is sent. If agy refuses that, nothing is sent.
+- With `toolPermission` at `always-proceed` in the person's own agy settings,
+  agy asks in no mode, and `agy acp` has no switch against it. A chat then
+  MUST NOT send a message. It says what to change, or to use a terminal. Rules
+  there that allow a single command hold, as Codex's do.
 - A request MUST be shown with all that its call is given. What the codec does
   not know is shown as it came. What cannot be read is refused.
 - Only an answer that agy calls `allow_once` MUST be given for "Allow".
@@ -77,6 +81,7 @@ What agy does differently, and the owner accepted:
 - `crates/core/src/agents/chat/acp/tests.rs`:
   `a_message_waits_until_the_conversation_asks_first`,
   `nothing_is_sent_if_it_cannot_be_made_to_ask`,
+  `nothing_is_sent_if_the_persons_settings_have_it_never_ask`,
   `it_is_made_to_ask_again_when_that_has_changed`,
   `what_is_not_known_is_shown_as_it_came`, `what_cannot_be_read_is_refused` and
   `a_request_that_is_too_long_ends_the_turn`.
