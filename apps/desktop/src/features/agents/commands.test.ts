@@ -152,6 +152,8 @@ describe("the app's commands", () => {
       ["resume", "resume"],
       ["rename", "rename"],
       ["stop", "stop"],
+      ["fork", "fork"],
+      ["rewind", "rewind"],
     ]);
     expect(appCommand("/history")?.run).toBe("resume");
     expect(appCommand("/chats login")?.run).toBe("resume");
