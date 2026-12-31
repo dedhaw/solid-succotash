@@ -20,8 +20,8 @@ use workspace_core::{
         self,
         testing::{scripted_claude, FakeRunner, FakeSpawner},
     },
-    changes, fs, models, network, notify, relay, statusline, terminal, worktrees, Context, Core,
-    EventBus,
+    changes, fs, models, network, notify, relay, search, statusline, terminal, worktrees, Context,
+    Core, EventBus,
 };
 
 /// `claude` is installed and signed in, `codex` installed and signed out,
@@ -80,6 +80,7 @@ impl Harness {
             notify: Arc::new(notify::Service::new(ctx.clone())),
             models: Arc::new(models::Service::new(ctx.clone())),
             relay: Arc::new(relay::Service::new(ctx.clone())),
+            search: Arc::new(search::Service::new(ctx.clone())),
             ctx,
         });
         Self {

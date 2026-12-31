@@ -41,8 +41,9 @@ too.
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
 `features/environment/changes.ts`), `statusline` (client:
-`features/statusline/api.ts`), plus UI/native-only `browser`, `windows`,
-`mobile`, `diagrams`.
+`features/statusline/api.ts`), `search` (no panel: a palette mode, see
+[features/search.md](features/search.md)), plus UI/native-only `browser`,
+`windows`, `mobile`, `diagrams`.
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,
 `Cargo.toml`, `package.json`) already wire every slot. A feature should not

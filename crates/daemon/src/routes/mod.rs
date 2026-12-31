@@ -11,6 +11,7 @@ pub mod models;
 pub mod network;
 pub mod notify;
 pub mod relay;
+pub mod search;
 pub mod statusline;
 pub mod terminal;
 pub mod worktrees;
@@ -30,6 +31,7 @@ pub fn router() -> Router<AppState> {
         .nest("/notify", notify::router())
         .nest("/models", models::router())
         .nest("/relay", relay::router())
+        .nest("/search", search::router())
         .nest("/changes", changes::router())
         .nest("/statusline", statusline::router())
 }
