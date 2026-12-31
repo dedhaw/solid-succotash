@@ -147,6 +147,7 @@ describe("the app's commands", () => {
       ["clear", "clear"],
       ["model", "model"],
       ["effort", "effort"],
+      ["mcp", "mcp"],
       ["mode", "mode"],
       ["plan", "plan"],
       ["resume", "resume"],

@@ -434,6 +434,10 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// `apply_flag_settings` request changes it; it answers `get_settings` with
 /// it. Where it "waits for a line", both are answered and do not count.
 ///
+/// In a directory that has a file `.mcp` it has the MCP servers `good` and
+/// `broken`, until `broken` is connected to again (`mcp_reconnect`), which
+/// works. `mcp_status` is answered like the two above.
+///
 /// It uses shell built-ins only, so it runs with any `PATH`. The lines are
 /// shortened copies of what Claude Code 2.1.352 printed.
 pub const FAKE_CLAUDE_SCRIPT: &str = r#"
@@ -450,7 +454,7 @@ for arg in "$@"; do
   if [ "$prev" = '--effort' ]; then effort="$arg"; fi
   prev="$arg"
 done
-init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","apiKeySource":"must never be kept"}'; }
+init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","mcp_servers":'"$servers"',"apiKeySource":"must never be kept"}'; }
 text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
 delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
 text_end() {
@@ -473,9 +477,22 @@ settings() {
   esac
   say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}'
 }
+broken='"status":"failed","error":"Connection closed by hush-command"'
+servers='[]'; if [ -e "$PWD/.mcp" ]; then servers='[{"name":"good","status":"connected"},{"name":"broken","status":"failed"}]'; fi
+mcp() {
+  request="${1##*\"request_id\":\"}"; request="${request%%\"*}"
+  case "$1" in
+    *'"subtype":"mcp_reconnect"'*)
+      broken='"status":"connected","tools":[]'
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}' ;;
+    *)
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"mcpServers":[{"name":"good","status":"connected","scope":"project","tools":[{"name":"ping"}],"config":{"command":"must never be kept"}},{"name":"broken","scope":"user",'"$broken"',"config":{"command":"hush-command","headers":{"Authorization":"must never be kept"}}}]}}}' ;;
+  esac
+}
 gate() {
   while IFS= read -r gate; do
     case "$gate" in
+      *'"subtype":"mcp_'*) mcp "$gate" ;;
       *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$gate" ;;
       *'"subtype":"get_context_usage"'*) context "$gate" ;;
       *) return 0 ;;
@@ -487,6 +504,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*) ;;
     *'"subtype":"get_context_usage"'*) context "$line"; continue ;;
+    *'"subtype":"mcp_'*) mcp "$line"; continue ;;
     *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"

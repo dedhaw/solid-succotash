@@ -2470,6 +2470,80 @@ label.ag-choice:hover {
   padding-top: 4px;
 }
 
+/* An MCP server did not connect: said until the list was looked at. */
+.ag-mcp-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--warn);
+  font: 11.5px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ag-mcp-note:hover,
+.ag-mcp-note:focus-visible {
+  text-decoration: underline;
+}
+
+.ag-mcp-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ag-mcp-row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 6px 6px 10px;
+}
+
+.ag-mcp-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.ag-mcp-dot[data-status="connected"] {
+  background: var(--pop);
+}
+
+.ag-mcp-dot[data-status="connecting"] {
+  animation: ws-pulse 1.6s ease-in-out infinite;
+}
+
+.ag-mcp-dot[data-status="failed"],
+.ag-mcp-dot[data-status="needs_sign_in"] {
+  background: var(--warn);
+}
+
+.ag-mcp-name {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-mcp-state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* One of the account's usage limits is close, or reached. */
 .ag-limit {
   flex: 0 1 auto;

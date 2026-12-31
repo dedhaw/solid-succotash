@@ -23,6 +23,7 @@ use crate::agents::Service;
 use crate::{Context, Error, EventBus};
 
 mod effort;
+mod mcp;
 
 struct Harness {
     agents: Service,
