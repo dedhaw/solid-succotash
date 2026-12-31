@@ -33,10 +33,11 @@ function Status() {
 }
 
 /**
- * Opens and closes the Environment tray (EnvTray.tsx). Over a single pane it
- * pushes the tray away and brings it back. Split panes take the whole stage,
- * so there it drops the tray down as a menu under the bar's right end. A
- * layout with no tray, and the welcome screen, have no button.
+ * The Environment tray's button (EnvTray.tsx). Split panes take the whole
+ * stage, so there it drops the tray down as a menu under the bar's right end.
+ * A single pane has the tray over it and no button while the tray shows;
+ * pushed away, the button is how it comes back. A layout with no tray, and
+ * the welcome screen, have no button.
  */
 function EnvironmentButton() {
   const tray = useTray();
@@ -44,6 +45,9 @@ function EnvironmentButton() {
   const dismissed = useShell((state) => state.welcomeDismissed);
   // The welcome screen covers the stage: there is no tray to open.
   if (tray.place === null || (!hasRepo && !dismissed)) return null;
+  // Over a single pane the tray is simply there: no button beside it. Pushed
+  // away (the command, or a window too small for it), the button brings it back.
+  if (tray.place === "over" && tray.open) return null;
   return (
     <button
       type="button"

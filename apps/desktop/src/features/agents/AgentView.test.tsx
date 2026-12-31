@@ -687,10 +687,10 @@ describe("a running chat", () => {
         message: "Claude Code stopped unexpectedly (exit code 3).",
       },
     });
-    expect(screen.getByText("1m 12s")).toBeInTheDocument();
+    expect(screen.getByText("· 1m 12s")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("stopped unexpectedly");
     // New rows rise in; the ones that came with the transcript do not.
-    expect(screen.getByText("1m 12s").closest(".ag-msg")).toHaveClass("ag-new");
+    expect(screen.getByText("· 1m 12s").closest(".ag-msg")).toHaveClass("ag-new");
     expect(screen.getByText("Fix the redirect after login.")).not.toHaveClass("ag-new");
 
     expect(pills).toHaveBeenLastCalledWith({
@@ -699,6 +699,97 @@ describe("a running chat", () => {
       model: { id: "claude-fable-5-2" },
       extra: { cost: { total_cost_usd: 0.42 } },
     });
+  });
+
+  it("sends the way chosen to not be asked again", async () => {
+    const user = userEvent.setup();
+    hold({
+      session: chat({ status: "needs", seq: 8 }),
+      items: [
+        ...items.slice(0, -1),
+        {
+          ...items[8],
+          suggestions: [{ id: "s0", label: "Always allow `npm install *` in this chat" }],
+        } as ChatItem,
+      ],
+    });
+    await show();
+    await user.click(await screen.findByRole("button", { name: /^Always allow npm install/ }));
+    expect(calls("POST", "/api/agents/chats/c1/permissions/r1")[0]?.[1]).toEqual({
+      method: "POST",
+      body: { decision: "allow", suggestion: "s0" },
+    });
+    expect(box()).toHaveFocus();
+  });
+
+  it("follows the agent out of plan mode once its plan is approved", async () => {
+    const user = userEvent.setup();
+    const plan = {
+      id: "p1",
+      at_ms: 2,
+      type: "permission",
+      request_id: "r1",
+      tool: "ExitPlanMode",
+      kind: "other",
+      target: null,
+      status: "pending",
+      detail: { type: "plan", text: "Fix the **redirect**" },
+    } as ChatItem;
+    hold({ session: chat({ status: "needs", mode: "plan", seq: 8 }), items: [plan] });
+    await show();
+    const mode = await screen.findByRole("button", { name: "Mode: Plan" });
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(calls("POST", "/api/agents/chats/c1/permissions/r1")[0]?.[1]).toMatchObject({
+      body: { decision: "allow" },
+    });
+    emit("item", { session_id: "c1", seq: 9, item: { ...plan, status: "allowed" } });
+    emit("session", chat({ status: "working", mode: "ask", seq: 10 }));
+    expect(mode).toHaveAccessibleName("Mode: Ask");
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+  });
+
+  it("says what the agent is doing while it says so, also beside a running sub-agent", async () => {
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    const line = document.querySelector(".ag-thinking") as HTMLElement;
+    emit("session", chat({ seq: 9, activity: { kind: "thinking", tokens: 269 } }));
+    expect(line).toHaveClass("ag-on");
+    expect(line).toHaveTextContent("Thinking… ~269 tokens");
+    // A sub-agent's row still says that it works: no dots under it.
+    emit("session", chat({ seq: 10 }));
+    expect(line).not.toHaveClass("ag-on");
+  });
+
+  it("tells the status line how full the context is, and warns of a limit", async () => {
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    const context = { used_tokens: 21_778, max_tokens: 400_000, percent: 5 };
+    const five = {
+      window: "five_hour",
+      utilization: 0.2,
+      resets_at_ms: Date.now() + 3_600_000,
+      status: "allowed",
+    };
+    emit("session", chat({ seq: 9, context, limits: [five] }));
+    expect(pills.mock.lastCall?.[0]).toMatchObject({
+      extra: {
+        context_window: { used_percentage: 5, context_window_size: 400_000 },
+        rate_limits: { five_hour: { used_percentage: 20 } },
+      },
+    });
+    expect(screen.queryByText(/limit/)).toBeNull();
+
+    emit(
+      "session",
+      chat({
+        seq: 10,
+        context,
+        limits: [{ ...five, utilization: 0.92, status: "allowed_warning" }],
+      }),
+    );
+    expect(screen.getByText(/^5-hour limit 92% used, resets /)).not.toHaveAttribute("data-reached");
+    emit("session", chat({ seq: 11, limits: [{ ...five, status: "rejected" }] }));
+    expect(screen.getByText(/^5-hour limit reached, resets /)).toHaveAttribute("data-reached");
   });
 
   it("starts a new chat once the agent's process has gone", async () => {
@@ -1136,6 +1227,30 @@ describe("the mode", () => {
       { body: { mode: "auto" } },
       { body: { mode: "ask" } },
     ]);
+  });
+
+  it("is the agent's own word when it is in one the app does not have, and a press leaves it", async () => {
+    const user = userEvent.setup();
+    const foreign = { mode: "auto", other_mode: "bypassPermissions" } as const;
+    hold({ session: chat({ status: "idle", ...foreign }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: bypassPermissions"));
+    expect(mode()).toHaveTextContent("bypassPermissions");
+
+    // Back to the last of the app's modes, not past it.
+    await user.click(mode());
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "auto" },
+    });
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    emit("session", chat({ status: "idle", mode: "auto", seq: 2 }));
+    // In it again later: said again.
+    emit("session", chat({ status: "idle", ...foreign, seq: 3 }));
+    expect(mode()).toHaveAccessibleName("Mode: bypassPermissions");
+    // An agent that has gone is in no mode; its chat goes on in the app's.
+    emit("session", chat({ status: "idle", running: false, ...foreign, seq: 4 }));
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
   });
 
   it("is not offered for a running chat that has none", async () => {

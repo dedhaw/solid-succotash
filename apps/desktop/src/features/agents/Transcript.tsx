@@ -1,10 +1,9 @@
 /**
  * A chat's transcript: messages, tool activity (`ToolRows`), the inline
- * approval card, and the ends of turns. It keeps the end in view while the
+ * approval card (`Approval`), and the ends of turns. It keeps the end in view while the
  * agent writes, unless the reader has scrolled up.
  */
 import {
-  type KeyboardEvent,
   memo,
   type ReactNode,
   useCallback,
@@ -15,229 +14,18 @@ import {
   useState,
 } from "react";
 import { Loader } from "../../app/ui/Loader";
+import { type Answer, ApprovalRow } from "./Approval";
 import { CopyButton } from "./Copy";
-import type { ChatItem, PermissionDecision, PermissionItem, ToolKind } from "./chat";
+import type { ChatActivity, ChatItem, PermissionItem } from "./chat";
 import { Markdown } from "./Markdown";
+import { reducedMotion } from "./motion";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
+import { activityText, turnSummary, whenText } from "./usage";
 import { useTrayExclusion } from "./useTrayExclusion";
-
-const reducedMotion = () =>
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Within this many pixels of the end counts as "at the end". */
 const STICK_PX = 48;
-
-const ASKS: Record<ToolKind, string> = {
-  read: "read a file",
-  edit: "edit a file",
-  write: "write a file",
-  command: "run a command",
-  search: "search",
-  fetch: "fetch a page",
-  other: "use a tool",
-};
-
-/** "Codex wants to run a command". */
-export function permissionTitle(harness: string, item: Pick<PermissionItem, "kind">): string {
-  return `${harness} wants to ${ASKS[item.kind] ?? ASKS.other}`;
-}
-
-export function formatDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-const ANSWERED: Record<Exclude<PermissionItem["status"], "pending">, string> = {
-  allowed: "Allowed",
-  denied: "Denied",
-  cancelled: "Not answered",
-};
-
-/** How a request is answered. `message` goes with a denial: what to do instead. */
-export type Answer = (item: PermissionItem, decision: PermissionDecision, message?: string) => void;
-
-/** What the field under Deny asks for. */
-const REASON_LABEL = "Tell the agent what to do instead";
-
-/**
- * A request to allow a tool call. Pending, it is a card: what is asked, then
- * Deny and Allow. Deny opens a field for what the agent should do instead
- * (Enter sends the denial, with or without words; Escape goes back). With the
- * keyboard on one of its buttons, A or Y allows and D or N opens the field.
- * The card itself does not take the keyboard: a click on its text followed by
- * typing must never answer. Answered, it is one quiet line.
- *
- * To move the keyboard to a waiting request from outside:
- *
- *     document.querySelector<HTMLElement>('[data-approval="pending"] .ag-btn-primary')?.focus()
- */
-function ApprovalRow({
-  item,
-  fresh,
-  harness,
-  onAnswer,
-}: {
-  item: PermissionItem;
-  fresh: boolean;
-  harness: string;
-  onAnswer: Answer;
-}) {
-  const element = useRef<HTMLDivElement>(null);
-  /** The card's height as last drawn: where the collapse starts from. */
-  const measured = useRef(0);
-  const status = useRef(item.status);
-  const [denying, setDenying] = useState(false);
-  const [reason, setReason] = useState("");
-  const field = useRef<HTMLInputElement>(null);
-  const denyButton = useRef<HTMLButtonElement>(null);
-  /** The field was opened or closed by the reader: the keyboard follows. */
-  const moved = useRef(false);
-  const what = item.target ?? item.tool;
-  const title = permissionTitle(harness, item);
-
-  // Answered: the card collapses to its one-line summary.
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (!node) return;
-    const changed = status.current !== item.status;
-    status.current = item.status;
-    const from = measured.current;
-    if (!changed || from === 0 || reducedMotion()) return;
-    const height = node.getBoundingClientRect().height;
-    node.style.height = `${from}px`;
-    void node.offsetHeight;
-    node.style.height = `${height}px`;
-    const timer = setTimeout(() => {
-      node.style.height = "";
-    }, 360);
-    return () => {
-      clearTimeout(timer);
-      node.style.height = "";
-    };
-  }, [item.status]);
-
-  // After every draw of the card: its height changes when the field opens.
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (node && item.status === "pending" && node.style.height === "") {
-      measured.current = node.getBoundingClientRect().height;
-    }
-  });
-
-  useEffect(() => {
-    if (!moved.current) return;
-    moved.current = false;
-    (denying ? field.current : denyButton.current)?.focus();
-  }, [denying]);
-
-  const openField = (open: boolean) => {
-    moved.current = true;
-    setDenying(open);
-  };
-  const deny = () => onAnswer(item, "deny", reason.trim() || undefined);
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    // Typing in the field is typing.
-    if (!(event.target instanceof HTMLButtonElement)) return;
-    const key = event.key.toLowerCase();
-    if (key === "a" || key === "y") {
-      event.preventDefault();
-      onAnswer(item, "allow");
-    } else if (key === "d" || key === "n") {
-      event.preventDefault();
-      openField(true);
-    }
-  };
-
-  return (
-    <div
-      ref={element}
-      className={rowClass("ag-approval", fresh, item.status !== "pending" && "ag-done")}
-    >
-      {item.status === "pending" ? (
-        // biome-ignore lint/a11y/useSemanticElements: a fieldset would bring its own box and legend
-        <div
-          className="ag-approval-card"
-          role="group"
-          aria-label={title}
-          data-approval="pending"
-          onKeyDown={onKeyDown}
-        >
-          <div className="ag-approval-text">
-            <span className="ag-approval-title">{title}</span>
-            <span className="ag-approval-cmd">{what}</span>
-          </div>
-          {denying ? (
-            <form
-              className="ag-approval-deny"
-              onSubmit={(event) => {
-                event.preventDefault();
-                deny();
-              }}
-            >
-              <input
-                ref={field}
-                className="ag-approval-reason"
-                type="text"
-                value={reason}
-                placeholder={REASON_LABEL}
-                aria-label={REASON_LABEL}
-                autoComplete="off"
-                onChange={(event) => setReason(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  openField(false);
-                }}
-              />
-              <button type="button" className="ag-btn" onClick={() => openField(false)}>
-                Back
-              </button>
-              <button type="submit" className="ag-btn ag-btn-primary">
-                Deny
-              </button>
-            </form>
-          ) : (
-            <div className="ag-approval-btns">
-              <button
-                ref={denyButton}
-                type="button"
-                className="ag-btn"
-                aria-keyshortcuts="D"
-                onClick={() => openField(true)}
-              >
-                Deny
-              </button>
-              <button
-                type="button"
-                className="ag-btn ag-btn-primary"
-                aria-keyshortcuts="A"
-                onClick={() => onAnswer(item, "allow")}
-              >
-                Allow
-              </button>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="ag-answered" data-state={item.status}>
-          <span className="ag-dot" />
-          <span className="ag-verb">{ANSWERED[item.status]}</span>
-          <span className="ag-what" title={what}>
-            {what}
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
 
 /** A user's message longer than this, in lines or in characters, starts folded. */
 const LONG_LINES = 14;
@@ -255,11 +43,20 @@ export function isLong(text: string): boolean {
  * A message the reader sent. A very long one (a pasted log, say) shows its
  * first twelve lines or so, and "Show more". Copy shows when it is pointed at.
  */
-const UserBubble = memo(function UserBubble({ text, fresh }: { text: string; fresh: boolean }) {
+const UserBubble = memo(function UserBubble({
+  text,
+  fresh,
+  at = 0,
+}: {
+  text: string;
+  fresh: boolean;
+  /** When it was sent. 0: it is on its way. */
+  at?: number;
+}) {
   const long = useMemo(() => isLong(text), [text]);
   const [open, setOpen] = useState(false);
   return (
-    <div className={rowClass("ag-user-box", fresh)}>
+    <div className={rowClass("ag-user-box", fresh)} title={whenText(at)}>
       <div className={long && !open ? "ag-user ag-clamp" : "ag-user"}>{text}</div>
       {long ? (
         <button
@@ -348,12 +145,12 @@ const Row = memo(function Row({
 }: RowProps): ReactNode {
   switch (item.type) {
     case "user":
-      return <UserBubble text={item.text} fresh={fresh} />;
+      return <UserBubble text={item.text} fresh={fresh} at={item.at_ms} />;
     case "assistant":
       // Nothing to show until the first words arrive: the thinking dots cover that.
       if (item.text === "") return null;
       return (
-        <div className={rowClass("ag-say", fresh)}>
+        <div className={rowClass("ag-say", fresh)} title={whenText(item.at_ms)}>
           <Markdown text={item.text} streaming={item.streaming} root={root} />
           {item.streaming ? null : (
             // Under the text, and seen only when the message is pointed at.
@@ -364,16 +161,17 @@ const Row = memo(function Row({
         </div>
       );
     case "permission":
-      return <ApprovalRow item={item} fresh={fresh} harness={harness} onAnswer={onAnswer} />;
+      return (
+        <ApprovalRow item={item} fresh={fresh} harness={harness} root={root} onAnswer={onAnswer} />
+      );
     case "result":
       if (item.ok) {
+        const summary = turnSummary(item);
         return (
           <div className={rowClass("ag-result", fresh)} data-state="done">
             <span className="ag-dot" />
             <span className="ag-verb">Done</span>
-            {item.duration_ms !== null ? (
-              <span className="ag-what">{formatDuration(item.duration_ms)}</span>
-            ) : null}
+            {summary ? <span className="ag-what">· {summary}</span> : null}
           </div>
         );
       }
@@ -423,6 +221,8 @@ export interface TranscriptProps {
   pending: string | null;
   /** The agent works and nothing on screen says so yet. */
   thinking: boolean;
+  /** What it is doing meanwhile, when it says so: shown in place of the dots. */
+  activity?: ChatActivity | undefined;
   /** Something the app could not do (send, answer), said under the transcript. */
   error: string | null;
   /** The harness's name, for "Codex wants to run a command". */
@@ -457,6 +257,7 @@ export function Transcript({
   loading = false,
   pending,
   thinking,
+  activity,
   error,
   harness,
   visible,
@@ -501,10 +302,7 @@ export function Transcript({
   // (there is one after every event) does not draw every row again.
   const answerNow = useRef(onAnswer);
   answerNow.current = onAnswer;
-  const answer = useCallback<Answer>(
-    (item, decision, message) => answerNow.current(item, decision, message),
-    [],
-  );
+  const answer = useCallback<Answer>((...answered) => answerNow.current(...answered), []);
   const agentNow = useRef(onAgent);
   agentNow.current = onAgent;
   const hasAgent = onAgent !== undefined;
@@ -659,9 +457,15 @@ export function Transcript({
           </div>
         ) : null}
         <div className={thinking ? "ag-thinking ag-on" : "ag-thinking"} aria-hidden="true">
-          <i />
-          <i />
-          <i />
+          {activity ? (
+            <span className="ag-activity">{activityText(activity)}</span>
+          ) : (
+            <>
+              <i />
+              <i />
+              <i />
+            </>
+          )}
         </div>
       </div>
       {away ? (

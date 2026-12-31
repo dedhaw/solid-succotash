@@ -24,7 +24,7 @@ All paths are under `apps/desktop/src/`.
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, Environment button (split layout), <Bell/>
+│   └─ .tb-right                   daemon status, Environment button (split layout, or a hidden tray), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
@@ -106,7 +106,7 @@ stylesheet with its component, `mobile.css` last.
 | `resolveDraft(draftId, path)` | The draft got its worktree: its row becomes that workspace, its stage, the tabs pinned to it and its chats go along (a stage that workspace already had is joined with it: no tab is dropped but an untouched agent tab), and it stays selected if it was. False while the daemon's list does not hold `path` as a workspace (`worktreeListed(path)` in `sync.ts` waits for it). The store also does this by itself from the daemon's lists: see drafts below. |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
-| `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. Works on a tab of a parked stage too. |
+| `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab (for a closed agent tab, one pinned to the workspace: an empty chat, not the one just closed). Closing an agent tab stops its chat's agent unless it is in the middle of a turn or another tab shows the chat (`features/agents/closed.ts`). A kind's close guard (below) can keep the tab open; `force` skips the guard. Works on a tab of a parked stage too. |
 | `closeOtherTabs(paneId, tabId)` / `closeAllTabs()` | Close every other tab of a pane, or every tab of every pane, one `closeTab` at a time: a close guard can keep a tab. After `closeAllTabs` one agent tab is left, and whatever a guard kept. |
 | `reopenClosedTab()` | Brings back the tab closed last in the selected workspace: same kind, `ws`, `ref`, `title`, `sub` and `name`, a new id, at its old place in its pane (last in the focused pane when that pane is gone). If a tab showing the same thing (same `ref`; for an agent tab that is its chat, whatever either tab is pinned to) was opened since, that one is shown. A tab that was pinned to a workspace that is gone since (its worktree no longer listed, a discarded draft) comes back following the selection, with no chat; one pinned to a draft that got its worktree comes back pinned to that worktree. A terminal tab comes back by name with a new shell, because closing it ended the old one. An editor tab with no file is not remembered. |
 | `cycleTab(1 \| -1)` | Shows the next or previous tab of the focused pane, wrapping. |
@@ -779,7 +779,7 @@ too, and mounts `useEnvFeed(shown)`.
   `workspace:open-file` event with the absolute path for the editor panel
   that still keeps its own open files (docs/features/editor.md). The row of
   the file the editor in front shows (`tab.ref`) is marked.
-- `AgentsTab.tsx`: the selected workspace's chats (provider name, status dot,
+- `AgentsTab.tsx`: the selected workspace's current chats (running, working or waiting, or shown in an open agent tab: an ended chat is history and is in the agent tab's resume list; provider name, status dot,
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
   docs/features/agents.md "A sub-agent's view") and, while it

@@ -26,7 +26,7 @@ import { useShell } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { follow, isCovered } from "./follow";
 import { attachView, type Bounds, currentWindowLabel, errorText, runBrowser } from "./native";
-import { normalizeUrl, shortLabel, urlParts } from "./url";
+import { normalizeUrl, resolveTyped, shortLabel, urlParts } from "./url";
 import "./browser.css";
 
 interface Page {
@@ -358,8 +358,9 @@ export function BrowserView({
   }, [phase]);
 
   const open = useCallback(
-    (address: string) => {
-      const checked = normalizeUrl(address);
+    (address: string, typed = false) => {
+      // Only what the user typed may turn into a search.
+      const checked = typed ? resolveTyped(address) : normalizeUrl(address);
       if (!checked.ok) {
         // Keep what was asked for in the row, where the reason next to it makes sense.
         setDraft(address);
@@ -387,11 +388,11 @@ export function BrowserView({
     },
     [id, patch],
   );
-  useImperativeHandle(ref, () => ({ open }), [open]);
+  useImperativeHandle(ref, () => ({ open: (address: string) => open(address) }), [open]);
 
   const go = (event: FormEvent) => {
     event.preventDefault();
-    open(draft);
+    open(draft, true);
   };
 
   const step = (delta: -1 | 1) => {
@@ -538,7 +539,7 @@ export function BrowserView({
               aria-label="Address"
               aria-invalid={inputError ? true : undefined}
               aria-describedby={inputError ? errorId : undefined}
-              placeholder="Enter a URL"
+              placeholder="Search Google or enter a URL"
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);

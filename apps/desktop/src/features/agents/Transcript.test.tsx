@@ -132,7 +132,7 @@ describe("Transcript", () => {
     rerender(<Transcript {...props} items={[request]} onAnswer={now} />);
     screen.getByRole("button", { name: "Allow" }).click();
     expect(old).not.toHaveBeenCalled();
-    expect(now).toHaveBeenCalledWith(request, "allow", undefined);
+    expect(now).toHaveBeenCalledWith(request, "allow");
   });
 
   it("shows the whole of a long command on the approval card", () => {
@@ -174,12 +174,60 @@ describe("Transcript", () => {
     await keys.tab();
     expect(screen.getByRole("button", { name: "Allow" })).toHaveFocus();
     await keys.keyboard("{Enter}");
-    expect(onAnswer).toHaveBeenLastCalledWith(request, "allow", undefined);
+    expect(onAnswer).toHaveBeenLastCalledWith(request, "allow");
     await keys.keyboard("y");
     expect(onAnswer).toHaveBeenCalledTimes(4);
     // A shortcut of the app is not an answer.
     await keys.keyboard("{Control>}a{/Control}");
     expect(onAnswer).toHaveBeenCalledTimes(4);
+  });
+
+  it("sums a finished turn up, and says when a message was said", () => {
+    const at = new Date(2026, 11, 31, 14, 32).getTime();
+    const items: ChatItem[] = [
+      { id: "u1", at_ms: at, type: "user", text: "Fix it" },
+      { id: "a1", at_ms: at, type: "assistant", text: "Fixed.", streaming: false },
+      {
+        id: "r1",
+        at_ms: at,
+        type: "result",
+        ok: true,
+        interrupted: false,
+        error: null,
+        duration_ms: 72_000,
+        output_tokens: 18_400,
+        cost_usd: 0.0025,
+      },
+      // From an older daemon, which knew none of it.
+      { ...user("u2"), at_ms: 0 },
+      {
+        id: "r2",
+        at_ms: 0,
+        type: "result",
+        ok: true,
+        interrupted: false,
+        error: null,
+        duration_ms: null,
+      },
+    ];
+    render(<Transcript {...props} items={items} onAnswer={() => {}} />);
+    const ends = [...document.querySelectorAll(".ag-result")].map((row) => row.textContent);
+    expect(ends).toEqual(["Done· 1m 12s · 18.4k tokens · $0.0025", "Done"]);
+    expect(screen.getByText("Fix it").closest(".ag-msg")?.getAttribute("title")).toMatch(/2:32/);
+    expect(screen.getByText("Fixed.").closest(".ag-msg")?.getAttribute("title")).toMatch(/2:32/);
+    expect(screen.getByText("go").closest(".ag-msg")).not.toHaveAttribute("title");
+  });
+
+  it("says what the agent is doing in place of the dots, when it says so", () => {
+    const at = { ...props, items: [user("u1")], onAnswer: () => {}, thinking: true };
+    const { rerender } = render(<Transcript {...at} />);
+    const line = document.querySelector(".ag-thinking") as HTMLElement;
+    expect(line.querySelectorAll("i")).toHaveLength(3);
+    rerender(<Transcript {...at} activity={{ kind: "thinking", tokens: 269 }} />);
+    expect(line).toHaveTextContent("Thinking… ~269 tokens");
+    expect(line.querySelector("i")).toBeNull();
+    rerender(<Transcript {...at} activity={{ kind: "compacting", tokens: null }} />);
+    expect(line).toHaveTextContent("Compacting the conversation…");
   });
 
   it("folds a very long message of the reader's, and opens it", async () => {

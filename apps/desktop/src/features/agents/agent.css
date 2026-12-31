@@ -589,9 +589,10 @@
   white-space: nowrap;
 }
 
-/* A sub-agent's own calls sit under its row. */
+/* A sub-agent's own calls sit under its row. --ag-depth: how many
+   sub-agents a row is under (ToolRows.tsx sets it on every row). */
 .ag-tool.ag-sub {
-  padding-left: 15px;
+  padding-left: calc(15px * var(--ag-depth, 1));
 }
 
 .ag-dot {
@@ -606,6 +607,11 @@
 .ag-tool.ag-live .ag-dot {
   background: var(--pop);
   animation: ws-pulse 1.2s ease-in-out infinite;
+}
+
+/* Left running in the background: a steady dot, as the agent is not at it. */
+.ag-tool.ag-behind .ag-dot {
+  background: var(--pop);
 }
 
 .ag-tool[data-status="failed"] .ag-dot,
@@ -628,6 +634,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-soft);
+}
+
+/* A word more after what a row says: where a search looks, how a command ended. */
+.ag-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ag-ell {
@@ -684,7 +698,7 @@
 }
 
 .ag-group.ag-sub {
-  padding-left: 15px;
+  padding-left: calc(15px * var(--ag-depth, 1));
 }
 
 .ag-tool + .ag-group,
@@ -693,6 +707,14 @@
 .ag-tool + .ag-cmd,
 .ag-cmd + .ag-tool,
 .ag-cmd + .ag-group,
+.ag-cmd + .ag-cmd,
+.ag-change + .ag-cmd,
+.ag-tool + .ag-change,
+.ag-change + .ag-tool,
+.ag-change + .ag-group,
+.ag-tool + .ag-detail,
+.ag-detail + .ag-tool,
+.ag-detail + .ag-group,
 .ag-group-rows .ag-msg {
   margin-top: 0;
 }
@@ -745,18 +767,14 @@
   transition: transform var(--fast) ease;
 }
 
-.ag-fold.ag-open .ag-chev {
+.ag-fold.ag-open .ag-chev,
+[aria-expanded="true"] > .ag-chev {
   transform: translateY(-1px) rotate(45deg);
 }
 
 .ag-group-rows {
   padding-left: 15px;
   animation: ag-unfold var(--fast) ease;
-}
-
-/* Inside a sub-agent's fold the fold is what is indented. */
-.ag-group.ag-sub .ag-group-rows .ag-sub {
-  padding-left: 0;
 }
 
 @keyframes ag-unfold {
@@ -886,7 +904,7 @@
   outline-offset: 2px;
 }
 
-/* A command's row says what it is for; a click shows the command. */
+/* A call's row says what it is for; a click shows what happened. */
 .ag-more {
   padding: 0;
   border: 0;
@@ -902,12 +920,69 @@
   color: var(--text);
 }
 
+/* The text and its arrow, which shows when the row is pointed at or open. */
+.ag-opens {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: inherit;
+}
+
+.ag-opens:hover .ag-what,
+.ag-opens[aria-expanded="true"] .ag-what {
+  color: var(--text);
+}
+
+.ag-opens > .ag-chev {
+  margin-right: 3px;
+  opacity: 0;
+}
+
+.ag-tool:hover .ag-opens > .ag-chev,
+.ag-opens:focus-visible > .ag-chev,
+.ag-opens[aria-expanded="true"] > .ag-chev {
+  opacity: 0.7;
+}
+
+/* No pointer to hover with: the arrow is always there. */
+@media (hover: none) {
+  .ag-opens > .ag-chev {
+    opacity: 0.7;
+  }
+}
+
+/* The arrow by itself, on a row whose text does something else. */
+.ag-toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ag-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ag-toggle:focus-visible {
+  outline: 1px solid var(--border-strong);
+}
+
 .ag-cmd {
   display: flex;
   align-items: flex-start;
   gap: 4px;
   margin-bottom: 4px;
-  margin-left: 15px;
+  margin-left: calc(15px * (1 + var(--ag-depth, 0)));
   padding: 2px 2px 2px 9px;
   border-radius: 6px;
   background: var(--ag-bubble);
@@ -929,14 +1004,150 @@
   scrollbar-color: var(--border-strong) transparent;
 }
 
+/* What a call printed. It is laid out by itself: 8 KiB of it moves nothing else. */
+.ag-out-text {
+  max-height: 240px;
+  contain: content;
+  color: var(--text-muted);
+}
+
+/* A call that failed opened by itself: about three lines, so little moves. */
+.ag-out-text.ag-peek {
+  max-height: 62px;
+}
+
+.ag-change {
+  min-width: 0;
+  margin-bottom: 4px;
+  margin-left: calc(15px * (1 + var(--ag-depth, 0)));
+  animation: ag-unfold var(--fast) ease;
+}
+
+/* A sub-agent's task, how far it is, and its report. */
+.ag-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
+  margin-left: calc(15px * (1 + var(--ag-depth, 0)));
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ag-bubble);
+  color: var(--text-soft);
+  animation: ag-unfold var(--fast) ease;
+}
+
+.ag-detail-task,
+.ag-detail-report {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-detail-task {
+  max-height: 132px;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+
+.ag-detail-line {
+  color: var(--text-faint);
+  font: 12px / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.ag-detail-report {
+  max-height: 360px;
+}
+
+.ag-detail-report > * + * {
+  margin-top: 8px;
+}
+
 /* "Read lib/auth.ts": the path opens the file. */
 .ag-path:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.ag-cmd.ag-sub {
-  margin-left: 30px;
+/* A change to a file as unified-diff lines (Diff.tsx). A long line scrolls
+   sideways, a long diff scrolls in its box. */
+.ag-diff {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--text-soft);
+  font: 12px / 1.5 var(--font-mono);
+}
+
+.ag-diff-path {
+  padding: 5px 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-diff-scroll {
+  max-height: 320px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* As wide as its longest line, so a line's colour reaches the end of it. */
+.ag-diff-lines {
+  width: max-content;
+  min-width: 100%;
+  padding: 6px 0;
+}
+
+.ag-diff-hunk + .ag-diff-hunk {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.ag-diff-at {
+  padding: 0 12px;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.ag-diff-line {
+  min-height: 1.5em;
+  padding: 0 12px 0 0;
+  white-space: pre;
+}
+
+.ag-diff-sign {
+  display: inline-block;
+  width: 24px;
+  text-align: center;
+  opacity: 0.7;
+  user-select: none;
+}
+
+.ag-diff-add {
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+  color: var(--ok);
+}
+
+.ag-diff-del {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+  color: var(--danger);
+}
+
+.ag-diff-more {
+  padding: 4px 12px 6px;
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 11px;
 }
 
 .ag-result[data-state="done"] .ag-dot {
@@ -984,6 +1195,58 @@
   font-weight: 600;
 }
 
+/* With the change, the file or the plan in it, the text has the whole width
+   and the buttons are under it. */
+.ag-approval-wide {
+  flex-basis: 100%;
+  gap: 6px;
+}
+
+/* What the call is for, in the provider's words. */
+.ag-approval-about {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+/* A file to be written, or a tool's input. */
+.ag-approval-block,
+.ag-approval-plan {
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-approval-block {
+  color: var(--text-soft);
+  font: 12px / 1.5 var(--font-mono);
+  white-space: pre;
+}
+
+/* A plan is read, not skimmed: it has more room. */
+.ag-approval-plan {
+  max-height: min(440px, 55vh);
+  overflow-x: hidden;
+  padding: 10px 14px;
+}
+
+.ag-approval-block:focus-visible,
+.ag-approval-plan:focus-visible,
+.ag-approval-cmd:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-approval-cut {
+  color: var(--warn);
+  font-size: 12px;
+}
+
 /* What is asked for, all of it: a long command wraps, and a very long one scrolls. */
 .ag-approval-cmd {
   display: block;
@@ -1005,6 +1268,50 @@
   justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
+}
+
+/* The ways to allow it and not be asked again: quieter than Allow, on lines
+   of their own. A long label wraps. */
+.ag-approval-always {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.ag-btn-quiet {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 13px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.ag-btn-quiet code {
+  color: var(--accent);
+  font: 11.5px var(--font-mono);
+}
+
+/* An answered plan's line opens to the plan. */
+.ag-approval-again {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ag-approval-again:hover,
+.ag-approval-again:focus-visible {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* Deny was pressed: a line for what the agent should do instead, the whole
@@ -1166,6 +1473,14 @@
   height: 26px;
   margin-top: 8px;
   opacity: 1;
+}
+
+.ag-activity {
+  overflow: hidden;
+  color: var(--text-faint);
+  font: 12px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-thinking i {
@@ -1972,6 +2287,7 @@
   transition: background-color var(--med) ease;
 }
 
+.ag-mode[data-mode="other"] .ag-mode-dot,
 .ag-mode[data-mode="ask"] .ag-mode-dot {
   background: var(--warn);
 }
@@ -1979,6 +2295,21 @@
 .ag-mode[data-mode="accept_edits"] .ag-mode-dot,
 .ag-mode[data-mode="plan"] .ag-mode-dot {
   background: var(--dim);
+}
+
+/* One of the account's usage limits is close, or reached. */
+.ag-limit {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font: 11.5px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-limit[data-reached] {
+  color: var(--warn);
 }
 
 /* ---------- model menu ---------- */
@@ -2153,6 +2484,7 @@
   /* app/mobile.css makes every button at least 44px tall: these stay small,
      so a code block's bar and a bubble keep their height. */
   .ag-copy,
+  .ag-toggle,
   .ag-user-more {
     min-height: 0;
   }

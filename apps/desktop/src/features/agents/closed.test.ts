@@ -1,0 +1,57 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import type { ChatSession } from "./chat";
+
+const stopChat = vi.fn((_id: string) => Promise.resolve());
+let chats: Partial<ChatSession>[] = [];
+vi.mock("./chat", () => ({
+  knownChats: () => chats,
+  stopChat: (id: string) => stopChat(id),
+}));
+
+import { watchClosedAgentTabs } from "./closed";
+
+let stop: () => void;
+
+function openChat(ref: string): { paneId: string; tabId: string } {
+  const state = useWorkspace.getState();
+  state.openTab("agent", { fresh: true, ref });
+  const pane = useWorkspace.getState().panes[0];
+  const tab = pane?.tabs.find((candidate) => candidate.ref === ref);
+  if (!pane || !tab) throw new Error("expected the tab");
+  return { paneId: pane.id, tabId: tab.id };
+}
+
+beforeEach(() => {
+  resetWorkspace();
+  stopChat.mockClear();
+  chats = [];
+  stop = watchClosedAgentTabs();
+});
+afterEach(() => stop());
+
+describe("closing an agent tab", () => {
+  it("stops the chat's idle agent", () => {
+    chats = [{ id: "c1", running: true, status: "idle", pending: [] }];
+    const { paneId, tabId } = openChat("c1");
+    useWorkspace.getState().closeTab(paneId, tabId);
+    expect(stopChat).toHaveBeenCalledWith("c1");
+  });
+
+  it("leaves an agent in the middle of a turn, an ended one, and one another tab shows", () => {
+    chats = [
+      { id: "busy", running: true, status: "working", pending: [] },
+      { id: "ended", running: false, status: "done", pending: [] },
+      { id: "twice", running: true, status: "idle", pending: [] },
+    ];
+    const busy = openChat("busy");
+    const ended = openChat("ended");
+    const first = openChat("twice");
+    useWorkspace.getState().openTab("agent", { fresh: true, ref: "twice" });
+    const { closeTab } = useWorkspace.getState();
+    closeTab(busy.paneId, busy.tabId);
+    closeTab(ended.paneId, ended.tabId);
+    closeTab(first.paneId, first.tabId);
+    expect(stopChat).not.toHaveBeenCalled();
+  });
+});

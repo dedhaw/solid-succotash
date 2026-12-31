@@ -759,7 +759,7 @@ null, an empty list or false); a daemon from before the field never sends it:
   words ("Run the unit tests"), when the provider gives one: Claude Code does
   for `Bash`. Null otherwise, and absent from a transcript saved before the
   field existed (read it as null). It is cut at 2000 characters. A
-  `permission` item has none: a person who answers sees the command itself.
+  `permission` item has a `description` of its own, see below.
 - Tool and sub-agent `status`: `running`, `done`, `failed` (it reported an
   error, or the agent died first), `denied` (a person or a permission rule
   refused it; it did not run) or `stopped` (it was cut short while it ran,
@@ -1135,8 +1135,10 @@ What a Claude Code chat does and does not do:
   (`kill -9`) while a `Bash` call was running was resumed the same way, told
   to continue, ran the command again and finished the turn. The restore
   itself is tested against the scripted CLI, not the real one.
-- **An ended chat cannot be continued** (stopped by the user, or its CLI
-  exited): start a new one. The daemon keeps the latest 5000 items of a chat.
+- **An ended chat is continued by its next message** (stopped by the user, or
+  its CLI exited) while it is `resumable`: the CLI is started again on the
+  same conversation, see [Routes](#routes). The daemon keeps the latest 5000
+  items of a chat.
 - What the agent itself remembers after a resume is Claude Code's business:
   it keeps its conversations per directory under `~/.claude`. If that record
   is gone the resume fails and the chat ends with the CLI's error.
@@ -1376,7 +1378,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`session.mode`), also once it has ended, and a live chat is told
   (`POST /mode`); while that request is on its way the daemon's older word
   does not take a second press back. The mode picked last
-  (`localStorage["agents.mode"]`) is the mode of the next empty chat.
+  (`localStorage["agents.mode"]`) is the mode of the next empty chat. While
+  the agent is in a mode the app does not have (`other_mode`), the pill says
+  the agent's own word for it, and a press goes back to the last of the
+  app's modes.
 - **Slash commands** (`commands.ts`, `SlashMenu.tsx`): while the message is
   one word that starts with `/`, a list opens over the text bar with the
   commands whose name or alias matches what is typed: the app's own first,
@@ -1511,14 +1516,25 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Transcript**: user bubbles, the agent's text as markdown with the HTML
   agents mix into it (see "What the agent's text may draw" below), a
   `notice` as a quiet row of plain text (a hook's words are never read as
-  markdown or markup), tool activity (below), "Done 1m 12s" /
-  "Stopped" / the error at the end of a turn. It follows the end until the
+  markdown or markup), tool activity (below), and the end of a turn. It follows the end until the
   reader scrolls up, more than 48px from it; sending brings the end back.
   (Only scrolling up lets go: content that grows, or a smooth scroll still
   on its way, does not.) While the reader is away from the end a "Jump to
   latest" button floats over the bottom of the transcript, clear of the
   Environment tray; it reads "Needs your answer", in the accent colour, when
   a pending request's card is further down than what is on screen.
+  - **The end of a turn** (`turnSummary`, `usage.ts`): "Done · 1m 12s · 18.4k
+    tokens · $0.0025", from the `result` item's `duration_ms`,
+    `output_tokens` and `cost_usd`, each only when it is there (and not 0);
+    or "Stopped", or the error.
+  - **When something was said** is the tooltip of a message, the reader's
+    and the agent's, from `at_ms`.
+  - **What the agent is doing** (`activityText`): while the session has an
+    `activity` the waiting line at the end reads "Thinking… ~269 tokens" or
+    "Compacting the conversation…". Without one it is three dots, shown
+    while the agent works and no row says so (`showsThinking`,
+    `composer.ts`). The line shows for an `activity` also while a sub-agent
+    or a command runs: it is the agent's own.
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
     ("text" when none is given) and Copy; an agent's message that is
     finished has Copy under it, for its markdown as written; a user bubble
@@ -1532,12 +1548,35 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
     "Running npm test", "Edited lib/auth.ts +9 −4". A command with a
     `description` shows that and no verb ("Run the unit tests"). One without
-    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. In
-    both cases the row is then a button that opens the command under it,
-    with Copy beside it, and its tooltip is the stored `target`. Nothing
-    stored is changed. The path of a Read, Edited or Wrote row is a button
-    that opens the file in an editor tab (a relative path is in the chat's
-    worktree).
+    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. The
+    row's tooltip is the stored `target`. Nothing stored is changed. The path
+    of a Read, Edited or Wrote row is a button that opens the file in an
+    editor tab (a relative path is in the chat's worktree). A `summary` is a
+    quiet word after the target ("in src, *.ts"). A tool of kind `other` has
+    no target and says its name and its `summary`: "Used Skill · review"; an
+    MCP tool's name is made readable (`mcp__github__create_issue` is "github
+    · create_issue").
+  - **A row opens to what happened** (`aria-expanded`), when there is
+    something to show: a command to the command and, under it, its `output`;
+    an edit or a write to its `diff` (`DiffView` in `Diff.tsx`); anything
+    else to its `output`. The text of the row is the button; where it is a
+    path that opens the file, the arrow after it is. Command and output each
+    have Copy. Output is plain monospaced text without its terminal escape
+    codes (`stripAnsi`: the daemon keeps them) and, like a diff, scrolls in
+    its own box. Whether a row is open is kept in the row and is not saved.
+  - **A call that `failed` opens by itself**, once, to about three lines of
+    its `output` (they scroll; closing and opening the row shows all of it).
+    It does so when it is the last call of the run that ends the transcript,
+    and in a fold when the fold is opened. The few lines are a compromise
+    with "keeps its height" below: the reason is in sight, and little moves
+    when it comes and when the row folds away. A row that stays keeps them
+    open when the next call starts. A sub-agent's own failed call does not
+    open under its row: the sub-agent deals with it.
+  - **In the background**: a command with `background: true` that still runs
+    reads "Running in the background: npm run dev", with a steady dot, not
+    the pulsing one of a call the agent waits for, and it does not hide the
+    thinking dots. Once it has ended the row has its closing line (`output`)
+    after the command.
   - A run is tool calls, sub-agents and allowed requests with nothing else
     between them. In a run, everything before the first call that is still
     `running` folds into one row, "Ran 3 commands, read 2 files, edited 1
@@ -1554,20 +1593,25 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     short by Stop, an interrupt or a restart) reads "Stopped npm test" with
     a plain dot, and is not counted as failed. A request that is pending,
     denied or withdrawn is never folded: it ends the run.
-  - A sub-agent's calls are drawn under its row and fold there by the same
-    rules while it works. Once it is over it folds with the calls around it
+  - A sub-agent's calls, and the sub-agents it started (`subagent` on their
+    items), are drawn under its row, one step further in, and fold there by
+    the same rules while it works. Once it is over it folds with the calls around it
     as "ran 1 agent"; opened, its row is followed by its own folded calls.
     Calls that failed inside it count on every fold above them.
   - A sub-agent's row is a button (`onAgent`), in a fold too: it shows the
-    sub-agent. See "A sub-agent's view" below.
+    sub-agent. See "A sub-agent's view" below. The arrow after it opens the
+    sub-agent's detail in place: the task (`prompt`); while it runs, what it
+    does now (`activity`); once it is over "12 tool uses · 18.4k tokens · 1m
+    02s" and its report (`result`, as markdown). One with `background: true`
+    is marked "in the background" and has the steady dot.
 - **A sub-agent's view** (`subagent.ts`): a click on a sub-agent, on its row
   in the transcript or in Environment > Agents, shows what it is doing in the
   chat's agent tab. `showSubagent(chatId, itemId)` sets it, by chat
   (`useSubagentView`); it is not saved. The view is a second `Transcript`
   over the chat's own, made by `subagentView(items, id)`: the task (`prompt`,
-  else `description`) as a message, then the sub-agent's text, its calls and
-  the requests about them in the order they came, then "Done", or why it
-  did not finish. It follows the sub-agent live and has the thinking dots
+  else `description`) as a message, then the sub-agent's text, its calls, the
+  sub-agents it started with their calls, and the requests about them in the
+  order they came, then "Done", or why it did not finish. It follows the sub-agent live and has the thinking dots
   while the sub-agent runs and no call of its is running. A bar that stays at
   its top (`.ag-subhead`) has the way back ("‹ Claude Code") and the
   sub-agent's status dot, type and description. The chat's transcript stays
@@ -1580,21 +1624,37 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
   what is level with the tray ends 24px to its left, what is under its
   bottom edge runs the whole width. See "Wrapping around the tray" below.
-- **Approval**: a `permission` item that is `pending` is a card,
-  "<Harness> wants to run a command" with the target, Deny and Allow
-  (`POST /permissions/{request_id}`). The whole target shows: a long command
-  wraps, and past about seven lines its block scrolls. Deny opens a field,
-  "Tell the agent what to do instead": Enter (or Deny) sends the denial,
-  with what was written as its `message`, or with none; Escape (or Back)
-  goes back to the two buttons. With the keyboard on one of the card's
-  buttons, A or Y allows and D or N opens the field. The card itself never
-  takes the keyboard, so a click on its text followed by typing cannot
-  answer. The pending card is `[data-approval="pending"]`. Once answered,
-  anywhere, it collapses to "Allowed" / "Denied" / "Not answered" and the
-  target. The card does not yet show what the API now carries for it: the
-  request's `description` and `detail` (the diff, the file, the plan), and
-  its `suggestions`, the "always allow … in this chat" choices (see
-  [Types](#types)).
+- **Approval** (`Approval.tsx`): a `permission` item that is `pending` is a
+  card, "<Harness> wants to run a command", with Deny and Allow
+  (`POST /permissions/{request_id}`). It shows the request's `description`
+  (not when it only repeats the file's name) and what exactly is asked, by
+  `detail.type`: `diff` as a diff (`DiffView`) under the file's path,
+  `content` as the path and the file's text, `command` as the whole command,
+  `json` as the tool's name and its input. Without a `detail`, or with a
+  type the app does not know, it shows the target. Nothing is shortened in
+  silence: each block scrolls in a box of its own (with the arrow keys too),
+  and a `truncated` one says "There is more than is shown here."
+  Deny opens a field, "Tell the agent what to do instead": Enter (or Deny)
+  sends the denial, with what was written as its `message`, or with none;
+  Escape (or Back) goes back to the two buttons. With the keyboard on one of
+  the buttons that answer, A or Y allows and D or N opens the field. The
+  card itself never takes the keyboard, so a click on its text followed by
+  typing cannot answer. The pending card is `[data-approval="pending"]`. Once
+  answered, anywhere, it collapses to "Allowed" / "Denied" / "Not answered"
+  and the target.
+  - **Always allow**: under the two buttons, one quiet button for each of the
+    request's `suggestions`, with the daemon's wording ("Always allow
+    `npm install *` in this chat"). It allows this call and sends the
+    suggestion's `id`; Allow stays "this one call". The answered line says
+    "Allowed" either way: the item does not record which was chosen.
+  - **A plan** (`detail.type` `plan`: the agent asks to leave plan mode) is
+    drawn as the plan itself, as markdown in a box that scrolls, with
+    Approve (allow) and Keep planning (deny, with a field for what to
+    change). A suggestion there reads "Approve and switch this chat to auto
+    mode". Claude Code sends none with a plan today. The agent leaves plan
+    mode by itself once the plan is approved, and the mode switch follows the
+    `session` event. The answered line, "Approved" or "Kept planning", opens
+    to the plan again.
 - **Model**: with no tab strip it is a selector on the text bar's top-left;
   with one, the tab's label names the provider and a menu button sits beside
   it. The menu lists `GET /models` (asked again each time it opens): one
@@ -1629,8 +1689,18 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   rows; in its own workspace, and on a tab that follows the selection, there
   is no branch.
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
-  line, given the worktree and, once there is a chat, its id, model and cost.
-  Context and plan usage are not known to the chat API and are not passed.
+  line, given the worktree and, once there is a chat, its id, its model and
+  what it knows of Claude Code's status line input (`statusExtra`,
+  `usage.ts`): `cost`, `context_window` (from the session's `context`: how
+  full it was when the last turn ended) and `rate_limits` (from `limits`).
+  The pills are what the user's own status line command prints, so the
+  context shows only when there is such a command and it prints it.
+- **Limits** (`LimitNote.tsx`): when an entry of the session's `limits` has a
+  `status` other than `allowed`, a quiet line beside the mode switch says
+  which and when it starts over: "5-hour limit 92% used, resets 3:40 PM", or
+  "Weekly limit reached, resets Fri 9:00 AM". With several, the one reached
+  shows and the tooltip has them all. It goes away once the window has
+  started over.
 
 #### What the agent's text may draw
 
