@@ -36,6 +36,12 @@
 //!   line carries the whole list again when it changes (`/reload-skills`). A
 //!   user message that starts with `/name` runs that command: no flag needed.
 //!
+//! - A `control_request` with subtype `set_model` and a `model` changes the
+//!   model of the running process; without `model` it goes back to the
+//!   default. The answer is a `control_response`: `success` with the model's
+//!   full name in `response.model`, or `error` for a model it does not know
+//!   (checked by sending both, without a turn).
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 
@@ -144,6 +150,9 @@ pub struct ClaudeCodec {
     mode: Option<ChatMode>,
     /// What hooks said to the person through `hook_response` lines.
     hook_messages: Vec<String>,
+    model_requests: u64,
+    /// The model of each change of model not yet answered, by request id.
+    model_changes: HashMap<String, Option<String>>,
 }
 
 impl ClaudeCodec {
@@ -166,6 +175,8 @@ impl ClaudeCodec {
             mode_requests: 0,
             mode: None,
             hook_messages: Vec::new(),
+            model_requests: 0,
+            model_changes: HashMap::new(),
         }
     }
 
@@ -191,7 +202,8 @@ impl ClaudeCodec {
 
     /// An answer to one of our requests. To the first one: the slash
     /// commands. To a change of mode the CLI refused: the mode is still the
-    /// one it last named.
+    /// one it last named. To a change of model: whether it took it, and the
+    /// full name of the model it is using now.
     fn on_control_response(&mut self, message: &Value, updates: &mut Vec<Update>) {
         let response = &message["response"];
         if response["request_id"] == HELLO_REQUEST {
@@ -201,12 +213,22 @@ impl ClaudeCodec {
             }
             return;
         }
-        let ours = response["request_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("mode-"));
-        if ours && response["subtype"] == "error" {
+        let Some(request_id) = response["request_id"].as_str() else {
+            return;
+        };
+        let refused = response["subtype"] == "error";
+        if request_id.starts_with("mode-") && refused {
             if let Some(mode) = self.mode {
                 updates.push(Update::Mode(mode));
+            }
+        }
+        if let Some(model) = self.model_changes.remove(request_id) {
+            updates.push(Update::ModelChange {
+                model,
+                accepted: !refused,
+            });
+            if let (false, Some(now)) = (refused, response["response"]["model"].as_str()) {
+                updates.push(Update::Model(now.to_string()));
             }
         }
     }
@@ -620,6 +642,26 @@ impl ChatCodec for ClaudeCodec {
                 "type": "control_request",
                 "request_id": format!("mode-{}", self.mode_requests),
                 "request": { "subtype": "set_permission_mode", "mode": mode_name(mode) },
+            })
+            .to_string(),
+        )
+    }
+
+    fn set_model(&mut self, model: Option<&str>) -> Option<String> {
+        self.model_requests += 1;
+        let request_id = format!("model-{}", self.model_requests);
+        self.model_changes
+            .insert(request_id.clone(), model.map(str::to_string));
+        let request = match model {
+            Some(model) => json!({ "subtype": "set_model", "model": model }),
+            // Without a model: the CLI's own default.
+            None => json!({ "subtype": "set_model" }),
+        };
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": request,
             })
             .to_string(),
         )

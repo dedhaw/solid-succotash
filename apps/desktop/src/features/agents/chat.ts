@@ -202,6 +202,8 @@ export interface ChatSession {
   running: boolean;
   /** Null until the provider has said which model it uses. */
   model: string | null;
+  /** The model that was asked for; null: the CLI's own default. Missing on an older daemon. */
+  requested_model?: string | null;
   /** Cost so far in US dollars as the provider reports it; null if unknown. */
   cost_usd: number | null;
   /** Null for a provider without modes; missing on an older daemon. */
@@ -231,6 +233,8 @@ export interface StartChat {
   title?: string;
   /** Defaults to `auto`. */
   mode?: ChatMode;
+  /** A model id of the provider. Omit for the CLI's own default. */
+  model?: string;
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -324,6 +328,14 @@ export function interruptChat(id: string): Promise<void> {
  */
 export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/mode`, { method: "POST", body: { mode } });
+}
+
+/**
+ * Changes the model of a live chat; null goes back to the CLI's own default.
+ * Rejects (`invalid`) once the session has ended.
+ */
+export function setChatModel(id: string, model: string | null): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/model`, { method: "POST", body: { model } });
 }
 
 /** Ends the agent's process. The session and its transcript stay listed. */

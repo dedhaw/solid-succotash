@@ -38,6 +38,8 @@ export function runningSession(
 
 export interface TerminalAgentProps {
   provider: Provider;
+  /** The model to start it with. Null: the provider's own default. */
+  model?: string | null;
   worktree: string | null;
   /** The tab is on screen. */
   visible: boolean;
@@ -45,7 +47,7 @@ export interface TerminalAgentProps {
   focused: boolean;
 }
 
-export function TerminalAgent({ provider, worktree, visible, focused }: TerminalAgentProps) {
+export function TerminalAgent({ provider, model, worktree, visible, focused }: TerminalAgentProps) {
   const sessions = useAgentData((state) => state.sessions);
   const loadSessions = useAgentData((state) => state.loadSessions);
   const [busy, setBusy] = useState(false);
@@ -71,7 +73,7 @@ export function TerminalAgent({ provider, worktree, visible, focused }: Terminal
     setBusy(true);
     setError(null);
     try {
-      await startSession({ provider: provider.id, worktree });
+      await startSession({ provider: provider.id, worktree, ...(model ? { model } : {}) });
       await loadSessions();
     } catch (cause) {
       setError(message(cause));

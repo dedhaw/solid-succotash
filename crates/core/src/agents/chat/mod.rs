@@ -13,8 +13,8 @@
 //! Chats outlive the daemon: each is written to `data_dir/agents/chats/` (see
 //! [`store`]) and listed again under the same id when the service is built.
 //! One whose agent was alive is carried on: the CLI is started again with the
-//! adapter's [`ChatAdapter::resume_args`], and a turn that was cut short is
-//! picked up with [`CONTINUE_MESSAGE`].
+//! adapter's [`ChatAdapter::resume_args`], in the mode and with the model it
+//! had, and a turn that was cut short is picked up with [`CONTINUE_MESSAGE`].
 
 pub mod claude;
 mod store;
@@ -34,8 +34,10 @@ use workspace_protocol::agents::{
     PermissionDecision, PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
+use super::models::validate_model;
 use super::{
-    find_definition, locate_installed, now_ms, validate_title, validate_worktree, CommandRunner,
+    find_definition, locate_installed, now_ms, takes_model, validate_title, validate_worktree,
+    CommandRunner,
 };
 use crate::{Context, Error, EventBus, Result};
 use store::{Saved, Store};
@@ -89,6 +91,12 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Model(String),
+    /// The agent answered a change of model we asked for (`None`: back to its
+    /// default): it took it, or refused it.
+    ModelChange {
+        model: Option<String>,
+        accepted: bool,
+    },
     /// The mode the agent says it is in now.
     Mode(ChatMode),
     /// The provider's own id for this conversation: what
@@ -196,6 +204,11 @@ pub trait ChatCodec: Send {
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
     fn set_mode(&mut self, _mode: ChatMode) -> Option<String> {
+        None
+    }
+    /// The line that changes the model of the running agent (`None`: back to
+    /// its default), if the provider can change it while it runs.
+    fn set_model(&mut self, _model: Option<&str>) -> Option<String> {
         None
     }
     /// The line that answers a permission request. `None` if the request is
@@ -375,6 +388,9 @@ struct State {
     commands: Arc<CommandLists>,
     /// The provider's own id for the conversation, once it has said it.
     provider_session: Option<String>,
+    /// The model last asked for that the agent did not refuse: what
+    /// `requested_model` goes back to when it refuses another.
+    settled_model: Option<String>,
     /// When the agent last started something that creates a worktree.
     worktree_call_at_ms: Option<u64>,
     /// True while a saved chat is put back together: nothing is announced.
@@ -521,12 +537,14 @@ impl Service {
             _ => None,
         };
         let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
+        let model = validate_model(request.model)?;
         let Some(adapter) = self.adapter(&provider.id, provider.builtin) else {
             return Err(Error::Invalid(format!(
                 "{} cannot run as a chat; start it in a terminal instead",
                 provider.name
             )));
         };
+        takes_model(&provider, model.as_deref())?;
         let program = locate_installed(self.launcher.runner.as_ref(), &provider)?;
         let mode = adapter
             .default_mode()
@@ -545,7 +563,8 @@ impl Service {
                 .iter()
                 .cloned()
                 .chain(adapter.args())
-                .chain(mode_args),
+                .chain(mode_args)
+                .chain(provider.model_args(model.as_deref())),
             &worktree,
         )?;
 
@@ -568,6 +587,7 @@ impl Service {
                     status: ChatStatus::Idle,
                     running: true,
                     model: None,
+                    requested_model: model.clone(),
                     cost_usd: None,
                     mode,
                     pending: Vec::new(),
@@ -586,6 +606,7 @@ impl Service {
                 store: self.store.clone(),
                 commands: self.commands.clone(),
                 provider_session: None,
+                settled_model: model,
                 worktree_call_at_ms: None,
                 quiet: false,
                 stdin: Some(lines),
@@ -678,6 +699,30 @@ impl Service {
         state.write(line);
         // Shown at once; the agent's own word on it follows and wins.
         state.session.mode = Some(mode);
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// Changes the model of a live chat, from its next turn on. `None` goes
+    /// back to the CLI's own default. The model is not checked here: if the
+    /// agent refuses it, `requested_model` goes back to what it was.
+    pub fn set_model(&self, id: &str, model: Option<String>) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let model = validate_model(model)?;
+        let mut state = entry.state.lock().unwrap();
+        if !state.session.running || state.stdin.is_none() {
+            return Err(Error::Invalid(
+                "this chat has ended; start a new one".into(),
+            ));
+        }
+        let Some(line) = state.codec.set_model(model.as_deref()) else {
+            return Err(Error::Invalid(format!(
+                "{} cannot change its model while it runs; start a new chat",
+                state.provider_name
+            )));
+        };
+        state.write(line);
+        state.session.requested_model = model;
         state.publish_session();
         Ok(state.session.clone())
     }
@@ -1033,6 +1078,19 @@ impl State {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
+            Update::ModelChange {
+                model,
+                accepted: true,
+            } => self.settled_model = model,
+            Update::ModelChange {
+                model,
+                accepted: false,
+            } => {
+                // Unless another one has been asked for since.
+                if self.session.requested_model == model {
+                    self.session.requested_model = self.settled_model.clone();
+                }
+            }
             Update::Commands(commands) => {
                 self.commands
                     .set(&self.session.provider, &self.session.worktree, commands);
@@ -1418,6 +1476,7 @@ fn restore(
     let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
     let id = saved.session.id.clone();
     let asked = next_item > 1;
+    let settled_model = saved.session.requested_model.clone();
     let mut state = State {
         events: events.clone(),
         provider_name: saved.provider_name,
@@ -1431,6 +1490,7 @@ fn restore(
         store: store.clone(),
         commands: commands.clone(),
         provider_session: saved.provider_session,
+        settled_model,
         worktree_call_at_ms: None,
         quiet: true,
         // Messages sent before the agent is up again wait here.
@@ -1486,13 +1546,14 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         mid_turn,
         asked,
     } = resume;
-    let (provider_id, worktree, provider_session, saved_mode) = {
+    let (provider_id, worktree, provider_session, saved_mode, saved_model) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
             state.session.worktree.clone(),
             state.provider_session.clone(),
             state.session.mode,
+            state.session.requested_model.clone(),
         )
     };
     {
@@ -1541,7 +1602,9 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             .cloned()
             .chain(adapter.args())
             .chain(resume_args)
-            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default());
+            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
+            // The model that was asked for, as when it was first started.
+            .chain(provider.model_args(saved_model.as_deref()));
         launcher
             .spawn(&provider.name, &program, args, &worktree)
             .map(|agent| (agent, mode))

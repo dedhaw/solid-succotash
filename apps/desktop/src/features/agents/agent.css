@@ -1,4 +1,4 @@
-/* Agent view: transcript, status pills, text bar, harness menu. Prefix ag-.
+/* Agent view: transcript, status pills, text bar, model menu. Prefix ag-.
    Ported from design/prototype/css/agent.css. */
 .ag-root {
   position: relative;
@@ -1298,10 +1298,17 @@
   background: var(--dim);
 }
 
-/* ---------- harness menu ---------- */
+/* ---------- model menu ---------- */
 .ag-menu {
   z-index: 6;
   min-width: 220px;
+  max-width: 320px;
+  /* A provider may list two dozen models: the menu scrolls. */
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The section headers reach the top edge, where they stay. */
+  padding-top: 0;
 }
 
 .ag-menu-up {
@@ -1316,10 +1323,9 @@
   top: 8px;
   /* It stays inside a pane narrower than itself, which would cut it off. */
   min-width: min(220px, calc(100% - 16px));
-  max-width: calc(100% - 16px);
+  max-width: min(320px, calc(100% - 16px));
   /* Nor does it run out of a short pane: it scrolls inside it. */
-  max-height: calc(100% - 16px);
-  overflow-y: auto;
+  max-height: min(420px, calc(100% - 16px));
   transform-origin: top left;
 }
 
@@ -1344,6 +1350,21 @@
 .ag-menu .ws-menu-item:disabled:hover {
   background: none;
   color: var(--text-faint);
+}
+
+/* A provider's name over its models. It stays in view while they scroll under it. */
+.ag-menu-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 10px 4px;
+  background: var(--bg-raised);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ag-menu-name {
@@ -1378,12 +1399,12 @@
 }
 
 .ag-menu-empty {
-  padding: 8px 10px;
+  padding: 12px 10px 6px;
   color: var(--text-faint);
   font-size: 12px;
 }
 
-/* The harness button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
+/* The model menu's button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
 .ag-tab-chev {
   margin-left: -4px;
   color: var(--text-muted);

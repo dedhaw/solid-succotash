@@ -1,7 +1,7 @@
 /**
  * The "agent" tab kind: a chat with a harness in one workspace (AgentView).
  * The tab shows the harness and its status, never the branch, and carries
- * the button that opens the harness menu. See docs/ui-shell.md.
+ * the button that opens the model menu. See docs/ui-shell.md.
  */
 import { ChevronDown } from "lucide-react";
 import { SparkIcon } from "../../app/icons/ws";
@@ -21,8 +21,9 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
     tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref) : undefined,
   );
   const providers = useAgentData((state) => state.providers);
+  const models = useAgentData((state) => state.models);
   const picked = useAgentData((state) => state.picked);
-  const id = chat?.provider ?? harnessFor(tab.id, { providers, picked }, fallback);
+  const id = chat?.provider ?? harnessFor(tab.id, { providers, models, picked }, fallback);
   const status =
     chat?.status === "working" || chat?.status === "needs"
       ? chat.status
@@ -39,25 +40,25 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   );
 }
 
-/** The harness in the tab, with its status dot and, on the tab in front, its menu button. */
+/** The harness in the tab, with its status dot and, on the tab in front, the model menu's button. */
 function AgentLabel({ tab, active }: TabLabelProps) {
   return (
     <>
       <AgentName tab={tab} />
-      <HarnessButton tab={tab} active={active} />
+      <ModelButton tab={tab} active={active} />
     </>
   );
 }
 
-/** Opens the harness menu of the tab in front. */
-function HarnessButton({ tab, active }: TabLabelProps) {
+/** Opens the model menu of the tab in front. */
+function ModelButton({ tab, active }: TabLabelProps) {
   const open = useAgentData((state) => state.menu === tab.id);
   if (!active) return null;
   return (
     <button
       type="button"
       className={open ? "st-tab-btn ag-tab-chev st-open" : "st-tab-btn ag-tab-chev"}
-      aria-label="Change harness"
+      aria-label="Change model"
       aria-haspopup="menu"
       aria-expanded={open}
       data-ag-menu={tab.id}

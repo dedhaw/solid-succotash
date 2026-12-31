@@ -81,6 +81,7 @@ impl Fixture {
             worktree: self.worktree("wt-a"),
             prompt: None,
             title: None,
+            model: None,
         }
     }
 
@@ -979,6 +980,110 @@ async fn a_user_provider_is_started_again_with_its_own_resume_arguments() {
 }
 
 #[tokio::test]
+async fn a_session_is_started_with_the_model_asked_for_and_again_after_a_restart() {
+    let fx = Fixture::new(all_installed());
+    let mut request = fx.request("claude");
+    request.prompt = Some("Refactor auth".into());
+    request.model = Some("  sonnet ".into());
+    let claude = fx.service.start(request).await.unwrap();
+    assert_eq!(claude.model.as_deref(), Some("sonnet"));
+    let mut request = fx.request("codex");
+    request.model = Some("gpt-6-luna".into());
+    let codex = fx.service.start(request).await.unwrap();
+    // No model, or an empty one: the CLI's own default.
+    let mut request = fx.request("agy");
+    request.model = Some("  ".into());
+    let agy = fx.service.start(request).await.unwrap();
+    assert_eq!(agy.model, None);
+
+    let requests = fx.spawner.requests();
+    assert_eq!(
+        requests[0].args,
+        ["--model", "sonnet", "--", "Refactor auth"]
+    );
+    assert_eq!(requests[1].args, ["--model", "gpt-6-luna"]);
+    assert!(requests[2].args.is_empty());
+    assert_eq!(
+        fx.service.sessions().await[0].model.as_deref(),
+        Some("sonnet")
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.sessions_file()).unwrap()).unwrap();
+    assert_eq!(saved[0]["model"], "sonnet");
+    assert_eq!(saved[2]["model"], json!(null));
+
+    let fx = fx.restart(all_installed());
+    let respawns = fx.spawner.respawns();
+    assert_eq!(respawns[0].0, claude.terminal_id);
+    // The same model, after the provider's way to carry on; never the prompt.
+    assert_eq!(respawns[0].1.args, ["--continue", "--model", "sonnet"]);
+    assert_eq!(respawns[1].0, codex.terminal_id);
+    assert_eq!(
+        respawns[1].1.args,
+        ["resume", "--last", "--model", "gpt-6-luna"]
+    );
+    assert_eq!(respawns[2].1.args, ["--continue"]);
+    assert_eq!(
+        fx.service.sessions().await[1].model.as_deref(),
+        Some("gpt-6-luna")
+    );
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_go_on_a_command_line_is_refused_and_starts_nothing() {
+    let fx = Fixture::new(all_installed());
+    fx.write_user_providers("[[provider]]\nname = \"Plain\"\nprogram = \"agy\"\n");
+    for (provider, model) in [
+        ("claude", "--dangerously-skip-permissions".to_string()),
+        ("claude", "-m".to_string()),
+        ("claude", "a\0b".to_string()),
+        ("claude", "x".repeat(201)),
+        // These have no flag for a model, so none can be passed.
+        ("opencode", "opencode/big-pickle".to_string()),
+        ("plain", "anything".to_string()),
+    ] {
+        let mut request = fx.request(provider);
+        request.model = Some(model.clone());
+        let refused = fx.service.start(request).await;
+        assert!(
+            matches!(refused, Err(Error::Invalid(_))),
+            "{provider} {model:?}: {refused:?}"
+        );
+    }
+    assert!(fx.spawner.requests().is_empty());
+    assert!(fx.service.sessions().await.is_empty());
+
+    // Not checked against any list: the CLI refuses what it does not know.
+    let mut request = fx.request("claude");
+    request.model = Some("x".repeat(200));
+    assert!(fx.service.start(request).await.is_ok());
+}
+
+#[tokio::test]
+async fn sessions_saved_before_there_were_models_come_back_without_one() {
+    let fx = Fixture::new(all_installed());
+    let worktree = fx.worktree("wt-a");
+    let dir = fx.tmp.path().join("data/agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        fx.sessions_file(),
+        json!([{
+            "id": "old-1", "provider": "claude", "worktree": worktree, "terminal_id": "t9",
+            "title": "Old", "status": "running", "exit_code": null, "started_at_ms": 7,
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let fx = fx.restart(all_installed());
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].model, None);
+    assert_eq!(sessions[0].status, SessionStatus::Running);
+    assert_eq!(fx.spawner.respawns()[0].1.args, ["--continue"]);
+}
+
+#[tokio::test]
 async fn sessions_that_ended_come_back_ended_with_what_they_spawned() {
     let fx = Fixture::new(all_installed());
     let finished = fx.start_active_in("claude", "wt-a").await;
@@ -1203,6 +1308,7 @@ async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
             worktree: worktree.to_string_lossy().into_owned(),
             prompt: Some("the-prompt".into()),
             title: Some("Echo at work".into()),
+            model: None,
         })
         .await
         .unwrap();
@@ -1240,4 +1346,244 @@ async fn a_running_agent_is_back_in_the_same_terminal_after_a_restart() {
     exited(&mut events, &session.terminal_id).await;
     next_agents_event(&mut agent_events, "finished").await;
     assert_eq!(agents.sessions().await[0].status, SessionStatus::Failed);
+}
+
+// ---------------------------------------------------------------------------
+// Models.
+
+/// What Claude Code prints before and as its answer to `initialize`, with
+/// made-up account details where the real ones are.
+const CLAUDE_ANSWER: &str = r#"{"type":"system","subtype":"hook_started"}
+not json
+{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"account":{"email":"someone@example.com"},"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"sonnet","displayName":"Sonnet 5.5","description":"Most efficient","resolvedModel":"claude-sonnet-5-5"}]}}}"#;
+const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-reserve","display_name":"GPT-Reserve","description":"Hidden","visibility":"hide"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","description":"Fast","visibility":"list"}]}"#;
+const AGY_MODELS: &str = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n";
+
+/// Every built-in installed and able to list its models; `codex` is signed
+/// out unless `codex_status` says otherwise.
+fn listing_runner(codex_status: Option<i32>) -> FakeRunner {
+    FakeRunner::default()
+        .with("claude", Some("2.1.0 (Claude Code)"), Some(0))
+        .with("codex", Some("codex-cli 0.179.0"), codex_status)
+        .with("gemini", Some("0.9"), None)
+        .with("opencode", Some("opencode v2.5.1"), None)
+        .with("agy", Some("1.6.6"), Some(0))
+        .printing("claude", CLAUDE_ANSWER)
+        .printing("codex", CODEX_MODELS)
+        .printing("opencode", "opencode/big-pickle\nollama/qwen4:35b\n")
+        .printing("agy", AGY_MODELS)
+}
+
+fn model_ids(entry: &ProviderModels) -> Vec<&str> {
+    entry.models.iter().map(|model| model.id.as_str()).collect()
+}
+
+/// How many commands that list models have been run so far.
+fn listings(runner: &FakeRunner) -> usize {
+    runner.directories().len()
+}
+
+#[tokio::test]
+async fn models_are_listed_per_provider_as_each_cli_reports_them() {
+    let fx = Fixture::new(listing_runner(Some(0)));
+    let models = fx.service.models(false).await;
+    let providers: Vec<&str> = models.iter().map(|entry| entry.provider.as_str()).collect();
+    assert_eq!(providers, ["claude", "codex", "gemini", "opencode", "agy"]);
+
+    let claude = &models[0];
+    assert_eq!(claude.name, "Claude Code");
+    assert!(claude.chat);
+    // Its `default` entry is not a model; it says what the default is.
+    assert_eq!(model_ids(claude), ["opus", "sonnet"]);
+    assert_eq!(claude.default_label.as_deref(), Some("Opus 5.5"));
+    assert_eq!(claude.models[1].name, "Sonnet 5.5");
+    assert_eq!(
+        claude.models[1].description.as_deref(),
+        Some("Most efficient")
+    );
+    assert!(!format!("{models:?}").contains("someone@example.com"));
+
+    let codex = &models[1];
+    assert!(!codex.chat);
+    assert_eq!(model_ids(codex), ["gpt-6-luna"]);
+    assert_eq!(codex.models[0].name, "GPT-6-Luna");
+    assert_eq!(codex.default_label, None);
+
+    // Nothing lists Gemini CLI's models, and opencode cannot be started
+    // with one: both are there, with only their default to pick.
+    assert_eq!(
+        (models[2].name.as_str(), models[2].models.len()),
+        ("Gemini CLI", 0)
+    );
+    assert_eq!(
+        (models[3].name.as_str(), models[3].models.len()),
+        ("opencode", 0)
+    );
+
+    let agy = &models[4];
+    assert_eq!(model_ids(agy), ["gemini-4-neon-high", "gemini-4-neon-low"]);
+    assert_eq!(agy.models[0].name, "Gemini Neon (High)");
+    assert_eq!(agy.models[0].description, None);
+
+    // Each CLI was run with its own listing command, in the data directory.
+    let calls = fx.runner.calls();
+    for command in [
+        "/fake/bin/claude -p --input-format stream-json --output-format stream-json --verbose",
+        "/fake/bin/codex debug models",
+        "/fake/bin/agy models",
+    ] {
+        assert!(
+            calls.iter().any(|call| call == command),
+            "{command}: {calls:?}"
+        );
+    }
+    assert!(!calls.iter().any(|call| call == "/fake/bin/opencode models"));
+    let data_dir = fx.tmp.path().join("data");
+    assert_eq!(fx.runner.directories(), vec![data_dir; 3]);
+}
+
+#[tokio::test]
+async fn providers_that_are_signed_out_or_not_installed_have_no_models_entry() {
+    let runner = FakeRunner::default()
+        .with("claude", Some("2.1.0"), Some(1))
+        .with("codex", Some("0.179"), None)
+        .with("agy", Some("1.6.6"), Some(0))
+        .printing("claude", CLAUDE_ANSWER)
+        .printing("codex", CODEX_MODELS)
+        .printing("agy", AGY_MODELS);
+    let fx = Fixture::new(runner);
+    let models = fx.service.models(false).await;
+    // claude is signed out; gemini and opencode are not installed. A provider
+    // whose sign-in state is unknown is listed.
+    let providers: Vec<&str> = models.iter().map(|entry| entry.provider.as_str()).collect();
+    assert_eq!(providers, ["codex", "agy"]);
+    // The signed-out one was not even asked.
+    assert!(!fx
+        .runner
+        .calls()
+        .iter()
+        .any(|call| call.contains("stream-json")));
+    assert!(Fixture::new(FakeRunner::default())
+        .service
+        .models(false)
+        .await
+        .is_empty());
+}
+
+#[tokio::test]
+async fn model_lists_are_kept_until_asked_to_refresh_or_the_sign_in_state_changes() {
+    let fx = Fixture::new(listing_runner(Some(0)));
+    let first = fx.service.models(false).await;
+    assert_eq!(listings(&fx.runner), 3);
+
+    // Again at once: the same answer, and no CLI is run for it.
+    assert_eq!(fx.service.models(false).await, first);
+    assert_eq!(listings(&fx.runner), 3);
+
+    // `refresh` asks every CLI again.
+    fx.runner.print("agy", Some("new-model\tNew\n"));
+    assert_eq!(fx.service.models(false).await, first);
+    let refreshed = fx.service.models(true).await;
+    assert_eq!(listings(&fx.runner), 6);
+    assert_eq!(model_ids(&refreshed[4]), ["new-model"]);
+    assert_eq!(refreshed[..4], first[..4]);
+
+    // A provider whose sign-in state changed is asked again; the others not.
+    fx.runner.print(
+        "codex",
+        Some(r#"{"models":[{"slug":"other","visibility":"list"}]}"#),
+    );
+    fx.runner.sign("codex", None);
+    let changed = fx.service.models(false).await;
+    assert_eq!(listings(&fx.runner), 7);
+    assert_eq!(model_ids(&changed[1]), ["other"]);
+
+    // Signed out: gone, without being asked. Signed in again: asked again.
+    fx.runner.sign("codex", Some(1));
+    let without = fx.service.models(false).await;
+    assert_eq!(without.len(), 4);
+    assert!(without.iter().all(|entry| entry.provider != "codex"));
+    assert_eq!(listings(&fx.runner), 7);
+    fx.runner.sign("codex", Some(0));
+    assert_eq!(fx.service.models(false).await.len(), 5);
+    assert_eq!(listings(&fx.runner), 8);
+}
+
+#[tokio::test]
+async fn a_cli_that_gives_no_list_is_there_with_no_models() {
+    let fx = Fixture::new(listing_runner(Some(0)));
+    // One fails, one prints something that is no list, one never answers.
+    fx.runner.print("codex", None);
+    fx.runner
+        .print("agy", Some("error: something about someone@example.com\n"));
+    fx.runner
+        .print("claude", Some("{\"type\":\"system\"}\nnot json\n"));
+    let models = fx.service.models(false).await;
+    assert_eq!(models.len(), 5);
+    for entry in &models {
+        assert!(entry.models.is_empty(), "{entry:?}");
+        assert_eq!(entry.default_label, None);
+    }
+    assert!(!format!("{models:?}").contains("someone@example.com"));
+    assert_eq!(listings(&fx.runner), 3);
+
+    // It is left alone for a moment, not asked again with every call, and a
+    // refresh asks it at once.
+    fx.runner.print("codex", Some(CODEX_MODELS));
+    assert!(fx.service.models(false).await[1].models.is_empty());
+    assert_eq!(listings(&fx.runner), 3);
+    assert_eq!(model_ids(&fx.service.models(true).await[1]), ["gpt-6-luna"]);
+}
+
+#[tokio::test]
+async fn user_providers_list_models_from_a_command_or_a_fixed_list() {
+    let runner = FakeRunner::default()
+        .with("aider", None, None)
+        .with("fixed", None, None)
+        .with("flagless", None, None)
+        .printing("aider", "gpt-x\nlocal/qwen:7b\n")
+        .printing("flagless", "never-read\n");
+    let fx = Fixture::new(runner);
+    fx.write_user_providers(
+        r#"
+        [[provider]]
+        name = "Aider"
+        program = "aider"
+        model_flag = "--model"
+        models_args = ["--list-models", "all"]
+
+        [[provider]]
+        name = "Fixed"
+        program = "fixed"
+        model_flag = "-m"
+        models = ["one", "two"]
+
+        [[provider]]
+        name = "Flagless"
+        program = "flagless"
+        models_args = ["models"]
+        "#,
+    );
+    let models = fx.service.models(false).await;
+    let listed: Vec<(&str, Vec<&str>)> = models
+        .iter()
+        .map(|entry| (entry.provider.as_str(), model_ids(entry)))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("aider", vec!["gpt-x", "local/qwen:7b"]),
+            ("fixed", vec!["one", "two"]),
+            // No flag to pass a model with, so none is offered.
+            ("flagless", vec![]),
+        ]
+    );
+    assert!(models.iter().all(|entry| !entry.chat));
+    assert_eq!(fx.runner.calls(), ["/fake/bin/aider --list-models all"]);
+
+    let mut request = fx.request("fixed");
+    request.model = Some("two".into());
+    request.prompt = Some("go".into());
+    fx.service.start(request).await.unwrap();
+    assert_eq!(fx.spawner.requests()[0].args, ["-m", "two", "go"]);
 }
