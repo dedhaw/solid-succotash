@@ -122,6 +122,7 @@ fn create(repo: &Repo, branch: &str) -> CreateWorktree {
         new_branch: None,
         base: None,
         path: None,
+        workspace: None,
     }
 }
 
@@ -1672,6 +1673,7 @@ fn a_created_worktree_is_returned_even_when_it_cannot_be_listed_afterwards() {
         main: false,
         dirty: true,
         shown: true,
+        workspace: None,
     };
 
     // From the list when there is one.
@@ -2587,5 +2589,360 @@ async fn an_agents_worktree_is_shown_even_after_a_flood_of_other_events() {
     assert_eq!(
         shown(&fx.service, &repo).await,
         flags(&[("alpha", true), ("agents", true)])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Workspaces: groups of worktrees.
+
+/// The repository's workspaces, each as the directory names of its
+/// worktrees, main first.
+async fn workspaces(service: &Service, repo: &Repo) -> Vec<(String, Vec<String>)> {
+    let listed = service.list(Some(&repo.id)).await.unwrap();
+    let listed = listed.into_iter().next().unwrap();
+    // Every shown worktree names the workspace that holds it.
+    for worktree in &listed.worktrees {
+        let holder = listed
+            .workspaces
+            .iter()
+            .find(|group| group.worktrees.contains(&worktree.path))
+            .map(|group| group.id.clone());
+        assert_eq!(worktree.workspace, holder, "{}", worktree.path);
+        assert_eq!(worktree.shown, holder.is_some(), "{}", worktree.path);
+    }
+    listed
+        .workspaces
+        .into_iter()
+        .map(|group| {
+            let names = group
+                .worktrees
+                .iter()
+                .map(|path| {
+                    let name = Path::new(path).file_name().unwrap();
+                    name.to_str().unwrap().to_string()
+                })
+                .collect();
+            (group.id, names)
+        })
+        .collect()
+}
+
+fn names(groups: &[(String, Vec<String>)]) -> Vec<Vec<String>> {
+    groups.iter().map(|(_, names)| names.clone()).collect()
+}
+
+fn of(list: &[&[&str]]) -> Vec<Vec<String>> {
+    list.iter()
+        .map(|names| names.iter().map(|name| name.to_string()).collect())
+        .collect()
+}
+
+#[tokio::test]
+async fn each_worktree_the_app_makes_is_a_workspace_unless_it_joins_one() {
+    let fx = manual();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let a = fx.service.create(create(&repo, "a")).await.unwrap();
+    let groups = workspaces(&fx.service, &repo).await;
+    assert_eq!(groups[0].0, format!("main:{}", repo.id));
+    assert!(groups[1].0.starts_with("ws_"));
+    assert_eq!(a.workspace.as_deref(), Some(groups[1].0.as_str()));
+    assert_eq!(names(&groups), of(&[&["alpha"], &["alpha-a"]]));
+
+    let mut events = fx.ctx.events.subscribe();
+    let b = fx
+        .service
+        .create(CreateWorktree {
+            workspace: Some(groups[1].0.clone()),
+            ..create(&repo, "b")
+        })
+        .await
+        .unwrap();
+    assert_eq!(b.workspace, a.workspace);
+    assert_eq!(kinds(&mut events), ["created", "changed"]);
+    assert_eq!(
+        names(&workspaces(&fx.service, &repo).await),
+        of(&[&["alpha"], &["alpha-a", "alpha-b"]])
+    );
+
+    // Nothing joins main, nor a workspace that is not there; git is not
+    // even asked.
+    let into_main = fx
+        .service
+        .create(CreateWorktree {
+            workspace: Some(format!("main:{}", repo.id)),
+            ..create(&repo, "c")
+        })
+        .await;
+    assert!(matches!(into_main, Err(Error::Invalid(_))), "{into_main:?}");
+    let unknown = fx
+        .service
+        .create(CreateWorktree {
+            workspace: Some("ws_nope".into()),
+            ..create(&repo, "c")
+        })
+        .await;
+    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+    assert_eq!(fx.service.worktrees(&repo.id).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn worktrees_move_between_workspaces_and_split_out_but_never_into_or_out_of_main() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let a = fx.service.create(create(&repo, "a")).await.unwrap();
+    let b = fx.service.create(create(&repo, "b")).await.unwrap();
+    let into = |path: &str, workspace: Option<&str>| MoveWorktree {
+        repo: repo.id.clone(),
+        path: path.into(),
+        workspace: workspace.map(str::to_string),
+    };
+    let mut events = fx.ctx.events.subscribe();
+
+    let moved = fx
+        .service
+        .move_worktree(into(&b.path, a.workspace.as_deref()))
+        .await
+        .unwrap();
+    assert_eq!(Some(moved.id.clone()), a.workspace);
+    assert_eq!(moved.worktrees, [a.path.clone(), b.path.clone()]);
+    assert_eq!(kinds(&mut events), ["changed"]);
+    // b's own workspace was left empty and is gone.
+    assert_eq!(
+        names(&workspaces(&fx.service, &repo).await),
+        of(&[&["alpha"], &["alpha-a", "alpha-b"]])
+    );
+
+    // Out into a workspace of its own again.
+    let split = fx.service.move_worktree(into(&a.path, None)).await.unwrap();
+    assert_ne!(Some(split.id.clone()), a.workspace);
+    assert_eq!(kinds(&mut events), ["changed"]);
+    assert_eq!(
+        names(&workspaces(&fx.service, &repo).await),
+        of(&[&["alpha"], &["alpha-b"], &["alpha-a"]])
+    );
+    // Already alone: it stays where it is, and nothing is said.
+    let again = fx.service.move_worktree(into(&a.path, None)).await.unwrap();
+    assert_eq!(again.id, split.id);
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+
+    let main = format!("main:{}", repo.id);
+    let refused = [
+        fx.service
+            .move_worktree(into(dir.to_str().unwrap(), Some(&split.id)))
+            .await,
+        fx.service.move_worktree(into(&a.path, Some(&main))).await,
+    ];
+    for result in refused {
+        assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    }
+    let unknown = fx
+        .service
+        .move_worktree(into(&a.path, Some("ws_nope")))
+        .await;
+    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+
+    // Only shown worktrees are in workspaces.
+    let outside = fx.root.join("outside");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", outside.to_str().unwrap()],
+    );
+    let hidden = fx
+        .service
+        .move_worktree(into(outside.to_str().unwrap(), Some(&split.id)))
+        .await;
+    assert!(matches!(hidden, Err(Error::Invalid(_))), "{hidden:?}");
+}
+
+#[tokio::test]
+async fn a_workspace_is_named_and_named_back_and_main_can_be_named_too() {
+    let fx = manual();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let a = fx.service.create(create(&repo, "a")).await.unwrap();
+    let id = a.workspace.unwrap();
+    let mut events = fx.ctx.events.subscribe();
+
+    let named = fx
+        .service
+        .rename_workspace(
+            &id,
+            RenameWorkspace {
+                name: Some("Auth".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(named.name.as_deref(), Some("Auth"));
+    assert_eq!(kinds(&mut events), ["changed"]);
+    let listed = fx.service.list(Some(&repo.id)).await.unwrap();
+    assert_eq!(listed[0].workspaces[1].name.as_deref(), Some("Auth"));
+
+    let back = fx
+        .service
+        .rename_workspace(&id, RenameWorkspace { name: None })
+        .unwrap();
+    assert_eq!(back.name, None);
+
+    let main = format!("main:{}", repo.id);
+    let home = fx
+        .service
+        .rename_workspace(
+            &main,
+            RenameWorkspace {
+                name: Some("Home".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (home.id.as_str(), home.name.as_deref()),
+        (main.as_str(), Some("Home"))
+    );
+    for unknown in ["ws_nope", "main:nope"] {
+        let result = fx
+            .service
+            .rename_workspace(unknown, RenameWorkspace { name: None });
+        assert!(matches!(result, Err(Error::NotFound(_))), "{result:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_removed_worktree_leaves_its_workspace_and_an_empty_one_goes() {
+    let fx = manual();
+    let (_dir, repo) = fx.registered("alpha").await;
+    let a = fx.service.create(create(&repo, "a")).await.unwrap();
+    let b = fx
+        .service
+        .create(CreateWorktree {
+            workspace: a.workspace.clone(),
+            ..create(&repo, "b")
+        })
+        .await
+        .unwrap();
+    fx.service
+        .remove(remove(&repo, &a.path, false))
+        .await
+        .unwrap();
+    let groups = workspaces(&fx.service, &repo).await;
+    assert_eq!(names(&groups), of(&[&["alpha"], &["alpha-b"]]));
+    assert_eq!(Some(groups[1].0.clone()), a.workspace);
+
+    fx.service
+        .remove(remove(&repo, &b.path, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&workspaces(&fx.service, &repo).await),
+        of(&[&["alpha"]])
+    );
+
+    // Made again at the same path, it joins nothing by inheritance.
+    let again = fx.service.create(create(&repo, "b2")).await.unwrap();
+    assert_ne!(again.workspace, a.workspace);
+}
+
+/// Worktrees shown before there were workspaces (or by an older daemon) are
+/// each a workspace of their own on first look, and stay in it.
+#[tokio::test]
+async fn shown_worktrees_with_no_workspace_get_one_of_their_own() {
+    let fx = manual();
+    let (_dir, repo) = fx.registered("alpha").await;
+    fx.service.create(create(&repo, "a")).await.unwrap();
+    fx.service.create(create(&repo, "b")).await.unwrap();
+    let before = workspaces(&fx.service, &repo).await;
+    drop(fx.service);
+    std::fs::remove_file(fx.ctx.data_dir.join("worktrees/workspaces.json")).unwrap();
+
+    let (service, _ctx) = restarted_from(&fx.ctx);
+    let migrated = workspaces(&service, &repo).await;
+    assert_eq!(
+        names(&migrated),
+        of(&[&["alpha"], &["alpha-a"], &["alpha-b"]])
+    );
+    assert_ne!(migrated[1].0, before[1].0);
+    let (again, _ctx) = restarted_from(&fx.ctx);
+    drop(service);
+    assert_eq!(workspaces(&again, &repo).await, migrated);
+}
+
+fn restarted_from(ctx: &Context) -> (Service, Context) {
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: ctx.data_dir.clone(),
+    };
+    let service = Service::with_options(
+        ctx.clone(),
+        watch::Options {
+            quiet: Duration::from_millis(20),
+            poll: Duration::from_secs(3600),
+            watch: false,
+        },
+    );
+    (service, ctx)
+}
+
+#[tokio::test]
+async fn an_agents_worktrees_join_its_home_and_from_main_start_one_workspace_per_agent() {
+    let fx = manual();
+    let (dir, repo) = fx.registered("alpha").await;
+    let home = fx.service.create(create(&repo, "home")).await.unwrap();
+    let add = |name: &str| {
+        let path = fx.root.join(name);
+        git(
+            &dir,
+            &["worktree", "add", "-b", name, path.to_str().unwrap()],
+        );
+        path.to_str().unwrap().to_string()
+    };
+    let main = dir.to_str().unwrap();
+
+    // At home in a workspace: the new worktree joins it.
+    let one = add("one");
+    look_now(&fx, &repo).await;
+    let mut events = fx.ctx.events.subscribe();
+    let joined = fx
+        .service
+        .show_joining(&one, &home.path, "chat:c1")
+        .await
+        .unwrap();
+    assert_eq!(Some(joined), home.workspace);
+    assert_eq!(kinds(&mut events), ["changed"]);
+
+    // At home in main: the first starts a workspace, later ones join it.
+    let two = add("two");
+    let three = add("three");
+    let other = add("other");
+    look_now(&fx, &repo).await;
+    let first = fx
+        .service
+        .show_joining(&two, main, "chat:c2")
+        .await
+        .unwrap();
+    let second = fx
+        .service
+        .show_joining(&three, main, "chat:c2")
+        .await
+        .unwrap();
+    let theirs = fx
+        .service
+        .show_joining(&other, main, "terminal:t1")
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_ne!(first, theirs);
+    assert_eq!(
+        names(&workspaces(&fx.service, &repo).await),
+        of(&[
+            &["alpha"],
+            &["alpha-home", "one"],
+            &["two", "three"],
+            &["other"]
+        ])
+    );
+    // The main worktree is in main, whoever asks.
+    assert_eq!(
+        fx.service
+            .show_joining(main, main, "chat:c2")
+            .await
+            .unwrap(),
+        format!("main:{}", repo.id)
     );
 }

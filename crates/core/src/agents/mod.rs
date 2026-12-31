@@ -86,6 +86,12 @@ pub trait Worktrees: Send + Sync {
     /// Makes the worktree at `path` one of the user's workspaces. Nothing
     /// happens for a path that is no worktree of a registered repository.
     async fn show(&self, path: &str);
+    /// Shows the worktree at `path`, which `agent` (`<kind>:<id>`) made, and
+    /// puts it into the agent's workspace: the one holding `home`, or for an
+    /// agent at home in the main worktree the one its first worktree
+    /// started. Returns the workspace's id; `None` for a path that is no
+    /// worktree of a registered repository.
+    async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Option<String>;
 }
 
 /// A repository as [`Worktrees::repositories`] lists it.
@@ -131,6 +137,12 @@ impl Worktrees for crate::worktrees::Service {
     async fn show(&self, path: &str) {
         // Not a worktree of a registered repository: nothing to show.
         let _ = crate::worktrees::Service::show(self, path).await;
+    }
+
+    async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Option<String> {
+        crate::worktrees::Service::show_joining(self, path, home, agent)
+            .await
+            .ok()
     }
 }
 
@@ -740,6 +752,10 @@ impl Shared {
                         provider: session.provider.clone(),
                         worktree: session.worktree.clone(),
                     },
+                    home: match session.home.as_str() {
+                        "" => session.worktree.clone(),
+                        home => home.to_string(),
+                    },
                     evidence: active.then_some(Evidence::Active),
                     working: false,
                 });
@@ -754,6 +770,7 @@ impl Shared {
                         provider: chat.provider,
                         worktree: chat.worktree,
                     },
+                    home: chat.home,
                     evidence: chat.evidence.map(|evidence| match evidence {
                         chat::WorktreeEvidence::Named => Evidence::Named,
                         chat::WorktreeEvidence::NamedEarlier => Evidence::NamedEarlier,
@@ -763,7 +780,7 @@ impl Shared {
                 });
             }
         }
-        let Some(agent) = pick(candidates) else {
+        let Some((agent, home)) = pick(candidates) else {
             return;
         };
 
@@ -787,9 +804,21 @@ impl Shared {
             at_ms: now,
         });
         drop(sessions);
-        // An agent of the app made it: it is one of the user's workspaces.
+        // An agent of the app made it: it is one of the user's worktrees, in
+        // the workspace of the agent's home as it was before this one (a
+        // chat started with `make_worktree` moves its home to it).
         // Said here too, so that it does not hang on the event below.
-        self.show(&created.path).await;
+        let kind = match agent.kind {
+            AgentKind::Terminal => "terminal",
+            AgentKind::Chat => "chat",
+        };
+        let workspace = match self.worktrees.get() {
+            Some(worktrees) => worktrees
+                .show_joining(&created.path, &home, &format!("{kind}:{}", agent.id))
+                .await
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         self.events.publish(
             "agents",
             "worktree_spawned",
@@ -798,6 +827,7 @@ impl Shared {
                 path: created.path,
                 branch: created.branch,
                 agent,
+                workspace,
             },
         );
     }
@@ -1073,6 +1103,8 @@ struct WorktreesListed {
 /// An agent that could have made a new worktree.
 struct Candidate {
     agent: SpawningAgent,
+    /// The worktree whose workspace the agent belongs to, as it is now.
+    home: String,
     /// What says it did, if anything does.
     evidence: Option<Evidence>,
     /// A chat in the middle of a turn: it could be making a worktree in a
@@ -1102,7 +1134,7 @@ enum Evidence {
 /// that was active, if no chat is in the middle of a turn. Running there is
 /// not enough, and with any doubt left it is nobody: a person may have made
 /// it by hand.
-fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
+fn pick(candidates: Vec<Candidate>) -> Option<(SpawningAgent, String)> {
     // Agents that sit idle are no rivals of the one active terminal.
     let alone = !candidates.iter().any(|candidate| candidate.working);
     for evidence in [
@@ -1118,7 +1150,9 @@ fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
         match with.len() {
             0 => continue,
             1 if evidence != Evidence::Active || alone => {
-                return with.pop().map(|candidate| candidate.agent.clone())
+                return with
+                    .pop()
+                    .map(|candidate| (candidate.agent.clone(), candidate.home.clone()))
             }
             _ => return None,
         }

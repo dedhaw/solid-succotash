@@ -199,6 +199,12 @@ pub struct WorktreeSpawned {
     /// Null when the new worktree has no branch checked out.
     pub branch: Option<String>,
     pub agent: SpawningAgent,
+    /// Id of the workspace (`WorkspaceGroup`) the new worktree joined: the one
+    /// that holds the agent's home, or for an agent at home in the main
+    /// worktree the workspace its first worktree started. Empty when the
+    /// worktree is no worktree of a registered repository.
+    #[serde(default)]
+    pub workspace: String,
 }
 
 /// One entry of `GET /api/agents/spawned`: a worktree an agent created, and
@@ -1118,6 +1124,7 @@ mod tests {
                 provider: "claude".into(),
                 worktree: "/repo".into(),
             },
+            workspace: "ws_1".into(),
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -1131,6 +1138,7 @@ mod tests {
                     "provider": "claude",
                     "worktree": "/repo",
                 },
+                "workspace": "ws_1",
             })
         );
     }

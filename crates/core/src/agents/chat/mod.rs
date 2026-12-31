@@ -613,6 +613,8 @@ pub(super) struct RunningChat {
     pub id: String,
     pub provider: String,
     pub worktree: String,
+    /// The worktree whose workspace it belongs to, as `ChatSession::home`.
+    pub home: String,
     /// It is in the middle of a turn.
     pub working: bool,
     /// What says it made the worktree asked about, if anything does.
@@ -1398,6 +1400,10 @@ impl Chats {
                     id: state.session.id.clone(),
                     provider: state.session.provider.clone(),
                     worktree: state.session.worktree.clone(),
+                    home: match state.session.home.as_str() {
+                        "" => state.session.worktree.clone(),
+                        home => home.to_string(),
+                    },
                     working: state.turn_active,
                     evidence: worktree_evidence(&state.worktree_calls, now, path, branch)
                         .map(|(evidence, _)| evidence),

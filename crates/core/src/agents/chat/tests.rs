@@ -1237,6 +1237,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
                 "provider": "claude",
                 "worktree": h.dir("b"),
             },
+            "workspace": "",
         })]
     );
 }

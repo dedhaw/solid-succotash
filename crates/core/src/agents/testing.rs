@@ -190,6 +190,7 @@ pub struct FakeSpawner {
 pub struct FakeWorktrees {
     repositories: StdMutex<Vec<super::ListedRepo>>,
     shown: StdMutex<Vec<String>>,
+    joined: StdMutex<Vec<(String, String, String)>>,
 }
 
 impl FakeWorktrees {
@@ -213,6 +214,12 @@ impl FakeWorktrees {
     pub fn shown(&self) -> Vec<String> {
         self.shown.lock().unwrap().clone()
     }
+
+    /// Every worktree an agent made that it was asked to show and put into
+    /// the agent's workspace: path, the agent's home, and the agent.
+    pub fn joined(&self) -> Vec<(String, String, String)> {
+        self.joined.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
@@ -223,6 +230,16 @@ impl super::Worktrees for FakeWorktrees {
 
     async fn show(&self, path: &str) {
         self.shown.lock().unwrap().push(path.to_string());
+    }
+
+    /// Shows it, and answers `ws:<home>` for the workspace.
+    async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Option<String> {
+        self.shown.lock().unwrap().push(path.to_string());
+        self.joined
+            .lock()
+            .unwrap()
+            .push((path.to_string(), home.to_string(), agent.to_string()));
+        Some(format!("ws:{home}"))
     }
 }
 

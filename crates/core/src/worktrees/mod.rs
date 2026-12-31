@@ -18,9 +18,14 @@
 //! its worktrees, so that whoever remembers paths can reconcile.
 //!
 //! Git lists every worktree, whoever made it. Which of them are the user's
-//! workspaces is this service's own record: see `shown`.
+//! worktrees is this service's own record: see `shown`. How those are
+//! grouped into workspaces (several worktrees, one unit of work) is too: see
+//! `groups`. A worktree an agent of the app made joins the workspace of the
+//! agent's home ([`Service::show_joining`]). Every change to a group
+//! publishes `changed` as well.
 
 pub(crate) mod git;
+mod groups;
 mod porcelain;
 mod pulls;
 mod shown;
@@ -34,8 +39,8 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use serde_json::json;
 use workspace_protocol::worktrees::{
-    CreateWorktree, Origin, RemoveWorktree, Repo, RepoWorktrees, Worktree, WorktreeCreated,
-    WorktreeRemoved, WorktreesListed,
+    CreateWorktree, MoveWorktree, Origin, RemoveWorktree, RenameWorkspace, Repo, RepoWorktrees,
+    WorkspaceGroup, Worktree, WorktreeCreated, WorktreeRemoved, WorktreesListed,
 };
 
 use crate::{Context, Error, Result};
@@ -73,6 +78,8 @@ struct Inner {
     wake: Arc<tokio::sync::Notify>,
     /// Which linked worktrees are the user's workspaces.
     shown: shown::Store,
+    /// Which workspace each of them is in.
+    groups: groups::Store,
 }
 
 /// Held while a repository's worktrees are compared with the last look, and
@@ -90,6 +97,14 @@ struct Known {
     detached: bool,
     locked: bool,
     prunable: bool,
+}
+
+/// A worktree this service is making, as [`Inner::look`] is told of it.
+#[derive(Debug, Clone, Copy)]
+struct Made<'a> {
+    path: &'a Path,
+    /// The workspace it joins. `None`: one of its own.
+    workspace: Option<&'a str>,
 }
 
 /// What one look at a repository found.
@@ -137,6 +152,7 @@ impl Service {
         }
         let inner = Arc::new(Inner {
             shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
+            groups: groups::Store::load(ctx.data_dir.join("worktrees").join("workspaces.json")),
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
@@ -233,6 +249,7 @@ impl Service {
             self.inner.lock_seen().remove(&repo.id);
             repo
         };
+        self.inner.groups.forget_repo(&repo.id);
         self.pulls.forget(&repo.id);
         self.inner.wake.notify_one();
         self.changed(&repo);
@@ -251,11 +268,12 @@ impl Service {
         };
         let inner = &self.inner;
         let listed = join_all(repos.into_iter().map(|repo| async move {
-            match inner.worktrees_of(&repo).await {
-                Ok(Some((repo, worktrees))) => Some(RepoWorktrees {
+            match inner.listing_of(&repo).await {
+                Ok(Some((repo, worktrees, workspaces))) => Some(RepoWorktrees {
                     repo,
                     worktrees,
                     error: None,
+                    workspaces,
                 }),
                 // Found to be a second entry for another repository.
                 Ok(None) => None,
@@ -263,6 +281,7 @@ impl Service {
                     repo,
                     worktrees: Vec::new(),
                     error: Some(message(error)),
+                    workspaces: Vec::new(),
                 }),
             }
         }))
@@ -313,9 +332,17 @@ impl Service {
             }
             let changed = if shown {
                 let id = identity(&worktree.path);
-                self.inner.shown.show(&worktree.path, &repo.path, id)
+                let changed = self
+                    .inner
+                    .shown
+                    .show(&worktree.path, &repo.path, id.clone());
+                let (group, grouped) = self.inner.ensure_group(&repo, &worktree.path, id);
+                worktree.workspace = Some(group);
+                changed || grouped
             } else {
-                self.inner.shown.hide(&worktree.path)
+                worktree.workspace = None;
+                let left = self.inner.groups.leave(&worktree.path);
+                self.inner.shown.hide(&worktree.path) || left
             };
             worktree.shown = shown;
             if changed {
@@ -343,6 +370,9 @@ impl Service {
             .filter(|base| !base.is_empty());
         if let Some(base) = base {
             not_an_option(base, "base")?;
+        }
+        if let Some(workspace) = &request.workspace {
+            self.inner.groups.joinable(&repo.id, workspace)?;
         }
         let path = match request
             .path
@@ -384,6 +414,10 @@ impl Service {
             args.extend([path.as_os_str(), branch.as_ref()]);
         }
         {
+            let made = Made {
+                path: &path,
+                workspace: request.workspace.as_deref(),
+            };
             let seen = self.inner.seen(&repo.id);
             let mut seen = seen.lock().await;
             self.inner.first_look(&repo, &mut seen).await;
@@ -391,10 +425,10 @@ impl Service {
                 // Git may have made it all the same (it ran out of time
                 // checking out, say). If so it is still the app's, and must
                 // not be noticed later as somebody else's.
-                let _ = self.inner.look(&repo, &mut seen, Some(&path)).await;
+                let _ = self.inner.look(&repo, &mut seen, Some(made)).await;
                 return Err(error);
             }
-            self.inner.report(&repo, &mut seen, Some(&path)).await;
+            self.inner.report(&repo, &mut seen, Some(made)).await;
         }
 
         // The worktree exists and was announced: a list that cannot be read
@@ -405,11 +439,37 @@ impl Service {
             Err(error) => (repo, Err(error)),
         };
         let mut worktree = created(listing, &repo, &path, branch)?;
+        if worktree.main {
+            return Ok(worktree);
+        }
+        let id = identity(&worktree.path);
         // Normally done when it was announced; this covers a look that failed.
-        if !worktree.shown && !worktree.main {
-            let id = identity(&worktree.path);
-            self.inner.shown.show(&worktree.path, &repo.path, id);
+        if !worktree.shown {
+            self.inner
+                .shown
+                .show(&worktree.path, &repo.path, id.clone());
             worktree.shown = true;
+        }
+        let joined = request.workspace.as_deref().and_then(|workspace| {
+            match self
+                .inner
+                .groups
+                .put(&repo.id, &worktree.path, id.clone(), Some(workspace))
+            {
+                Ok((group, changed)) => Some((group.id, changed)),
+                // The workspace went while git worked: the worktree is
+                // there all the same, in a workspace of its own.
+                Err(error) => {
+                    tracing::warn!(%workspace, %error, "worktrees: could not join the workspace asked for");
+                    None
+                }
+            }
+        });
+        let (group, changed) =
+            joined.unwrap_or_else(|| self.inner.ensure_group(&repo, &worktree.path, id));
+        worktree.workspace = Some(group);
+        if changed {
+            self.inner.changed(&repo);
         }
         Ok(worktree)
     }
@@ -455,6 +515,120 @@ impl Service {
         git::run(root, args).await?;
         self.inner.report(&repo, &mut seen, None).await;
         Ok(())
+    }
+
+    /// Moves a shown linked worktree into the workspace `workspace` of the
+    /// same repository, or with `None` into a new workspace of its own (one
+    /// already alone in its workspace stays there). The main worktree never
+    /// moves, and nothing moves into the main workspace. A workspace left
+    /// empty is deleted. Returns the workspace the worktree is in now.
+    pub async fn move_worktree(&self, request: MoveWorktree) -> Result<WorkspaceGroup> {
+        let repo = self.repo(&request.repo)?;
+        let wanted = absolute(&request.path, "worktree path")?;
+        let (repo, worktrees, _) = self
+            .inner
+            .listing_of(&repo)
+            .await?
+            .ok_or_else(|| unknown_repo(&repo.id))?;
+        let worktree = worktrees
+            .iter()
+            .find(|worktree| same_path(&worktree.path, &wanted))
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "{} is not a worktree of {}",
+                    wanted.display(),
+                    repo.name
+                ))
+            })?;
+        if worktree.main {
+            return Err(Error::Invalid(
+                "the main worktree is always in the main workspace".into(),
+            ));
+        }
+        if !worktree.shown {
+            return Err(Error::Invalid(format!(
+                "{} is not one of your workspaces; show it first",
+                worktree.path
+            )));
+        }
+        let (group, changed) = self.inner.groups.put(
+            &repo.id,
+            &worktree.path,
+            identity(&worktree.path),
+            request.workspace.as_deref(),
+        )?;
+        if changed {
+            self.inner.changed(&repo);
+        }
+        Ok(group)
+    }
+
+    /// Names a workspace, or with `None` (or blanks) takes its name away,
+    /// so that clients show its first worktree's branch again.
+    pub fn rename_workspace(&self, id: &str, request: RenameWorkspace) -> Result<WorkspaceGroup> {
+        let unknown = || Error::NotFound(format!("no workspace with id {id}"));
+        let repo = self.inner.groups.repo_of(id).ok_or_else(unknown)?;
+        let repo = self.repo(&repo).map_err(|_| unknown())?;
+        let (group, changed) =
+            self.inner
+                .groups
+                .rename(&repo.id, &repo.path, id, request.name.as_deref())?;
+        if changed {
+            self.inner.changed(&repo);
+        }
+        Ok(group)
+    }
+
+    /// Shows the worktree at `path`, which the agent `agent` (`<kind>:<id>`)
+    /// made, and puts it into the agent's workspace: the one holding `home`,
+    /// the worktree the agent is at home in. For an agent at home in the
+    /// main worktree, that is the workspace its first worktree started.
+    /// Returns the id of the workspace it joined.
+    pub async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Result<String> {
+        let wanted = absolute(path, "worktree path")?;
+        for repo in self.repos() {
+            let Ok(Some((repo, worktrees, _))) = self.inner.listing_of(&repo).await else {
+                continue;
+            };
+            let Some(worktree) = worktrees
+                .iter()
+                .find(|worktree| same_path(&worktree.path, &wanted))
+            else {
+                continue;
+            };
+            if worktree.main {
+                return Ok(groups::main_id(&repo.id));
+            }
+            let id = identity(&worktree.path);
+            let shown = self
+                .inner
+                .shown
+                .show(&worktree.path, &repo.path, id.clone());
+            let home_group = Path::new(home)
+                .is_absolute()
+                .then(|| {
+                    worktrees
+                        .iter()
+                        .find(|other| same_path(&other.path, Path::new(home)))
+                })
+                .flatten()
+                .and_then(|home| home.workspace.clone());
+            let (group, grouped) = self.inner.groups.put_for_agent(
+                &repo.id,
+                &worktree.path,
+                id,
+                home_group.as_deref(),
+                agent,
+            );
+            if shown || grouped {
+                self.inner.changed(&repo);
+            }
+            return Ok(group.id);
+        }
+        Err(Error::NotFound(format!(
+            "{} is not a worktree of a registered repository",
+            wanted.display()
+        )))
     }
 
     /// Checks that `path` is a worktree of a registered repository and
@@ -570,6 +744,37 @@ impl Inner {
             .retain(|id, _| repos.iter().any(|repo| repo.id == *id));
     }
 
+    /// Puts a worktree the app just made into the workspace `workspace`, or
+    /// with `None` (or when that workspace went while git worked) into one of
+    /// its own.
+    fn join(&self, repo: &Repo, path: &str, id: Option<String>, workspace: Option<&str>) {
+        if let Some(workspace) = workspace {
+            match self.groups.put(&repo.id, path, id.clone(), Some(workspace)) {
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(%workspace, %error, "worktrees: could not join the workspace asked for");
+                }
+            }
+        }
+        self.ensure_group(repo, path, id);
+    }
+
+    /// Puts a shown linked worktree that is in no workspace into one of its
+    /// own. Returns the workspace it is in, and whether that changed.
+    fn ensure_group(&self, repo: &Repo, path: &str, id: Option<String>) -> (String, bool) {
+        if let Some(group) = self.groups.group_of(&repo.id, path, id.as_deref()) {
+            return (group, false);
+        }
+        match self.groups.put(&repo.id, path, id, None) {
+            Ok((group, changed)) => (group.id, changed),
+            Err(error) => {
+                // Only a workspace asked for can be missing, and none was.
+                tracing::warn!(%error, "worktrees: could not give a worktree a workspace");
+                (String::new(), false)
+            }
+        }
+    }
+
     fn changed(&self, repo: &Repo) {
         self.ctx
             .events
@@ -596,6 +801,7 @@ impl Inner {
             .map(|worktree| (worktree.path.as_str(), worktree.id.as_deref()))
             .collect();
         self.shown.keep_only(&repo.path, &listed);
+        self.groups.keep_only(&repo.id, &listed);
         self.ctx.events.publish(
             "worktrees",
             "listed",
@@ -609,7 +815,7 @@ impl Inner {
 
     /// Looks after this service changed a worktree itself. `changed` is
     /// published even if the look fails or finds nothing new.
-    async fn report(&self, repo: &Repo, seen: &mut Option<Vec<Known>>, made: Option<&Path>) {
+    async fn report(&self, repo: &Repo, seen: &mut Option<Vec<Known>>, made: Option<Made<'_>>) {
         let published = match self.look(repo, seen, made).await {
             Ok(look) => look.published,
             Err(_) => false,
@@ -630,7 +836,7 @@ impl Inner {
         &self,
         repo: &Repo,
         seen: &mut Option<Vec<Known>>,
-        made: Option<&Path>,
+        made: Option<Made<'_>>,
     ) -> Result<Look> {
         let entries = list_entries(Path::new(&repo.path)).await?;
         let quiet = Look {
@@ -675,6 +881,7 @@ impl Inner {
                 continue;
             }
             self.shown.hide(&worktree.path);
+            self.groups.leave(&worktree.path);
             self.ctx.events.publish(
                 "worktrees",
                 "removed",
@@ -690,11 +897,13 @@ impl Inner {
             if before.iter().any(|old| same(old, worktree)) {
                 continue;
             }
-            let ours = made.is_some_and(|made| same_path(&worktree.path, made));
-            if ours {
+            let ours = made.filter(|made| same_path(&worktree.path, made.path));
+            if let Some(made) = ours {
                 self.shown
                     .show(&worktree.path, &repo.path, worktree.id.clone());
+                self.join(repo, &worktree.path, worktree.id.clone(), made.workspace);
             }
+            let ours = ours.is_some();
             self.ctx.events.publish(
                 "worktrees",
                 "created",
@@ -757,6 +966,7 @@ impl Inner {
         drop(repos);
         self.shown.moved(&old, &main.path);
         if merged {
+            self.groups.forget_repo(&repo.id);
             self.lock_seen().remove(&repo.id);
             self.wake.notify_one();
         }
@@ -771,6 +981,19 @@ impl Inner {
     /// The repository's worktrees as clients get them, with the repository
     /// as it is registered now. `None` as for [`Inner::resolved`].
     async fn worktrees_of(&self, repo: &Repo) -> Result<Option<(Repo, Vec<Worktree>)>> {
+        Ok(self
+            .listing_of(repo)
+            .await?
+            .map(|(repo, worktrees, _)| (repo, worktrees)))
+    }
+
+    /// [`Inner::worktrees_of`] with the repository's workspaces, main first.
+    /// A shown worktree in no workspace gets one of its own here, and one
+    /// that is gone or hidden leaves its own.
+    async fn listing_of(
+        &self,
+        repo: &Repo,
+    ) -> Result<Option<(Repo, Vec<Worktree>, Vec<WorkspaceGroup>)>> {
         let entries = list_entries(Path::new(&repo.path)).await?;
         let Some(repo) = self.resolved(repo, &entries) else {
             return Ok(None);
@@ -799,11 +1022,43 @@ impl Inner {
                     main,
                     dirty,
                     shown,
+                    workspace: None,
                 }
             },
         ))
         .await;
-        Ok(Some((repo, worktrees)))
+        let mut worktrees = worktrees;
+        let identities: Vec<Option<String>> = worktrees
+            .iter()
+            .map(|worktree| (!worktree.main).then(|| identity(&worktree.path)).flatten())
+            .collect();
+        let listed: Vec<groups::Listed<'_>> = worktrees
+            .iter()
+            .zip(&identities)
+            .filter(|(worktree, _)| !worktree.main)
+            .map(|(worktree, id)| groups::Listed {
+                path: &worktree.path,
+                id: id.as_deref(),
+                shown: worktree.shown,
+            })
+            .collect();
+        let main_path = worktrees
+            .iter()
+            .find(|worktree| worktree.main)
+            .map_or(repo.path.clone(), |main| main.path.clone());
+        let assigned = self.groups.assign(&repo.id, &main_path, &listed);
+        drop(listed);
+        for worktree in worktrees.iter_mut().filter(|worktree| worktree.shown) {
+            worktree.workspace = assigned
+                .workspaces
+                .iter()
+                .find(|group| group.worktrees.contains(&worktree.path))
+                .map(|group| group.id.clone());
+        }
+        if assigned.changed {
+            self.changed(&repo);
+        }
+        Ok(Some((repo, worktrees, assigned.workspaces)))
     }
 
     /// An agent started in the app made a worktree (`agents` /
@@ -1080,6 +1335,7 @@ fn created(
                 main: false,
                 dirty: false,
                 shown: false,
+                workspace: None,
             })
         }
     }
