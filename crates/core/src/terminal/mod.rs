@@ -268,6 +268,9 @@ struct Shared {
     /// When the process last printed something or was sent input, in
     /// milliseconds since the Unix epoch. 0: neither yet.
     active_at_ms: AtomicU64,
+    /// True once the terminal was removed. `activity` is published under
+    /// this lock, so none follows a removal.
+    removed: Mutex<bool>,
     /// What runs in the terminal, as last sampled.
     activity: Mutex<Activity>,
 }
@@ -283,6 +286,14 @@ struct Activity {
     /// The foreground process the last sample saw that was not the
     /// terminal's own: a command is only reported the second time running.
     seen: Option<i32>,
+    /// The process `command` was read from. While that job is still in
+    /// front and can no longer be read (the first program of a pipeline has
+    /// ended, the rest runs on), the command stands.
+    named: Option<i32>,
+    /// A folder the last sample saw that is not `live_cwd` yet: it becomes
+    /// that when the next sample sees it too, so a script that changes
+    /// folder all the time is not reported at every step.
+    moving: Option<String>,
 }
 
 struct State {
@@ -448,6 +459,7 @@ impl Service {
             store: self.store.clone(),
             dirty: Arc::new(AtomicBool::new(false)),
             active_at_ms: AtomicU64::new(0),
+            removed: Mutex::new(false),
             activity: Mutex::new(Activity::default()),
         });
         // Not written back: the files already say all of this, and a command
@@ -520,6 +532,8 @@ impl Service {
         let terminal = lock(&self.terminals)
             .remove(id)
             .ok_or_else(|| not_found(id))?;
+        // Whatever the sampler is looking at, it says nothing more about it.
+        *lock(&terminal.shared.removed) = true;
         terminal.kill();
         self.store.forget(id);
         Ok(())
@@ -620,6 +634,7 @@ impl Service {
             store: self.store.clone(),
             dirty: Arc::new(AtomicBool::new(false)),
             active_at_ms: AtomicU64::new(0),
+            removed: Mutex::new(false),
             activity: Mutex::new(Activity {
                 live_cwd: pid.and_then(activity::working_dir),
                 ..Activity::default()
@@ -895,29 +910,57 @@ impl Shared {
         // the command the terminal is titled after: nothing more to say.
         let job = foreground.filter(|pid| Some(*pid) != own);
         let before = lock(&self.activity).clone();
-        let command = match job {
-            None => None,
+        let (command, named) = match job {
+            None => (None, None),
             // Seen twice running: it is what the terminal is busy with.
-            Some(pid) if before.seen == Some(pid) => activity::command_line(pid),
+            Some(pid) if before.seen == Some(pid) => match activity::command_line(pid) {
+                Some(command) => (Some(command), Some(pid)),
+                // It can no longer be read, and its group is still in front:
+                // the first program of a pipeline ended and the rest runs
+                // on. What it was called stands. A job that never could be
+                // read (another user's) has no name.
+                None if before.named == Some(pid) => (before.command.clone(), Some(pid)),
+                None => (None, None),
+            },
             // New this sample: whatever was said before stands for now.
-            Some(_) => before.command.clone(),
+            Some(_) => (before.command.clone(), before.named),
         };
-        let live_cwd = foreground
+        let sampled = foreground
             .and_then(activity::working_dir)
-            .or_else(|| own.and_then(activity::working_dir))
-            .or_else(|| before.live_cwd.clone());
+            .or_else(|| own.and_then(activity::working_dir));
+        let (live_cwd, moving) = match sampled {
+            // Unknown just now, or where it already is.
+            None => (before.live_cwd.clone(), None),
+            Some(folder) if before.live_cwd.as_deref() == Some(folder.as_str()) => {
+                (before.live_cwd.clone(), None)
+            }
+            // Seen there twice running (or not known before): it moved.
+            Some(folder)
+                if before.live_cwd.is_none() || before.moving.as_ref() == Some(&folder) =>
+            {
+                (Some(folder), None)
+            }
+            Some(folder) => (before.live_cwd.clone(), Some(folder)),
+        };
         let after = Activity {
             command,
             live_cwd,
             seen: job,
+            named,
+            moving,
         };
         if after == before {
             return;
         }
         let told = after.command != before.command || after.live_cwd != before.live_cwd;
         *lock(&self.activity) = after.clone();
+        if !told {
+            return;
+        }
+        // Held while publishing: `remove` waits, and nothing is said after it.
+        let removed = lock(&self.removed);
         // Ended while it was being looked at: `exited` says all there is.
-        if !told || lock(&self.state).exit.is_some() {
+        if *removed || lock(&self.state).exit.is_some() {
             return;
         }
         self.events.publish(

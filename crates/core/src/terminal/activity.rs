@@ -7,8 +7,8 @@
 /// Longest command line reported, in characters.
 pub(crate) const MAX_COMMAND_CHARS: usize = 120;
 
-/// A process's command line as one line of text: the program's name without
-/// its folder, then its arguments. `None` when the process is gone, is not
+/// A process's command as one line of text, reduced by [`format_command`]:
+/// the program's name and the plain words after it, never its options. `None` when the process is gone, is not
 /// ours to look at, or the platform cannot tell.
 pub(crate) fn command_line(pid: i32) -> Option<String> {
     format_command(&arguments(pid)?)
@@ -29,38 +29,68 @@ fn arguments(pid: i32) -> Option<Vec<String>> {
     platform::arguments(pid).filter(|arguments| !arguments.is_empty())
 }
 
-/// `["/usr/bin/sleep", "30"]` as `sleep 30`. A login shell's leading dash
-/// (`-zsh`) is dropped, control characters become spaces, and the line is cut
-/// at [`MAX_COMMAND_CHARS`].
+/// Most words reported of a command: the program and two more.
+pub(crate) const MAX_COMMAND_WORDS: usize = 3;
+
+/// A command line reduced to what is safe and useful to show: the program's
+/// name without its folder, then the plain words that follow it, at most
+/// [`MAX_COMMAND_WORDS`] words in all (`npm run dev`, `cargo test`,
+/// `vim notes.md`).
+///
+/// The result is broadcast to every client, shown as a tab's name and saved
+/// by the window, so it must not carry what people pass to commands:
+/// passwords, tokens, addresses. The words stop at the first argument that
+/// starts with `-` (options and their values: `mysql -pS3cret`,
+/// `curl -H "Authorization: …"`), or contains `=`, `://` or `@` (assignments,
+/// URLs, `user@host`), or contains white space or a control character (a
+/// quoted sentence, a script). An argument that is a path is shown by its
+/// last part. A login shell's leading dash (`-zsh`) is dropped, and the line
+/// is cut at [`MAX_COMMAND_CHARS`].
 pub(crate) fn format_command(arguments: &[String]) -> Option<String> {
     let (program, rest) = arguments.split_first()?;
-    let name = program.rsplit('/').next().unwrap_or(program);
+    let name = last_part(program);
     let name = name.strip_prefix('-').unwrap_or(name);
-    let mut line = String::from(name);
-    for argument in rest {
-        line.push(' ');
-        line.push_str(argument);
-    }
-    let line: String = line
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect();
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
+    if name.is_empty() || !plain(name) {
         return None;
     }
+    let mut words = vec![name];
+    for argument in rest {
+        if words.len() >= MAX_COMMAND_WORDS || argument.starts_with('-') || !plain(argument) {
+            break;
+        }
+        let word = last_part(argument);
+        if word.is_empty() {
+            break;
+        }
+        words.push(word);
+    }
+    let line = words.join(" ");
     if line.chars().count() <= MAX_COMMAND_CHARS {
         return Some(line);
     }
     let mut cut: String = line.chars().take(MAX_COMMAND_CHARS - 1).collect();
     cut.push('…');
     Some(cut)
+}
+
+/// A word that says nothing it should not: no assignment, URL or address,
+/// and nothing with spaces in it.
+fn plain(word: &str) -> bool {
+    !word.is_empty()
+        && !word.contains('=')
+        && !word.contains('@')
+        && !word.contains("://")
+        && !word
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+/// `/usr/bin/sleep` as `sleep`; a trailing slash is not a name.
+fn last_part(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
 }
 
 #[cfg(target_os = "macos")]
@@ -204,15 +234,63 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_its_program_name_and_arguments() {
+    fn a_command_is_its_program_name_and_plain_words() {
         assert_eq!(line(&["/bin/sleep", "30"]).as_deref(), Some("sleep 30"));
         assert_eq!(line(&["-zsh"]).as_deref(), Some("zsh"));
+        assert_eq!(line(&["npm", "run", "dev"]).as_deref(), Some("npm run dev"));
+        assert_eq!(line(&["cargo", "test"]).as_deref(), Some("cargo test"));
         assert_eq!(
-            line(&["npm", "run", "dev\n", "\tx"]).as_deref(),
-            Some("npm run dev x")
+            line(&["vim", "/Users/me/notes.md"]).as_deref(),
+            Some("vim notes.md")
+        );
+        assert_eq!(
+            line(&["node", "/usr/local/bin/npm", "run", "dev"]).as_deref(),
+            Some("node npm run")
         );
         assert_eq!(line(&[]), None);
         assert_eq!(line(&[""]), None);
+    }
+
+    #[test]
+    fn a_command_never_carries_what_was_passed_to_it() {
+        assert_eq!(
+            line(&["mysql", "-pS3cret", "shop"]).as_deref(),
+            Some("mysql")
+        );
+        assert_eq!(
+            line(&[
+                "curl",
+                "-H",
+                "Authorization: Bearer x",
+                "https://api.example"
+            ])
+            .as_deref(),
+            Some("curl")
+        );
+        assert_eq!(
+            line(&["curl", "https://user:pw@example.com/x"]).as_deref(),
+            Some("curl")
+        );
+        assert_eq!(
+            line(&["python", "manage.py", "runserver", "0.0.0.0:8000"]).as_deref(),
+            Some("python manage.py runserver")
+        );
+        assert_eq!(line(&["ssh", "user@host"]).as_deref(), Some("ssh"));
+        assert_eq!(
+            line(&["env", "TOKEN=abc", "deploy"]).as_deref(),
+            Some("env")
+        );
+        assert_eq!(
+            line(&["git", "commit", "the password is hunter2"]).as_deref(),
+            Some("git commit")
+        );
+        assert_eq!(line(&["sh", "-c", "echo secret"]).as_deref(), Some("sh"));
+        // Nothing after the first word that is held back, however plain.
+        assert_eq!(
+            line(&["tool", "--key", "abc", "run"]).as_deref(),
+            Some("tool")
+        );
+        assert_eq!(line(&["a", "b\nc", "d"]).as_deref(), Some("a"));
     }
 
     #[test]

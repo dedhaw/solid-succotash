@@ -140,13 +140,25 @@ is shown as a warning.
 
 So that a tab can name itself after what it is doing, each terminal says:
 
-- `command`: the command line of the job in the pty's foreground, as one line
-  (`npm run dev`): the program's name without its folder, then its arguments,
-  cut at 120 characters. It is left out while the terminal's own process is in
-  front, which is a shell waiting at its prompt, or the command a terminal was
-  started for (its `title` already names that). It is also left out once the
-  process has ended and when the daemon cannot read the process (another
-  user's, as under `sudo`).
+- `command`: what the job in the pty's foreground is, as a few words
+  (`npm run dev`, `cargo test`, `vim notes.md`). **It is not the command
+  line.** It is the program's name without its folder, then the plain words
+  that follow, three words at most. The words stop at the first argument that
+  starts with `-`, or contains `=`, `://` or `@`, or contains white space; an
+  argument that is a path is shown by its last part. So `mysql -pS3cret shop`
+  is `mysql`, `curl -H "Authorization: Bearer x" https://…` is `curl`,
+  `ssh user@host` is `ssh`, and `python manage.py runserver 0.0.0.0:8000` is
+  `python manage.py runserver`. The reason: this text is broadcast on
+  `/api/events`, returned by `GET /api/terminal`, shown as a tab's name and
+  saved by the window, and command lines carry passwords, tokens and
+  addresses. Do not widen the rule without that in mind
+  (`format_command` in `terminal/activity.rs`).
+  It is left out while the terminal's own process is in front, which is a
+  shell waiting at its prompt, or the command a terminal was started for (its
+  `title` already names that). It is also left out once the process has ended
+  and when the daemon cannot read the process (another user's, as under
+  `sudo`). A pipeline is named after its first program and keeps that name
+  while the rest of it runs, even after the first program has ended.
 - `live_cwd`: the folder the foreground process is in now. It follows `cd`,
   unlike `cwd`, which stays where the terminal started. After the process has
   ended it is where the process last was.
@@ -156,7 +168,10 @@ The daemon samples every running terminal twice a second from one thread
 `sysctl` and `proc_pidinfo` on macOS, `/proc` on Linux). A command is reported
 once two samples in a row saw it, so it shows after about a second and what a
 prompt runs for a moment never shows; going back to the prompt shows at the
-next sample. A change publishes `terminal` / `activity`. On Windows, and on a
+next sample. A new folder is reported the same way, once two samples in a row
+saw it, so a script that changes folder at every step is not reported at
+every step. A change publishes `terminal` / `activity`; nothing is published
+for a terminal once it has been removed. On Windows, and on a
 daemon older than these fields, both are left out: use `title` and `cwd`.
 
 Killing (through either route) sends a hang-up to the process and everything

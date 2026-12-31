@@ -1372,3 +1372,111 @@ async fn nobody_asks_when_sampling_is_off() {
     fx.service.remove(&created.id).unwrap();
     fx.exit_code(&created.id).await;
 }
+
+#[tokio::test]
+async fn nothing_is_said_about_a_terminal_after_it_was_removed() {
+    if !can_tell() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let mut fx = Fixture {
+        events: ctx.events.subscribe(),
+        service: Service::with_options(
+            ctx,
+            Options {
+                activity_poll: None,
+                ..Options::default()
+            },
+        ),
+        dir,
+    };
+    let created = fx.service.create(fx.sh("exec sleep 600")).unwrap();
+    let shared = lock(&fx.service.terminals)[&created.id].shared.clone();
+    // A sampler that was already looking at it when it was removed: this
+    // process stands in for a job in its foreground, seen twice.
+    let job = i32::try_from(std::process::id()).ok();
+    shared.sample(job, None);
+    fx.service.remove(&created.id).unwrap();
+    shared.sample(job, None);
+    shared.sample(job, None);
+    fx.exit_code(&created.id).await;
+    shared.sample(job, None);
+    while let Ok(event) = fx.events.try_recv() {
+        assert!(
+            !(event.topic == "terminal" && event.kind == "activity"),
+            "said after the removal: {event:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pipeline_keeps_its_name_when_its_first_program_ends() {
+    if !can_tell() {
+        return;
+    }
+    let mut fx = sampled();
+    let created = fx.service.create(fx.plain_shell()).unwrap();
+    let mut attachment = fx.service.attach(&created.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("ready> ")).await;
+
+    // `sleep 1` leads the group and ends; `sleep 30` keeps it in front.
+    fx.service
+        .write(&created.id, b"sleep 1 | sleep 30\n")
+        .unwrap();
+    let event = fx.event("activity", &created.id).await;
+    assert_eq!(event.payload["command"], "sleep 1", "{event:?}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        fx.service.get(&created.id).unwrap().command.as_deref(),
+        Some("sleep 1")
+    );
+
+    fx.service.write(&created.id, b"\x03").unwrap();
+    fx.info_when(&created.id, |info| info.command.is_none())
+        .await;
+    fx.service.write(&created.id, b"exit\n").unwrap();
+    fx.exit_code(&created.id).await;
+}
+
+#[tokio::test]
+async fn a_folder_passed_through_is_not_reported() {
+    if !can_tell() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let mut fx = Fixture {
+        events: ctx.events.subscribe(),
+        service: Service::with_options(
+            ctx,
+            Options {
+                activity_poll: None,
+                ..Options::default()
+            },
+        ),
+        dir,
+    };
+    let created = fx.service.create(fx.sh("exec sleep 600")).unwrap();
+    let shared = lock(&fx.service.terminals)[&created.id].shared.clone();
+    let started = created.live_cwd.clone();
+    // This process is somewhere else than the terminal: one sample of it is
+    // a folder passed through, a second one is a move.
+    let elsewhere = i32::try_from(std::process::id()).ok();
+    let own = lock(&fx.service.terminals)[&created.id]
+        .process
+        .as_ref()
+        .and_then(|process| process.pid);
+    shared.sample(elsewhere, own);
+    assert_eq!(fx.service.get(&created.id).unwrap().live_cwd, started);
+    shared.sample(own, own);
+    shared.sample(elsewhere, own);
+    assert_eq!(fx.service.get(&created.id).unwrap().live_cwd, started);
+    shared.sample(elsewhere, own);
+    let moved = fx.service.get(&created.id).unwrap().live_cwd;
+    assert_ne!(moved, started);
+    assert!(moved.is_some());
+
+    fx.service.remove(&created.id).unwrap();
+    fx.exit_code(&created.id).await;
+}
