@@ -870,6 +870,80 @@ describe("Worktrees panel", () => {
     });
   });
 
+  describe("worktrees made outside the app", () => {
+    const OUTSIDE = worktree({ path: "/code/app-outside", branch: "spike", shown: false });
+    const OURS = worktree({ path: "/code/app-feature", branch: "feature", shown: true });
+
+    it("are listed, marked, and cannot be opened until they are shown in workspaces", async () => {
+      let shown = false;
+      const fake = daemon({
+        "GET /api/worktrees": () => ({
+          body: [repo([{ ...MAIN, shown: true }, OURS, { ...OUTSIDE, shown }])],
+        }),
+        "POST /api/worktrees/show": () => {
+          shown = true;
+          return { status: 204 };
+        },
+      });
+      render(<WorktreesPanel />);
+      const rows = within(await screen.findByRole("list", { name: "Worktrees of app" }));
+      const [main, ours, outside] = rows.getAllByRole("listitem") as HTMLElement[];
+      expect(within(outside as HTMLElement).getByText("not in workspaces")).toBeInTheDocument();
+      expect(within(outside as HTMLElement).getByRole("button", { name: "spike" })).toBeDisabled();
+      expect(within(ours as HTMLElement).queryByText("not in workspaces")).toBeNull();
+      // The main worktree is always a workspace: nothing to choose.
+      expect(within(main as HTMLElement).queryByRole("button", { name: /workspaces/ })).toBeNull();
+
+      await userEvent.click(screen.getByRole("button", { name: "Show spike in workspaces" }));
+      expect(fake.calls.find((call) => call.path === "/api/worktrees/show")?.body).toEqual({
+        path: "/code/app-outside",
+      });
+      await waitFor(() => expect(screen.queryByText("not in workspaces")).toBeNull());
+      expect(screen.getByRole("button", { name: "spike" })).toBeEnabled();
+      expect(
+        screen.getByRole("button", { name: "Hide spike from workspaces" }),
+      ).toBeInTheDocument();
+    });
+
+    it("hides one from the workspaces, leaving it if it was on screen", async () => {
+      let shown = true;
+      const fake = daemon({
+        "GET /api/worktrees": () => ({
+          body: [
+            repo([
+              { ...MAIN, shown: true },
+              { ...OURS, shown },
+            ]),
+          ],
+        }),
+        "POST /api/worktrees/hide": () => {
+          shown = false;
+          return { status: 204 };
+        },
+      });
+      useShell.setState({ activeWorktree: OURS.path });
+      render(<WorktreesPanel />);
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Hide feature from workspaces" }),
+      );
+      expect(fake.calls.find((call) => call.path === "/api/worktrees/hide")?.body).toEqual({
+        path: "/code/app-feature",
+      });
+      expect(await screen.findByText(/not in workspaces/)).toBeInTheDocument();
+      expect(useShell.getState().activeWorktree).not.toBe(OURS.path);
+      // Still there to be removed.
+      expect(screen.getByRole("button", { name: "Remove worktree feature" })).toBeInTheDocument();
+    });
+
+    it("offers nothing on a daemon that does not say which are workspaces", async () => {
+      daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] } });
+      render(<WorktreesPanel />);
+      expect(await screen.findByRole("button", { name: "feature" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: /workspaces/ })).toBeNull();
+      expect(screen.queryByText("not in workspaces")).toBeNull();
+    });
+  });
+
   describe("removing a worktree that is in use", () => {
     it("says how many agents and terminals are running in it", async () => {
       daemon({

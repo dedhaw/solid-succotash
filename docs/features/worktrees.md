@@ -40,8 +40,19 @@ its worktrees underneath.
 - **x** beside a repository removes it from the list. Nothing on disk changes.
 - A dot marks a worktree with uncommitted changes. A numbered badge shows how
   many agents are running in it.
-- Git lists every worktree of a repository, whoever made it. Only some are
-  the user's workspaces: see "Which worktrees are workspaces" below.
+- **Worktrees made outside the app** (`git worktree add` in a terminal, another
+  tool) are not workspaces: the sidebar does not list them. This page lists
+  every worktree and marks those ones "not in workspaces"; such a row cannot
+  be opened from here until it is shown. Each row but the main worktree's has
+  an eye button: **Show in workspaces** on a hidden one, **Hide from
+  workspaces** on the others (nothing on disk changes; hiding the workspace on
+  screen shows the one used before it). The main worktree, worktrees made in
+  the app and those an agent of the app made are workspaces from the start.
+  The daemon says which is which (`shown` on each worktree, see "Which
+  worktrees are workspaces" below); with a daemon that does not, every
+  worktree is a workspace and there is no button.
+  `isHidden(worktree)`, `showWorktree(path)` and `hideWorktree(path)` are in
+  `api.ts`.
 
 ## Which worktrees are workspaces
 

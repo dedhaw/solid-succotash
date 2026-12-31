@@ -36,6 +36,11 @@ export interface Worktree {
   shown?: boolean;
 }
 
+/** The worktree is kept out of the workspaces: made outside the app and not chosen. */
+export function isHidden(worktree: Pick<Worktree, "shown">): boolean {
+  return worktree.shown === false;
+}
+
 export interface RepoWorktrees {
   repo: Repo;
   worktrees: Worktree[];
@@ -111,6 +116,16 @@ export function createWorktree(request: CreateWorktree): Promise<Worktree> {
 
 export function removeWorktree(repo: string, path: string, force = false): Promise<void> {
   return api<void>("/api/worktrees", { method: "DELETE", query: { repo, path, force } });
+}
+
+/** Lists a worktree made outside the app as a workspace from now on. */
+export function showWorktree(path: string): Promise<void> {
+  return api<void>("/api/worktrees/show", { method: "POST", body: { path } });
+}
+
+/** Takes a worktree out of the workspaces. Nothing on disk changes. */
+export function hideWorktree(path: string): Promise<void> {
+  return api<void>("/api/worktrees/hide", { method: "POST", body: { path } });
 }
 
 function withoutTrailingSlash(path: string): string {
