@@ -267,6 +267,7 @@ pub fn run() {
             daemon_info,
             features::browser::browser_cmd,
             features::native::native_cmd,
+            features::secrets::secrets_cmd,
             features::windows::windows_cmd,
         ]);
     // The dialog plugin is used from Rust only (`features::native`): the UI is

@@ -4,8 +4,10 @@
  * Inside the desktop app the daemon is embedded and we ask Tauri where it is.
  * Anywhere else (a browser tab during `make dev-web`, the mobile app, or the
  * desktop app pointed at another machine) the target is a URL plus token that
- * the user chose, remembered in localStorage.
+ * the user chose, remembered in localStorage (the token on an iPhone in the
+ * Keychain: `secrets.ts`).
  */
+import { DAEMON_KEY, openTokens, recordsChanged, tokenInRecord, tokenOf } from "./secrets";
 
 export interface DaemonTarget {
   /** Base URL with no trailing slash, e.g. `http://100.64.0.2:7433`. */
@@ -27,7 +29,6 @@ export class DaemonError extends Error {
   }
 }
 
-const STORAGE_KEY = "workspace.daemon";
 const DEFAULT_URL = "http://127.0.0.1:7433";
 
 /** How long a health check may go unanswered before the daemon counts as offline. */
@@ -55,11 +56,11 @@ function normalise(next: DaemonTarget): DaemonTarget {
 
 function stored(): DaemonTarget | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(DAEMON_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DaemonTarget>;
     return typeof parsed.url === "string"
-      ? normalise({ url: parsed.url, token: parsed.token })
+      ? normalise({ url: parsed.url, token: tokenOf(parsed.url, parsed.token) })
       : null;
   } catch {
     return null;
@@ -85,6 +86,7 @@ export async function embeddedDaemon(): Promise<DaemonTarget | null> {
 export function initDaemon(): Promise<DaemonTarget> {
   const started = ++generation;
   const run = (async () => {
+    await openTokens();
     const chosen = stored() ?? (await embeddedDaemon());
     // `setDaemon` or a newer `initDaemon` ran while we were asking Tauri.
     if (started !== generation) return resolved ? target : daemonReady();
@@ -121,13 +123,16 @@ export function setDaemon(next: DaemonTarget): void {
   generation += 1;
   target = normalise(next);
   resolved = true;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ url: target.url, token: target.token }));
+  const { url, token } = target;
+  localStorage.setItem(DAEMON_KEY, JSON.stringify(tokenInRecord() ? { url, token } : { url }));
+  recordsChanged(url, token);
   for (const listener of listeners) listener(target);
 }
 
 /** Forgets a chosen remote daemon and goes back to the default. */
 export async function resetDaemon(): Promise<DaemonTarget> {
-  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(DAEMON_KEY);
+  recordsChanged();
   return initDaemon();
 }
 
