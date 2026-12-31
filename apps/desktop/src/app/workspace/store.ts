@@ -12,6 +12,7 @@
  * - `sidebarHidden` mirrors `sidebarOpen` (both directions).
  */
 import { create } from "zustand";
+import type { ChatSession } from "../../features/agents/chat";
 import type { Session } from "../../features/agents/types";
 import type { RepoWorktrees } from "../../features/worktrees/api";
 import { getDaemon } from "../../lib/daemon";
@@ -31,12 +32,16 @@ import {
   type OpenOptions,
   openTab,
   type PaneState,
+  patchTab,
   type SplitSide,
   sanitizePanes,
   setLayout,
   setSplitRatio,
+  setTabDirty,
   splitPane,
+  type Tab,
   type TabKind,
+  type TabPatch,
 } from "./model";
 
 export type WorkspaceStatus = "idle" | "working" | "needs" | "done";
@@ -53,6 +58,11 @@ export interface Workspace {
   status: WorkspaceStatus;
   /** The repository's main worktree: always listed, cannot be closed. */
   main: boolean;
+  /**
+   * When the agent here began the work it is on (ms since the epoch), while it
+   * is working or waiting for a person; otherwise null. For "working 2m".
+   */
+  since?: number | null;
 }
 
 export interface RepoRef {
@@ -89,7 +99,13 @@ export interface WorkspaceState extends PaneState {
 
   /** Jumps to the matching open tab, else opens one in the focused pane. */
   openTab: (kind: TabKind, options?: OpenOptions) => void;
-  closeTab: (paneId: string, tabId: string) => void;
+  /**
+   * Closes a tab, unless its kind's close guard (`setCloseGuard`) says not
+   * now. `force` skips the guard: it is what a guard calls once the user agreed.
+   */
+  closeTab: (paneId: string, tabId: string, force?: boolean) => void;
+  /** A feature names one of its tabs, or points it at something else: `ref`, `title`, `sub`. */
+  updateTab: (tabId: string, patch: TabPatch) => void;
   activateTab: (paneId: string, tabId: string) => void;
   /**
    * Moves a tab to another pane or reorders it in its own. `index` counts the
@@ -100,6 +116,8 @@ export interface WorkspaceState extends PaneState {
   splitPane: (targetPaneId: string, side: SplitSide, tabId: string) => void;
   /** Moves a split's divider: `ratio` is the first side's share, clamped to 0.2–0.8. */
   setSplitRatio: (splitId: string, ratio: number) => void;
+  /** Marks a tab as holding unsaved changes: its close button shows a dot. */
+  setTabDirty: (tabId: string, dirty: boolean) => void;
   focusPane: (paneId: string) => void;
   /** Applies a preset: panes are added or merged to fit. */
   setLayout: (layout: LayoutPreset) => void;
@@ -112,6 +130,26 @@ export interface WorkspaceState extends PaneState {
   setWorkspaceStatus: (workspaceId: string, status: WorkspaceStatus | null) => void;
   /** Feeds the daemon's worktrees and agent sessions in. Called by `useWorkspaceSync`. */
   syncDaemon: (entries: RepoWorktrees[] | null, sessions: Session[] | null) => void;
+  /**
+   * Feeds the daemon's chat sessions in (every chat, any repository). Called
+   * by the attention feature's sync, the one watcher of chats for status.
+   */
+  syncChats: (chats: ChatSession[]) => void;
+}
+
+/**
+ * Asked before a tab of its kind is closed. Return true to let the tab close
+ * now. Return false to keep it open: the guard then owns the question (ask
+ * the user, save) and closes the tab itself with `closeTab(paneId, tabId, true)`.
+ */
+export type CloseGuard = (tab: Tab, paneId: string) => boolean;
+
+const closeGuards = new Map<TabKind, CloseGuard>();
+
+/** Sets (or with null, removes) the close guard of a tab kind. One per kind. */
+export function setCloseGuard(kind: TabKind, guard: CloseGuard | null): void {
+  if (guard) closeGuards.set(kind, guard);
+  else closeGuards.delete(kind);
 }
 
 const STORAGE_KEY = "workspace.layout";
@@ -182,26 +220,78 @@ function baseName(path: string): string {
 // window shows, these are what it is worked out from.
 let entries: RepoWorktrees[] = [];
 let sessions: Session[] = [];
+let chats: ChatSession[] = [];
+/** When each chat that is working (or waiting on a person) began that turn, by chat id. */
+let chatSince: Record<string, number> = {};
 let statusOverrides: Record<string, WorkspaceStatus> = {};
+
+/** One agent in a worktree, started in a terminal or as a chat. */
+interface Run {
+  provider: string;
+  started: number;
+  status: WorkspaceStatus;
+  since: number;
+}
+
+const CHAT_STATUS: Record<ChatSession["status"], WorkspaceStatus> = {
+  idle: "idle",
+  working: "working",
+  needs: "needs",
+  done: "done",
+  failed: "done",
+};
+
+/** Every agent the daemon reported in a worktree, newest first. */
+function runsIn(path: string): Run[] {
+  const terminal = sessions
+    .filter((session) => samePath(session.worktree, path))
+    .map(
+      (session): Run => ({
+        provider: session.provider,
+        started: session.started_at_ms,
+        status: session.status === "running" ? "working" : "done",
+        since: session.started_at_ms,
+      }),
+    );
+  const chat = chats
+    .filter((session) => samePath(session.worktree, path))
+    .map(
+      (session): Run => ({
+        provider: session.provider,
+        started: session.started_at_ms,
+        // A request nobody answered yet is what "needs" means, whatever the status says.
+        status: session.pending.length > 0 ? "needs" : (CHAT_STATUS[session.status] ?? "idle"),
+        since: chatSince[session.id] ?? session.updated_at_ms,
+      }),
+    );
+  return [...terminal, ...chat].sort((a, b) => b.started - a.started);
+}
+
+function branchOf(worktree: RepoWorktrees["worktrees"][number]): string {
+  return worktree.branch ?? (worktree.head ? worktree.head.slice(0, 7) : "detached");
+}
 
 function workspacesOf(entry: RepoWorktrees): Workspace[] {
   return entry.worktrees
     .filter((worktree) => !worktree.bare && !worktree.prunable)
     .map((worktree): Workspace => {
-      const here = sessions
-        .filter((session) => samePath(session.worktree, worktree.path))
-        .sort((a, b) => b.started_at_ms - a.started_at_ms);
+      const here = runsIn(worktree.path);
       const newest = here[0];
+      // Someone waiting beats someone working; otherwise the newest agent says.
+      const waiting = here.find((run) => run.status === "needs");
+      const working = here.find((run) => run.status === "working");
+      const active = waiting ?? working;
       let status: WorkspaceStatus = "idle";
-      if (here.some((session) => session.status === "running")) status = "working";
-      else if (newest) status = "done";
+      if (active) status = active.status;
+      else if (newest) status = newest.status;
       return {
         id: worktree.path,
-        branch: worktree.branch ?? (worktree.head ? worktree.head.slice(0, 7) : "detached"),
+        branch: branchOf(worktree),
         path: worktree.path,
-        harness: newest?.provider ?? null,
+        harness: (active ?? newest)?.provider ?? null,
         status: statusOverrides[worktree.path] ?? status,
         main: worktree.main,
+        since: active ? active.since : null,
       };
     })
     .sort((a, b) => Number(b.main) - Number(a.main));
@@ -222,6 +312,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.branch === other.branch &&
         workspace.harness === other.harness &&
         workspace.status === other.status &&
+        (workspace.since ?? null) === (other.since ?? null) &&
         workspace.main === other.main
       );
     })
@@ -293,12 +384,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     openTab: (kind, options) => change((state) => openTab(state, kind, options)),
-    closeTab: (paneId, tabId) => change((state) => closeTab(state, paneId, tabId)),
+    closeTab: (paneId, tabId, force = false) => {
+      if (!force) {
+        const tab = get()
+          .panes.find((pane) => pane.id === paneId)
+          ?.tabs.find((candidate) => candidate.id === tabId);
+        const guard = tab && closeGuards.get(tab.kind);
+        if (tab && guard && !guard(tab, paneId)) return;
+      }
+      change((state) => closeTab(state, paneId, tabId));
+    },
+    updateTab: (tabId, patch) => change((state) => patchTab(state, tabId, patch)),
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
     splitPane: (targetPaneId, side, tabId) =>
       change((state) => splitPane(state, targetPaneId, side, tabId)),
     setSplitRatio: (splitId, ratio) => change((state) => setSplitRatio(state, splitId, ratio)),
+    setTabDirty: (tabId, dirty) => change((state) => setTabDirty(state, tabId, dirty)),
     focusPane: (paneId) => change((state) => focusPane(state, paneId)),
     setLayout: (layout) =>
       change((state) =>
@@ -339,6 +441,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
       }
       followWorktree(useShell.getState().activeWorktree);
+      refreshWorkspaces();
+    },
+    syncChats: (nextChats) => {
+      const since: Record<string, number> = {};
+      for (const chat of nextChats) {
+        if (chat.status === "working" || chat.status === "needs" || chat.pending.length > 0) {
+          since[chat.id] = chatSince[chat.id] ?? chat.updated_at_ms;
+        }
+      }
+      chats = nextChats;
+      chatSince = since;
       refreshWorkspaces();
     },
   };
@@ -419,6 +532,20 @@ export const selectSidebarShown = (state: WorkspaceState): boolean =>
 /** The selected workspace. */
 export const selectWorkspace = (state: WorkspaceState): Workspace | undefined =>
   state.workspaces.find((workspace) => workspace.id === state.workspaceId);
+
+/**
+ * The repository and branch of a worktree the daemon listed, in any
+ * repository (not only the open one). Not reactive: read it while rendering
+ * something that already follows the daemon.
+ */
+export function describeWorktree(
+  path: string,
+): { repo: RepoRef; branch: string; main: boolean } | undefined {
+  const entry = entryOf(path);
+  const worktree = entry?.worktrees.find((candidate) => samePath(candidate.path, path));
+  if (!entry || !worktree) return undefined;
+  return { repo: { ...entry.repo }, branch: branchOf(worktree), main: worktree.main };
+}
 
 /** Workspaces whose agent is waiting for a person. Keep the result out of selectors: it is a new array. */
 export function attention(state: Pick<WorkspaceState, "workspaces">): Workspace[] {
@@ -505,6 +632,8 @@ followWorktree(useShell.getState().activeWorktree);
 export function forgetDaemon(): void {
   entries = [];
   sessions = [];
+  chats = [];
+  chatSince = {};
   statusOverrides = {};
   const { repo } = useWorkspace.getState();
   useWorkspace.setState({
@@ -517,6 +646,8 @@ export function forgetDaemon(): void {
 export function resetWorkspace(): void {
   entries = [];
   sessions = [];
+  chats = [];
+  chatSince = {};
   statusOverrides = {};
   useWorkspace.setState({
     repo: null,
@@ -539,4 +670,5 @@ export type {
   SplitTree,
   Tab,
   TabKind,
+  TabPatch,
 } from "./model";

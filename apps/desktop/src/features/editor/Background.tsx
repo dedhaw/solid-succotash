@@ -1,0 +1,166 @@
+/**
+ * What the editor does for the whole workspace window, whichever tabs are
+ * open: answers "open this file" requests, registers its commands against the
+ * focused editor tab, and notices when a file's worktree or daemon went away.
+ */
+import { useEffect } from "react";
+import { type Command, useCommands } from "../../app/commands";
+import { useIsFront, useShell } from "../../app/store";
+import { findTab, focusedPane, focusedTab, type Pane, type Tab } from "../../app/workspace/model";
+import { useWorkspace } from "../../app/workspace/store";
+import { getDaemon, onDaemonChange } from "../../lib/daemon";
+import { subscribe } from "../../lib/events";
+import { saveDoc } from "./EditorTab";
+import { openFileAt, parseFileRef } from "./open";
+import { tabId, useEditor } from "./store";
+
+/** Detail of the `workspace:open-file` window event. */
+interface OpenFileDetail {
+  /** Absolute path on the daemon's machine. */
+  path?: unknown;
+}
+
+/** Every editor tab that shows a file, in pane then tab order. */
+function fileTabs(panes: Pane[]): { pane: Pane; tab: Tab }[] {
+  return panes.flatMap((pane) =>
+    pane.tabs
+      .filter((tab) => tab.kind === "editor" && parseFileRef(tab.ref))
+      .map((tab) => ({ pane, tab })),
+  );
+}
+
+export function EditorBackground() {
+  const worktree = useShell((state) => state.activeWorktree);
+  // The shortcuts are shared with the other tab kinds: whichever is in the
+  // focused pane answers them. The welcome screen covers them all.
+  const front = useIsFront("editor");
+  const panes = useWorkspace((state) => state.panes);
+  const focused = useWorkspace((state) => focusedTab(state));
+
+  // Other features ask for a file with a window event; see docs/features/editor.md.
+  useEffect(() => {
+    const onOpenFile = (event: Event) => {
+      const detail = (event as CustomEvent<OpenFileDetail | null>).detail;
+      if (typeof detail?.path !== "string") return;
+      useShell.getState().dismissWelcome();
+      openFileAt(detail.path);
+    };
+    window.addEventListener("workspace:open-file", onOpenFile);
+    return () => window.removeEventListener("workspace:open-file", onOpenFile);
+  }, []);
+
+  // A file outlives the worktree it was opened from only while it has unsaved
+  // text. The daemon says when the set of worktrees changed; the sidebar (or
+  // another window) says when the selected one did.
+  useEffect(() => {
+    const check = () => {
+      useEditor.getState().checkRoots();
+    };
+    const stops = [subscribe(check, "worktrees"), subscribe(check, "connection")];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the selected worktree changing is the signal; the check reads the open files.
+  useEffect(() => {
+    useEditor.getState().checkRoots();
+  }, [worktree]);
+
+  // Paths of open files belong to the machine they were opened on.
+  useEffect(() => {
+    let url = getDaemon().url;
+    return onDaemonChange((target) => {
+      if (target.url === url) return;
+      url = target.url;
+      useEditor.getState().daemonChanged();
+    });
+  }, []);
+
+  const files = fileTabs(panes);
+  const file = focused?.kind === "editor" ? parseFileRef(focused.ref) : null;
+  const docId = file ? tabId(file.root, file.path) : null;
+
+  const cycle = (delta: -1 | 1) => {
+    const index = files.findIndex((entry) => entry.tab.id === focused?.id);
+    const next = files[(index + delta + files.length) % files.length];
+    if (next) useWorkspace.getState().activateTab(next.pane.id, next.tab.id);
+  };
+
+  const commands: Command[] = [
+    {
+      id: "editor.save",
+      title: "Save file",
+      group: "Editor",
+      shortcut: "Mod+S",
+      keywords: ["write"],
+      enabled: front && docId !== null,
+      run: async () => {
+        if (docId) await saveDoc(docId);
+      },
+    },
+    {
+      id: "editor.close",
+      title: "Close file",
+      group: "Editor",
+      shortcut: "Mod+W",
+      keywords: ["tab"],
+      enabled: front && focused?.kind === "editor",
+      run: () => {
+        const workspace = useWorkspace.getState();
+        const pane = focusedPane(workspace);
+        if (pane && focused) workspace.closeTab(pane.id, focused.id);
+      },
+    },
+    {
+      id: "editor.next",
+      title: "Next open file",
+      group: "Editor",
+      // With Shift held the key arrives as "}", not "]".
+      shortcut: "Mod+Shift+]",
+      keywords: ["tab", "switch"],
+      enabled: front && files.length > 1,
+      run: () => cycle(1),
+    },
+    {
+      id: "editor.previous",
+      title: "Previous open file",
+      group: "Editor",
+      shortcut: "Mod+Shift+[",
+      keywords: ["tab", "switch"],
+      enabled: front && files.length > 1,
+      run: () => cycle(-1),
+    },
+    {
+      id: "editor.newFile",
+      title: "New file",
+      group: "Editor",
+      keywords: ["create", "add", "open"],
+      enabled: worktree !== null,
+      run: () => {
+        // An editor tab with no file asks for a path.
+        const workspace = useWorkspace.getState();
+        const blank = findTab(workspace, (tab) => tab.kind === "editor" && !parseFileRef(tab.ref));
+        if (blank) workspace.activateTab(blank.pane.id, blank.tab.id);
+        else workspace.openTab("editor", { fresh: true });
+      },
+    },
+    ...files.map(({ pane, tab }): Command => {
+      const { root, path } = parseFileRef(tab.ref) ?? { root: "", path: "" };
+      return {
+        id: `editor.show.${root}/${path}`,
+        // The path, not the name: several open files may share a name.
+        title: `Open file: ${path}`,
+        group: "Editor",
+        keywords: [root, "switch"],
+        run: () => {
+          useShell.getState().dismissWelcome();
+          useWorkspace.getState().activateTab(pane.id, tab.id);
+        },
+      };
+    }),
+  ];
+  useCommands(commands);
+
+  return null;
+}

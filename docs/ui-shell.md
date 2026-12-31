@@ -36,7 +36,7 @@ All paths are under `apps/desktop/src/`.
 │   └─ .sb-foot ×2                 Account, Settings (travel by transform)
 ├─ .env-region#tray > aside.env-tray   <EnvTray/>                    app/shell/EnvTray.tsx
 │       ├─ .env-tabs               tab row
-│       └─ .env-panel              the active tab's Body             features/environment
+│       └─ .env-panel > .env-page  one per tab, each tab's Body       features/environment
 └─ settings dialog, command palette, <Overlays/>, feature Backgrounds
 ```
 
@@ -77,11 +77,11 @@ stylesheet with its component, `mobile.css` last.
 | `repo` | `RepoRef \| null` | The open repository (`id`, `name`, `path`, `provisional?`). `null` = welcome. |
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the newest agent session, or null), `status` (`idle \| working \| needs \| done`), `main`. |
+| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
-| `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref? }`. |
+| `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref?, title?, sub? }` (`title` and `sub`: the name and second line a feature gave its tab, e.g. "Terminal 1" / "zsh"; saved with the layout). |
 | `focusedPane` | `string` | The pane keyboard commands act on. (Not in the spec's model; the prototype has it.) |
 | `trayTab` | `TrayTab` | `files \| agents \| changes`. |
 
@@ -92,15 +92,18 @@ stylesheet with its component, `mobile.css` last.
 | `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
-| `closeTab(paneId, tabId)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. |
+| `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. |
+| `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
-| `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). A source pane left empty is removed. The view is not remounted. |
+| `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). Within its pane the visible tab does not change; in another pane the moved tab shows. A source pane left empty is removed. The view is not remounted. |
 | `splitPane(targetPaneId, side, tabId)` | The tab leaves its pane and opens in a new pane on that side (`left \| right \| top \| bottom`) of the target. A pane's only tab cannot split its own pane. |
 | `setSplitRatio(splitId, ratio)` | Moves a divider; clamped to 0.2–0.8. |
+| `setTabDirty(tabId, dirty)` | Marks a tab as holding unsaved changes (`tab.dirty`): its close x shows a dot. Not remembered. |
 | `focusPane(paneId)` | |
 | `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
 | `setTrayTab(tab)` | |
-| `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. The daemon only reports running/ended, so **`needs` must be set by whoever knows an agent is waiting** (the approvals work). |
+| `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
+| `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
 | `syncDaemon(entries, sessions)` | Called by `useWorkspaceSync`; features do not call it. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayVisible`,
@@ -109,7 +112,8 @@ hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
 `needs`; returns a new array, so do not use it as a selector) and
 `tabWorkspace(state, tab)` (the workspace an agent tab shows: its `ws`, else
-the selected one). `forgetDaemon()` is called by the sync when the window
+the selected one) and `describeWorktree(path)` (repository and branch of a
+worktree in any listed repository; not reactive). `forgetDaemon()` is called by the sync when the window
 switches daemon; `resetWorkspace()` is for tests.
 
 From `model.ts`: types `Tab`, `Pane`, `TabKind`, `Layout`, `LayoutPreset`,
@@ -179,17 +183,17 @@ interface TabKindDef {
   label: string;                 // new-tab menu, default tab title
   Icon: ComponentType<{ size?: number }>;
   View: ComponentType<TabViewProps>;   // { tab, paneId, visible, focused }
-  Label?: ComponentType<TabLabelProps>; // { tab, active }: replaces icon + title in the tab
+  Label?: ComponentType<TabLabelProps>; // { tab, active }: replaces icon + title in the tab; may hold buttons
 }
 ```
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | Old Agents panel in a column (`.ag-placeholder`); `Label` shows status dot + provider id. |
-| `term` | `features/terminal/tab.tsx` | terminal PR | Whole `TerminalPanel` (its own inner tab bar). |
-| `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
-| `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
-| `editor` | `features/editor/tab.tsx` | editor PR | Whole `EditorPanel` (its own file tree + open files). Target: one tab per file, `ref` = repo-relative path, opened from the Files tab. |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the harness menu button on the tab in front. See docs/features/agents.md, "UI". |
+| `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
+| `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its host (`localhost:3000`) and `sub` its document title; all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
+| `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
+| `editor` | `features/editor/tab.tsx` | editor PR | **Real.** One tab per file; `ref` names the file (see "Editor tabs" below). No tree: that is the Files tab. |
 
 Facts a `View` can rely on:
 
@@ -212,6 +216,69 @@ The prototype's model — one pane tab per terminal / browser tab, listed in
 the sidebar — is the target: give each tab a `ref`, and render titles with
 `Label`.
 
+**Close guard.** A kind can be asked before one of its tabs closes:
+`setCloseGuard(kind, (tab, paneId) => boolean)` from `app/workspace/store.ts`
+(one guard per kind, set at module scope in the kind's `tab.tsx`). `closeTab`
+calls it wherever the close came from (the strip's ×, a command, another
+feature). Return `true` to let the tab close. Return `false` to keep it: the
+guard then asks the user itself (`confirm` from `app/overlays`) and, if they
+agree, calls `closeTab(paneId, tabId, true)`. `force` is only for that, and
+for closing a tab whose content is already gone. The editor uses it for files
+with unsaved changes.
+
+#### Editor tabs (`features/editor/`)
+
+One editor tab is one file. `ref` is `<root>\n<path>`: the root (the
+worktree's absolute path on the daemon's machine, no trailing slash; any
+folder works), a newline, and the path inside it, `/`-separated. Do not build
+it by hand; `features/editor/open.ts` (no editor code in it, cheap to import)
+has:
+
+```ts
+import { fileRef, openFile, openFileAt, parseFileRef } from "../editor/open";
+openFile(workspace.path, "src/app.tsx");   // focuses the file's tab, else opens one (optional 3rd arg: paneId)
+openFileAt("/abs/path/on/the/daemon.rs");   // inside the selected worktree: relative to it; else to its folder
+fileRef(root, path);                        // the ref, e.g. to find a file's tab
+parseFileRef(tab.ref);                      // { root, path } | null
+```
+
+`openFile` is `openTab("editor", { ref: fileRef(root, path) })` plus one
+thing: an editor tab with no file is used up. The `workspace:open-file` window
+event (docs/features/editor.md) still works and does the same, from any
+window. An editor tab with no `ref` (the new-tab menu, `openTab("editor")`)
+shows a path field that opens or creates a file in the selected worktree.
+
+The tab's label is the file name (plus the worktree's name for a file outside
+the selected one). While the file has unsaved changes the label's
+`.ed-tab[data-dirty="true"]` is set, and `editor.css` uses it to draw the
+prototype's dot over the strip's close button (`.st-tab:has(…) .st-tab-x`);
+if the strip's class names change, that rule has to follow. Closing such a
+tab asks first (the close guard). Open documents live in `useEditor`
+(`features/editor/store.ts`), keyed `tabId(root, path)`; a file's state
+(saved / edited / conflict) can be read there.
+
+#### Browser tabs (`features/browser/`)
+
+One browser tab is one page (docs/features/browser.md). Open one
+with `openTab("browser", { fresh: true })` (empty) or `openTab("browser", {
+ref: url })` (jumps to the tab already on that URL, else opens one); from
+another feature, dispatch `workspace:open-url` as before. The view keeps the
+tab in step with its page through `updateTab`: `ref` is the URL, `title` the
+host (`localhost:3000`) and `sub` the page's document title, which is what
+the sidebar's Browsers list shows. An empty tab has none of the three (its
+label reads "New tab").
+
+In the desktop app the page is a native webview floating over the view's
+`.tl-frame`, not DOM. The view hides it while something is drawn over that
+rectangle and follows the rectangle through layout animations
+(`features/browser/follow.ts`). It notices menus, dialogs and toasts by
+selector (`.ws-menu`, `.ov-toast`, `.ov-scrim`, `.palette`, `[role=menu]`,
+`[role=dialog]`, `[role=listbox]`, `[role=tooltip]`, `[popover]`) and anything
+else by asking the page what is on top at a grid of points. So: **an overlay
+over the stage must take pointer events or carry one of those roles**, or a
+browser page will cover it; and **a see-through layer over the stage must have
+`pointer-events: none`**, or browser pages under it stay hidden.
+
 To add a kind: add it to `TabKind`, `TAB_KINDS` and `KIND_FEATURE` in
 `model.ts`, write `features/<feature>/tab.tsx`, and list it in
 `tabKinds.ts`. The feature needs a `features/registry.ts` entry with
@@ -221,10 +288,37 @@ To add a kind: add it to `TabKind`, `TAB_KINDS` and `KIND_FEATURE` in
 
 `SidebarContents.tsx` (no props) + `sidebar.css`. Rendered inside
 `.sb-content`, which is always laid out at the tray's width and made `inert`
-while the sidebar is a pill. Now: Workspaces (branch, "harness · status",
-status dot, ⌘n hint; click selects), Terminals and Browsers (the open pane
-tabs of those kinds, and a + that calls `openTab`). Rows carry
-`style="--i: n"` for the staggered rise.
+while the sidebar is a pill. Every item carries `style="--i: n"` for the
+staggered rise.
+
+- **Workspaces**: one row per `workspaces[]` entry: branch, a subtitle
+  (`your checkout` for an idle main, else `<provider name> · working 2m |
+  needs you | done | idle`; names come from `/api/agents/providers`, asked for
+  once a workspace has a harness), the status dot (`data-status`), the Mod+n
+  hint. Click selects. A highlight (`li.sb-hl`) slides behind the selected
+  row. On hover or focus the dot and hint give way to **Reveal in Finder**
+  (only where `canReveal()`, `lib/native.ts`) and, except on main, **Close**:
+  `actions.ts` asks with `confirm`, deletes the worktree
+  (`removeWorktree`), asks once more before forcing when git refuses
+  (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
+  refreshes the list.
+- **Terminals**, **Browsers**: one row per open pane tab of that kind (click:
+  `activateTab`; `+`: `newTerminalTab()` for a terminal, `openTab("browser",
+  { fresh: true })` for a browser). The row of the tab in front in the focused
+  pane is lit (`.sb-active`, `aria-current`). A row shows the tab's `title`
+  and, quieter on the right, its `sub` (both kept by the tab's feature with
+  `updateTab`); a tab with no `title` yet shows the kind's `Label` (in
+  `span.sb-tab`), else its icon and `label`. There is no close button on these
+  rows (the prototype has none).
+- `rows.tsx`: `usePresence(items)` + `<Row>` keep a removed row in place
+  while it collapses (`.sb-leaving`, `ROW_MS`) and grow an added one in
+  (`.sb-entering`). The lists are keyed by repository, so switching
+  repositories does not animate every row; with no repository the last lists
+  stay mounted (hidden, inert) so they can fade as the tray shrinks.
+- `NewWorkspace.tsx`: the palette command **New workspace**
+  (`workspace.new`): a branch-name field where the palette was →
+  `createWorktree` → the new workspace is selected. The sidebar has no button
+  for it, as in the mocks.
 
 The sidebar owner also owns `app/shell/Sidebar.tsx` + `app/shell/sidebar.css`
 (the morphing box and the two footer buttons) if the box itself must change.
@@ -237,7 +331,7 @@ hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
 machine, so there is no native folder picker) with the known repositories
 under it.
 
-### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: approvals PR)
+### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: attention)
 
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
@@ -257,34 +351,123 @@ move through it, Escape and Tab close it and hand focus back to the switcher;
 it stays mounted for `MENU_LEAVE_MS` after closing (`.tb-closing`) to animate
 out. `/ branch` (`.tb-branch`, `.tb-on` while the sidebar is closed) is always
 in the DOM; a branch change while it shows fades the old name out and the new
-one in (`.tb-swap`). The bell shows the `attention` count only. There is no
-layout menu (the design dropped it).
+one in (`.tb-swap`). There is no layout menu (the design dropped it).
+
+### Needs attention: `features/attention/` (+ `features/topbar/Bell.tsx`)
+
+Prefix `at-`, styles in `features/attention/attention.css` (not in
+`topbar.css`).
+
+- `sync.ts`: `useAttentionSync()`, mounted by the bell (one per workspace
+  window, none in pop-outs). It is the window's one `watchChats`: it keeps
+  `useAttention` current, calls `useWorkspace.syncChats`, and raises a system
+  notification when a request appears that nobody is looking at.
+- `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
+  `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
+  permission request, all repositories, oldest first), `harnessName(id,
+  names?)`, `wants(item)`, `ago(at, now)`. **Pending requests have one source,
+  the daemon's chat sessions**: the chat's Allow / Deny card and the
+  Environment tray's Agents tab stay consistent with the bell by reading the
+  same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
+  of their own.
+- `AttentionList.tsx`: the popover's rows; `goToAgent(worktree)` selects that
+  workspace (opening its repository if needed) and brings its agent tab to the
+  front.
+- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
+  what needs your attention").
+
+The system notification goes through the notifications feature's
+`showNative` in the one window where `announcesNatively()` is true, so it is
+said once however many windows are open; see docs/features/notifications.md.
 
 ### Environment tray: `features/environment/` (owner: environment PR; one file per tab)
 
-`index.ts` exports `trayTabs: TrayTabDef[]` (`{ id, label, Body, Badge? }`);
-`FilesTab.tsx`, `AgentsTab.tsx`, `ChangesTab.tsx` are placeholders; `env.css`.
-`Body` is mounted only while its tab is selected. The container
-(`app/shell/EnvTray.tsx`, `app/shell/tray.css`: tray, tab row with the curved
-joins, `.env-panel`) belongs to the environment owner too.
+`index.ts` exports `trayTabs: TrayTabDef[]` (`{ id, label, Body, Badge? }`).
+Every `Body` stays mounted (so a page can slide out) and gets
+`{ active }`: true while its tab shows and the tray is on screen. The
+container (`app/shell/EnvTray.tsx`, `app/shell/tray.css`: tray, tab row,
+travelling indicator `.env-ind` with the curved joins, `.env-panel` whose
+height animates between tabs, `.env-page`s) belongs to the environment owner
+too, and mounts `useEnvFeed(shown)`.
 
-Files tab: open a file with `useWorkspace.getState().openTab("editor")` and
-the existing `workspace:open-file` event (see docs/features/editor.md).
+- `data.ts`: the `useEnv` store (`changes` by worktree path, `chats`,
+  `sessions`, `providers`) and its feed: `watchChats`, `/api/agents/sessions`
+  on `agents` events, and `/api/changes` for the selected worktree while the
+  tray shows (docs/features/changes.md says when). `agentRows(state,
+  worktree)` and `busyCount(rows)` are what the Agents tab and its badge show.
+- `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
+  listed when first opened, listed again when files appear or go), change dots
+  from `changeMarks` (amber; green for a new file; a folder's dot shows while
+  it is closed). A click calls `openFile(worktree, path)`:
+  `openTab("editor", { ref: path })` with the worktree-relative path, and the
+  `workspace:open-file` event with the absolute path for the editor panel
+  that still keeps its own open files (docs/features/editor.md). The row of
+  the file the editor in front shows (`tab.ref`) is marked.
+- `AgentsTab.tsx`: the selected workspace's chats (provider name, status dot,
+  "Needs you" / "Failed"), each with its sub-agents beneath and, while it
+  waits, what it asks for with Allow / Deny (`answerPermission`); then agents
+  run in a terminal as plain rows. A click shows the agent tab whose `ref` is
+  the session id, else the workspace's agent tab, else opens one. `AgentsBadge`
+  counts the agents working or waiting.
+- `ChangesTab.tsx`: see docs/features/changes.md.
+- `motion.tsx`: `Fold` (a block that animates its height), `useLingering`
+  (rows that stay for their fold when they leave), `Tick` (text that ticks
+  when it changes). `env.css` has the timing.
 
-### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` (owner: stage PR)
+### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` (owner: stage PR)
 
 Panes are absolutely positioned by `paneRects(tree)` in %, keyed by pane id
 (`data-pane`), with `data-edge-*`, `data-kind`, `.st-solo`, `.st-multi`,
-`.st-focused`, `.st-first-active`. One handle per split drags
-`setSplitRatio` (plain: no keyboard, no snap). The new-tab menu lists
-`tabKinds`.
+`.st-focused`, `.st-first-active`. A pane that lost its last tab stays for
+200ms as `.st-leaving` (inert, holding no views) while it fades.
 
-**Dragging tabs is not built.** The actions it needs are (`moveTab`,
-`splitPane`); the pointer drag, ghost and drop zones (`.st-ghost`, `.st-drop`
-in `design/prototype/js/stage.js`) are the stage owner's. Until then panes
-are split from the keyboard and the palette: `Mod+\` toggles side by side,
-"Move this tab to a new pane on the right / below", and "Layout: …" for the
-presets.
+The strip (`.st-strip > .st-tabs[role=tablist]`) holds one `.st-hl` (the
+highlight that slides under the active tab and joins it to the body), the
+tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
+
+```
+.st-tab[data-tab][data-kind]  (+ .st-active .st-first .st-dirty; data-leaving while it closes up)
+├─ div.st-tab-main[role=tab][tabindex=0]   the kind's Label, else icon + title
+└─ button.st-tab-btn.st-tab-x              "Close <title> tab"
+```
+
+`.st-tab-main` is a `div`, not a button, so a kind's `Label` may hold
+buttons of its own (the agent tab's harness menu): a press on any `button`,
+`a`, `input` or `[role=menu]` inside a tab neither drags it nor is swallowed.
+Without a `Label` the title is `tab.title`, else the file name of an editor
+tab's `ref`, else the kind's `label`. `tab.dirty` (set with
+`setTabDirty(tabId, dirty)`, not remembered) shows a dot in place of the
+close x. Enter/Space show a tab, Left/Right move between tabs.
+
+The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
+keys, Escape): the kinds of `tabKinds`, Agent first. Agent opens an agent for
+a workspace that is not on screen yet; Terminal and Editor always open a new
+tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
+because their panels are still shared. **A kind that becomes one-thing-per-tab
+adds itself to `PER_TAB` in `TabStrip.tsx`.**
+
+Dragging a tab (`tabDrag.ts`, after 5px of travel; Escape cancels): along a
+strip reorders it (`moveTab` with an index; the pane keeps showing the tab it
+showed), onto another pane's strip or the middle of its body moves it, onto
+the outer 28% of a body splits that pane on that side (`splitPane`). While
+it lasts the stage has `.st-dnd` (views take no pointer events), a copy of
+the tab (`.st-ghost`) follows the pointer, `.st-drop` shows the body zone and
+the strip's tabs part around `.st-mark`. The decisions are pure functions in
+`stageGeometry.ts` (`hitTest`, `stripIndex`, `zoneBox`, `stripGap`,
+`applyDrop`, `dragRatio`, `keepLeaving`); the pointer layer only measures
+and draws, and sets nothing on a tab but inline styles and `data-*`
+(`data-src`, `data-anim`, `data-shift`). No view is remounted by any of it
+(`Stage.test.tsx` proves it).
+
+One handle per split (`button.st-handle[data-axis]`, 4×44 / 44×4) drags
+`setSplitRatio` by the pointer's travel and moves by 0.02 with the arrow
+keys along its axis; ratios clamp to 0.2–0.8. Everything draggable also has
+a keyboard path: `Mod+\` toggles side by side, "Move this tab to a new pane
+on the right / below", "Layout: …" for the presets.
+
+Scripted motion (tabs growing in and out, the ghost's landing, the
+highlight following a tab) is skipped under `prefers-reduced-motion` and
+where the engine has no Web Animations (jsdom): then nothing lingers.
 
 ### Overlays: `app/overlays/` (shared)
 
@@ -317,15 +500,16 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | Prototype | Prefix | App files | Animations done | Left for the owner |
 |---|---|---|---|---|
 | `core.js`, `base.css` | `ws-` | `app/workspace/*`, `app/tokens.css`, `app/shell.css`, `app/App.tsx` | Reduced-motion rule; `ws-*` keyframes | — (no agent simulation: real data) |
-| `sidebar.*` | `sb-` | `app/shell/Sidebar.tsx`, `app/shell/sidebar.css`, `features/sidebar/*`, `features/welcome/*` (`wl-`) | Pill ⇄ tray grow; footer buttons travel; rows rise in staggered; welcome fades/scales out; status dot pulse | Sliding selection highlight (`.sb-hl`); row enter/leave collapse; hover actions (Reveal, Close) |
-| `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label ⇄ switcher cross-slide; repo-only controls fade/slide in; `/ branch` slides in and out; branch name swap; repository menu opens and closes | Bell shake, badge pop; attention popover |
+| `sidebar.*` | `sb-` | `app/shell/Sidebar.tsx`, `app/shell/sidebar.css`, `features/sidebar/*`, `features/welcome/*` (`wl-`) | Pill ⇄ tray grow; footer buttons travel; rows rise in staggered (also on first open, via `@starting-style`); welcome fades/scales out; status dot pulse; sliding selection highlight (`.sb-hl`), glued to its row while others collapse; row enter/leave collapse; hover actions slide in over the dot and hint | — |
+| `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label ⇄ switcher cross-slide; repo-only controls fade/slide in; `/ branch` slides in and out; branch name swap; repository menu opens and closes | — (bell shake, badge pop, attention popover and its collapsing rows: `features/attention`, prefix `at-`) |
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast enter and collapse out; modal and scrim in and out | — |
-| `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
-| `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
-| `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
-| `tools.*` | `tl-` | `features/terminal/tab.tsx`, `features/browser/tab.tsx` | — | All |
-| `editor.*` | `ed-` | `features/editor/tab.tsx` | — | All |
-| `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
+| `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles, fade in and fade out; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray; sliding tab highlight with the curved joins; tabs grow in and out; tab drag (lift, ghost, drop zones, strip gap and marker, landing); handle hover/drag/keyboard | A closed tab's view fading out (`.st-gone`): the view unmounts with its tab |
+| `agent.*` | `ag-` | `features/agents/tab.tsx`, `AgentView.tsx`, `Transcript.tsx`, `HarnessMenu.tsx`, `TerminalAgent.tsx`, `Markdown.tsx`, `agentData.ts`, `agent.css`; pills: `features/statusline` | Rows rise in; verb swap; live dot and ellipsis; thinking dots; approval card collapsing to its summary; chat fading in when the tab moves to another workspace; send ⇄ stop; selector tab folding away with a tab strip; harness menu in and out; foot clearing the sidebar pill | The old chat fading out under the new one (it is replaced at once); an attach button (the chat API takes text only) |
+| `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
+| `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
+| `tools.*` (browser) | `tl-` | `features/browser/*` (`BrowserView.tsx`, `browser.css`) | View fades in; loading bar (`tl-load`, as transitions: a real load has no fixed length); page rises in (`tl-page`) and dims while loading (both iframe mode only: a native webview is not DOM); reload icon turns (`tl-rot`); address row focus ring | The "Reloaded" chip (needs a hot-reload signal from a dev server) |
+| `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; tray / pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
+| `diagrams.*` | `dg-` | `features/diagrams/*` (`diagrams.css`) | List rows (rise in, collapse out, rename shake, hover actions); narrow list slides over; save word fades between states; banner slides down; title and canvas fade on switching; menus pop | The stand-in canvas itself (shapes scaling in, `dg-in`'s scale): the canvas is Excalidraw, which only fades in |
 
 ## Commands and keys
 
@@ -344,11 +528,12 @@ tab`, `Move this tab to a new pane on the right / below`
   worktree) is now a settings page (`features/worktrees`, `area:
   "settings"`): Settings → Worktrees. Its commands (`New worktree`, `Add
   repository`…) exist only while that page is open, and its `Mod+O` then
-  doubles with the shell's. The sidebar PR's Reveal (`lib/native.ts`,
+  doubles with the shell's. The sidebar's Reveal (`lib/native.ts`,
   docs/features/native.md) / Close workspace replaces the removal part;
-  creating a worktree has no place in the mocks.
-- The old sidebar's **Agents** panel is the placeholder agent tab. Its `New
-  agent` command still calls `revealSidebar()`, which now only opens the tray.
+  creating one is the palette's "New workspace" (the mocks have no button).
+- The old sidebar's **Agents** panel (terminal agents: start with a prompt,
+  show, stop, remove; providers) is a settings page, Settings → Terminal agents, and
+  still the `?view=agents` pop-out. Its commands exist while it is mounted.
 - The old main tab row (Terminal, Editor, Browser, Diagrams) is gone: each is
   a tab kind. "Open … in a new window / as a widget" remain palette commands.
 - The daemon status is a dot in the top bar; it says "Connecting" / "Daemon
@@ -357,9 +542,7 @@ tab`, `Move this tab to a new pane on the right / below`
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.
-- Placeholders: the agent view, all three Environment bodies, the bell, the
-  Terminals/Browsers sidebar lists, static (non-sliding) tab highlights, and
-  tab dragging (not built).
+- Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page
   (and `.st-view[aria-label][aria-hidden]`). Renaming one of them means fixing that file.

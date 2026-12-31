@@ -31,7 +31,9 @@
 /* ---------- panes ---------- */
 /* A pane's rect is a fraction of the stage (set inline in %). The gaps between
    panes and the 8/12/12 stage margin are the pane's own padding, so everything
-   glides when the layout or the solo state changes. */
+   glides when the layout or the solo state changes. A pane's strip is 40px
+   under the 8px top margin, so its body starts 88px from the window's top, in
+   line with the Environment tray's panel. */
 .st-pane {
   position: absolute;
   display: flex;
@@ -45,7 +47,9 @@
     top var(--med) var(--ease),
     width var(--med) var(--ease),
     height var(--med) var(--ease),
-    padding var(--med) var(--ease);
+    padding var(--med) var(--ease),
+    opacity var(--fast) ease,
+    transform var(--fast) ease;
 }
 
 .st-pane[data-edge-top] {
@@ -74,6 +78,19 @@
   padding: 0;
 }
 
+/* A pane that lost its last tab fades out where it was. */
+.st-pane.st-leaving {
+  z-index: 0;
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: none;
+}
+
+/* The pane whose new-tab menu is open rises over its neighbours. */
+.st-pane:has(> .st-menu) {
+  z-index: 4;
+}
+
 @keyframes st-pane-in {
   from {
     opacity: 0;
@@ -82,11 +99,16 @@
 }
 
 /* ---------- tab strip ---------- */
+/* The row of tabs is anchored to the strip's bottom edge, so it rises with
+   the strip when a pane goes from solo to tabbed. */
 .st-strip {
   position: relative;
-  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
   flex: none;
   height: 40px;
+  overflow: hidden;
   transition:
     height var(--med) var(--ease),
     opacity var(--med) var(--ease),
@@ -97,12 +119,12 @@
 .st-solo > .st-strip {
   height: 0;
   opacity: 0;
-  overflow: hidden;
   visibility: hidden;
   pointer-events: none;
   transition:
     height var(--med) var(--ease),
     opacity var(--fast) ease,
+    padding-right var(--med) var(--ease),
     visibility 0s var(--med);
 }
 
@@ -112,9 +134,54 @@
 }
 
 .st-tabs {
+  position: relative;
   display: flex;
   align-items: flex-end;
+  flex: none;
+  min-width: 0;
   height: 40px;
+}
+
+/* The sliding highlight that joins the active tab to the body, with its two
+   curved corner pieces. */
+.st-hl {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  height: 30px;
+  border-radius: 10px 10px 0 0;
+  background: var(--surf);
+  pointer-events: none;
+  transition:
+    left var(--med) var(--ease),
+    width var(--med) var(--ease),
+    opacity var(--fast) ease;
+}
+
+.st-hl::before,
+.st-hl::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  transition: opacity var(--fast) ease;
+}
+
+.st-hl::before {
+  left: -10px;
+  background: radial-gradient(circle at 0 0, transparent 10px, var(--surf) 10.5px);
+}
+
+.st-hl::after {
+  right: -10px;
+  background: radial-gradient(circle at 100% 0, transparent 10px, var(--surf) 10.5px);
+}
+
+/* The first tab sits flush with the body's square top-left corner. */
+.st-first-active .st-hl::before {
+  opacity: 0;
 }
 
 .st-tab {
@@ -130,9 +197,13 @@
   color: var(--text-muted);
   font-size: 12px;
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
   transition:
     background-color var(--fast) ease,
-    color var(--fast) ease;
+    color var(--fast) ease,
+    transform var(--fast) var(--ease);
 }
 
 .st-tab:hover {
@@ -140,14 +211,13 @@
   color: var(--text-soft);
 }
 
-/* The active tab joins the body below it with two curved corner pieces. */
 .st-tab.st-active {
   gap: 8px;
   height: 30px;
   margin: 0 0 0 8px;
   padding: 0 10px 0 14px;
   border-radius: 10px 10px 0 0;
-  background: var(--surf);
+  background: none;
   color: var(--text-soft);
   font-weight: 500;
 }
@@ -156,35 +226,23 @@
   margin-left: 0;
 }
 
-.st-tab.st-active::before,
-.st-tab.st-active::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  width: 10px;
-  height: 10px;
-}
-
-.st-tab.st-active::before {
-  left: -10px;
-  background: radial-gradient(circle at 0 0, transparent 10px, var(--surf) 10.5px);
-}
-
-.st-tab.st-active::after {
-  right: -10px;
-  background: radial-gradient(circle at 100% 0, transparent 10px, var(--surf) 10.5px);
-}
-
-.st-tab.st-active.st-first::before {
-  display: none;
-}
-
 .st-focused .st-tab.st-active {
   color: var(--text);
 }
 
 .st-pane:not(.st-multi) .st-tab.st-active {
   color: var(--text);
+}
+
+/* Growing in or out, or lifted by a drag: clipped, and free to get narrower than a tab. */
+.st-tab[data-anim] {
+  overflow: hidden;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.st-tab[data-leaving] {
+  pointer-events: none;
 }
 
 .st-tab-main {
@@ -199,6 +257,12 @@
   background: none;
   color: inherit;
   font: inherit;
+  cursor: default;
+}
+
+.st-tab-main:focus-visible {
+  outline-offset: -2px;
+  border-radius: 6px;
 }
 
 .st-tab-icon {
@@ -234,6 +298,7 @@
 }
 
 .st-tab-btn {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
@@ -247,15 +312,22 @@
   transition:
     background-color var(--fast) ease,
     color var(--fast) ease,
-    opacity var(--fast) ease;
+    opacity var(--fast) ease,
+    transform var(--fast) ease;
 }
 
-.st-tab-btn:hover {
+.st-tab-btn:hover,
+.st-tab-btn.st-open {
   background: var(--bg-active);
   color: var(--text);
 }
 
-/* Inactive tabs keep a compact shape: the close button floats over the end of the title on hover. */
+.st-tab-btn:active {
+  transform: scale(0.9);
+}
+
+/* Inactive tabs keep a compact shape: the close button floats over the end of
+   the title on hover. */
 .st-tab:not(.st-active) .st-tab-x {
   position: absolute;
   right: 3px;
@@ -270,14 +342,19 @@
   opacity: 1;
 }
 
-.st-add-wrap {
-  position: relative;
-  flex: none;
+.st-tab:not(.st-active) .st-tab-x:hover {
+  background: var(--bg-active);
+  box-shadow: -6px 0 6px var(--bg-hover);
+}
+
+.st-tab-x svg {
+  transition: opacity var(--fast) ease;
 }
 
 .st-add {
   display: grid;
   place-items: center;
+  flex: none;
   width: 24px;
   height: 24px;
   margin: 0 0 4px 4px;
@@ -288,13 +365,18 @@
   color: var(--text-faint);
   transition:
     background-color var(--fast) ease,
-    color var(--fast) ease;
+    color var(--fast) ease,
+    transform var(--fast) var(--ease);
 }
 
 .st-add:hover,
 .st-add.st-open {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.st-add:active {
+  transform: scale(0.94);
 }
 
 .st-add svg {
@@ -305,9 +387,8 @@
   transform: rotate(45deg);
 }
 
+/* Hangs from the pane, under the "+": the strip clips what is inside it. */
 .st-menu {
-  top: 30px;
-  left: 4px;
   z-index: 6;
   min-width: 200px;
   transform-origin: top left;
@@ -315,6 +396,58 @@
 
 .st-menu .ws-menu-item svg {
   color: var(--text-muted);
+}
+
+/* A tab with unsaved changes: a dot stands in for the close x until the tab is hovered. */
+.st-tab-dirty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  transform: scale(0.4);
+  pointer-events: none;
+  transition:
+    opacity var(--fast) ease,
+    transform var(--fast) var(--ease);
+}
+
+.st-tab.st-dirty .st-tab-dirty {
+  opacity: 1;
+  transform: none;
+}
+
+.st-tab.st-dirty .st-tab-x svg {
+  opacity: 0;
+}
+
+.st-tab.st-dirty:hover .st-tab-dirty,
+.st-tab.st-dirty .st-tab-x:focus-visible .st-tab-dirty {
+  opacity: 0;
+  transform: scale(0.4);
+}
+
+.st-tab.st-dirty:hover .st-tab-x svg,
+.st-tab.st-dirty .st-tab-x:focus-visible svg {
+  opacity: 1;
+}
+
+.st-tab.st-dirty:not(.st-active) {
+  padding-right: 24px;
+}
+
+.st-tab.st-dirty:not(.st-active) .st-tab-x {
+  opacity: 1;
+  background: none;
+  box-shadow: none;
+}
+
+.st-tab.st-dirty:not(.st-active):hover .st-tab-x {
+  background: var(--bg-hover);
 }
 
 /* ---------- pane body ---------- */
@@ -330,12 +463,14 @@
   overflow: hidden;
   transition:
     border-radius var(--med) var(--ease),
-    background-color var(--med) var(--ease);
+    background-color var(--med) var(--ease),
+    box-shadow var(--fast) ease;
 }
 
 .st-solo[data-kind="agent"] > .st-body {
   border-radius: 0;
   background: transparent;
+  overflow: visible;
 }
 
 .st-pane:not(.st-solo).st-first-active > .st-body {
@@ -425,16 +560,178 @@
   height: 4px;
 }
 
-.st-handle:hover::before {
+.st-handle:hover::before,
+.st-handle.st-active::before,
+.st-handle:focus-visible::before {
   background: var(--border-strong);
+}
+
+.st-handle[data-axis="x"]:hover::before,
+.st-handle[data-axis="x"].st-active::before {
+  height: 60px;
+}
+
+.st-handle[data-axis="y"]:hover::before,
+.st-handle[data-axis="y"].st-active::before {
+  width: 60px;
+}
+
+.st-handle:focus-visible {
+  outline: none;
+}
+
+.st-handle:focus-visible::before {
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 /* While a handle is dragged nothing glides. */
 .st-dragging .st-pane,
-.st-dragging .st-handle {
+.st-dragging .st-handle,
+.st-dragging .st-hl {
   transition: none;
 }
 
 .st-dragging {
   user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ---------- tab drag and drop ---------- */
+/* The dragged tab's own slot closes up; a ghost of it follows the pointer. */
+.st-tab[data-src] {
+  pointer-events: none;
+}
+
+.st-pane[data-src-active] .st-hl {
+  opacity: 0;
+}
+
+.st-dnd,
+.st-dnd * {
+  /* biome-ignore lint/complexity/noImportantStyles: every view under the drag keeps this cursor, whatever its own rules say */
+  cursor: grabbing !important;
+}
+
+.st-dnd .st-view,
+.st-dnd .st-handle {
+  pointer-events: none;
+}
+
+.st-dnd .st-tab:hover {
+  background: none;
+  color: var(--text-muted);
+}
+
+.st-dnd .st-tab.st-active:hover {
+  color: var(--text-soft);
+}
+
+/* Where the tab would go in a strip. */
+.st-mark {
+  position: absolute;
+  bottom: 7px;
+  left: 0;
+  width: 2px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleY(0.3);
+  pointer-events: none;
+  transition:
+    left var(--fast) var(--ease),
+    opacity var(--fast) ease,
+    transform var(--fast) var(--ease);
+}
+
+.st-mark[data-on] {
+  opacity: 1;
+  transform: none;
+}
+
+/* Where the tab would go in a body: a half to split, or all of it to move in. */
+.st-drop {
+  position: absolute;
+  z-index: 5;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow:
+    0 0 0 1px rgba(5, 4, 3, 0.55),
+    inset 0 0 0 1px rgba(5, 4, 3, 0.25);
+  opacity: 0;
+  transform: scale(0.97);
+  pointer-events: none;
+  transition:
+    left 200ms var(--ease),
+    top 200ms var(--ease),
+    width 200ms var(--ease),
+    height 200ms var(--ease),
+    opacity var(--fast) ease,
+    transform var(--fast) var(--ease);
+}
+
+.st-drop[data-on] {
+  opacity: 1;
+  transform: none;
+}
+
+.st-ghost {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 8;
+  width: max-content;
+  max-width: 240px;
+  height: 30px;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.st-ghost.st-gone {
+  opacity: 0;
+}
+
+.st-ghost-in {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  box-shadow: 0 14px 30px rgba(5, 4, 3, 0.55);
+  transform: rotate(-1.5deg) scale(1.04);
+  transform-origin: 30% 50%;
+  animation: st-lift var(--fast) var(--ease);
+  transition:
+    transform var(--med) var(--ease),
+    box-shadow var(--med) ease;
+}
+
+.st-ghost.st-landing .st-ghost-in {
+  transform: none;
+  box-shadow: 0 4px 10px rgba(5, 4, 3, 0.3);
+}
+
+/* The ghost carries the tab's label only: no close button, no menus. */
+.st-ghost-in button {
+  display: none;
+}
+
+.st-ghost-in .st-tab-main {
+  pointer-events: none;
+}
+
+@keyframes st-lift {
+  from {
+    transform: none;
+    box-shadow: none;
+  }
 }

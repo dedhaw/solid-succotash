@@ -185,9 +185,32 @@ From Rust: `core.changes.list(worktree)` and
   JSON the client mirrors.
 - `apps/desktop/src/features/environment/changes.test.ts`: the client.
 
+## The Changes tab
+
+`apps/desktop/src/features/environment/ChangesTab.tsx`, fed by
+`features/environment/data.ts` (`useEnvFeed`, mounted by the tray; the answer
+is kept per worktree in the `useEnv` store, which the Files tab's change dots
+read too).
+
+- "N files changed +A −R", then one row per file: name, folder, `+`/`−`
+  counts (`binary` instead for a file without counts; a deleted file's name is
+  struck through).
+- A click on a row folds its diff open under it (`fileDiff`, asked for when
+  the row opens and again when its counts change): the hunks without git's
+  header, added and removed lines coloured, the first 60 lines.
+  **Review changes** opens every row's diff, and closes them when all are open.
+- Refetching, while the tray is on screen: when it appears or the workspace
+  changes; 400 ms after `connection`/`open`, `worktrees`/`changed`,
+  `terminal`/`exited`, an `agents` event or an `agent_chat`/`session` event
+  for that worktree; when the window regains focus or becomes visible; and on
+  a timer, every 4 s while an agent is working or waiting in the worktree and
+  every 20 s otherwise (which is what catches an editor's save). Nothing is
+  asked while the tray is hidden.
+
 ## Not built yet
 
-- The Changes tab and the review view themselves.
+- A full-size review view: the diff is only shown in the tray.
+
 - No staged/unstaged split, and no comparison with anything but HEAD (a
   branch's changes against `main`, say).
 - No whole-worktree diff in one call: **Review changes** asks per file.

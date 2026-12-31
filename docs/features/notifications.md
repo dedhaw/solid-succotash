@@ -15,6 +15,15 @@ Slot name: `notify` in the daemon and core, `notifications` in the UI.
 | `external` | Someone called `POST /api/notify`. | Whatever the caller chose. |
 | `test` | The "Send test notification" button, `POST /api/notify/test`. | `info` |
 
+One more notification is raised by the app, not the daemon: **an agent started
+waiting for a person** (a chat session got a permission request). It is a
+system notification only, "<Harness> needs you" with the task and what is
+asked; it is not in the history and has no toast, because the bell in the top
+bar already lists it. It is skipped while the window is in front and showing
+that agent's workspace, for what was already waiting when the window opened,
+and when the "agents" setting is off; the "sound" setting applies. Code:
+`apps/desktop/src/features/attention/sync.ts`.
+
 An agent's terminal does not notify a second time. The daemon learns which
 terminals belong to agents from `agents` / `started` (`terminal_id`). Because
 a process can end before that event is published, a terminal's exit is held
@@ -117,6 +126,10 @@ device; permission to show system notifications belongs to each device.
   it. The panel says so there instead of "Allowed on this device."
 
 ## Limits worth knowing
+
+- "Needs you" is decided by the one window per device that raises system
+  notifications. If another window of the same device is in front showing
+  that workspace, it is announced anyway.
 
 - A notification is delivered to devices that are connected when it happens.
   A phone that is asleep or offline sees it in the history later; there is no

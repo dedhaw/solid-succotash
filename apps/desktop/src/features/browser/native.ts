@@ -83,3 +83,54 @@ export function errorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   return text.replace(/^browser: /, "");
 }
+
+// ---------- shared by every browser view in this window ----------
+
+/** What one view wants to hear about its own webview. */
+export interface ViewListeners {
+  onPage: (event: PageEvent) => void;
+  onTitle: (event: TitleEvent) => void;
+  onNewTab: (event: NewTabEvent) => void;
+}
+
+let queue: Promise<unknown> = Promise.resolve();
+const views = new Map<string, ViewListeners>();
+let stopListening: (() => void) | null = null;
+
+/**
+ * Runs a native command after every one asked for before it, whichever view
+ * asked: the webviews of one window are driven in the order the UI decided.
+ */
+export function runBrowser<T = unknown>(
+  action: BrowserAction,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  const result = queue.then(() => browserCmd<T>(action, args));
+  queue = result.catch(() => {});
+  return result;
+}
+
+/**
+ * Starts delivering webview `id`'s events to `listeners`. Returns a function
+ * that stops it. Call it before the view's first `runBrowser`: native webviews
+ * outlive a reload of the UI, so the first view to attach closes whatever an
+ * earlier page load left floating over the window.
+ */
+export function attachView(id: string, listeners: ViewListeners): () => void {
+  if (views.size === 0) {
+    runBrowser("close_all", { window: currentWindowLabel() }).catch(() => {});
+    stopListening = listenBrowser({
+      onPage: (event) => views.get(event.id)?.onPage(event),
+      onTitle: (event) => views.get(event.id)?.onTitle(event),
+      onNewTab: (event) => views.get(event.id)?.onNewTab(event),
+    });
+  }
+  views.set(id, listeners);
+  return () => {
+    if (views.get(id) === listeners) views.delete(id);
+    if (views.size === 0) {
+      stopListening?.();
+      stopListening = null;
+    }
+  };
+}

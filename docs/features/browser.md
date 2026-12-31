@@ -1,24 +1,68 @@
 # Browser
 
-A Browser tab in the main area for looking at what agents build: local dev
-servers mostly, sometimes docs or any other site. It has its own tabs, an
-address bar, back, forward and reload.
+Browser tabs in the panes, for looking at what agents build: local dev
+servers mostly, sometimes docs or any other site. **One pane tab is one
+page**: an address row (back, forward, reload, the address) over the page.
+Any number can be open, in any panes, side by side.
 
 There is no daemon or core part. The feature is UI
 (`apps/desktop/src/features/browser/`) plus one native command
 (`apps/desktop/src-tauri/src/features/browser.rs`).
 
+| File | What |
+|---|---|
+| `tab.tsx` | The `browser` tab kind: view and label, wired to the workspace store. |
+| `BrowserView.tsx`, `browser.css` | One page: the address row, the loading bar, the frame (classes `tl-…`, from the prototype's `tools` module). |
+| `Background.tsx` | Per workspace window: the tab commands and `workspace:open-url`. |
+| `Browser.tsx` | The pop-out window's panel (`?view=browser`): one page. |
+| `pages.ts` | A browser tab's address and name, worked out from the pane tab. |
+| `native.ts`, `follow.ts` | The native webviews: commands, events, keeping them in place. |
+| `url.ts` | Address rules. |
+
+## Tabs
+
+A browser tab is a pane tab of kind `browser` in the workspace store
+(docs/ui-shell.md). The view keeps three of the tab's fields in step with its
+page (`updateTab`): `ref` is the page's address, `title` its host
+(`localhost:3000`) and `sub` its document title. So:
+
+- the saved layout brings every browser tab back on its page;
+- the tab strip and the sidebar's Browsers list name the tab after the host
+  ("New tab" while empty), and the sidebar shows the document title beside it;
+- a `ref` that is not a full http(s) URL the browser may load (see Addresses)
+  is treated as no page (`browserTabUrl(tab)` in `pages.ts`).
+
+A new browser tab is empty, with the caret in its address row. Back and
+forward history is not saved: after a restart a tab has its page only.
+
 ## Opening a page from another feature
 
-Dispatch a window event and switch to the tab. Do not import this feature.
+Dispatch a window event. Do not import this feature.
 
 ```ts
 window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
-useShell.getState().setActiveMain("browser");
 ```
 
-The URL opens in a new browser tab. It goes through the same checks as the
-address bar; a refused URL opens an empty tab with the reason shown.
+The page opens in a browser tab in the focused pane, in front: the tab already
+on that URL if there is one, else an empty browser tab, else a new one. (So
+calling `useShell.getState().setActiveMain("browser")` as well, before or
+after, is harmless and no longer needed.) The URL goes through the same checks
+as the address row; a refused one opens nothing and the reason is shown as a
+toast. In a pop-out window the page opens in that window's one view, and a
+refused URL is explained in its address row.
+
+## Commands
+
+| Id | Keys | When |
+|---|---|---|
+| `browser.newTab` | | always: a new empty browser tab in the focused pane |
+| `browser.show.<tabId>` | | one per browser tab with a page |
+| `browser.nextTab`, `browser.previousTab` | `Mod+Shift+]`, `Mod+Shift+[` | a browser tab is focused and there is another |
+| `browser.closeTab` | `Mod+W` | a browser tab is focused (closes that pane tab) |
+| `browser.reload`, `browser.back`, `browser.forward` | `Mod+R`, `Mod+[`, `Mod+]` | the focused browser tab has a page |
+| `browser.focusAddress` | `Mod+L` | a browser tab is focused |
+
+The pop-out window has the last four only (no tabs there).
 
 ## Addresses
 
@@ -42,29 +86,44 @@ fallback). The two have matching tests.
 
 **In the desktop app** each browser tab is a native child webview
 (`Window::add_child`, Tauri's `unstable` feature) inside the window that holds
-the panel. A native webview is not part of the DOM: it floats above it. So the
-panel:
+the tab, named after the tab. A native webview is not part of the DOM: it
+floats above it, a plain rectangle. So each view (`BrowserView.tsx`):
 
-- sends the rectangle of its empty `.browser-view` element as the webview's
-  bounds, and again whenever a `ResizeObserver` or a window `resize` says it
-  moved;
-- hides the webview whenever the panel is not on screen: another main tab is
-  active (an ancestor has `hidden`), settings are open
-  (`useShell().settings !== null`), or the active browser tab has no page;
-- closes every `browser-*` webview in its window when it mounts and unmounts,
-  so reloading the UI leaves no orphan floating over the app.
+- sends the rectangle of its empty `.tl-frame` element as the webview's
+  bounds, and keeps it there. A `ResizeObserver` only sees sizes change, and
+  panes move without resizing (a split, a tab dragged to another pane, the
+  stage sliding as the sidebar opens), so `follow.ts` re-reads the rectangle
+  on every animation frame for a short while after anything that can move a
+  pane (a CSS transition or animation starting or ending, a window resize, a
+  key or pointer press, a drag), for as long as it keeps changing, and a few
+  times a second otherwise. Only the newest rectangle is sent while the
+  native side is still answering the last one;
+- hides the webview whenever the frame is not what the user sees there: its
+  tab is behind another or the welcome screen is up (`visible` is false),
+  settings or the command palette are open, the tab has no page, or the app
+  drew something over the frame. That last one is `isCovered` in `follow.ts`:
+  the rectangles of menus, dialogs and toasts (`.ws-menu`, `.ov-toast`,
+  `.ov-scrim`, `.palette`, `[role=menu|dialog|alertdialog|listbox|tooltip]`,
+  `[popover]`), and `document.elementFromPoint` at a 5 × 5 grid of points for
+  everything else. The page comes back when the overlay goes;
+- closes its webview when the tab closes. The first view to appear in a
+  window also closes every `browser-*` webview left in it, so reloading the
+  UI leaves no orphan floating over the app;
+- keeps its frame clear of the account pill while the sidebar is closed (the
+  pill floats over the stage's bottom-left corner, and the webview would
+  cover it), and has square corners.
 
 **Anywhere else** (`make dev-web`, mobile, or if the native side answers "not
-available on this platform") each tab is an
-`<iframe sandbox="allow-scripts allow-same-origin allow-forms allow-popups">`,
-with a note that some sites refuse to be framed. Back and forward then only
-cover addresses entered in the address bar, because a cross-origin frame does
+available on this platform") the page is an
+`<iframe sandbox="allow-scripts allow-same-origin allow-forms allow-popups">`.
+Some sites refuse to be framed and appear blank. Back and forward then only
+cover addresses entered in the address row, because a cross-origin frame does
 not report where it went.
 
 ## Native command
 
-`invoke("browser_cmd", { action, args })`. `id` is the tab id chosen by the UI
-(1-64 of `A-Z a-z 0-9 - _`); the webview's label is `browser-<id>`, so an id
+`invoke("browser_cmd", { action, args })`. `id` is chosen by the UI (the pane tab's id plus a
+per-window suffix; 1-64 of `A-Z a-z 0-9 - _`); the webview's label is `browser-<id>`, so an id
 can never address one of the app's own webviews. `bounds` is
 `{ x, y, width, height }` in logical (CSS) pixels relative to the window, i.e.
 what `getBoundingClientRect()` returns. Unknown actions, missing fields and
@@ -96,7 +155,7 @@ events, so they are not in the event contract table.
 |---|---|---|
 | `browser:page` | `{ id, url, loading }` | a page starts (`loading: true`) or finishes loading |
 | `browser:title` | `{ id, title }` | the document title changes |
-| `browser:new-tab` | `{ id, url }` | the page asked for a new window (`target="_blank"`, `window.open`). No native window is ever created; the UI opens a tab. |
+| `browser:new-tab` | `{ id, url }` | the page asked for a new window (`target="_blank"`, `window.open`). No native window is ever created; the UI opens a browser tab beside this one (a pop-out window goes there itself). |
 
 ## Security
 
@@ -142,15 +201,21 @@ cannot read the app's `localStorage`.
 
 ## Limits
 
-- Anything the app draws over the browser area while a page is showing (a
-  dropdown, a toast, a modal other than settings) is covered by the native
-  webview. A feature that needs to overlay the main area should say so; the
-  fix is to hide the webview while the overlay is open.
+- An overlay the app draws over a page is noticed within about a tenth of a
+  second when it follows a key or pointer press, and within about a third of a second
+  otherwise; until then the webview covers it. An overlay that takes no
+  pointer events and has none of the roles above is not noticed at all.
+- While a pane glides the webview trails it by a frame or so: every move is a
+  round trip to the native side.
 - A page that fails to load (server not running) shows WebKit's blank page;
-  the webview API reports no load errors. The loading line gives up after 20
+  the webview API reports no load errors. The loading bar gives up after 20
   seconds.
 - Back and Forward are always enabled in the app, since the webview does not
   report whether there is history.
+- A click inside a page goes to the webview, not to the app: it does not make
+  that pane the focused one, and while the page has the keyboard the app's
+  shortcuts do not fire.
 - No downloads, no find-in-page, no devtools button (in a debug build,
   right-click → Inspect Element works).
-- Browser tabs are not remembered across restarts.
+- Back/forward history and the pop-out window's page are not remembered
+  across restarts.
