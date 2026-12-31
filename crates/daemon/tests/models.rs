@@ -125,6 +125,63 @@ async fn an_invalid_config_is_refused_and_the_old_one_kept() {
     assert_eq!(send(&app, get).await.1, good);
 }
 
+/// A body the routes cannot parse gets the same `{ code, message }` answer as
+/// every other error, not axum's plain text (which `send` would panic on).
+#[tokio::test]
+async fn malformed_bodies_are_refused_in_the_usual_error_shape() {
+    let (app, _tmp) = app();
+    let raw = |method: &str, uri: &str, body: &'static str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // Not JSON at all.
+    let (status, body) = send(&app, raw("PUT", "/api/models/config", "nope")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+    assert!(!body["message"].as_str().unwrap().is_empty());
+
+    // JSON of the wrong shape: a command backend without its program.
+    let no_program = json!({
+        "speech_to_text": {
+            "backends": [{ "name": "a", "kind": "command", "args": ["{input}"] }]
+        }
+    });
+    let (status, body) = send(&app, json_request("PUT", "/api/models/config", no_program)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+    assert!(body["message"].as_str().unwrap().contains("program"));
+
+    // Nothing was saved.
+    let get = Request::get("/api/models/config")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&app, get).await.1["speech_to_text"]["backends"],
+        json!([])
+    );
+
+    let (status, body) = send(&app, raw("POST", "/api/models/test", "")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+
+    let (status, body) = send(&app, raw("POST", "/api/models/test", r#"{"task":"sing"}"#)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+
+    // No content type at all.
+    let bare = Request::post("/api/models/test")
+        .body(Body::from(r#"{"task":"speech_to_text"}"#))
+        .unwrap();
+    let (status, body) = send(&app, bare).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+}
+
 #[tokio::test]
 async fn transcribe_runs_the_selected_backend_on_the_raw_body() {
     let (app, tmp) = app();

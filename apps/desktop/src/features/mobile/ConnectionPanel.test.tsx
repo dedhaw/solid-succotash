@@ -33,6 +33,41 @@ describe("Connection panel", () => {
     expect(screen.queryByText(/secret/)).not.toBeInTheDocument();
   });
 
+  it("calls a daemon on this machine local, with no VPN advice, outside the desktop app", async () => {
+    // A browser tab (`make dev-web`) pointed at the daemon on the same machine.
+    setDaemon({ url: "http://127.0.0.1:7433" });
+    render(<ConnectionPanel />);
+    expect(fact("Kind")).toHaveTextContent("This machine (local daemon)");
+    // Wait until the panel knows there is no built-in daemon.
+    expect(await screen.findByText(/Disconnecting forgets this machine/)).toBeInTheDocument();
+    expect(screen.queryByText(/Another machine/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/VPN/)).not.toBeInTheDocument();
+  });
+
+  it.each(["http://localhost:7650", "http://[::1]:7433"])(
+    "treats %s as this machine too",
+    (url) => {
+      setDaemon({ url });
+      render(<ConnectionPanel />);
+      expect(fact("Kind")).toHaveTextContent("This machine (local daemon)");
+    },
+  );
+
+  it("keeps the VPN advice for a remote machine on a device with no daemon", async () => {
+    setDaemon({ url: DAEMON, token: "secret" });
+    render(<ConnectionPanel />);
+    expect(await screen.findByText(/Turn on your VPN/)).toBeInTheDocument();
+  });
+
+  it("says to start the daemon when the local one is not answering", async () => {
+    setDaemon({ url: "http://127.0.0.1:7433" });
+    useShell.setState({ daemonStatus: "offline" });
+    render(<ConnectionPanel />);
+    const panel = screen.getByRole("region", { name: "Connection" });
+    await waitFor(() => expect(panel).toHaveTextContent(/Start workspaced on this machine/));
+    expect(screen.queryByText(/VPN/)).not.toBeInTheDocument();
+  });
+
   it("follows the shell's connection status", () => {
     setDaemon({ url: DAEMON, token: "secret" });
     useShell.setState({ daemonStatus: "offline" });

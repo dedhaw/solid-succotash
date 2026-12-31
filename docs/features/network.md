@@ -33,6 +33,44 @@ devices are on the same mesh the remote machine appears under **On your
 network** with "Runs Workspace"; choose Connect and enter the token.
 Otherwise type its address into **Connect to an address**.
 
+Each row under **On your network** shows the machine's short name, the full
+name the mesh gives it (for example `build-box.example-net.ts.net`), its
+address and its OS, so two machines with look-alike names can be told apart.
+A machine that is online but where no Workspace daemon answered is marked
+"Workspace not found": the row says to start `workspaced` there, and
+connecting is only a quiet "Try anyway".
+
+## Which machine am I on?
+
+**Connected to** names the daemon in use:
+
+| Target | Shown as | Way back |
+|---|---|---|
+| The daemon built into the desktop app | "This Mac", "Built-in daemon" | none needed |
+| Another daemon, from the desktop app | its name and URL | "Back to this Mac" |
+| A loopback address (`127.x`, `localhost`, `[::1]`) from a browser tab or `make dev-web` | "Local daemon" and the URL | "Disconnect", if the address was chosen |
+| Another machine, from a browser tab or a phone | its name and URL | "Disconnect" |
+
+"Back to this Mac" appears only when the app really has a built-in daemon to
+go back to. Elsewhere "Disconnect" forgets the chosen address; nothing is
+offered when no address was chosen.
+
+## Typing an address
+
+The Machines panel and the connect screen read an address with the same
+function, `normaliseDaemonAddress` in `features/network/address.ts`:
+
+| Typed | Connects to |
+|---|---|
+| `my-mac`, `100.64.0.2` | `http://…:7433` (default port) |
+| `my-mac:8080`, `my-mac:80` | the port that was typed, including 80 |
+| `fd7a:115c:a1e0::1` | `http://[fd7a:115c:a1e0::1]:7433` |
+| `[fd7a:115c:a1e0::1]:9000` | `http://[fd7a:115c:a1e0::1]:9000` |
+| `http://my-mac`, `https://my-mac`, `https://my-mac:443` | the URL as written (port 80 or 443) |
+
+A user, password, query or fragment is refused, so a token cannot end up in
+the address.
+
 The daemon built into the desktop app listens on loopback with a random port,
 so it cannot be reached from another device. To use your Mac from your phone,
 run `workspaced` on the Mac as above.
@@ -73,7 +111,7 @@ All routes need the daemon token.
 | Route | Returns |
 |---|---|
 | `GET /api/network/providers` | `ProviderStatus[]`, always Tailscale, ZeroTier, NetBird in that order |
-| `GET /api/network/peers?probe=true&port=7433` | `{ providers, peers }`. `probe` and `port` are optional. With `probe`, each online peer with an address gets `workspace: ProbeResult` |
+| `GET /api/network/peers?probe=true&port=7433` | `{ providers, peers }`. `probe` and `port` are optional. With `probe`, each online peer with an address gets `workspace: ProbeResult`. A peer that carries one of this machine's own addresses (any provider's `self_addresses`) is left out |
 | `POST /api/network/probe` | Body `{ addresses: string[], port?: number }` → `{ results: ProbeResult[] }`, in the order given |
 | `GET /api/network/self` | `{ hostname, port, addresses: [{ provider, address, url, reachable }] }` |
 
@@ -103,5 +141,9 @@ The feature publishes no events.
   it to `Service::with_runner`, and add a `ProviderKind` variant.
 - Tests that need canned tool output build the service with
   `network::Service::with_runner(ctx, Arc::new(network::testing::FakeRunner::new().ok("tailscale status --json", json)))`.
+- UI: to read a typed daemon address use `normaliseDaemonAddress`, and to ask
+  whether a URL is this device use `isLoopbackUrl`, both in
+  `features/network/address.ts`. `address.testing.ts` holds the table every
+  caller's tests run.
 - UI: switching daemon goes through `setDaemon()` / `resetDaemon()` in
   `lib/daemon.ts`; listen with `onDaemonChange()`.

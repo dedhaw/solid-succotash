@@ -17,6 +17,10 @@ webview with its own JS state, talking to the same daemon.
 - A widget has a slim header: drag it by the header, close it with the ×,
   resize it from its edges. It reopens where you left it, at the size you left
   it.
+- On macOS, closing the main window (red button or Cmd+W) only hides it:
+  terminals and agents keep running, notifications keep arriving, and pop-outs
+  and widgets stay open. Click the Dock icon to bring it back. **Quit** (Cmd+Q)
+  is what stops the app and everything running in it.
 
 ## For other features
 
@@ -39,7 +43,8 @@ A panel does not need to do anything to be pop-out friendly, but note:
 - A pop-out window does **not** share JS state with the main window (it has
   its own `useShell` store). Anything that must be shared goes through the
   daemon.
-- `Background` components are not mounted in pop-out windows.
+- `Background` components are not mounted in pop-out windows. They live in
+  the main window, which on macOS stays alive (hidden) when the user closes it.
 - In a widget (`?widget=1`) the panel gets about 320×190 logical pixels by
   default, under a 28px header. A panel that wants a compact widget layout can
   check `new URLSearchParams(location.search).get("widget") === "1"` or style
@@ -84,6 +89,22 @@ URL says `widget=1`, and `windows.css` pads `.single.widget` to make room.
   position and size (logical pixels) to `<app data dir>/windows.json` shortly
   after it stops moving. On reopen the position is used only if it is still on
   an attached screen; the size is always used.
+
+## The main window
+
+`apps/desktop/src-tauri/src/lib.rs` decides what a close request does
+(`on_close`) and what a Dock icon click does (`reveal_main_on_reopen`).
+
+- **macOS**: a close request on `main` is cancelled and the window is hidden
+  (a fullscreen window leaves fullscreen first). Its webview keeps running. A
+  hidden window is still a window to the runtime, so closing the last pop-out
+  does not exit the app: it stays in the Dock with nothing on screen, like
+  other Mac apps. A Dock click shows and focuses `main` when it is hidden, or
+  when nothing is on screen. `focus` with `{ label: "main" }` also shows it.
+- **Windows and Linux**: unchanged. There is no Dock to come back from, so
+  `main` closes like any other window, and the app exits when its last window
+  closes.
+- Quit is never intercepted. It ends the process and the embedded daemon.
 
 ## Event
 

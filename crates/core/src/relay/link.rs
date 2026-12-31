@@ -25,7 +25,7 @@ use workspace_protocol::relay::{
     RelayToDaemon, REGISTER_PATH,
 };
 
-use super::{http_client, now_ms, Backoff, Inner};
+use super::{http_client, local, now_ms, Backoff, Inner};
 
 /// How often the daemon pings the relay, and how long it tolerates silence.
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -267,12 +267,27 @@ async fn serve(socket: Socket, params: &Params) -> &'static str {
     }
 }
 
-/// Replays one forwarded request against the local daemon.
+const NO_ANSWER_IN_TIME: &str = "the daemon did not answer in time";
+
+/// Why a replayed request has no answer from the daemon, for the caller. Only
+/// a failed connection means the daemon's port could not be reached.
+fn describe_failure(failure: &local::Failure) -> &'static str {
+    match failure {
+        local::Failure::Connect => "the daemon could not reach its own HTTP port",
+        local::Failure::InvalidRequest => "the forwarded request is not valid HTTP",
+        local::Failure::Closed => "the daemon closed the connection without answering",
+        local::Failure::Malformed => "the daemon's response could not be read",
+        local::Failure::TooLarge => "the response is larger than the relay's body limit",
+    }
+}
+
+/// Replays one forwarded request against the local daemon. `limit` is the
+/// largest response body the relay takes.
 async fn replay(
     client: &reqwest::Client,
     local_url: &str,
     request: ForwardedRequest,
-    max_body_bytes: u64,
+    limit: u64,
 ) -> DaemonToRelay {
     let ForwardedRequest {
         id,
@@ -295,13 +310,38 @@ async fn replay(
         return fail(id, "the forwarded method is not valid");
     };
 
-    let mut outgoing = client
-        .request(method, format!("{local_url}{path}"))
-        .timeout(LOCAL_TIMEOUT);
-    for (name, value) in &headers {
-        if is_forwardable_header(name) {
-            outgoing = outgoing.header(name, value);
+    let headers: Vec<_> = headers
+        .into_iter()
+        .filter(|(name, _)| is_forwardable_header(name))
+        .collect();
+    let url = format!("{local_url}{path}");
+
+    // With a body, the daemon may answer and hang up before it has read all
+    // of it. `local::exchange` still gets that answer; a general HTTP client
+    // would report a failed send.
+    if !body.is_empty() {
+        if let Some(target) = local::Target::parse(&url) {
+            let exchange = local::exchange(&target, method.as_str(), &headers, &body, limit);
+            return match tokio::time::timeout(LOCAL_TIMEOUT, exchange).await {
+                Ok(Ok(answer)) => DaemonToRelay::Response(ForwardedResponse {
+                    id,
+                    status: answer.status,
+                    headers: answer
+                        .headers
+                        .into_iter()
+                        .filter(|(name, _)| is_forwardable_header(name))
+                        .collect(),
+                    body: answer.body,
+                }),
+                Ok(Err(failure)) => fail(id, describe_failure(&failure)),
+                Err(_) => fail(id, NO_ANSWER_IN_TIME),
+            };
         }
+    }
+
+    let mut outgoing = client.request(method, url).timeout(LOCAL_TIMEOUT);
+    for (name, value) in &headers {
+        outgoing = outgoing.header(name, value);
     }
     if !body.is_empty() {
         outgoing = outgoing.body(body);
@@ -310,9 +350,13 @@ async fn replay(
     let response = match outgoing.send().await {
         Ok(response) => response,
         Err(error) if error.is_builder() => {
-            return fail(id, "the forwarded request is not valid HTTP")
+            return fail(id, describe_failure(&local::Failure::InvalidRequest))
         }
-        Err(_) => return fail(id, "the daemon could not reach its own HTTP port"),
+        Err(error) if error.is_connect() => {
+            return fail(id, describe_failure(&local::Failure::Connect))
+        }
+        Err(error) if error.is_timeout() => return fail(id, NO_ANSWER_IN_TIME),
+        Err(_) => return fail(id, describe_failure(&local::Failure::Closed)),
     };
     let status = response.status().as_u16();
     let headers = response
@@ -321,17 +365,14 @@ async fn replay(
         .filter(|(name, _)| is_forwardable_header(name.as_str()))
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_string())))
         .collect();
-    if response
-        .content_length()
-        .is_some_and(|len| len > max_body_bytes)
-    {
-        return fail(id, "the response is larger than the relay's body limit");
+    if response.content_length().is_some_and(|len| len > limit) {
+        return fail(id, describe_failure(&local::Failure::TooLarge));
     }
     let Ok(body) = response.bytes().await else {
-        return fail(id, "the daemon's response could not be read");
+        return fail(id, describe_failure(&local::Failure::Malformed));
     };
-    if body.len() as u64 > max_body_bytes {
-        return fail(id, "the response is larger than the relay's body limit");
+    if body.len() as u64 > limit {
+        return fail(id, describe_failure(&local::Failure::TooLarge));
     }
     DaemonToRelay::Response(ForwardedResponse {
         id,

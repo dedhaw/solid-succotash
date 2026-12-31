@@ -1,18 +1,22 @@
-import { Plus, Trash2, X } from "lucide-react";
+import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useShell } from "../../app/store";
-import { DaemonError, onDaemonChange } from "../../lib/daemon";
+import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import {
+  type Activity,
+  activity,
   addRepo,
   agentsIn,
   createWorktree,
   listWorktrees,
+  NO_ACTIVITY,
   type Repo,
   type RepoWorktrees,
   removeRepo,
   removeWorktree,
-  runningAgents,
+  samePath,
+  terminalsIn,
   type Worktree,
 } from "./api";
 import "./worktrees.css";
@@ -37,6 +41,34 @@ function flagsOf(worktree: Worktree): string[] {
   if (worktree.locked) flags.push("locked");
   if (worktree.prunable) flags.push("missing");
   return flags;
+}
+
+/** Says what would be left without a directory, or null when nothing would. */
+function inUse(agents: number, terminals: number): string | null {
+  const parts: string[] = [];
+  if (agents > 0) parts.push(agents === 1 ? "1 agent" : `${agents} agents`);
+  if (terminals > 0) parts.push(terminals === 1 ? "1 terminal" : `${terminals} terminals`);
+  if (parts.length === 0) return null;
+  const several = agents + terminals > 1;
+  return `${parts.join(" and ")} ${several ? "are" : "is"} still running in it and will be left without a directory.`;
+}
+
+type Listed = "yes" | "no" | "unknown";
+
+/**
+ * Whether `path` is a worktree that `now` lists as a place to work. `before`
+ * is the list shown until now: it says which repository the path belonged to,
+ * so that a repository that cannot be read at the moment only makes the answer
+ * unknown for its own worktrees.
+ */
+function listed(path: string, now: RepoWorktrees[], before: RepoWorktrees[] | null): Listed {
+  const holds = (entry: RepoWorktrees) =>
+    entry.worktrees.some((worktree) => !worktree.prunable && samePath(worktree.path, path));
+  if (now.some(holds)) return "yes";
+  const owner = before?.find(holds)?.repo.id;
+  const unread = now.filter((entry) => entry.error !== null);
+  if (owner === undefined) return unread.length > 0 ? "unknown" : "no";
+  return unread.some((entry) => entry.repo.id === owner) ? "unknown" : "no";
 }
 
 function NewWorktreeForm({
@@ -98,7 +130,9 @@ function NewWorktreeForm({
         autoComplete="off"
         spellCheck={false}
       />
-      <p className="wt-hint">An existing branch is checked out; a new name creates a branch.</p>
+      <p className="wt-hint">
+        An existing branch, local or on the remote, is checked out; a new name creates a branch.
+      </p>
       {error ? (
         <p className="wt-error" role="alert">
           {error}
@@ -119,6 +153,7 @@ function NewWorktreeForm({
 /** Inline confirmation: sidebars are too narrow for a dialog to be pleasant. */
 function Confirm({
   question,
+  warning,
   confirmLabel,
   onConfirm,
   onCancel,
@@ -126,6 +161,8 @@ function Confirm({
   busy,
 }: {
   question: string;
+  /** Something the user should know before agreeing. */
+  warning?: string | null;
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
@@ -135,6 +172,7 @@ function Confirm({
   return (
     <fieldset className="wt-confirm">
       <legend>{question}</legend>
+      {warning ? <p className="wt-warning">{warning}</p> : null}
       {error ? (
         <p className="wt-error" role="alert">
           {error}
@@ -156,11 +194,14 @@ function WorktreeRow({
   worktree,
   active,
   agents,
+  terminals,
   onChanged,
 }: {
   worktree: Worktree;
   active: boolean;
   agents: number;
+  /** Running terminals in it that are not an agent's own. */
+  terminals: number;
   onChanged: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -243,6 +284,7 @@ function WorktreeRow({
               ? `Remove ${label} anyway? Uncommitted work in it will be lost.`
               : `Remove worktree ${label}? Its directory is deleted; the branch is kept.`
           }
+          warning={inUse(agents, terminals)}
           confirmLabel={busy ? "Removing…" : refused ? "Force remove" : "Remove"}
           onConfirm={remove}
           onCancel={cancel}
@@ -257,12 +299,12 @@ function WorktreeRow({
 function RepoSection({
   entry,
   activeWorktree,
-  agents,
+  running,
   onChanged,
 }: {
   entry: RepoWorktrees;
   activeWorktree: string | null;
-  agents: Record<string, number>;
+  running: Activity;
   onChanged: () => void;
 }) {
   const { repo, worktrees } = entry;
@@ -349,7 +391,8 @@ function RepoSection({
               key={worktree.path}
               worktree={worktree}
               active={worktree.path === activeWorktree}
-              agents={agentsIn(agents, worktree.path)}
+              agents={agentsIn(running.agents, worktree.path)}
+              terminals={terminalsIn(running.terminals, worktree.path)}
               onChanged={onChanged}
             />
           ))}
@@ -359,7 +402,7 @@ function RepoSection({
   );
 }
 
-function AddRepoForm({ onAdded }: { onAdded: () => void }) {
+function AddRepoForm({ onAdded, onRefresh }: { onAdded: () => void; onRefresh: () => void }) {
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -391,12 +434,21 @@ function AddRepoForm({ onAdded }: { onAdded: () => void }) {
           id={inputId}
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          placeholder="/path/to/repository"
+          placeholder="/path/to/repository or ~/…"
           autoComplete="off"
           spellCheck={false}
         />
         <button type="submit" className="wt-button" disabled={!path.trim() || busy}>
           {busy ? "Adding…" : "Add"}
+        </button>
+        <button
+          type="button"
+          className="icon-button wt-icon wt-refresh"
+          title="Refresh"
+          onClick={onRefresh}
+        >
+          <RefreshCw size={13} aria-hidden="true" />
+          <span className="sr-only">Refresh worktrees</span>
         </button>
       </div>
       {error ? (
@@ -413,56 +465,131 @@ export function WorktreesPanel() {
   const daemonStatus = useShell((state) => state.daemonStatus);
   const [repos, setRepos] = useState<RepoWorktrees[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [agents, setAgents] = useState<Record<string, number>>({});
+  const [running, setRunning] = useState<Activity>(NO_ACTIVITY);
   // Only the newest request may update the list, however the replies are ordered.
   const latest = useRef(0);
-  const latestAgents = useRef(0);
+  const latestActivity = useRef(0);
+  // A list request is in flight / something changed while it was.
+  const loading = useRef(false);
+  const again = useRef(false);
+  // The list on screen, and the daemon it came from.
+  const shown = useRef<RepoWorktrees[] | null>(null);
+  const shownFrom = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     const request = ++latest.current;
-    try {
-      const next = await listWorktrees();
-      if (request !== latest.current) return;
-      setRepos(Array.isArray(next) ? next : []);
-      setError(null);
-    } catch (failure) {
-      if (request !== latest.current) return;
-      setError(messageOf(failure));
-    }
+    loading.current = true;
+    do {
+      again.current = false;
+      const from = getDaemon().url;
+      try {
+        const next = await listWorktrees();
+        if (request !== latest.current) return;
+        const list = Array.isArray(next) ? next : [];
+        // A worktree can disappear without this panel doing it (another
+        // window, `git worktree remove` in a terminal): nothing may go on
+        // pointing at it. Only a list from the daemon the app has settled on
+        // counts, so a selection restored at startup survives until then.
+        const active = useShell.getState().activeWorktree;
+        if (
+          active !== null &&
+          useShell.getState().daemonStatus === "online" &&
+          listed(active, list, shown.current) === "no"
+        ) {
+          useShell.getState().setActiveWorktree(null);
+        }
+        shown.current = list;
+        shownFrom.current = from;
+        setRepos(list);
+        setError(null);
+      } catch (failure) {
+        if (request !== latest.current) return;
+        setError(messageOf(failure));
+      }
+    } while (again.current);
+    loading.current = false;
   }, []);
 
-  const loadAgents = useCallback(async () => {
-    const request = ++latestAgents.current;
-    const next = await runningAgents();
-    if (request === latestAgents.current) setAgents(next);
+  /**
+   * Reloads because something outside this panel may have changed the
+   * worktrees. Unlike `load`, never starts a second request beside one in
+   * flight: with `settle` it asks that one to go round again, since its reply
+   * may predate the change.
+   */
+  const refresh = useCallback(
+    (settle: boolean) => {
+      if (!loading.current) load();
+      else if (settle) again.current = true;
+    },
+    [load],
+  );
+
+  const loadActivity = useCallback(async () => {
+    const request = ++latestActivity.current;
+    const next = await activity();
+    if (request === latestActivity.current) setRunning(next);
   }, []);
 
   useEffect(() => {
     // Reload when the daemon comes (back) online, not on every failed ping.
     if (daemonStatus === "offline") return;
     load();
-    loadAgents();
-  }, [daemonStatus, load, loadAgents]);
+    loadActivity();
+  }, [daemonStatus, load, loadActivity]);
 
   useEffect(() => {
+    // Git is the source of truth and the daemon does not watch it: commits,
+    // edits and `git worktree add` in a terminal reach this list only by
+    // asking again. These are the moments something has probably changed.
+    const returned = () => {
+      if (document.visibilityState === "hidden") return;
+      if (useShell.getState().daemonStatus === "offline") return;
+      // Focus and visibility arrive together; one request answers both.
+      refresh(false);
+      loadActivity();
+    };
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+
     const stops = [
       subscribe(() => load(), "worktrees"),
-      subscribe(() => loadAgents(), "agents"),
-      onDaemonChange(() => {
-        // Another machine has other repositories.
+      subscribe((event) => {
+        loadActivity();
+        if (event.kind === "finished") refresh(true);
+      }, "agents"),
+      subscribe((event) => {
+        loadActivity();
+        if (event.kind === "exited") refresh(true);
+      }, "terminal"),
+      // Events sent while the stream was down are lost for good.
+      subscribe((event) => {
+        if (event.kind !== "open") return;
+        refresh(true);
+        loadActivity();
+      }, "connection"),
+      onDaemonChange((target) => {
+        // Another machine has other repositories, and the active worktree is
+        // a path on the machine whose list was showing.
+        if (shownFrom.current !== null && shownFrom.current !== target.url) {
+          useShell.getState().setActiveWorktree(null);
+        }
+        shown.current = null;
+        shownFrom.current = null;
         setRepos(null);
-        setAgents({});
+        setRunning(NO_ACTIVITY);
         load();
-        loadAgents();
+        loadActivity();
       }),
     ];
     return () => {
       // Replies still in flight belong to a panel that is gone.
       latest.current++;
-      latestAgents.current++;
+      latestActivity.current++;
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
       for (const stop of stops) stop();
     };
-  }, [load, loadAgents]);
+  }, [load, loadActivity, refresh]);
 
   return (
     <div className="wt">
@@ -490,14 +617,20 @@ export function WorktreesPanel() {
               key={entry.repo.id}
               entry={entry}
               activeWorktree={activeWorktree}
-              agents={agents}
+              running={running}
               onChanged={load}
             />
           ))}
         </ul>
       )}
 
-      <AddRepoForm onAdded={load} />
+      <AddRepoForm
+        onAdded={load}
+        onRefresh={() => {
+          load();
+          loadActivity();
+        }}
+      />
     </div>
   );
 }

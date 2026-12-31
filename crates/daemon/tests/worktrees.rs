@@ -390,6 +390,81 @@ async fn mistakes_and_git_refusals_are_readable_invalid_errors() {
 }
 
 #[tokio::test]
+async fn a_branch_only_the_remote_has_is_checked_out_and_tracked() {
+    let fx = Fixture::new();
+    let origin = fx.repo("origin");
+    git(&origin, &["checkout", "--quiet", "-b", "shared"]);
+    std::fs::write(origin.join("remote.txt"), "only on the remote\n").unwrap();
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "--quiet", "-m", "remote work"]);
+    git(&origin, &["checkout", "--quiet", "main"]);
+    let clone = fx.root.join("clone");
+    git(
+        &fx.root,
+        &[
+            "clone",
+            "--quiet",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let repo = fx.add_repo(&clone).await;
+
+    let created: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "shared" })),
+        )
+        .await;
+
+    assert_eq!(created.branch.as_deref(), Some("shared"));
+    // The remote's commit is checked out, not a new branch from main.
+    assert!(Path::new(&created.path).join("remote.txt").is_file());
+    let config = std::fs::read_to_string(clone.join(".git/config")).unwrap();
+    assert!(
+        config.contains("[branch \"shared\"]") && config.contains("merge = refs/heads/shared"),
+        "the new branch tracks origin/shared: {config}"
+    );
+}
+
+#[tokio::test]
+async fn a_tilde_path_means_the_daemon_users_home_directory() {
+    let fx = Fixture::new();
+    let name = "workspace-test-missing-3f9c1d7e";
+
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees/repos",
+            Some(json!({ "path": format!("~/{name}") })),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    // Expanded and then looked for, rather than refused as "not absolute".
+    assert!(
+        error.message.contains(name) && error.message.contains("is not a directory"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains('~'), "{}", error.message);
+
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees/repos",
+            Some(json!({ "path": "~someone/code" })),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert!(
+        error.message.contains("another user's"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
 async fn worktree_routes_require_the_token() {
     let fx = Fixture::new();
     let app = workspace_daemon::app(fx.core.clone(), Some("secret".into()));

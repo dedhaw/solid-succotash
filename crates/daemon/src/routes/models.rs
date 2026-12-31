@@ -8,7 +8,10 @@
 
 use axum::{
     body::Bytes,
-    extract::{rejection::BytesRejection, DefaultBodyLimit, Query, State},
+    extract::{
+        rejection::{BytesRejection, JsonRejection},
+        DefaultBodyLimit, Query, State,
+    },
     http::{header::CONTENT_TYPE, HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -54,15 +57,31 @@ fn failure(error: ModelError) -> ApiFailure {
     ApiFailure::new(status, error.code(), error.to_string())
 }
 
+/// Turns a body that is not the expected JSON into the daemon's usual error
+/// shape instead of axum's plain-text one.
+fn body<T>(parsed: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
+    match parsed {
+        Ok(Json(value)) => Ok(value),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(ApiFailure::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "request is too large",
+            ))
+        }
+        Err(rejection) => Err(ApiFailure::invalid(rejection.body_text())),
+    }
+}
+
 async fn get_config(State(core): State<AppState>) -> ApiResult<Json<ModelsConfig>> {
     Ok(Json(core.models.config().await?))
 }
 
 async fn put_config(
     State(core): State<AppState>,
-    Json(config): Json<ModelsConfig>,
+    parsed: Result<Json<ModelsConfig>, JsonRejection>,
 ) -> ApiResult<Json<ModelsConfig>> {
-    Ok(Json(core.models.set_config(config).await?))
+    Ok(Json(core.models.set_config(body(parsed)?).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,7 +120,8 @@ async fn transcribe(
 
 async fn test(
     State(core): State<AppState>,
-    Json(request): Json<TestRequest>,
+    parsed: Result<Json<TestRequest>, JsonRejection>,
 ) -> ApiResult<Json<TestResult>> {
+    let request = body(parsed)?;
     Ok(Json(core.models.test(request).await.map_err(failure)?))
 }
