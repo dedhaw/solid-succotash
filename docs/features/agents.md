@@ -145,6 +145,34 @@ Details worth knowing:
 - Sessions are saved in `<data dir>/agents/sessions.json` after every change
   and come back when the daemon starts again (next section).
 
+### Waiting for checks
+
+An agent that opened a pull request often waits for its checks and then
+merges it, for minutes, with a command in the background after its turn. So
+that this does not look like an agent that hangs or is done, a chat says it:
+`ChatSession.pull_step` is `{ kind, number? }` while the agent has such a
+command running (`chat/pull_step.rs`), whether a turn runs or not.
+
+- `checks`: `gh pr checks --watch`, `gh run watch`, or a command that sleeps
+  or loops (`sleep`, `until`, `while`, `watch`) and looks at a pull request or
+  a run (`gh pr checks`, `gh pr view`, `gh pr status`, `gh run view`,
+  `gh run list`). Also when it merges after the wait.
+- `merging`: `gh pr merge`.
+- `number` is the pull request's, when the command names it by number or by
+  the address of its page.
+- It is read from the newest running command of the chat, and is gone when
+  that ends or the agent does. A look that does not wait (`gh pr checks 12`)
+  is no step.
+- What it does not see: an agent that waits with no command running (it ended
+  its turn and is woken later), tools other than `gh`, and agents in a
+  terminal. Quotes are not followed, so a command that only names one of
+  these in a quoted text counts while it runs.
+- The app: a note beside the mode ("Waiting on checks of #532", "Merging
+  #532"; `pullStep.ts`), and the tab, the agent view's dot and the sidebar
+  show the chat as working also after the turn. The sidebar's line says
+  "waiting on checks" or "merging" in place of "working". A chat that needs
+  the person says that instead.
+
 ### Models
 
 `GET /models` answers one `ProviderModels` per provider that is **installed
@@ -1360,6 +1388,8 @@ chat was last saved:
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
       never_asks?,     // true: the person's own settings have the agent act without asking
       still_working?,  // true while a sub-agent goes on after the turn, and /interrupt ends it
+      pull_step?,      // { kind: "checks" | "merging", number? }: a command of the agent's waits
+                       // for a pull request's checks, or merges one (see "Waiting for checks")
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
       mcp_servers?,    // McpServer[]: of the running agent; absent when it has none
@@ -1677,7 +1707,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 | kind | payload | Means |
 |---|---|---|
 | `settings` | `ChatSettings` | How the daemon looks after chats was changed. Not about one chat: it has no `seq` |
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pull_step`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |

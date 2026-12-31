@@ -668,7 +668,7 @@ describe("a running chat", () => {
     await screen.findByText("Fix the redirect after login.");
     const checks = { kind: "checks" as const, number: 532 };
     act(() => emit("session", chat({ status: "done", pull_step: checks, seq: 9 })));
-    expect(screen.getByRole("status")).toHaveTextContent("Waiting on checks of #532");
+    expect(screen.getByText("Waiting on checks of #532")).toHaveAttribute("role", "status");
     // The turn is over, and the agent is not done: its command goes on.
     expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
     act(() => emit("session", chat({ status: "working", pull_step: { kind: "merging" }, seq: 10 })));
