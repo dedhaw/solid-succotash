@@ -1,5 +1,6 @@
 /** Edits to the markdown text must keep everything they were not asked to change. */
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, type StateCommand } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import {
@@ -28,6 +29,9 @@ function run(text: string, command: StateCommand) {
     selection: EditorSelection.single(a.length, c === undefined ? a.length : a.length + b.length),
     extensions: [markdown({ base: markdownLanguage, addKeymap: false })],
   });
+  // On a busy machine the first parse runs out of time, and commands work with what there is.
+  ensureSyntaxTree(state, state.doc.length, 10_000);
+  state = state.update({}).state;
   const handled = command({ state, dispatch: (transaction) => (state = transaction.state) });
   return { handled, text: state.doc.toString() };
 }
