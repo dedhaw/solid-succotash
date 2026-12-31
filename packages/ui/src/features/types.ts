@@ -22,6 +22,13 @@ export interface FeatureDef {
    * "Open <title> settings" command.
    */
   keywords?: string[];
+  /**
+   * Settings sections only: whether the section exists here at all (the
+   * Updates page is the Mac app's alone). `get` is cheap and synchronous;
+   * `subscribe` calls back when its answer may have changed. Without it the
+   * section is always there. Read it with `useFeaturesIn`.
+   */
+  available?: { get: () => boolean; subscribe: (changed: () => void) => () => void };
   Panel: ComponentType;
   /**
    * Mounted once for the life of each full workspace window, outside any

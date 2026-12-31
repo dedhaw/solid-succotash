@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Workspace",
-  "version": "0.1.0",
   "identifier": "app.workspace.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -29,7 +28,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,7 +40,22 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    },
+    "createUpdaterArtifacts": true,
+    "category": "DeveloperTool",
+    "shortDescription": "Coding agents, terminals and worktrees in one window.",
+    "copyright": "Copyright © 2026 dedhaw"
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/dedhaw/solid-succotash/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJERjNFQjEyMUE0NzBGMUIKUldRYkQwY2FFdXZ6dlkzTXloMFNyTkt6aUpOQWlscml2UDNXRU1YaVRFbG1pNjB2MTV3ZC9LQ2IK",
+      "requireSignedVersion": true
     }
   }
 }

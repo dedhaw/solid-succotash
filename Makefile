@@ -88,13 +88,13 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check-all: ci-guard fmt-check lint typecheck test-all test-desktop test-mobile ## Everything CI runs anywhere: slow tests and the app shells too
+check-all: ci-guard version-check fmt-check lint typecheck test-all test-desktop test-mobile ## Everything CI runs anywhere: slow tests and the app shells too
 
 ci-guard: ## Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 	@scripts/ci-guard.sh
 	@scripts/starts-guard.sh
 
-check: ci-guard fmt-check lint typecheck test build-web ## Everything CI runs on a pull request
+check: ci-guard version-check fmt-check lint typecheck test build-web ## Everything CI runs on a pull request
 
 # BDD: user journeys in a real browser against a real daemon, one microVM per
 # scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
@@ -110,6 +110,20 @@ bdd-publish: ## Publish the last BDD run to SageOx
 
 build: ## Build the Mac app into target/release/bundle
 	npm run tauri build
+
+# Releases of the Mac app. The runbook is docs/features/updates.md.
+.PHONY: version-check release release-publish release-bump
+version-check: ## Fail if the places that hold the app's version disagree
+	@scripts/version.sh check
+
+release: ## Build the Mac installer (.dmg) and the update files into target/release-artifacts
+	scripts/release.sh
+
+release-publish: ## Tag the version and publish the built release on GitHub (DRY_RUN=1 to only show what it would do)
+	scripts/release-publish.sh $(if $(DRY_RUN),--dry-run)
+
+release-bump: ## Set the app's version everywhere (make release-bump VERSION=0.0.1)
+	scripts/version.sh set $(VERSION)
 
 # Mobile. The phone app runs no daemon: it connects to one on your Mac or
 # server over your VPN. Setup and known gaps: docs/features/mobile.md.

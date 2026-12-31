@@ -79,7 +79,8 @@ Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `features/environment/changes.ts`), `statusline` (client:
 `features/statusline/api.ts`), `search` (no panel: a palette mode, see
 [features/search.md](features/search.md)), plus UI/native-only `browser`,
-`windows`, `mobile`, `diagrams`.
+`windows`, `mobile`, `diagrams`, `updates` (see
+[features/updates.md](features/updates.md), which is also the release runbook).
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,
 `Cargo.toml`, `package.json`) already wire every slot. A feature should not
@@ -205,6 +206,8 @@ Changes (POST and the like) are left alone: what became of them is not known.
   compiles what is for iOS alone.
 - `make check` runs everything CI runs on a pull request. `make check-all`
   adds the slow tests and the app shells: everything CI runs anywhere.
+- `make version-check` (`scripts/version.sh check`, part of both) fails if the
+  copies of the app's version disagree.
 - `make ci-guard` (`scripts/ci-guard.sh`) fails if a workflow runs a `cargo`
   or `npm` command that neither `make check` nor `make check-all` does. To add
   a CI step, add the command to a make target one of them reaches (and to the
