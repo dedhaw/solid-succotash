@@ -81,7 +81,7 @@ stylesheet with its component, `mobile.css` last.
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
-| `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref? }`. |
+| `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref?, title?, sub? }` (`title` and `sub`: the name and second line a feature gave its tab, e.g. "Terminal 1" / "zsh"; saved with the layout). |
 | `focusedPane` | `string` | The pane keyboard commands act on. (Not in the spec's model; the prototype has it.) |
 | `trayTab` | `TrayTab` | `files \| agents \| changes`. |
 
@@ -93,6 +93,7 @@ stylesheet with its component, `mobile.css` last.
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
 | `closeTab(paneId, tabId)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. |
+| `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
 | `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). A source pane left empty is removed. The view is not remounted. |
 | `splitPane(targetPaneId, side, tabId)` | The tab leaves its pane and opens in a new pane on that side (`left \| right \| top \| bottom`) of the target. A pane's only tab cannot split its own pane. |
@@ -184,7 +185,7 @@ interface TabKindDef {
 | Kind | File | Owner | Now |
 |---|---|---|---|
 | `agent` | `features/agents/tab.tsx` | agent / chat PR | Old Agents panel in a column (`.ag-placeholder`); `Label` shows status dot + provider id. |
-| `term` | `features/terminal/tab.tsx` | terminal PR | Whole `TerminalPanel` (its own inner tab bar). |
+| `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
 | `editor` | `features/editor/tab.tsx` | editor PR | Whole `EditorPanel` (its own file tree + open files). Target: one tab per file, `ref` = repo-relative path, opened from the Files tab. |
@@ -348,7 +349,8 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
-| `tools.*` | `tl-` | `features/terminal/tab.tsx`, `features/browser/tab.tsx` | — | All |
+| `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
+| `tools.*` (browser) | `tl-` | `features/browser/tab.tsx` | — | All |
 | `editor.*` | `ed-` | `features/editor/tab.tsx` | — | All |
 | `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
 
