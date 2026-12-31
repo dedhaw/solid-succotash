@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatItem, SubagentItem, ToolItem } from "./chat";
 import { runRows } from "./ToolRows";
 import { blocks } from "./tools";
@@ -29,7 +29,7 @@ const agent = (id: string, status: SubagentItem["status"]): SubagentItem => ({
 });
 
 /** Draws a transcript that is tool activity only. `over`: something came after it. */
-function show(items: ChatItem[], over = false) {
+function show(items: ChatItem[], over = false, onAgent?: (id: string) => void) {
   const block = blocks(items)[0];
   if (block?.type !== "run") throw new Error("expected a run");
   return render(
@@ -43,6 +43,7 @@ function show(items: ChatItem[], over = false) {
             Allowed {item.target}
           </div>
         ),
+        onAgent,
       })}
     </div>,
   );
@@ -210,5 +211,24 @@ describe("a sub-agent", () => {
     const group = document.querySelector(".ag-group-rows .ag-group") as HTMLElement;
     await user.click(within(group).getByRole("button"));
     expect(within(group).getByText("lib/session.ts")).toBeInTheDocument();
+  });
+
+  it("is a button that shows it, while it works and inside a fold", async () => {
+    const user = userEvent.setup();
+    const onAgent = vi.fn();
+    const { unmount } = show([agent("g", "running"), ...calls], false, onAgent);
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    expect(onAgent).toHaveBeenLastCalledWith("g");
+    unmount();
+
+    show([tool("x", { target: "npm test" }), agent("h", "done"), ...calls], true, onAgent);
+    await user.click(screen.getByRole("button", { name: /Ran 1 command, ran 1 agent/ }));
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    expect(onAgent).toHaveBeenLastCalledWith("h");
+  });
+
+  it("is a plain row when nothing can show it", () => {
+    show([agent("g", "running")]);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
+import { useSubagentView } from "../agents/subagent";
 import { diffLines } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
 import { agentRows, busyCount, resetEnv } from "./data";
@@ -90,6 +91,7 @@ beforeEach(() => {
   handlers.clear();
   calls.length = 0;
   resetWorkspace();
+  useSubagentView.setState({ open: {} });
   resetEnv();
   setDaemon({ url: "http://host:1", token: "secret" });
   routes = {
@@ -424,6 +426,16 @@ describe("Agents", () => {
     expect(agents.getByRole("button", { name: "codex, done" })).toBeInTheDocument();
     expect(agents.getAllByRole("button", { name: /Claude Code/ })).toHaveLength(2);
     expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
+
+    // A sub-agent is a button: it shows the sub-agent in the agent's tab.
+    await userEvent.click(subs.getByRole("button", { name: "test-runner, working" }));
+    expect(useSubagentView.getState().open).toEqual({ c1: "i2" });
+    const state = useWorkspace.getState();
+    expect(state.panes.flatMap((pane) => pane.tabs).some((tab) => tab.ref === "c1")).toBe(true);
+    expect(subs.getByRole("button", { name: "test-runner, working" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
 
     await userEvent.click(agents.getByRole("button", { name: "Sub-agents of Claude Code" }));
     expect(agents.getByRole("button", { name: "Sub-agents of Claude Code" })).toHaveAttribute(

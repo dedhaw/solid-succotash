@@ -201,7 +201,8 @@ async fn a_turn_streams_into_the_transcript_and_ends_done() {
             },
             &ChatItemBody::Assistant {
                 text: "Hello".into(),
-                streaming: false
+                streaming: false,
+                subagent: None,
             },
             &ChatItemBody::Result {
                 ok: true,
@@ -471,7 +472,8 @@ async fn interrupting_a_working_agent_ends_the_turn_and_keeps_the_session() {
         [
             &ChatItemBody::Assistant {
                 text: "Thinking".into(),
-                streaming: false
+                streaming: false,
+                subagent: None,
             },
             &ChatItemBody::Result {
                 ok: false,
@@ -499,7 +501,8 @@ async fn a_crash_mid_stream_fails_the_session_and_closes_what_was_open() {
         [
             &ChatItemBody::Assistant {
                 text: "Half an ans".into(),
-                streaming: false
+                streaming: false,
+                subagent: None,
             },
             &ChatItemBody::Tool {
                 tool: "Bash".into(),
@@ -546,7 +549,8 @@ async fn malformed_lines_are_skipped_and_the_turn_goes_on() {
             },
             &ChatItemBody::Assistant {
                 text: "Still here".into(),
-                streaming: false
+                streaming: false,
+                subagent: None,
             },
             &ChatItemBody::Result {
                 ok: true,
@@ -581,9 +585,16 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
         ChatItemBody::Subagent {
             name: "Explore".into(),
             description: Some("List the files".into()),
+            prompt: Some("List what is here".into()),
             status: ToolStatus::Done,
         }
     );
+    // What it said is kept with it, and is no part of the agent's own words.
+    assert!(bodies(&transcript).contains(&&ChatItemBody::Assistant {
+        text: "Looking around".into(),
+        streaming: false,
+        subagent: Some(summary.item_id.clone()),
+    }));
     assert!(bodies(&transcript).contains(&&ChatItemBody::Tool {
         tool: "Bash".into(),
         kind: ToolKind::Command,
@@ -1242,7 +1253,8 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
             },
             &ChatItemBody::Assistant {
                 text: "Carrying on".into(),
-                streaming: false
+                streaming: false,
+                subagent: None,
             },
             &ChatItemBody::Result {
                 ok: true,

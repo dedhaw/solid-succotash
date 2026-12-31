@@ -122,6 +122,14 @@ pub enum Update {
         key: String,
         name: String,
         description: Option<String>,
+        /// The task as the agent wrote it for the sub-agent.
+        prompt: Option<String>,
+    },
+    /// Something a sub-agent said. `parent` is the key of its
+    /// [`Update::Subagent`].
+    SubagentText {
+        parent: String,
+        text: String,
     },
     /// The agent started something that creates a git worktree: a shell
     /// command with `git worktree add`, or the harness's own worktree tool.
@@ -1178,6 +1186,7 @@ impl State {
                     let number = self.push(ChatItemBody::Assistant {
                         text,
                         streaming: true,
+                        subagent: None,
                     });
                     self.keys.insert(key, number);
                 }
@@ -1187,6 +1196,7 @@ impl State {
                     let ChatItemBody::Assistant {
                         text: whole,
                         streaming,
+                        ..
                     } = &mut self.items[index].body
                     else {
                         return;
@@ -1205,6 +1215,7 @@ impl State {
                         let number = self.push(ChatItemBody::Assistant {
                             text,
                             streaming: false,
+                            subagent: None,
                         });
                         self.keys.insert(key, number);
                     }
@@ -1233,6 +1244,7 @@ impl State {
                 key,
                 name,
                 description,
+                prompt,
             } => {
                 if self.keys.contains_key(&key) {
                     return;
@@ -1240,6 +1252,7 @@ impl State {
                 let number = self.push(ChatItemBody::Subagent {
                     name: name.clone(),
                     description: description.clone(),
+                    prompt,
                     status: ToolStatus::Running,
                 });
                 self.keys.insert(key, number);
@@ -1248,6 +1261,21 @@ impl State {
                     name,
                     description,
                     status: ToolStatus::Running,
+                });
+            }
+            Update::SubagentText { parent, text } => {
+                // Its item is no longer kept: nothing to show the text with.
+                let Some(index) = self.index_of_key(&parent) else {
+                    return;
+                };
+                if !matches!(self.items[index].body, ChatItemBody::Subagent { .. }) {
+                    return;
+                }
+                let subagent = Some(self.items[index].id.clone());
+                self.push(ChatItemBody::Assistant {
+                    text,
+                    streaming: false,
+                    subagent,
                 });
             }
             Update::MakesWorktree => self.worktree_call_at_ms = Some(now_ms()),

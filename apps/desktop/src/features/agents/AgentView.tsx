@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -73,6 +73,7 @@ import {
 } from "./commands";
 import { ModelMenu } from "./ModelMenu";
 import { SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { runningSession, TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { AgentModel, ProviderModels } from "./types";
@@ -265,7 +266,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** What the selector says: the model, or the harness when the model is its default. */
   const selected = modelId === null ? name : modelName(models, providerId, modelId);
 
-  const items = transcript?.items ?? [];
+  // What its sub-agents say is shown with each of them, not in the chat.
+  const every = transcript?.items;
+  const items = useMemo(() => mainItems(every ?? []), [every]);
+  /** The sub-agent on show in place of the chat, after a click on it. */
+  const subId = useSubagentView((state) => (chatId ? state.open[chatId] : undefined));
+  const sub = useMemo(() => (every && subId ? subagentView(every, subId) : null), [every, subId]);
   const userCount = useMemo(
     () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
     [items],
@@ -315,6 +321,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     (session?.status === "working" &&
       !(last?.type === "tool" && last.status === "running") &&
       !(last?.type === "assistant" && last.streaming && last.text !== ""));
+  /** A call of the sub-agent on show is running: its row says that it works. */
+  const subLast = sub?.items[sub.items.length - 1];
+  const subBusy = subLast?.type === "tool" && subLast.status === "running";
   const ended = session?.status === "done" || session?.status === "failed";
   const status =
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
@@ -376,6 +385,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
   const send = async (value: string): Promise<boolean> => {
     if (!worktree) return false;
+    // The message goes to the agent itself: back to where its answer comes.
+    if (session) closeSubagent(session.id);
     setError(null);
     setSent((count) => count + 1);
     try {
@@ -622,8 +633,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       data-visible={visible}
       data-mode={chatMode ? "chat" : "terminal"}
     >
-      <div className="ag-body">
+      <div className="ag-body" data-sub={sub ? "true" : undefined}>
         {chatMode ? (
+          // Stays under a sub-agent's view, so the reader comes back to the same place.
           <Transcript
             key={layer.count}
             paneId={paneId}
@@ -634,11 +646,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             thinking={thinking}
             error={error}
             harness={name}
-            visible={visible}
+            visible={visible && !sub}
             sent={sent}
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
             onAnswer={answer}
+            onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
           />
         ) : provider ? (
           <TerminalAgent
@@ -647,6 +660,44 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             worktree={worktree}
             visible={visible}
             focused={focused}
+          />
+        ) : null}
+        {chatMode && sub && session ? (
+          <Transcript
+            key={`${layer.count}:${sub.agent.id}`}
+            paneId={paneId}
+            label={`${sub.agent.name} sub-agent`}
+            head={
+              <div className="ag-subhead" data-status={sub.agent.status}>
+                <button
+                  type="button"
+                  className="ag-back"
+                  aria-label={`Back to ${name}`}
+                  onClick={() => closeSubagent(session.id)}
+                >
+                  <ChevronLeft size={14} aria-hidden="true" />
+                  <span>{name}</span>
+                </button>
+                <span className="ag-subhead-dot" aria-hidden="true" />
+                <span className="ag-subhead-name">{sub.agent.name}</span>
+                {sub.agent.description ? (
+                  <span className="ag-subhead-what" title={sub.agent.description}>
+                    {sub.agent.description}
+                  </span>
+                ) : null}
+              </div>
+            }
+            items={sub.items}
+            loaded
+            pending={null}
+            thinking={sub.agent.status === "running" && !subBusy}
+            error={null}
+            harness={name}
+            visible={visible}
+            sent={0}
+            entering
+            root={session.worktree ?? worktree}
+            onAnswer={answer}
           />
         ) : null}
       </div>

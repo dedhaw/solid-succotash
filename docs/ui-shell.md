@@ -561,7 +561,9 @@ too, and mounts `useEnvFeed(shown)`.
   that still keeps its own open files (docs/features/editor.md). The row of
   the file the editor in front shows (`tab.ref`) is marked.
 - `AgentsTab.tsx`: the selected workspace's chats (provider name, status dot,
-  "Needs you" / "Failed"), each with its sub-agents beneath and, while it
+  "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
+  it shows the agent's tab and that sub-agent in it, `showSubagent`,
+  docs/features/agents.md "A sub-agent's view") and, while it
   waits, what it asks for with Allow / Deny (`answerPermission`); then agents
   run in a terminal as plain rows. A click shows the agent tab whose `ref` is
   the session id, else the workspace's agent tab, else opens one. `AgentsBadge`

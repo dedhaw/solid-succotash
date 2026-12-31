@@ -86,8 +86,11 @@ async function refreshProviders(): Promise<void> {
 export type AgentStatus = "idle" | "working" | "needs" | "done" | "failed";
 
 export interface SubRow {
+  /** The `subagent` item of its chat's transcript. */
   id: string;
   name: string;
+  /** The short task description the agent gave it. */
+  description: string | null;
   status: "working" | "done";
 }
 
@@ -129,6 +132,7 @@ export function agentRows(
       subs: (chat.subagents ?? []).map((sub) => ({
         id: sub.item_id,
         name: sub.name,
+        description: sub.description ?? null,
         status: sub.status === "running" ? "working" : "done",
       })),
       pending: chat.pending?.[0] ?? null,

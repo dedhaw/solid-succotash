@@ -502,9 +502,9 @@ updated in place), `at_ms`, and `type` with these fields:
 | type | Fields | Notes |
 |---|---|---|
 | `user` | `text` | A message a person sent |
-| `assistant` | `text`, `streaming` | The agent's text. While `streaming` is true more arrives as `delta` events |
+| `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent` | One tool call |
-| `subagent` | `name`, `description`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore` |
+| `subagent` | `name`, `description`, `prompt`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
@@ -536,8 +536,14 @@ updated in place), `at_ms`, and `type` with these fields:
 - `added` and `removed` are line counts, set when an `edit` or `write` is
   `done` (a new file counts every line as added). Null otherwise.
 - `subagent` on a `tool` item is the `id` of the `subagent` item that made the
-  call; null when the agent itself made it. A sub-agent's own text is not in
-  the transcript, only its tool calls.
+  call; null when the agent itself made it.
+- `subagent` on an `assistant` item is the `id` of the `subagent` item that
+  said it; null (absent in a transcript saved before the field existed) when
+  the agent itself did. A sub-agent's text is no part of the conversation: a
+  client leaves it out of the chat and shows it with that sub-agent. It comes
+  whole, a block at a time (`streaming` is false, no `delta` events), and
+  only while the `subagent` item is still kept. `prompt` and each such text
+  are cut at 20000 characters.
 - Permission `status`: `pending`, `allowed`, `denied`, or `cancelled` (the
   agent withdrew the request: the turn was interrupted or the agent ended).
   A permission item follows the `tool` item it is about, with the same
@@ -663,8 +669,11 @@ What a Claude Code chat does and does not do:
   exposed. Context-window percentage and plan-usage percentage are not: the
   CLI prints token counts and rate-limit notices, but nothing here turns them
   into those two numbers yet.
-- **Sub-agents** are known by their type (`Explore`) and the task description
-  the agent gave them. A sub-agent sent to the background is expected to stay
+- **Sub-agents** are known by their type (`Explore`), the task description
+  the agent gave them and the task itself (the `prompt` of the `Agent` call).
+  What a sub-agent says is the `text` blocks of the `assistant` lines whose
+  `parent_tool_use_id` is its call; its `stream_event` lines are not read.
+  A sub-agent sent to the background is expected to stay
   `running` until the CLI reports its end; that path was not exercised.
 - **Carried on after a restart**, see [After a restart](#after-a-restart).
   Claude Code's own `session_id` is kept for that. Checked by running Claude
@@ -921,6 +930,23 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     rules while it works. Once it is over it folds with the calls around it
     as "ran 1 agent"; opened, its row is followed by its own folded calls.
     Calls that failed inside it count on every fold above them.
+  - A sub-agent's row is a button (`onAgent`), in a fold too: it shows the
+    sub-agent. See "A sub-agent's view" below.
+- **A sub-agent's view** (`subagent.ts`): a click on a sub-agent, on its row
+  in the transcript or in Environment > Agents, shows what it is doing in the
+  chat's agent tab. `showSubagent(chatId, itemId)` sets it, by chat
+  (`useSubagentView`); it is not saved. The view is a second `Transcript`
+  over the chat's own, made by `subagentView(items, id)`: the task (`prompt`,
+  else `description`) as a message, then the sub-agent's text, its calls and
+  the requests about them in the order they came, then "Done", or why it
+  did not finish. It follows the sub-agent live and has the thinking dots
+  while the sub-agent runs and no call of its is running. A bar that stays at
+  its top (`.ag-subhead`) has the way back ("‹ Claude Code") and the
+  sub-agent's status dot, type and description. The chat's transcript stays
+  mounted under it (`.ag-body[data-sub]` hides it), so going back is where
+  the reader was. The text bar stays the agent's: sending a message goes
+  back to the chat. `mainItems(items)` is the chat without what sub-agents
+  said. A sub-agent whose item the daemon no longer keeps shows the chat.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
   pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:

@@ -253,6 +253,12 @@ export interface TranscriptProps {
   /** The folder the agent works in: where the files its messages name are. */
   root?: string | null;
   onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
+  /** Shows a sub-agent: its rows are then buttons. */
+  onAgent?: (id: string) => void;
+  /** What the log is called, when it is not the chat itself. */
+  label?: string;
+  /** Stays at the top of the transcript while it scrolls. */
+  head?: ReactNode;
 }
 
 export function Transcript({
@@ -269,6 +275,9 @@ export function Transcript({
   entering,
   root = null,
   onAnswer,
+  onAgent,
+  label = "Chat",
+  head = null,
 }: TranscriptProps) {
   const scroller = useRef<HTMLDivElement>(null);
   /** The reader is at the end, so new content keeps it in view. */
@@ -368,7 +377,8 @@ export function Transcript({
       }}
     >
       {loading ? <Loader label="Loading conversation…" fill /> : null}
-      <div className="ag-chat" role="log" aria-live="polite" aria-label="Chat">
+      <div className="ag-chat" role="log" aria-live="polite" aria-label={label}>
+        {head}
         {blocks(arrange(items)).flatMap((block) =>
           block.type === "item"
             ? [row(block.item, isFresh(block.item.id), harness, onAnswer, root)]
@@ -378,6 +388,7 @@ export function Transcript({
                 active: block.active,
                 isFresh,
                 permission: (item, isNew) => row(item, isNew, harness, onAnswer, root),
+                onAgent,
               }),
         )}
         {pending !== null ? <div className="ag-msg ag-user ag-new">{pending}</div> : null}

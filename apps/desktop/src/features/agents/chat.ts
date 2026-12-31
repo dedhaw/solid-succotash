@@ -61,6 +61,11 @@ export interface AssistantItem extends ItemBase {
   text: string;
   /** True while more text is still arriving. */
   streaming: boolean;
+  /**
+   * Id of the `subagent` item that said this. Null or missing: the agent
+   * itself. Shown with that sub-agent, not in the conversation (`./subagent`).
+   */
+  subagent?: string | null;
 }
 
 export interface ToolItem extends ItemBase {
@@ -88,6 +93,8 @@ export interface SubagentItem extends ItemBase {
   /** The sub-agent's type as the provider names it, e.g. `Explore`. */
   name: string;
   description: string | null;
+  /** The task as the agent wrote it. Missing in a transcript saved by an older daemon. */
+  prompt?: string | null;
   status: ToolStatus;
 }
 

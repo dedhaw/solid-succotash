@@ -318,7 +318,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `hooks` | a start hook and a prompt hook each say something to the person, then as `hello` |
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
 /// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
-/// | `subagent` | starts an Explore sub-agent that runs `ls`, ends the turn |
+/// | `subagent` | starts an Explore sub-agent that says "Looking around" and runs `ls`, ends the turn |
 /// | `worktree` | runs `git worktree add ../wt-new -b feat/new`, ends the turn |
 /// | `swarm` | starts a sub-agent in a worktree of its own (`isolation: worktree`), ends the turn |
 /// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
@@ -428,8 +428,9 @@ while IFS= read -r line; do
           say '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"unexpected answer"}' ;;
       esac ;;
     *subagent*)
-      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore","description":"List the files","prompt":"..."}}]}}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore","description":"List the files","prompt":"List what is here"}}]}}'
       say '{"type":"system","subtype":"task_started","tool_use_id":"a1","subagent_type":"Explore"}'
+      say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"text","text":"Looking around"}]}}'
       say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"ls"}}]}}'
       say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"a.txt"}]}]},"tool_use_result":{"status":"completed","agentType":"Explore"}}'
