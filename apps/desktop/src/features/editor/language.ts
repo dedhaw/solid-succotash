@@ -32,6 +32,37 @@ const byExtension: Record<string, () => Extension> = {
   rs: rust,
 };
 
+/** What the header calls each language. */
+const LABELS: Record<string, string> = {
+  js: "JavaScript",
+  mjs: "JavaScript",
+  cjs: "JavaScript",
+  jsx: "JSX",
+  ts: "TypeScript",
+  mts: "TypeScript",
+  cts: "TypeScript",
+  tsx: "TSX",
+  json: "JSON",
+  jsonc: "JSON",
+  css: "CSS",
+  html: "HTML",
+  htm: "HTML",
+  svg: "SVG",
+  xml: "XML",
+  vue: "Vue",
+  md: "Markdown",
+  markdown: "Markdown",
+  mdx: "MDX",
+  py: "Python",
+  pyi: "Python",
+  rs: "Rust",
+};
+
+/** The name to show for a language key (`languageName`, `detectLanguage`). */
+export function languageLabel(key: string): string {
+  return LABELS[key] ?? key;
+}
+
 /** Name of the language used for a path, or null for plain text. */
 export function languageName(path: string): string | null {
   const name = path.split("/").pop() ?? "";
@@ -44,5 +75,10 @@ export function languageName(path: string): string | null {
 /** Syntax support for a path, chosen by file extension. Plain text if unknown. */
 export function languageFor(path: string): Extension {
   const key = languageName(path);
+  return (key && byExtension[key]?.()) || [];
+}
+
+/** Syntax support for a language key (a file extension). Plain text if null or unknown. */
+export function languageByName(key: string | null): Extension {
   return (key && byExtension[key]?.()) || [];
 }

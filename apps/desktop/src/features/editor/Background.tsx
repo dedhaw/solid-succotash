@@ -14,6 +14,8 @@ import { saveDoc } from "./EditorTab";
 import { openFileAt, parseFileRef } from "./open";
 import { filesMode, lineMode, setFrontFile } from "./quickOpen";
 import { tabId, useEditor } from "./store";
+import { SAVE_AS_SHORTCUT } from "./UntitledView";
+import { askSave } from "./untitled";
 
 /** Detail of the `workspace:open-file` window event. */
 interface OpenFileDetail {
@@ -81,6 +83,8 @@ export function EditorBackground() {
   const files = fileTabs(panes);
   const file = focused?.kind === "editor" ? parseFileRef(focused.ref) : null;
   const docId = file ? tabId(file.root, file.path) : null;
+  // An editor tab with no file yet: saving it asks where to.
+  const untitled = focused?.kind === "editor" && !file && worktree !== null ? focused.id : null;
 
   // "Go to file" and "Go to line" are modes of the command palette.
   usePaletteMode(filesMode);
@@ -104,9 +108,21 @@ export function EditorBackground() {
       group: "Editor",
       shortcut: "Mod+S",
       keywords: ["write"],
-      enabled: front && docId !== null,
+      enabled: front && (docId !== null || untitled !== null),
       run: async () => {
         if (docId) await saveDoc(docId);
+        else if (untitled) askSave(untitled);
+      },
+    },
+    {
+      id: "editor.saveAs",
+      title: "Save as…",
+      group: "Editor",
+      shortcut: SAVE_AS_SHORTCUT,
+      keywords: ["write", "new file", "untitled", "name"],
+      enabled: front && untitled !== null,
+      run: () => {
+        if (untitled) askSave(untitled);
       },
     },
     {
@@ -166,7 +182,7 @@ export function EditorBackground() {
       keywords: ["create", "add", "open"],
       enabled: worktree !== null,
       run: () => {
-        // An editor tab with no file asks for a path.
+        // An editor tab with no file: an untitled buffer, named when it is saved.
         const workspace = useWorkspace.getState();
         const blank = findTab(workspace, (tab) => tab.kind === "editor" && !parseFileRef(tab.ref));
         if (blank) workspace.activateTab(blank.pane.id, blank.tab.id);
