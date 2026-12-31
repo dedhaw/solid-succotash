@@ -8,6 +8,8 @@ import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
 import { useSubagentView } from "../agents/subagent";
+import type { Session } from "../agents/types";
+import { terminalAgent } from "../attention/testing";
 import { useReviewAgainst } from "../editor/open";
 import { diffLines, PEEK_LINES } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
@@ -912,13 +914,14 @@ describe("helpers", () => {
     const row = (status: ChatSession["status"]) =>
       agentRows(
         {
-          chats: [chat({ status, still_working: true, worktree: "/code/app" })],
+          chats: [chat({ status, still_working: true, unseen: true, worktree: "/code/app" })],
           sessions: [],
           providers: {},
         },
         { path: "/code/app" },
       );
     expect(row("done")[0]?.status).toBe("working");
+    expect(row("done")[0]?.unseen).toBeUndefined();
     expect(busyCount(row("done"))).toBe(1);
     expect(row("needs")[0]?.status).toBe("needs");
   });
@@ -951,6 +954,16 @@ describe("helpers", () => {
       ["term:s1", "codex", "working"],
     ]);
     expect(busyCount(rows)).toBe(2);
+  });
+
+  it("gives a terminal agent the status it reports itself", () => {
+    const statusOf = (session: Session) =>
+      agentRows({ chats: [], sessions: [session], providers: {} }, { path: "/code/app-login" })[0]
+        ?.status;
+    expect(statusOf(terminalAgent())).toBe("working");
+    for (const state of ["needs", "idle", "done", "failed"] as const) {
+      expect(statusOf(terminalAgent({ state }))).toBe(state);
+    }
   });
 
   it("lists only the agents of now: an ended one only while a tab shows it", () => {

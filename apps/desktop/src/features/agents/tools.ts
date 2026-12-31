@@ -14,7 +14,14 @@
  *
  * and for what a row opens to: `stripAnsi(item.output)`, `agentStats(agent)`.
  */
-import type { ChatItem, PermissionItem, SubagentItem, ToolItem, ToolKind } from "./chat";
+import type {
+  ChatItem,
+  PermissionItem,
+  SubagentItem,
+  ToolItem,
+  ToolKind,
+  WorkflowItem,
+} from "./chat";
 import { formatTokens } from "./usage";
 
 /** One shell word: quoted parts, escaped characters and plain ones. */
@@ -60,7 +67,7 @@ export function toolName(tool: string): string {
 }
 
 /** "48s", "1m 02s", "1h 05m". */
-function formatRun(ms: number): string {
+export function formatRun(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const two = (value: number) => String(value).padStart(2, "0");
@@ -117,7 +124,7 @@ export function toolLabel(item: ToolItem): ToolLabel {
 }
 
 /** A call, or the answered request that goes with one. */
-export type RunItem = ToolItem | SubagentItem | PermissionItem;
+export type RunItem = ToolItem | SubagentItem | WorkflowItem | PermissionItem;
 
 /** One entry of a run. A sub-agent's own calls are its `children`. */
 export interface Unit {
@@ -138,6 +145,7 @@ function inRun(item: ChatItem): item is RunItem {
   return (
     item.type === "tool" ||
     item.type === "subagent" ||
+    item.type === "workflow" ||
     (item.type === "permission" && item.status === "allowed")
   );
 }
@@ -209,7 +217,7 @@ export function fold(units: Unit[], active: boolean): { folded: Unit[]; shown: U
   return { folded, shown: units.slice(cut) };
 }
 
-type Counted = ToolKind | "agent" | "delete";
+type Counted = ToolKind | "agent" | "workflow" | "delete";
 
 const PHRASES: Record<Counted, [verb: string, one: string, many: string]> = {
   command: ["ran", "command", "commands"],
@@ -221,6 +229,7 @@ const PHRASES: Record<Counted, [verb: string, one: string, many: string]> = {
   fetch: ["fetched", "page", "pages"],
   other: ["used", "tool", "tools"],
   agent: ["ran", "agent", "agents"],
+  workflow: ["ran", "workflow", "workflows"],
 };
 
 export interface RunSummary {
@@ -258,7 +267,14 @@ export function summarize(units: Unit[]): RunSummary {
   for (const { item } of units) {
     if (item.type === "permission") continue;
     const deletes = item.type === "tool" && item.kind === "edit" && item.tool === "Delete";
-    const kind: Counted = item.type === "subagent" ? "agent" : deletes ? "delete" : item.kind;
+    const kind: Counted =
+      item.type === "subagent"
+        ? "agent"
+        : item.type === "workflow"
+          ? "workflow"
+          : deletes
+            ? "delete"
+            : item.kind;
     // A kind a newer daemon added counts as a tool.
     const what = kind in PHRASES ? kind : "other";
     counts.set(what, (counts.get(what) ?? 0) + 1);

@@ -19,6 +19,7 @@ import { openInEditor } from "./files";
 import { locateFile } from "./html";
 import { Markdown } from "./Markdown";
 import { agentStats, fold, stripAnsi, stripCd, summarize, toolLabel, type Unit } from "./tools";
+import { WorkflowRow } from "./Workflow";
 
 const VERBS: Record<ToolKind, [running: string, done: string]> = {
   read: ["Reading", "Read"],
@@ -388,6 +389,12 @@ export function runRows({
   for (const { item, children } of shown) {
     if (item.type === "permission") {
       rows.push(permission(item, isFresh(item.id)));
+      continue;
+    }
+    if (item.type === "workflow") {
+      rows.push(
+        <WorkflowRow key={item.id} item={item} fresh={isFresh(item.id)} onAgent={onAgent} />,
+      );
       continue;
     }
     const level = depth ?? (item.subagent ? 1 : 0);

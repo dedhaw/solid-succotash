@@ -26,7 +26,7 @@ import { fetchProviders, fetchSessions } from "../agents/api";
 import { CHAT_TOPIC, type ChatSession, type PendingPermission, watchChats } from "../agents/chat";
 import { chatTitle } from "../agents/history";
 import { chatAlive } from "../agents/housekeeping";
-import type { Session } from "../agents/types";
+import { type Session, sessionState } from "../agents/types";
 import { type Changes, listChanges } from "./changes";
 
 /** While an agent works in the worktree its files change with no event. */
@@ -136,6 +136,8 @@ export interface AgentRow {
   /** A chat's title, when it says more than the provider's name. Null for a terminal agent. */
   title: string | null;
   status: AgentStatus;
+  /** It finished and nobody has looked at it since. */
+  unseen?: boolean;
   subs: SubRow[];
   /** The oldest permission request nobody answered yet. */
   pending: PendingPermission | null;
@@ -190,6 +192,7 @@ export function agentRows(
     name: name(chat.provider),
     title: chatTitle(chat, name(chat.provider)),
     status: chat.still_working && chat.status !== "needs" ? "working" : chat.status,
+    ...(chat.unseen && !chat.still_working ? { unseen: true } : {}),
     subs: (chat.subagents ?? []).map((sub) => ({
       id: sub.item_id,
       name: sub.name,
@@ -209,8 +212,7 @@ export function agentRows(
     provider: session.provider,
     name: name(session.provider),
     title: null,
-    status:
-      session.status === "running" ? "working" : session.status === "failed" ? "failed" : "done",
+    status: sessionState(session),
     subs: [],
     pending: null,
     worktree: branchOf(session),

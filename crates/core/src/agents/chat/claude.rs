@@ -91,6 +91,8 @@
 //!   description there. A command left in the background has
 //!   `task_type: "local_bash"` and answers its call at once with
 //!   `tool_use_result.backgroundTaskId`.
+//! - A `Workflow` call starts a task that runs agents of its own: see
+//!   [`super::workflow`].
 //! - While a `thinking` block is streamed, `system`/`thinking_tokens` lines
 //!   count its tokens (`estimated_tokens`); the thinking itself comes empty.
 //!   `system`/`status` with `status: "compacting"` lasts until the next
@@ -126,11 +128,12 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use workspace_protocol::agents::{
     ActivityKind, ChatActivity, ChatCommand, ChatMode, ChatQuestion, ContextUsage, DiffHunk,
-    NoticeLevel, PermissionDecision, PermissionDetail, PermissionSuggestion, QuestionOption,
-    RateLimit, ToolKind, ToolStatus,
+    NoticeLevel, PermissionDecision, PermissionDetail, PermissionNote, PermissionSuggestion,
+    QuestionOption, RateLimit, ToolKind, ToolStatus,
 };
 
 use super::super::models::is_effort_level;
+use super::workflow::{self, WorkflowProgress};
 use super::{mcp, ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
@@ -162,6 +165,8 @@ pub(super) const MAX_WRITE_BYTES: usize = 8 * 1024;
 const MAX_PLAN_BYTES: usize = 24 * 1024;
 pub(super) const MAX_COMMAND_BYTES: usize = 16 * 1024;
 pub(super) const MAX_JSON_BYTES: usize = 4 * 1024;
+/// The same for the notes on a request.
+const MAX_NOTES_BYTES: usize = 2 * 1024;
 /// How much of it is sent when a person asks for the whole of it. More than
 /// this is not something one reads: it can only be denied.
 pub(super) const MAX_WHOLE_BYTES: usize = 1024 * 1024;
@@ -188,7 +193,7 @@ pub(super) const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
 /// agent that used one is not shut down for being idle.
 const TIMER_TOOLS: [&str; 2] = ["CronCreate", "ScheduleWakeup"];
 /// The tool a sub-agent hands its report back with.
-const HANDBACK_TOOL: &str = "SubagentHandback";
+pub(super) const HANDBACK_TOOL: &str = "SubagentHandback";
 /// Commands left running in the background that are remembered until they end.
 const MAX_BACKGROUND_SHELLS: usize = 200;
 /// Usage windows kept from one rate-limit line, and how long a name may be.
@@ -315,6 +320,8 @@ pub struct ClaudeCodec {
     closed_text: Option<String>,
     /// Tool-use ids that are sub-agents.
     subagents: HashSet<String>,
+    /// Tool-use ids of `Workflow` calls that have not ended.
+    workflows: HashSet<String>,
     /// Input of each unanswered permission request: allowing one echoes it.
     permission_inputs: HashMap<String, Value>,
     /// The ways to "always allow" each unanswered request, by the id we gave
@@ -377,6 +384,7 @@ impl ClaudeCodec {
             open_text: None,
             closed_text: None,
             subagents: HashSet::new(),
+            workflows: HashSet::new(),
             permission_inputs: HashMap::new(),
             permission_suggestions: HashMap::new(),
             open_tools: HashMap::new(),
@@ -586,6 +594,14 @@ impl ClaudeCodec {
         )
     }
 
+    fn workflow_news(&self, message: &Value) -> WorkflowProgress {
+        let mut news = workflow::read(message);
+        for agent in &mut news.agents {
+            agent.activity = agent.activity.take().map(|text| self.relative(&text));
+        }
+        news
+    }
+
     fn new_text_key(&mut self) -> String {
         self.next_key += 1;
         format!("text-{}", self.next_key)
@@ -699,45 +715,62 @@ impl ClaudeCodec {
             let path = input[key].as_str().unwrap_or("");
             bounded_target(&self.relative(path))
         };
-        match tool {
-            "Edit" | "MultiEdit" => {
-                let change = input_change(tool, input, whole)?;
-                Some(PermissionDetail::Diff {
-                    path: path("file_path"),
-                    hunks: change.hunks,
-                    truncated: change.truncated,
-                })
+        let (notes, cut) = fit_notes(extras(tool, input).notes, most(MAX_NOTES_BYTES));
+        let text = |key: &str| input[key].as_str();
+        match (tool, text("command"), text("content"), text("plan")) {
+            ("Edit" | "MultiEdit", ..) if edits_are_text(tool, input) => {
+                if let Some(change) = input_change(tool, input, whole) {
+                    return Some(PermissionDetail::Diff {
+                        path: path("file_path"),
+                        hunks: change.hunks,
+                        truncated: change.truncated || cut,
+                        notes,
+                    });
+                }
             }
-            "Write" => {
-                let (text, truncated) = head(input["content"].as_str()?, most(MAX_WRITE_BYTES));
-                Some(PermissionDetail::Content {
+            ("Write", _, Some(content), _) => {
+                let (text, truncated) = head(content, most(MAX_WRITE_BYTES));
+                return Some(PermissionDetail::Content {
                     path: path("file_path"),
                     text,
-                    truncated,
-                })
+                    truncated: truncated || cut,
+                    notes,
+                });
             }
-            "ExitPlanMode" if input["plan"].is_string() => {
-                let (text, truncated) = head(input["plan"].as_str()?, most(MAX_PLAN_BYTES));
-                Some(PermissionDetail::Plan { text, truncated })
+            ("ExitPlanMode", _, _, Some(plan)) => {
+                let (text, truncated) = head(plan, most(MAX_PLAN_BYTES));
+                return Some(PermissionDetail::Plan {
+                    text,
+                    truncated: truncated || cut,
+                    notes,
+                });
             }
-            "Bash" => {
-                let command = input["command"].as_str()?;
-                if command.chars().count() <= MAX_TARGET_CHARS {
+            ("Bash", Some(command), ..) => {
+                if notes.is_empty() && command.chars().count() <= MAX_TARGET_CHARS {
                     return None;
                 }
                 let (text, truncated) = head(command, most(MAX_COMMAND_BYTES));
-                Some(PermissionDetail::Command { text, truncated })
+                return Some(PermissionDetail::Command {
+                    text,
+                    truncated: truncated || cut,
+                    notes,
+                });
             }
-            "Read" => None,
-            _ => {
-                if input.as_object().is_none_or(|fields| fields.is_empty()) {
-                    return None;
-                }
-                let pretty = serde_json::to_string_pretty(input).ok()?;
-                let (text, truncated) = head(&pretty, most(MAX_JSON_BYTES));
-                Some(PermissionDetail::Json { text, truncated })
-            }
+            ("Read", ..) if notes.is_empty() && text("file_path").is_some() => return None,
+            _ => {}
         }
+        // Any other tool, and one of the above whose input is not as we know it.
+        if input.as_object().is_some_and(|fields| fields.is_empty()) || input.is_null() {
+            return None;
+        }
+        let pretty = serde_json::to_string_pretty(input).ok()?;
+        let (text, truncated) = head(&pretty, most(MAX_JSON_BYTES));
+        Some(PermissionDetail::Json {
+            text,
+            truncated,
+            // Every field is in the text already.
+            notes: outside_sandbox(input).into_iter().collect(),
+        })
     }
 
     /// The ways the CLI proposes to not be asked again, as we offer them:
@@ -917,6 +950,18 @@ impl ClaudeCodec {
                             parent: parent.clone(),
                             background: input["run_in_background"] == true,
                         });
+                    } else if name == "Workflow" {
+                        self.workflows.insert(id.to_string());
+                        updates.push(Update::Workflow {
+                            key: id.to_string(),
+                            // A saved one has a name; that of a script comes
+                            // when it starts.
+                            name: input["name"]
+                                .as_str()
+                                .map(bounded_target)
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| name.to_string()),
+                        });
                     } else if name == HANDBACK_TOOL && parent.is_some() {
                         // Its report: its last words, not something it did.
                         if let (Some(parent), Some(text)) = (&parent, input["message"].as_str()) {
@@ -983,6 +1028,11 @@ impl ClaudeCodec {
                                 && meta["call_ended"].is_null()))
                 });
             let is_subagent = self.subagents.contains(id);
+            if !failed && result["status"] == "async_launched" && self.workflows.contains(id) {
+                // It goes on in the background until its `task_notification`.
+                continue;
+            }
+            self.workflows.remove(id);
             if is_subagent && !failed {
                 // A sub-agent sent to the background answers at once with a
                 // status other than "completed"; its end comes later as a
@@ -1186,15 +1236,19 @@ impl ClaudeCodec {
                 };
                 let background = message["is_backgrounded"].as_bool();
                 if self.subagents.contains(id) {
-                    if background.is_some() {
-                        updates.push(Update::SubagentProgress {
-                            key: id.to_string(),
-                            progress: SubagentProgress {
-                                background,
-                                ..SubagentProgress::default()
-                            },
-                        });
-                    }
+                    updates.push(Update::SubagentProgress {
+                        key: id.to_string(),
+                        progress: SubagentProgress {
+                            background,
+                            started: true,
+                            ..SubagentProgress::default()
+                        },
+                    });
+                } else if self.workflows.contains(id) {
+                    updates.push(Update::WorkflowProgress {
+                        key: id.to_string(),
+                        progress: self.workflow_news(message),
+                    });
                 } else if message["task_type"] == "local_bash" && background == Some(true) {
                     self.shell_in_background(id, updates);
                 }
@@ -1213,6 +1267,11 @@ impl ClaudeCodec {
                                 .filter(|text| !text.is_empty()),
                             ..task_usage(&message["usage"])
                         },
+                    });
+                } else if self.workflows.contains(id) {
+                    updates.push(Update::WorkflowProgress {
+                        key: id.to_string(),
+                        progress: self.workflow_news(message),
                     });
                 }
             }
@@ -1248,6 +1307,11 @@ impl ClaudeCodec {
                             result: report.map(|report| bounded_text(report.trim())),
                             ..task_usage(&message["usage"])
                         },
+                    });
+                } else if self.workflows.remove(id) {
+                    updates.push(Update::WorkflowProgress {
+                        key: id.to_string(),
+                        progress: self.workflow_news(message),
                     });
                 } else if self.background_shells.remove(id) {
                     // "Background command "…" completed (exit code 0)".
@@ -1295,8 +1359,13 @@ impl ClaudeCodec {
                 }
                 let call = self.tool_call(tool, &input);
                 let detail = self.permission_detail(tool, &input, false);
-                let (suggestions, entries): (Vec<_>, Vec<_>) = self
-                    .suggestions(&request["permission_suggestions"])
+                // They would go on to allow what they do not name.
+                let offered = if extras(tool, &input).beyond_rules {
+                    Vec::new()
+                } else {
+                    self.suggestions(&request["permission_suggestions"])
+                };
+                let (suggestions, entries): (Vec<_>, Vec<_>) = offered
                     .into_iter()
                     .map(|(offered, entry)| (offered.clone(), (offered.id, entry)))
                     .unzip();
@@ -1458,7 +1527,7 @@ impl ClaudeCodec {
 }
 
 /// What a sub-agent's task says it has used so far.
-fn task_usage(usage: &Value) -> SubagentProgress {
+pub(super) fn task_usage(usage: &Value) -> SubagentProgress {
     SubagentProgress {
         tool_uses: count(&usage["tool_uses"]),
         tokens: usage["total_tokens"].as_u64(),
@@ -1468,7 +1537,7 @@ fn task_usage(usage: &Value) -> SubagentProgress {
 }
 
 /// A count as a `u32`. `None` for what is not a whole number that fits.
-fn count(value: &Value) -> Option<u32> {
+pub(super) fn count(value: &Value) -> Option<u32> {
     value.as_u64().and_then(|count| u32::try_from(count).ok())
 }
 
@@ -1801,11 +1870,18 @@ impl ChatCodec for ClaudeCodec {
             .find(|(id, _)| Some(id.as_str()) == suggestion)
             .map(|(_, entry)| entry);
         let response = match (decision, always) {
-            (PermissionDecision::Allow, Some(entry)) => json!({
-                "behavior": "allow",
-                "updatedInput": input,
-                "updatedPermissions": [entry],
-            }),
+            (PermissionDecision::Allow, Some(entry)) => {
+                // The CLI lets a matching rule allow a command outside the
+                // sandbox too, unasked. A rule to ask wins over it. In auto
+                // mode the CLI judges each call, as when chosen in the menu.
+                let ask = (entry["mode"] != "auto").then(ask_outside_sandbox);
+                let entries: Vec<Value> = [entry].into_iter().chain(ask).collect();
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": input,
+                    "updatedPermissions": entries,
+                })
+            }
             (PermissionDecision::Allow, None) => {
                 json!({ "behavior": "allow", "updatedInput": input })
             }
@@ -2275,7 +2351,7 @@ fn cut(text: &str, limit: usize) -> String {
 }
 
 /// `text` on one line, cut to `limit` characters with an ellipsis.
-fn one_line(text: &str, limit: usize) -> String {
+pub(super) fn one_line(text: &str, limit: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= limit {
         return line;
@@ -2319,6 +2395,133 @@ fn input_gist(input: &Value) -> Option<String> {
         .find_map(|key| fields.get(*key).and_then(said))
         .or_else(|| fields.values().find_map(said))
         .or_else(|| Some(input.to_string()))
+}
+
+/// What a call asks for that is not in what we show of its tool.
+#[derive(Default)]
+struct Extras {
+    notes: Vec<PermissionNote>,
+    /// A rule to not be asked again would cover more than it says.
+    beyond_rules: bool,
+}
+
+/// The field of `Bash` that asks to run a command outside the sandbox.
+const OUTSIDE_SANDBOX: &str = "dangerouslyDisableSandbox";
+
+fn outside_sandbox(input: &Value) -> Option<PermissionNote> {
+    // Whatever else the CLI may take for a yes.
+    let asked = !matches!(input[OUTSIDE_SANDBOX], Value::Null | Value::Bool(false));
+    asked.then(|| PermissionNote {
+        text: "Runs outside the sandbox: its limits on files and the network do not apply.".into(),
+        warning: true,
+    })
+}
+
+/// Makes the CLI ask about every command outside the sandbox in this
+/// conversation, whatever other rules allow.
+fn ask_outside_sandbox() -> Value {
+    json!({
+        "type": "addRules",
+        "behavior": "ask",
+        "destination": "session",
+        "rules": [{ "toolName": "Bash", "ruleContent": format!("{OUTSIDE_SANDBOX}:true") }],
+    })
+}
+
+/// Goes through every field of a call: one that is neither shown elsewhere
+/// nor without consequence gets a note, also when we do not know it.
+fn extras(tool: &str, input: &Value) -> Extras {
+    // Shown as the target or the detail, or it changes nothing that is
+    // allowed: which part of a file is read, what the agent says a command
+    // does, where the plan came from.
+    let known: &[&str] = match tool {
+        "Bash" => &["command", "description"],
+        "Edit" => &["file_path", "old_string", "new_string"],
+        "MultiEdit" => &["file_path", "edits"],
+        "Write" => &["file_path", "content"],
+        "Read" => &["file_path", "offset", "limit", "pages", "allow_large"],
+        "ExitPlanMode" => &["plan", "planFilePath"],
+        // All of its input is shown.
+        _ => {
+            return Extras {
+                notes: Vec::new(),
+                beyond_rules: outside_sandbox(input).is_some(),
+            }
+        }
+    };
+    let mut extras = Extras::default();
+    if let Some(note) = outside_sandbox(input) {
+        extras.notes.push(note);
+        extras.beyond_rules = true;
+    }
+    let mut add = |before: &str, fields: &Value, known: &[&str]| {
+        for (name, value) in fields.as_object().into_iter().flatten() {
+            if known.contains(&name.as_str()) || name == OUTSIDE_SANDBOX || value.is_null() {
+                continue;
+            }
+            let (text, warning) = match (tool, name.as_str(), value) {
+                ("Bash", "run_in_background", Value::Bool(false))
+                | ("Edit" | "MultiEdit", "replace_all", Value::Bool(false)) => continue,
+                ("Bash", "run_in_background", Value::Bool(true)) => (
+                    "Runs in the background, while the agent goes on.".to_string(),
+                    false,
+                ),
+                ("Bash", "timeout", Value::Number(ms)) => (
+                    format!(
+                        "May run for {} seconds.",
+                        ms.as_f64().unwrap_or(0.0) / 1000.0
+                    ),
+                    false,
+                ),
+                ("Edit" | "MultiEdit", "replace_all", Value::Bool(true)) => (
+                    "Changes every place in the file that has this text.".to_string(),
+                    true,
+                ),
+                _ => {
+                    extras.beyond_rules = true;
+                    (format!("`{name}`: {value}"), true)
+                }
+            };
+            extras.notes.push(PermissionNote {
+                text: format!("{before}{text}"),
+                warning,
+            });
+        }
+    };
+    add("", input, known);
+    if tool == "MultiEdit" {
+        for (at, edit) in input["edits"].as_array().into_iter().flatten().enumerate() {
+            let before = format!("Change {}: ", at + 1);
+            add(&before, edit, &["old_string", "new_string"]);
+        }
+    }
+    extras
+}
+
+/// As many notes as fit, the warnings first, and whether any was cut.
+fn fit_notes(mut notes: Vec<PermissionNote>, limit: usize) -> (Vec<PermissionNote>, bool) {
+    notes.sort_by_key(|note| !note.warning);
+    let mut left = limit;
+    let mut any_cut = false;
+    notes.retain_mut(|note| {
+        let (text, cut) = head(&note.text, left);
+        left -= text.len();
+        any_cut |= cut;
+        note.text = text;
+        !note.text.is_empty()
+    });
+    (notes, any_cut)
+}
+
+/// Whether a diff can show all that an edit replaces.
+fn edits_are_text(tool: &str, input: &Value) -> bool {
+    let is_text = |edit: &Value| edit["old_string"].is_string() && edit["new_string"].is_string();
+    match tool {
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .is_some_and(|edits| !edits.is_empty() && edits.iter().all(is_text)),
+        _ => is_text(input),
+    }
 }
 
 /// Whether a person who reads `label` on a button sees all of it: it is short,
@@ -3298,6 +3501,7 @@ mod tests {
                 path: "a.txt".into(),
                 hunks: vec![hunk(0, 0, &["-foo", "+blue"])],
                 truncated: false,
+                notes: vec![],
             })
         );
         assert_eq!(
@@ -3327,6 +3531,7 @@ mod tests {
                 path: "new.txt".into(),
                 text: "one\ntwo\n".into(),
                 truncated: false,
+                notes: vec![],
             })
         );
         // A plan, as Markdown.
@@ -3340,6 +3545,7 @@ mod tests {
             Some(PermissionDetail::Plan {
                 text: "# Plan\n\n1. Do it\n".into(),
                 truncated: false,
+                notes: vec![],
             })
         );
         // A command is its own target, unless it is too long for one.
@@ -3348,8 +3554,9 @@ mod tests {
             None
         );
         let script = "echo line\n".repeat(MAX_TARGET_CHARS);
-        let Some(PermissionDetail::Command { text, truncated }) =
-            detail_of(&mut codec, "Bash", json!({ "command": script }))
+        let Some(PermissionDetail::Command {
+            text, truncated, ..
+        }) = detail_of(&mut codec, "Bash", json!({ "command": script }))
         else {
             panic!("expected the whole command");
         };
@@ -3369,6 +3576,7 @@ mod tests {
             Some(PermissionDetail::Json {
                 text: "{\n  \"n\": 1,\n  \"title\": \"Bug\"\n}".into(),
                 truncated: false,
+                notes: vec![],
             })
         );
         assert_eq!(detail_of(&mut codec, "EnterPlanMode", json!({})), None);
@@ -3385,19 +3593,25 @@ mod tests {
             panic!("expected the file's text");
         };
         assert!(truncated && text.len() <= MAX_WRITE_BYTES && text.ends_with('é'));
-        let Some(PermissionDetail::Plan { text, truncated }) = detail_of(
+        let Some(PermissionDetail::Plan {
+            text, truncated, ..
+        }) = detail_of(
             &mut codec,
             "ExitPlanMode",
             json!({ "plan": "p".repeat(MAX_PLAN_BYTES + 1) }),
-        ) else {
+        )
+        else {
             panic!("expected the plan");
         };
         assert!(truncated && text.len() == MAX_PLAN_BYTES);
-        let Some(PermissionDetail::Json { text, truncated }) = detail_of(
+        let Some(PermissionDetail::Json {
+            text, truncated, ..
+        }) = detail_of(
             &mut codec,
             "mcp__x__y",
             json!({ "blob": "j".repeat(MAX_JSON_BYTES) }),
-        ) else {
+        )
+        else {
             panic!("expected the input");
         };
         assert!(truncated && text.len() == MAX_JSON_BYTES);
@@ -3423,7 +3637,8 @@ mod tests {
             all_of("Bash", json!({ "command": long })),
             PermissionDetail::Command {
                 text: long.clone(),
-                truncated: false
+                truncated: false,
+                notes: vec![],
             }
         );
         assert_eq!(
@@ -3431,17 +3646,21 @@ mod tests {
             PermissionDetail::Content {
                 path: "big".into(),
                 text: long.clone(),
-                truncated: false
+                truncated: false,
+                notes: vec![],
             }
         );
         assert_eq!(
             all_of("ExitPlanMode", json!({ "plan": long })),
             PermissionDetail::Plan {
                 text: long.clone(),
-                truncated: false
+                truncated: false,
+                notes: vec![],
             }
         );
-        let PermissionDetail::Json { text, truncated } = all_of("mcp__x__y", json!({ "a": long }))
+        let PermissionDetail::Json {
+            text, truncated, ..
+        } = all_of("mcp__x__y", json!({ "a": long }))
         else {
             panic!("expected the input");
         };
@@ -3531,12 +3750,13 @@ mod tests {
                 "updatedInput": { "command": "touch x1", "description": "Create file x1" },
                 "updatedPermissions": [{ "type": "addRules", "behavior": "allow",
                     "rules": [{ "toolName": "Bash", "ruleContent": "touch x1 *" }],
-                    "destination": "session" }] })
+                    "destination": "session" }, ask_outside_sandbox()] })
         );
         asks(&mut codec, "r2", request.clone());
         assert_eq!(
             answer(&mut codec, "r2", Some("s2"))["updatedPermissions"],
-            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }])
+            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" },
+                ask_outside_sandbox()])
         );
         // Without one, and with one that was never offered: allowed once.
         asks(&mut codec, "r3", request.clone());
@@ -4349,6 +4569,7 @@ mod tests {
                 key: "toolu_0169".into(),
                 progress: SubagentProgress {
                     background: Some(false),
+                    started: true,
                     ..SubagentProgress::default()
                 },
             }]

@@ -574,3 +574,197 @@ fn work_that_would_end_with_the_process_is_known() {
     );
     assert!(codec.has_work());
 }
+
+/// The request for a call, with the CLI's offer to always allow `npm test *`.
+fn asked_for(codec: &mut ClaudeCodec, tool: &str, input: Value) -> Update {
+    let mut updates = decode(
+        codec,
+        json!({
+            "type": "control_request",
+            "request_id": "req-1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": tool,
+                "input": input,
+                "permission_suggestions": [{
+                    "type": "addRules", "behavior": "allow", "destination": "localSettings",
+                    "rules": [{ "toolName": "Bash", "ruleContent": "npm test *" }],
+                }],
+            },
+        }),
+    );
+    updates.pop().expect("a request")
+}
+
+/// Its notes ("!" before a warning), and whether it can be allowed for good.
+fn notes_of(tool: &str, input: Value) -> (Vec<String>, bool) {
+    let Update::Permission {
+        detail,
+        suggestions,
+        ..
+    } = asked_for(&mut codec(), tool, input)
+    else {
+        panic!("expected a permission request");
+    };
+    let notes = detail.iter().flat_map(|detail| detail.notes());
+    let notes = notes.map(|note| format!("{}{}", if note.warning { "!" } else { "" }, note.text));
+    (notes.collect(), !suggestions.is_empty())
+}
+
+const SANDBOX: &str =
+    "!Runs outside the sandbox: its limits on files and the network do not apply.";
+
+#[test]
+fn a_command_outside_the_sandbox_says_so_and_is_never_allowed_for_good() {
+    let command =
+        |value: Value| json!({ "command": "npm test", "dangerouslyDisableSandbox": value });
+    // Not only `true`: we cannot know what else the CLI takes for a yes.
+    for yes in [json!(true), json!("true"), json!(1)] {
+        assert_eq!(
+            notes_of("Bash", command(yes)),
+            (vec![SANDBOX.to_string()], false)
+        );
+    }
+    for no in [json!(false), Value::Null] {
+        assert_eq!(notes_of("Bash", command(no)), (vec![], true));
+    }
+    // A tool of another name with the same field.
+    assert_eq!(
+        notes_of("Monitor", command(json!(true))),
+        (vec![SANDBOX.to_string()], false)
+    );
+
+    // The lists offer Allow only for a command without a detail.
+    let Update::Permission { detail, .. } = asked_for(&mut codec(), "Bash", command(json!(true)))
+    else {
+        panic!("expected a permission request");
+    };
+    assert!(matches!(
+        detail,
+        Some(super::PermissionDetail::Command { text, truncated: false, .. }) if text == "npm test"
+    ));
+}
+
+#[test]
+fn always_allow_does_not_cover_a_later_command_outside_the_sandbox() {
+    let mut codec = codec();
+    asked_for(&mut codec, "Bash", json!({ "command": "npm test" }));
+    let line = codec
+        .answer("req-1", super::PermissionDecision::Allow, None, Some("s0"))
+        .unwrap();
+    let answer: Value = serde_json::from_str(&line).unwrap();
+    let rule = |behavior: &str, what: &str| {
+        json!({ "type": "addRules", "behavior": behavior, "destination": "session",
+                "rules": [{ "toolName": "Bash", "ruleContent": what }] })
+    };
+    assert_eq!(
+        answer["response"]["response"]["updatedPermissions"],
+        json!([
+            rule("allow", "npm test *"),
+            rule("ask", "dangerouslyDisableSandbox:true"),
+        ])
+    );
+}
+
+#[test]
+fn a_request_names_every_field_that_is_not_shown() {
+    let all = |tool: &str, input: Value| notes_of(tool, input);
+    let none: Vec<String> = vec![];
+    // What is shown anyway, and what changes nothing.
+    assert_eq!(
+        all(
+            "Bash",
+            json!({ "command": "ls", "description": "List", "run_in_background": false })
+        ),
+        (none.clone(), true)
+    );
+    let read = json!({ "file_path": "/etc/hosts", "offset": 3, "limit": 9 });
+    assert_eq!(all("Read", read), (none, true));
+    // What does, the warnings first.
+    assert_eq!(
+        all(
+            "Bash",
+            json!({ "command": "ls", "timeout": 600000, "run_in_background": true, "cwd": "/" })
+        ),
+        (
+            vec![
+                "!`cwd`: \"/\"".to_string(),
+                "Runs in the background, while the agent goes on.".into(),
+                "May run for 600 seconds.".into(),
+            ],
+            false
+        )
+    );
+    let every = "Changes every place in the file that has this text.";
+    let edit =
+        json!({ "file_path": "a", "old_string": "x", "new_string": "y", "replace_all": true });
+    assert_eq!(all("Edit", edit), (vec![format!("!{every}")], true));
+    let edits = json!({ "file_path": "a", "edits": [
+        { "old_string": "x", "new_string": "y", "replace_all": false },
+        { "old_string": "x", "new_string": "y", "replace_all": true, "regex": 1 },
+    ] });
+    assert_eq!(
+        all("MultiEdit", edits),
+        (
+            vec![
+                "!Change 2: `regex`: 1".to_string(),
+                format!("!Change 2: {every}")
+            ],
+            false
+        )
+    );
+    for (tool, mut input) in [
+        ("Write", json!({ "file_path": "a", "content": "x" })),
+        ("ExitPlanMode", json!({ "plan": "# Plan" })),
+    ] {
+        input["mode"] = json!({ "x": [1] });
+        assert_eq!(
+            all(tool, input),
+            (vec!["!`mode`: {\"x\":[1]}".to_string()], false),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn a_call_that_is_not_as_we_know_it_is_shown_as_it_is() {
+    for (tool, input) in [
+        ("Bash", json!({ "command": ["rm", "x"] })),
+        ("Write", json!({ "file_path": "a", "content": 1 })),
+        ("Edit", json!({ "file_path": "a", "old_string": "x" })),
+        (
+            "MultiEdit",
+            json!({ "file_path": "a", "edits": [
+                { "old_string": "x", "new_string": "y" }, { "old_string": "z" }] }),
+        ),
+        ("Read", json!({ "path": "a" })),
+        ("Read", json!({ "file_path": "a", "mode": 1 })),
+    ] {
+        let Update::Permission { detail, .. } = asked_for(&mut codec(), tool, input.clone()) else {
+            panic!("expected a permission request");
+        };
+        let Some(super::PermissionDetail::Json { text, .. }) = detail else {
+            panic!("{tool}: expected its input, got {detail:?}");
+        };
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), input);
+    }
+}
+
+#[test]
+fn a_note_that_was_cut_keeps_the_request_from_being_allowed_unseen() {
+    let mut codec = codec();
+    let long = "n".repeat(5000);
+    let input = json!({ "command": "ls", "note": long, "dangerouslyDisableSandbox": true });
+    let Update::Permission {
+        detail: Some(detail),
+        ..
+    } = asked_for(&mut codec, "Bash", input)
+    else {
+        panic!("expected a permission request with a detail");
+    };
+    assert!(detail.truncated());
+    assert_eq!(format!("!{}", detail.notes()[0].text), SANDBOX);
+    let whole = codec.whole_request("req-1", "Bash").unwrap();
+    assert!(!whole.truncated());
+    assert!(whole.notes()[1].text.contains(&long));
+}

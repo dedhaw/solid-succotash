@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatSession } from "../../features/agents/chat";
-import type { Session } from "../../features/agents/types";
+import type { AgentReport, Session } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { useShell } from "../store";
 import {
@@ -408,6 +408,19 @@ describe("workspaces", () => {
     expect(workspace().workspaces.map((ws) => ws.status)).toEqual(["idle", "idle"]);
   });
 
+  it("have the status a terminal agent gives itself, since when it does", () => {
+    const says = (state: AgentReport["state"]) => {
+      const report = { state, question: false, message: null, at_ms: 50 };
+      workspace().syncDaemon(null, [{ ...session("/code/app-login", "running", 2), report }]);
+      return workspace().workspaces[1];
+    };
+    expect(says("needs")).toMatchObject({ status: "needs", since: 50 });
+    expect(attention(workspace()).map((ws) => ws.branch)).toEqual(["feat/login"]);
+    expect(says("working")).toMatchObject({ status: "working", since: 50 });
+    expect(says("done")).toMatchObject({ status: "done", since: null });
+    expect(says("idle")).toMatchObject({ status: "idle", since: null });
+  });
+
   it("can be marked as needing a person, which is what attention lists", () => {
     expect(attention(workspace())).toEqual([]);
     workspace().setWorkspaceStatus("/code/app-login", "needs");
@@ -591,11 +604,13 @@ describe("chat sessions", () => {
   });
 
   it("are at work while a sub-agent goes on after the turn", () => {
-    const after = { still_working: true, updated_at_ms: 40 };
+    const after = { still_working: true, unseen: true, updated_at_ms: 40 };
     workspace().syncChats([chat("/code/app-login", "done", after)]);
-    expect(login()).toMatchObject({ status: "working", since: 40 });
-    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90 })]);
-    expect(login()).toMatchObject({ status: "done", since: null });
+    // Not marked as finished before all of it is.
+    expect(login()).toMatchObject({ status: "working", since: 40, unseen: false });
+    const over = { unseen: true, updated_at_ms: 90 };
+    workspace().syncChats([chat("/code/app-login", "done", over)]);
+    expect(login()).toMatchObject({ status: "done", since: null, unseen: true });
   });
 
   it("count together with agents started in a terminal", () => {

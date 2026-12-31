@@ -7,6 +7,31 @@ Whisper, Parakeet, or a local server, instead of a cloud dictation product.
 Models run on the machine the daemon is on. From a phone or another computer,
 the audio is sent to that daemon and transcribed there.
 
+## Dictating to an agent
+
+The microphone in an agent's text bar records, and a second press stops and puts
+the words into the message where the caret is. Nothing is sent to the agent:
+read it, then press Enter. If you are typing somewhere else when the words
+arrive, the keyboard stays there. A recording also ends, and is transcribed, when its
+tab goes off the screen, and after 10 minutes.
+
+Where the recording goes depends on what you set up:
+
+| Step | Leaves this computer when |
+|---|---|
+| Window to daemon | the window is connected to a daemon on another machine (a phone always is) |
+| Daemon to backend | the backend is a server (`http`) whose address is not that machine itself |
+
+If either does, the app names the machines and asks before it records the first
+time, once for each combination. After that the button's tooltip says where the
+recording goes. The app cannot know what a backend does with the audio: a program
+or server on this computer could still pass it on, and the app does not warn
+about that. The app keeps no recording: the
+daemon deletes its temporary file when the run ends.
+
+It needs a speech-to-text backend (below) and permission to use the microphone,
+which macOS asks for at the first recording.
+
 ## Setting one up
 
 Settings, **Local models**, **Add a backend**. Or edit
@@ -137,6 +162,10 @@ import { transcribe, VoiceInput } from "../models";
 const text = await transcribe(blob);
 ```
 
+In a text bar use `<Dictation onText onError shown />` (`Dictation.tsx`): the same
+button as an icon, which checks that a model is set up, says where the audio
+goes and asks before it leaves the computer (`audioRoute`, `route.ts`).
+
 `VoiceInput` shows its own short error text and also passes it to an optional
 `onError`. Each cause has its own wording: microphone access denied, no
 microphone found, microphone in use by another app, a page that is not a secure
@@ -175,5 +204,11 @@ Text-to-speech, completion and embeddings fit the same shape:
   Not yet confirmed on a real Mac: under `make run-local` macOS may attribute
   the request to the terminal that launched the app, in which case that
   terminal needs microphone access.
+- The app declares the microphone for iOS too (the same key ends up in the iOS
+  app), but dictation has not been tried on a phone.
+- A build signed with the hardened runtime, which notarizing needs, also has to
+  carry the `com.apple.security.device.audio-input` entitlement. The app
+  declares no entitlements today, so in such a build macOS would refuse the
+  microphone. Builds made with `make build` are not signed that way.
 - No streaming or live partial transcripts: one recording in, one text out.
 - No model downloads or management; you install and run the model yourself.

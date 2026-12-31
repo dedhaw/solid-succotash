@@ -100,11 +100,14 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 | topic | kind | payload |
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
-| `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `exited` | `{ id, exit_code, crashed? }` |
 | `terminal` | `activity` | `{ id, command, live_cwd }` |
+| `terminal` | `status` | `{ id }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
-  through this API, the terminal was removed, or a signal ended it.
+  through this API, the terminal was removed, or a signal ended it. In that
+  last case `crashed` is `true` (it is left out otherwise): the process
+  crashed or was killed from outside.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
@@ -112,6 +115,9 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
   (see "What runs in a terminal" below) and carries the new values, `null`
   for one that is not known. It is published only on a change, never for a
   terminal that has ended.
+- `status` says that the agent in a terminal reports another state (see "What
+  a terminal agent says it is doing" in [agents.md](agents.md)). Features read
+  it with `Spawner::report`; clients get it as the session's `report`.
 
 ## HTTP API
 

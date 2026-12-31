@@ -876,14 +876,17 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
 `topbar.css`).
 
 - `sync.ts`: `useAttentionSync()`, mounted by the bell (one per workspace
-  window, none in pop-outs). It is the window's one `watchChats`: it keeps
+  window, none in pop-outs). It is the window's one `watchChats`, and reads
+  the terminal agents again on each `agents` event: it keeps
   `useAttention` current, calls `useWorkspace.syncChats`, and raises a system
   notification when a request appears that nobody is looking at
   (`isLookingAt(chat)`: the window is in front and the selected workspace is
   the chat's, by `chatsOf`, so a draft and the main worktree it stands on are
   told apart).
 - `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
-  `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
+  `sessions`: every agent in a terminal; `names`; `loaded`),
+  `attentionItems(chats, sessions)` (one item per terminal agent whose own
+  `report` says it needs the person, which is answered in its terminal, and per unanswered
   permission request or question, all repositories, oldest first; a question
   has nothing to allow or deny there and is answered in the chat), `harnessName(id,
   names?)`, `wants(item)`, `ago(at, now)`. **Pending requests have one source,
@@ -902,8 +905,20 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is
