@@ -44,6 +44,9 @@ unchanged.
 
 - **Starting a process**: `core::Spawner::spawn(SpawnRequest)` returns a
   terminal id. `terminal::Service` implements it; `agents::Service` receives it.
+- **Stopping a process**: `POST /api/terminal/{id}/kill` ends it and keeps the
+  terminal listed with its output (`running: false`, null `exit_code`).
+  `DELETE /api/terminal/{id}` also removes the terminal.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
@@ -111,6 +114,12 @@ selection locally; `make test` still runs everything fast.
 The rules are tested by `scripts/affected.test.sh`, which CI runs first. A new
 feature slot must be added to `FEATURES` in `scripts/affected.sh`; until it
 is, changes to it run every Rust test.
+
+### User journeys
+
+`tests/bdd/` holds Gherkin scenarios run with `make bdd` in a real browser
+against a real daemon. They are in neither tier and not in `make check` or CI
+(they need a microVM); see `tests/bdd/README.md`.
 
 ## Merging to main
 
