@@ -151,17 +151,22 @@ async function trayAgents(ctx: VerbContext, label: string, done: string): Promis
 
 /** Brings the stand-in's tab to the front from the tray's Agents tab. */
 async function showAgent(ctx: VerbContext): Promise<void> {
-  await trayAgents(
+  const names = await trayAgents(
     ctx,
     "The Environment tray lists the agent",
-    `(value) => value.names.some((name) => name.includes(${JSON.stringify(AGENT)}))`,
+    `(value) => value.names.some(${NAMES_AGENT})`,
   );
+  // By its name, or by its provider's id while the names are still loading
+  // (the daemon asks every CLI for its version first, which takes a while
+  // on a busy machine).
+  const shown = names.find((name) => /stand-?in/i.test(name));
+  const text = shown?.includes(AGENT) ? AGENT : shown?.match(/stand-?in/i)?.[0] ?? AGENT;
   await clickText(
     ctx,
     {
       within: `${TRAY} [role="tabpanel"][aria-hidden="false"]`,
       candidates: "button",
-      text: AGENT,
+      text,
       contains: true,
     },
     "Bring the agent's tab to the front",
