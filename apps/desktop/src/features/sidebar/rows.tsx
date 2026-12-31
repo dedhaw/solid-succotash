@@ -29,27 +29,52 @@ export interface Presence<T> {
   entering: boolean;
   /** No longer in the list: it is collapsing and goes after `ROW_MS`. */
   leaving: boolean;
+  /** Swapped in with a new scope: it is simply there, with no rise of its own. */
+  instant?: boolean;
 }
 
 /**
  * `items` plus the ones that were just removed, which stay where they were
  * until they have collapsed. The items a list starts with do not animate.
+ *
+ * `scope` says whose items these are (the selected workspace, for its tabs).
+ * When it changes the list is another list: its rows are swapped at once,
+ * none collapsing and none growing in.
  */
-export function usePresence<T extends { id: string }>(items: T[]): Presence<T>[] {
+export function usePresence<T extends { id: string }>(
+  items: T[],
+  scope?: string | null,
+): Presence<T>[] {
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const shown = useRef<Presence<T>[] | null>(null);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const scoped = useRef(scope);
 
   const previous = shown.current;
   let next: Presence<T>[];
   if (previous === null) {
     next = items.map((item) => ({ item, entering: false, leaving: false }));
+  } else if (scoped.current !== scope) {
+    for (const timer of timers.current.values()) clearTimeout(timer);
+    timers.current.clear();
+    const before = new Set(previous.map((row) => row.item.id));
+    next = items.map((item) => ({
+      item,
+      entering: false,
+      leaving: false,
+      instant: !before.has(item.id),
+    }));
   } else {
     const before = new Map(previous.map((row) => [row.item.id, row]));
     const present = new Set(items.map((item) => item.id));
     next = items.map((item) => {
       const was = before.get(item.id);
-      return { item, entering: was ? was.entering : true, leaving: false };
+      return {
+        item,
+        entering: was ? was.entering : true,
+        leaving: false,
+        instant: was?.instant,
+      };
     });
     if (!reducedMotion()) {
       // Each removed row stays just after the row that used to precede it.
@@ -80,6 +105,7 @@ export function usePresence<T extends { id: string }>(items: T[]): Presence<T>[]
     }
   }
   shown.current = next;
+  scoped.current = scope;
 
   useEffect(() => {
     const pending = timers.current;
@@ -129,6 +155,7 @@ export function sameRows<T extends { id: string }>(a: Presence<T>[], b: Presence
 export function Row({
   entering,
   leaving,
+  instant = false,
   order,
   className,
   rowRef,
@@ -136,6 +163,8 @@ export function Row({
 }: {
   entering: boolean;
   leaving: boolean;
+  /** Drawn in place at once: no rise as it mounts (a list swapped for another). */
+  instant?: boolean;
   /** Place in the tray's top-to-bottom stagger (`--i`). */
   order: number;
   className?: string;
@@ -143,6 +172,20 @@ export function Row({
   children: ReactNode;
 }) {
   const element = useRef<HTMLLIElement | null>(null);
+
+  // A row mounted while the tray is open would rise in (`@starting-style`):
+  // not one that only replaces another workspace's row.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on mount only
+  useLayoutEffect(() => {
+    const row = element.current;
+    if (!row || !instant) return;
+    row.classList.add("sb-instant");
+    const timer = setTimeout(() => row.classList.remove("sb-instant"), 60);
+    return () => {
+      clearTimeout(timer);
+      row.classList.remove("sb-instant");
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const row = element.current;

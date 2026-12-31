@@ -551,6 +551,12 @@ staggered rise.
     <name>") lies over the row's right edge and calls `closeTab`, so a kind's
     close guard still asks. A tab with unsaved changes (`tab.dirty`) shows a
     dot (`.sb-unsaved`) there until then.
+  - **Switching workspace swaps the rows at once**: `usePresence(items,
+    scope)` with the workspace id as scope neither collapses the old rows nor
+    grows the new ones in (`.sb-instant` for a moment, so they do not rise
+    either). Closing a row with the keyboard moves the focus to the next row,
+    else the one before, else the list's `+`. On a touch screen (`hover:
+    none`) the `×` is always shown.
   - **Rename**: double-click a row, or F2 on it: the name becomes a field
     (`RenameField`, app/shell/rename.tsx). Enter or leaving the field keeps
     it (`renameTab`), Escape does not, an empty name goes back to the
@@ -702,7 +708,9 @@ of the label, whatever the kind: the strip draws it, so a kind's `Label` does
 not have to know. `app/shell/rename.tsx` has `startRename(tabId, place?)`
 (`"strip"`, or `"sidebar"` for the tab's sidebar row: the default when the
 pane is alone and has no strip; the sidebar is opened for it), `useIsRenaming`
-and the field. The commands "Rename tab" (`shell.renameTab`) and "Reset tab
+and the field. What is typed is kept in `useRenaming().draft`: if the field
+goes away without a blur (another workspace is selected, the pane is left
+alone) the name is kept and the rename is over. The commands "Rename tab" (`shell.renameTab`) and "Reset tab
 name" (`shell.resetTabName`) act on the tab in front. A kind with its own
 `Label` must print `tabTitle(tab)` for a typed name to show in the strip. `tab.dirty` (set with
 `setTabDirty(tabId, dirty)`, not remembered) shows a dot in place of the

@@ -281,11 +281,11 @@ describe("renaming a tab in the strip", () => {
     render(<Stage shown />);
     act(() => state().openTab("term"));
     await userEvent.dblClick(screen.getByRole("tab", { name: "Terminal" }));
-    const field = screen.getByRole("textbox", { name: "Tab name" });
+    const field = screen.getByRole("textbox", { name: /^Name for / });
     expect(field).toHaveFocus();
     await userEvent.type(field, "dev server{Enter}");
     expect(term()?.name).toBe("dev server");
-    expect(screen.queryByRole("textbox", { name: "Tab name" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "dev server" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Close dev server tab" })).toBeInTheDocument();
   });
@@ -298,14 +298,14 @@ describe("renaming a tab in the strip", () => {
     await userEvent.keyboard("{F2}");
     // The strip draws the field in place of the kind's own label.
     expect(within(agent).queryByText("Claude Code")).not.toBeInTheDocument();
-    await userEvent.type(screen.getByRole("textbox", { name: "Tab name" }), "reviewer{Escape}");
+    await userEvent.type(screen.getByRole("textbox", { name: /^Name for / }), "reviewer{Escape}");
     expect(state().panes[0]?.tabs[0]?.name).toBeUndefined();
     expect(within(agent).getByText("Claude Code")).toBeInTheDocument();
 
     act(() => state().renameTab(term()?.id ?? "", "mine"));
     screen.getByRole("tab", { name: "mine" }).focus();
     await userEvent.keyboard("{F2}");
-    const field = screen.getByRole("textbox", { name: "Tab name" });
+    const field = screen.getByRole("textbox", { name: /^Name for / });
     expect(field).toHaveValue("mine");
     await userEvent.clear(field);
     await userEvent.keyboard("{Enter}");
@@ -318,7 +318,7 @@ describe("renaming a tab in the strip", () => {
     act(() => state().openTab("term"));
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     await userEvent.dblClick(screen.getByRole("tab", { name: "Terminal" }));
-    const field = screen.getByRole("textbox", { name: "Tab name" });
+    const field = screen.getByRole("textbox", { name: /^Name for / });
     await userEvent.type(field, "a b{ArrowLeft}");
     expect(field).toHaveFocus();
     expect(field).toHaveValue("a b");
@@ -329,7 +329,7 @@ describe("renaming a tab in the strip", () => {
     act(() => state().openTab("term"));
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     await userEvent.dblClick(screen.getByRole("button", { name: "Change model" }));
-    expect(screen.queryByRole("textbox", { name: "Tab name" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).not.toBeInTheDocument();
   });
 });
 

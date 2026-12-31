@@ -98,6 +98,16 @@
     min-height: 44px;
   }
 
+  /* A sidebar tab row is 44px tall here, and so is its close button: it fills the row's end. */
+  .sb-tool .sb-acts-tab {
+    top: 0;
+    right: 0;
+  }
+
+  .sb-tool > .sb-row {
+    padding-right: 46px;
+  }
+
   /* The pane tab strip keeps its own compact buttons. */
   .st-strip button,
   .sb-foot {
