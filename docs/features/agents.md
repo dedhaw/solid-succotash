@@ -2249,6 +2249,11 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the reader was. The text bar stays the agent's: sending a message goes
   back to the chat. `mainItems(items)` is the chat without what sub-agents
   said. A sub-agent whose item the daemon no longer keeps shows the chat.
+- **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
+  phases in order, also those not started or not reached, each with its agents.
+  A click on an agent shows its task, its model, and its answer or error, as
+  far as the CLI reports them. What such an agent says and does is not in the
+  CLI's stream, so there is no transcript of it.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
   pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
