@@ -949,7 +949,8 @@ too, and mounts `useEnvFeed(shown)`.
   `openTab("editor", { ref: path, wt: worktree })` with the worktree-relative path, and the
   `workspace:open-file` event with the absolute path for the editor panel
   that still keeps its own open files (docs/features/editor.md). The row of
-  the file the editor in front shows (`tab.ref`) is marked.
+  the file the editor in front shows (`tab.ref`) is marked. Files dropped on
+  it are added to the worktree (docs/features/editor.md, "Adding files").
 - `AgentsTab.tsx`: the selected workspace's current chats (alive or asleep, working or waiting, or shown in an open agent tab: an ended chat is history and is in the agent tab's resume list; provider name, status dot,
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
