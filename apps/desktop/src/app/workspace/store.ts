@@ -36,6 +36,7 @@ import {
   setLayout,
   setSplitRatio,
   splitPane,
+  type Tab,
   type TabKind,
 } from "./model";
 
@@ -89,7 +90,11 @@ export interface WorkspaceState extends PaneState {
 
   /** Jumps to the matching open tab, else opens one in the focused pane. */
   openTab: (kind: TabKind, options?: OpenOptions) => void;
-  closeTab: (paneId: string, tabId: string) => void;
+  /**
+   * Closes a tab, unless its kind's close guard (`setCloseGuard`) says not
+   * now. `force` skips the guard: it is what a guard calls once the user agreed.
+   */
+  closeTab: (paneId: string, tabId: string, force?: boolean) => void;
   activateTab: (paneId: string, tabId: string) => void;
   /**
    * Moves a tab to another pane or reorders it in its own. `index` counts the
@@ -112,6 +117,21 @@ export interface WorkspaceState extends PaneState {
   setWorkspaceStatus: (workspaceId: string, status: WorkspaceStatus | null) => void;
   /** Feeds the daemon's worktrees and agent sessions in. Called by `useWorkspaceSync`. */
   syncDaemon: (entries: RepoWorktrees[] | null, sessions: Session[] | null) => void;
+}
+
+/**
+ * Asked before a tab of its kind is closed. Return true to let the tab close
+ * now. Return false to keep it open: the guard then owns the question (ask
+ * the user, save) and closes the tab itself with `closeTab(paneId, tabId, true)`.
+ */
+export type CloseGuard = (tab: Tab, paneId: string) => boolean;
+
+const closeGuards = new Map<TabKind, CloseGuard>();
+
+/** Sets (or with null, removes) the close guard of a tab kind. One per kind. */
+export function setCloseGuard(kind: TabKind, guard: CloseGuard | null): void {
+  if (guard) closeGuards.set(kind, guard);
+  else closeGuards.delete(kind);
 }
 
 const STORAGE_KEY = "workspace.layout";
@@ -293,7 +313,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     openTab: (kind, options) => change((state) => openTab(state, kind, options)),
-    closeTab: (paneId, tabId) => change((state) => closeTab(state, paneId, tabId)),
+    closeTab: (paneId, tabId, force = false) => {
+      if (!force) {
+        const tab = get()
+          .panes.find((pane) => pane.id === paneId)
+          ?.tabs.find((candidate) => candidate.id === tabId);
+        const guard = tab && closeGuards.get(tab.kind);
+        if (tab && guard && !guard(tab, paneId)) return;
+      }
+      change((state) => closeTab(state, paneId, tabId));
+    },
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
     splitPane: (targetPaneId, side, tabId) =>
