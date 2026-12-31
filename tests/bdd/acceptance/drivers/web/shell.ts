@@ -20,9 +20,24 @@ const STATUS = `${SHELL} [role="status"].status`;
 const WELCOME = `${SHELL} [aria-label="Welcome"]`;
 const SWITCHER = `${SHELL} button[aria-label="Switch repository"]`;
 const REPO_MENU = `${SHELL} [role="menu"][aria-label="Repositories"]`;
-/** The sidebar's list of the open repository's worktrees. */
-const WORKSPACES = `${SHELL} nav[aria-label="Workspace"] section[aria-label="Workspaces"]`;
+/** The sidebar's list of the open repository's workspaces. */
+export const WORKSPACES = `${SHELL} nav[aria-label="Workspace"] section[aria-label="Workspaces"]`;
 const SETTINGS = '[role="dialog"][aria-label="Settings"]';
+
+/**
+ * The rows under Workspaces, wherever the list nests them. A workspace's own
+ * row is a button that holds its name; a workspace of several worktrees also
+ * lists each of them under its row, in a list called "Worktrees of <name>".
+ */
+const NESTED_LIST = '[aria-label^="Worktrees of "]';
+export const WORKSPACE_ROW = `button[title]:has(.sb-branch):not(${NESTED_LIST} *)`;
+export const WORKTREE_ROW = `${NESTED_LIST} button[title]:has(.sb-branch)`;
+
+/**
+ * The pane that has the focus, on the selected workspace's stage. The stages
+ * of the other workspaces stay in the page, parked, each with a pane of its own.
+ */
+export const FOCUSED_PANE = ".st-panes:not(.st-parked) .st-pane.st-focused";
 
 /** A tab kind's view on the stage, while it is the one in front of its pane. */
 export function tabView(kind: string): string {
@@ -132,28 +147,32 @@ export async function openRepository(ctx: VerbContext, repo: string): Promise<vo
 }
 
 interface Listed {
-  /** Branch names, in the order the sidebar lists them. */
+  /** Workspace names and the branches of the worktrees nested under them, as listed. */
   branches: string[];
   /** The path of the worktree looked for; "" when it is not listed. */
   path: string;
   /** The path of the worktree the sidebar marks as selected; "" for none. */
   selected: string;
+  /** The worktree looked for has a row of its own under a workspace of several. */
+  nested: boolean;
 }
 
 /**
- * The Workspaces row of the worktree at `path`. The row's `title` starts with
- * the path; more lines may follow ("Opened by …", its pull request).
+ * The row whose first tooltip line is `path`: a workspace's own row (the path
+ * is its current worktree's) or the row of one worktree in a workspace of
+ * several. More lines may follow the path ("Opened by …", its pull request,
+ * "Double-click to rename").
  */
-function workspaceRow(path: string): string {
+export function rowAt(path: string, rows: string = WORKSPACE_ROW): string {
   const quoted = q(path);
   // `\a ` is a line feed in a CSS string.
-  return `${WORKSPACES} button:is([title=${quoted}], [title^=${quoted.slice(0, -1)}\\a "])`;
+  return `${WORKSPACES} ${rows}:is([title=${quoted}], [title^=${quoted.slice(0, -1)}\\a "])`;
 }
 
 /**
- * What the sidebar lists under Workspaces. A row is a button whose `title`
- * has the worktree's path as its first line (then "Opened by …" and its pull
- * request, when there are any) and whose first line is its branch.
+ * What the sidebar lists under Workspaces, and where `branch` is in it. A
+ * workspace of one worktree is a row named after its branch; one of several
+ * lists a row per worktree under its own.
  */
 export async function workspaces(
   ctx: VerbContext,
@@ -164,19 +183,28 @@ export async function workspaces(
   const project = `(list) => {
     // With no repository open the last list stays in the page, out of reach.
     const reachable = (row) => !row.closest('[inert], [aria-hidden="true"]');
-    const rows = Array.from(list.querySelectorAll("li > button")).filter(reachable).map((row) => ({
+    const rows = Array.from(
+      list.querySelectorAll(${JSON.stringify(`${WORKSPACE_ROW}, ${WORKTREE_ROW}`)}),
+    ).filter(reachable).map((row) => ({
       branch: (row.querySelector(".sb-branch")?.textContent ?? "").trim(),
       path: (row.getAttribute("title") ?? "").split("\\n")[0],
-      selected: row.getAttribute("aria-current") === "true",
+      nested: row.matches(${JSON.stringify(WORKTREE_ROW)}),
+      current: row.getAttribute("aria-current") === "true",
     }));
+    // A worktree's own row says more than that of a workspace called the same.
+    const named = rows.filter((row) => row.branch === ${JSON.stringify(branch)});
+    const found = named.find((row) => row.nested) ?? named[0];
     return {
       branches: rows.map((row) => row.branch),
-      path: rows.find((row) => row.branch === ${JSON.stringify(branch)})?.path ?? "",
-      selected: rows.find((row) => row.selected)?.path ?? "",
+      path: found?.path ?? "",
+      nested: found?.nested ?? false,
+      // Every workspace of several marks its current worktree; only the
+      // selected workspace's own row is marked.
+      selected: rows.find((row) => row.current && !row.nested)?.path ?? "",
     };
   }`;
   const found = await read<Listed>(ctx, WORKSPACES, project, label, done ? { done } : {});
-  return found ?? { branches: [], path: "", selected: "" };
+  return found ?? { branches: [], path: "", selected: "", nested: false };
 }
 
 /** The path of the worktree the sidebar marks as selected; "" when there is none. */
@@ -206,11 +234,11 @@ export async function selectWorktree(
       `The sidebar does not list a ${branch} worktree of ${repo}; it lists: ${listed.branches.join(", ") || "nothing"}.`,
     );
   }
-  const row = workspaceRow(listed.path);
   if (listed.selected !== listed.path) {
+    const row = rowAt(listed.path, listed.nested ? WORKTREE_ROW : WORKSPACE_ROW);
     await click(ctx, row, `Select the ${branch} worktree of ${repo}`);
   }
-  await see(ctx, `${row}[aria-current="true"]`, "The worktree is marked as selected");
+  await see(ctx, `${rowAt(listed.path)}[aria-current="true"]`, "The worktree is marked as selected");
   return listed.path;
 }
 
@@ -233,7 +261,7 @@ export function stripTab(tab: string): string {
   return `${SHELL} .st-tab[data-tab=${q(tab)}] > [role="tab"]`;
 }
 
-/** The ids of the open tabs of one kind (Terminal, Editor, ...), and the one in front. */
+/** The ids of the selected workspace's tabs of one kind (Terminal, Editor, ...), and the one in front. */
 export async function tabsOf(
   ctx: VerbContext,
   kind: string,
@@ -243,7 +271,10 @@ export async function tabsOf(
   const dataKind = KINDS[kind];
   if (!dataKind) throw new Error(`"${kind}" is not a kind of tab.`);
   const project = `(shell) => {
-    const views = Array.from(shell.querySelectorAll(${JSON.stringify(`.st-view[data-kind=${q(dataKind)}]`)}));
+    // Each workspace has its own stage; those not on screen stay in the page, parked.
+    const views = Array.from(
+      shell.querySelectorAll(${JSON.stringify(`.st-view[data-kind=${q(dataKind)}]`)}),
+    ).filter((view) => !view.closest(".st-parked"));
     const front = views.find(
       (view) => view.getAttribute("aria-hidden") === "false" && !view.closest("[inert]"),
     );
@@ -308,7 +339,7 @@ export async function openFileFromTree(ctx: VerbContext, file: string): Promise<
 /** The name of the tab in front of the focused pane, as its tab strip shows it; "" with no strip. */
 export async function frontTabTitle(ctx: VerbContext): Promise<string> {
   const project = `(shell) => {
-    const pane = shell.querySelector(".st-pane.st-focused") ?? shell.querySelector(".st-pane");
+    const pane = shell.querySelector(${JSON.stringify(FOCUSED_PANE)}) ?? shell.querySelector(".st-pane");
     const tab = pane?.querySelector('[role="tab"][aria-selected="true"]');
     const title = tab && !tab.closest("[inert]") ? tab.querySelector(".st-tab-title") ?? tab : null;
     return { title: (title?.textContent ?? "").replace(/\\s+/g, " ").trim() };
@@ -322,7 +353,7 @@ export async function frontTabTitle(ctx: VerbContext): Promise<string> {
 /** Which kind of tab is in front of the focused pane ("Editor", "Terminal", ...); "" for none. */
 export async function tabInFront(ctx: VerbContext): Promise<string> {
   const project = `(shell) => {
-    const pane = shell.querySelector(".st-pane.st-focused") ?? shell.querySelector(".st-pane");
+    const pane = shell.querySelector(${JSON.stringify(FOCUSED_PANE)}) ?? shell.querySelector(".st-pane");
     const view = pane?.querySelector('.st-view[aria-hidden="false"]');
     return { kind: view && !view.closest("[inert]") ? (view.getAttribute("aria-label") ?? "") : "" };
   }`;
