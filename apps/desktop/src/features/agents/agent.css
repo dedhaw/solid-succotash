@@ -1789,7 +1789,6 @@
   opacity: 1;
 }
 
-
 /* A narrow pane: the title keeps the room, the harness gives way first. */
 .ag-history-what {
   flex: 0 1000 auto;
