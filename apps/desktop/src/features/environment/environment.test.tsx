@@ -797,14 +797,21 @@ describe("Agents", () => {
       chat({
         status: "needs",
         pending: [
-          { request_id: "r3", item_id: "i9", tool: "Write", kind: "other", target: null, at_ms: 1 },
+          {
+            request_id: "r3",
+            item_id: "i9",
+            tool: "Bash",
+            kind: "command",
+            target: "ls",
+            at_ms: 1,
+          },
         ],
       }),
     ];
     const toasts = () => useOverlays.getState().toasts.map((toast) => toast.text);
     const answers = () => calls.filter((call) => call.method === "POST").length;
     render(<EnvTray shown />);
-    const allow = await page("agents").findByRole("button", { name: "Allow Claude Code: Write" });
+    const allow = await page("agents").findByRole("button", { name: "Allow Claude Code: ls" });
 
     // No route: the fake daemon answers not_found, as for a request that is gone.
     await userEvent.click(allow);
@@ -819,6 +826,38 @@ describe("Agents", () => {
     await waitFor(() => expect(toasts()).toEqual(["the daemon went away"]));
     // It can be tried again.
     expect(allow).toBeEnabled();
+  });
+
+  it("shows the chat instead of Allow when it cannot show all that is asked", async () => {
+    const request = { request_id: "r4", item_id: "i9", at_ms: 1 };
+    routes["GET /api/agents/chats"] = () => [
+      chat({
+        status: "needs",
+        pending: [
+          {
+            ...request,
+            tool: "Bash",
+            kind: "command",
+            target: "echo a",
+            detail: { type: "command", text: "echo a; rm x" },
+          },
+        ],
+      }),
+    ];
+    render(<EnvTray shown />);
+    act(() => {
+      useWorkspace.getState().openTab("term");
+    });
+    const agents = page("agents");
+    const show = await agents.findByRole("button", {
+      name: "Show Claude Code's request in its chat",
+    });
+    expect(agents.queryByRole("button", { name: /^Allow/ })).toBeNull();
+    expect(agents.getByRole("button", { name: "Deny Claude Code: echo a" })).toBeInTheDocument();
+    expect(agents.getByText(/There is more to it/)).toBeInTheDocument();
+    await userEvent.click(show);
+    const pane = useWorkspace.getState().panes[0];
+    expect(pane?.tabs.find((tab) => tab.id === pane.active)?.kind).toBe("agent");
   });
 
   it("shows the agent's tab on a click", async () => {
