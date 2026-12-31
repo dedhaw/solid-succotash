@@ -1221,13 +1221,20 @@ impl CodexCodec {
             self.requests.insert(request_id, waiting);
             return update;
         }
-        let item = waiting.item.as_ref().and_then(|item| self.items.get(item));
-        let update = Update::Permission {
+        // An address and no command: the card would stand for the row of a
+        // command that it does not show.
+        let shows_its_row = match &waiting.ask {
+            Ask::Command(asked) => asked.contains_key("command"),
+            _ => true,
+        };
+        let item = waiting.item.as_ref().filter(|_| shows_its_row);
+        // What a card shows is not always what the row of the call says: the
+        // shell around a command, or three files at once.
+        let about = item.and_then(|item| self.items.get(item));
+        let about = about.map(|item| item.keys.clone()).unwrap_or_default();
+        let permission = Update::Permission {
             request_id: request_id.clone(),
             call: self.asked_call(&waiting.ask),
-            // What a card shows is not always what the row of the call says:
-            // the shell around a command, or three files at once.
-            about: item.map(|item| item.keys.clone()).unwrap_or_default(),
             description: waiting.note.clone(),
             detail: self.detail(&waiting.ask, false),
             // What Codex offers as "always" is a rule that reaches further
@@ -1235,7 +1242,13 @@ impl CodexCodec {
             suggestions: Vec::new(),
         };
         self.requests.insert(request_id, waiting);
-        update
+        if about.is_empty() {
+            return permission;
+        }
+        Update::PermissionAbout {
+            about,
+            permission: Box::new(permission),
+        }
     }
 
     /// The call of a tool that Codex asks for. The card shows what Codex said

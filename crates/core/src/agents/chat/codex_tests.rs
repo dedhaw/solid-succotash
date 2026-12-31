@@ -509,11 +509,14 @@ struct Shown {
 }
 
 fn shown(updates: Vec<Update>) -> Shown {
-    match updates.into_iter().next() {
+    let (about, asked) = match updates.into_iter().next() {
+        Some(Update::PermissionAbout { about, permission }) => (about, Some(*permission)),
+        other => (vec![], other),
+    };
+    match asked {
         Some(Update::Permission {
             request_id,
             call,
-            about,
             description,
             detail,
             suggestions,
@@ -592,6 +595,16 @@ fn a_request_names_the_rows_it_is_about() {
     ));
     let ask = shown(codec.decode(&asks_command(json!({}))));
     assert_eq!(ask.about, ["exec-1"]);
+    // The network for a command: its row, unless the card does not say which
+    // command it is. That row stays beside the card.
+    let to = json!({ "host": "example.com", "protocol": "https" });
+    let network = json!({ "networkApprovalContext": to });
+    let ask = shown(codec.decode(&asks_command(network)));
+    assert_eq!(ask.about, ["exec-1"]);
+    let network = json!({ "networkApprovalContext": to, "command": null });
+    let ask = shown(codec.decode(&asks_command(network)));
+    assert_eq!(ask.call.target.as_deref(), Some("https://example.com"));
+    assert_eq!(ask.about, Vec::<String>::new());
 
     let add = |path: &str| json!({ "path": path, "kind": { "type": "add" }, "diff": "x\n" });
     let changes = json!([add("/w/one.txt"), add("/w/two.txt")]);
@@ -1167,7 +1180,12 @@ fn a_sub_agents_request_ends_with_an_interrupted_turn() {
     let asks = asks_command(json!({ "threadId": "sub-a", "turnId": "t-a" }));
     let ask = shown(codec.decode(&asks));
     let updates = codec.decode(&over("interrupted"));
-    let asked = |update: &Update| matches!(update, Update::Permission { .. });
+    let asked = |update: &Update| {
+        matches!(
+            update,
+            Update::Permission { .. } | Update::PermissionAbout { .. }
+        )
+    };
     assert!(!updates.iter().any(asked));
     let allow = PermissionDecision::Allow;
     assert_eq!(codec.answer(&ask.request_id, allow, None, None), None);
