@@ -153,9 +153,11 @@ Text-to-speech, completion and embeddings fit the same shape:
 
 ## Not done yet
 
-- The desktop app does not yet declare microphone use
-  (`NSMicrophoneUsageDescription` in the Tauri bundle's `Info.plist`). Until it
-  does, macOS will refuse recording inside the packaged app and `VoiceInput`
-  will show its "access was denied" message. Recording works in a browser tab.
+- The desktop app declares microphone use (`NSMicrophoneUsageDescription` in
+  `apps/desktop/src-tauri/Info.plist`, which Tauri merges into the bundle and
+  embeds in the `tauri dev` binary), so macOS can ask instead of refusing.
+  Not yet confirmed on a real Mac: under `make run-local` macOS may attribute
+  the request to the terminal that launched the app, in which case that
+  terminal needs microphone access.
 - No streaming or live partial transcripts: one recording in, one text out.
 - No model downloads or management; you install and run the model yourself.
