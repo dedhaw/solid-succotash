@@ -261,8 +261,17 @@ async fn create_list_resize_and_delete() {
     let id = created["id"].as_str().unwrap();
 
     // The list entry is exactly the contract other features rely on.
+    let mut listed = daemon.list().await;
+    // Where the process is now is said only where the system can tell, and
+    // by its real path (the temporary folder is behind a link on macOS).
+    if let Some(live) = listed[0].as_object_mut().unwrap().remove("live_cwd") {
+        assert_eq!(
+            std::fs::canonicalize(live.as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&daemon.cwd).unwrap()
+        );
+    }
     assert_eq!(
-        daemon.list().await,
+        listed,
         vec![json!({
             "id": id,
             "title": "waiting",
