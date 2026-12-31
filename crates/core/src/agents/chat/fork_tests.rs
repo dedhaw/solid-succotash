@@ -13,6 +13,7 @@ use workspace_protocol::agents::{
 };
 
 use super::claude::ClaudeAdapter;
+use super::codex::CodexAdapter;
 use super::fork::{title_of_copy, Lineage, Point};
 use super::{ChatAdapter, ChatCodec, TOPIC};
 use crate::agents::testing::{FakeRunner, FakeSpawner};
@@ -825,4 +826,169 @@ async fn a_copy_does_not_wait_for_a_limit_and_a_rewind_ends_the_wait() {
     let back = h.fork(&source, Some(&h.message(&source, "ROCKET")));
     assert_eq!((back.limit_stop, back.continue_at_reset), (None, false));
     assert_eq!(h.continues_at(&source), None);
+}
+
+/// `codex app-server` with a memory: a file `.talk-<id>` for a conversation,
+/// a line a turn. As 0.180.0 does, it copies a cut-off turn (`cut-…`) only
+/// with a whole conversation, and refuses to copy up to one.
+const CODEX: &str = r#"
+PATH=/usr/bin:/bin
+say() { printf '%s\n' "$1"; }
+field() { printf '%s' "$line" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+turn=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*)
+      sid="t-$$"; : > ".talk-$sid"; say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$sid\"}}}" ;;
+    *'"method":"thread/resume"'*)
+      sid=$(field threadId); say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$sid\"}}}" ;;
+    *'"method":"thread/fork"'*)
+      from=$(field threadId); at=$(field lastTurnId); sid="t-$$"
+      if [ -n "$at" ] && ! grep -q "^$at " ".talk-$from"; then
+        say "{\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"lastTurnId '$at' identifies an in-progress turn\"}}"; continue
+      fi
+      if [ -n "$at" ]; then sed "/^$at /q" ".talk-$from" > ".talk-$sid"; else cat ".talk-$from" > ".talk-$sid"; fi
+      say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$sid\"}}}" ;;
+    *'"method":"turn/start"'*)
+      turn=$((turn + 1)); it="turn-$$-$turn"; text=$(field text)
+      say "{\"id\":$id,\"result\":{\"turn\":{\"id\":\"$it\"}}}"
+      say "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"$sid\",\"turn\":{\"id\":\"$it\"}}}"
+      case "$text" in hang*) printf 'cut-%s %s\n' "$it" "$text" >> ".talk-$sid"; continue ;; esac
+      printf '%s %s\n' "$it" "$text" >> ".talk-$sid"
+      heard=$(sed 's/^[^ ]* //' ".talk-$sid" | paste -s -d + -)
+      say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$sid\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m-$it\",\"text\":\"$heard\"}}}"
+      say "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$sid\",\"turn\":{\"id\":\"$it\",\"status\":\"completed\"}}}" ;;
+    *'"method":"skills/list"'*) say "{\"id\":$id,\"result\":{\"data\":[]}}" ;;
+    *) [ -n "$id" ] && say "{\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+struct Codex;
+
+impl ChatAdapter for Codex {
+    fn args(&self) -> Vec<String> {
+        vec!["-c".into(), CODEX.into()]
+    }
+    fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
+        CodexAdapter.resume_args(session_id)
+    }
+    fn fork_args(&self, session_id: &str, at: Option<&str>) -> Option<Vec<String>> {
+        CodexAdapter.fork_args(session_id, at)
+    }
+    fn told_in_conversation(&self) -> bool {
+        true
+    }
+    fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
+        CodexAdapter.codec(worktree)
+    }
+}
+
+impl Harness {
+    fn codex() -> Self {
+        Self::with(Arc::new(tempfile::tempdir().unwrap()), Arc::new(Codex))
+    }
+
+    /// The daemon goes; the saved file of `id` is changed; it comes back.
+    fn codex_again(self, id: &str, change: impl Fn(&mut serde_json::Value)) -> Self {
+        self.agents.chat.shutdown();
+        self.edit_saved(id, change);
+        let tmp = self.tmp.clone();
+        drop(self);
+        Self::with(tmp, Arc::new(Codex))
+    }
+
+    /// Says something that is never answered, and stops the agent.
+    async fn cut_off(&self, id: &str) {
+        self.agents.chat.send(id, "hang").await.unwrap();
+        let talk = || {
+            let session = self.agents.chat.transcript(id).unwrap().session;
+            session.status == ChatStatus::Working
+        };
+        while !talk() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.agents.chat.stop(id).await.unwrap();
+        self.until(id, |now| !now.session.running).await;
+    }
+
+    fn notes(&self, id: &str) -> Vec<String> {
+        let note = |item: workspace_protocol::agents::ChatItem| match item.body {
+            ChatItemBody::Notice { text, .. } => Some(text),
+            _ => None,
+        };
+        self.items(id).into_iter().filter_map(note).collect()
+    }
+
+    fn says(&self, id: &str, text: &str) -> bool {
+        let said = |body: &ChatItemBody| matches!(body, ChatItemBody::User { text: said, .. } if said == text);
+        self.items(id).iter().any(|item| said(&item.body))
+    }
+}
+
+#[tokio::test]
+async fn a_codex_chat_is_copied_whole_and_up_to_a_message() {
+    let h = Harness::codex();
+    let source = h.two_words().await;
+    let fork = h.fork(&source, None).id;
+    let back = h.fork(&source, Some(&h.message(&source, "ROCKET"))).id;
+    assert_eq!(h.say(&source, "LEMON").await, "PLUM+ROCKET+LEMON");
+    assert_eq!(h.say(&fork, "TIGER").await, "PLUM+ROCKET+TIGER");
+    assert_eq!(h.say(&back, "MANGO").await, "PLUM+MANGO");
+    assert!(h.notes(&fork).is_empty());
+}
+
+#[tokio::test]
+async fn a_codex_chat_from_before_copies_were_there_keeps_its_memory() {
+    let h = Harness::codex();
+    let source = h.two_words().await;
+    // The daemon did not know where the conversation was: nowhere.
+    let h = h.codex_again(&source, |saved| {
+        let points = serde_json::json!({ "1": {}, "3": {} });
+        saved["lineage"] = serde_json::json!({ "tip": {}, "points": points });
+    });
+    let fork = h.fork(&source, None).id;
+    assert_eq!(h.say(&fork, "TIGER").await, "PLUM+ROCKET+TIGER");
+    // Not to a place that nobody knows, and it says so.
+    let second = h.message(&source, "ROCKET");
+    assert!(h.refusal(&source, Some(&second)).contains("before the app"));
+    // From here on it is known.
+    h.say(&source, "LEMON").await;
+    h.say(&source, "KIWI").await;
+    let back = h.fork(&source, Some(&h.message(&source, "KIWI"))).id;
+    assert_eq!(h.say(&back, "MANGO").await, "PLUM+ROCKET+LEMON+MANGO");
+}
+
+#[tokio::test]
+async fn a_codex_turn_that_was_cut_off_is_left_out_of_a_copy_and_that_is_said() {
+    let h = Harness::codex();
+    let source = h.two_words().await;
+    h.cut_off(&source).await;
+    // Also when another daemon has read the chat from its file.
+    let h = h.codex_again(&source, |_| {});
+    let fork = h.fork(&source, None).id;
+    assert!(h.says(&fork, "ROCKET") && !h.says(&fork, "hang"));
+    assert!(h.notes(&fork).iter().any(|note| note.contains("cut off")));
+    assert_eq!(h.say(&fork, "TIGER").await, "PLUM+ROCKET+TIGER");
+
+    // The source goes on and knows it, and so does a whole copy.
+    assert_eq!(h.say(&source, "LEMON").await, "PLUM+ROCKET+hang+LEMON");
+    let whole = h.fork(&source, None).id;
+    assert!(h.says(&whole, "hang"));
+    assert_eq!(h.say(&whole, "KIWI").await, "PLUM+ROCKET+hang+LEMON+KIWI");
+    let back = h.fork(&source, Some(&h.message(&source, "LEMON"))).id;
+    assert!(!h.says(&back, "hang"));
+    assert!(h.notes(&back).iter().any(|note| note.contains("cut off")));
+    assert_eq!(h.say(&back, "MANGO").await, "PLUM+ROCKET+MANGO");
+}
+
+#[tokio::test]
+async fn a_codex_chat_cut_off_in_its_first_turn_has_nothing_to_copy() {
+    let h = Harness::codex();
+    let source = h.start_as(false).await.id;
+    h.cut_off(&source).await;
+    assert!(h.refusal(&source, None).contains("nothing to copy"));
 }

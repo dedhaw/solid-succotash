@@ -358,7 +358,8 @@ pub trait ChatAdapter: Send + Sync {
     /// which leaves that conversation as it is. The copy ends with the
     /// message the provider calls `at` (see [`Update::At`]); `None`: with the
     /// last one. `None` back: this provider cannot do that, and its chats
-    /// cannot be forked or rewound.
+    /// cannot be forked or rewound. A provider that is told in the
+    /// conversation has no arguments for it: see [`Beginning::copy`].
     fn fork_args(&self, _session_id: &str, _at: Option<&str>) -> Option<Vec<String>> {
         None
     }
@@ -428,11 +429,22 @@ pub trait ChatAdapter: Send + Sync {
     }
 }
 
+/// Where a copy of a conversation ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyUpTo {
+    /// Right after what the provider calls this ([`Update::At`]).
+    At(String),
+    End,
+}
+
 /// How the conversation of a process that was just started begins.
 #[derive(Debug, Clone, Default)]
 pub struct Beginning {
     /// The conversation to carry on, by the provider's id. `None`: a new one.
     pub session: Option<String>,
+    /// Begin on a copy of `session` instead, under an id of its own, as
+    /// [`ChatAdapter::fork_args`] says it.
+    pub copy: Option<CopyUpTo>,
     /// What was asked for. `None`: the provider's default.
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -480,6 +492,11 @@ pub trait ChatCodec: Send {
     /// The line that interrupts the current turn, if the provider has one.
     /// Empty: the codec sends it when it can, with [`Update::Send`].
     fn interrupt(&mut self) -> Option<String>;
+    /// Whether a copy of a conversation can only end with a turn that has
+    /// ended. [`Update::At`] then comes at the end of each, and only there.
+    fn copies_ended_turns_only(&self) -> bool {
+        false
+    }
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
     fn set_mode(&mut self, _mode: ChatMode) -> Option<String> {
@@ -2681,8 +2698,15 @@ impl State {
     /// Writes what the provider is asked once per process. Called when the
     /// agent has started, before anything is said to it.
     fn greet(&mut self) {
+        let source = self.lineage.start.as_ref();
+        let source = source.and_then(|start| Some((start.session.clone()?, start.at.clone())));
+        let (session, copy) = match source {
+            Some((session, at)) => (Some(session), Some(at.map_or(CopyUpTo::End, CopyUpTo::At))),
+            None => (self.provider_session.clone().filter(|_| self.used), None),
+        };
         self.codec.begin(Beginning {
-            session: self.provider_session.clone().filter(|_| self.used),
+            session,
+            copy,
             model: self.session.requested_model.clone(),
             effort: self.session.effort.clone(),
             mode: self.session.mode,
@@ -3653,6 +3677,14 @@ fn restore(
     // They were of a process that is gone.
     saved.session.mcp_servers.clear();
     let mut lineage = saved.lineage;
+    let tip = lineage.tip.as_ref();
+    let untold = tip.is_some_and(|tip| tip.session.is_none()) && saved.provider_session.is_some();
+    if used && untold && codec.copies_ended_turns_only() {
+        // Saved before the daemon knew where such a conversation is, or cut
+        // off in its first turn: not known, and not where nothing was said.
+        lineage.tip = None;
+        lineage.points.clear();
+    }
     if !used && lineage.start.is_none() {
         // Nothing was said in it: whatever saved it, this is where it is.
         lineage.tip = Some(Point::default());

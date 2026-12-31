@@ -11,7 +11,7 @@
 #
 #   1. builds `workspaced` and starts it with a fresh data dir and a token
 #      generated for this run (the daemon refuses a non-loopback address
-#      without one), and five spare daemons that scenarios may restart;
+#      without one), and seven spare daemons that scenarios may restart;
 #   2. creates throwaway fixture git repositories (repo-01 .. repo-NN);
 #   3. builds the UI and serves it with Vite on the same address;
 #   4. compiles the corpus and runs `attest exec`;
@@ -20,9 +20,9 @@
 # Environment:
 #   BDD_UI_PORT      UI port (default 1520). Never 1420: that is `make dev-web`.
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
-#                    The five ports after it are the spare daemons'.
+#                    The seven ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
-#   BDD_REPOS        how many fixture repositories to create (default 80).
+#   BDD_REPOS        how many fixture repositories to create (default 90).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
 #                    `dev`: the Vite dev server, exactly as `make dev-web`.
 #   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
@@ -39,7 +39,7 @@ cd "$ROOT"
 
 UI_PORT="${BDD_UI_PORT:-1520}"
 DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
-REPOS="${BDD_REPOS:-80}"
+REPOS="${BDD_REPOS:-90}"
 ATTEST=(npx --no-install attest)
 
 say() { printf 'bdd: %s\n' "$*" >&2; }
@@ -68,10 +68,10 @@ HOST="${BDD_HOST:-$(lan_address)}"
 
 port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 port_free "$UI_PORT" || die "port $UI_PORT is in use; set BDD_UI_PORT to a free one."
-SPARES=(1 2 3 4 5)
+SPARES=(1 2 3 4 5 6 7)
 for n in 0 "${SPARES[@]}"; do
   port=$((DAEMON_PORT + n))
-  port_free "$port" || die "port $port is in use; set BDD_DAEMON_PORT to the first of six free ones."
+  port_free "$port" || die "port $port is in use; set BDD_DAEMON_PORT to the first of eight free ones."
 done
 
 WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/workspace-bdd.XXXXXX")" && pwd -P)"
@@ -154,11 +154,13 @@ for tool in tailscale zerotier-cli netbird; do
     >"$WORK/vpn/$tool"
   chmod +x "$WORK/vpn/$tool"
 done
-# The agent that scenarios talk to is a stand-in too.
+# The agents that scenarios talk to are stand-ins too.
 mkdir -p "$WORK/bin"
-printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/claude.mjs" \
-  >"$WORK/bin/claude"
-chmod +x "$WORK/bin/claude"
+for cli in claude codex agy; do
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/$cli.mjs" \
+    >"$WORK/bin/$cli"
+  chmod +x "$WORK/bin/$cli"
+done
 printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
 # A message to a real agent CLI is paid for, and may show an account. The daemon
 # looks for one in Homebrew's folder and the like, whatever its PATH says

@@ -37,8 +37,8 @@ use super::claude::{
     MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
 };
 use super::{
-    mcp, plan, Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress,
-    ToolCall, Update,
+    mcp, plan, Beginning, ChatAdapter, ChatCodec, CopyUpTo, ImageData, NoticeLevel,
+    SubagentProgress, ToolCall, Update,
 };
 use workspace_protocol::agents::{
     ActivityKind, ChatActivity, ChatQuestion, ContextUsage, DiffHunk, PermissionDecision,
@@ -58,6 +58,10 @@ impl ChatAdapter for CodexAdapter {
 
     /// The process is the same: it is told which conversation to open.
     fn resume_args(&self, _session_id: &str) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
+    fn fork_args(&self, _session_id: &str, _at: Option<&str>) -> Option<Vec<String>> {
         Some(Vec::new())
     }
 
@@ -436,7 +440,15 @@ impl CodexCodec {
                 params["threadId"] = json!(session);
                 // What was said is in the transcript here already.
                 params["excludeTurns"] = json!(true);
-                "thread/resume"
+                match &self.beginning.copy {
+                    Some(up_to) => {
+                        if let CopyUpTo::At(turn) = up_to {
+                            params["lastTurnId"] = json!(turn);
+                        }
+                        "thread/fork"
+                    }
+                    None => "thread/resume",
+                }
             }
             None => "thread/start",
         };
@@ -784,6 +796,9 @@ impl CodexCodec {
                 let Some(id) = result["thread"]["id"].as_str() else {
                     return self.cannot_open("Codex did not name the conversation".into());
                 };
+                if self.beginning.copy.is_some() && self.beginning.session.as_deref() == Some(id) {
+                    return self.cannot_open("Codex opened the conversation, not a copy".into());
+                }
                 self.thread = Some(id.to_string());
                 let mut updates = vec![Update::ProviderSession(id.to_string())];
                 if let Some(model) = result["model"].as_str() {
@@ -802,6 +817,9 @@ impl CodexCodec {
             }
             (Asked::Initialize | Asked::Open, Some(error)) => {
                 self.cannot_open(match &self.beginning.session {
+                    Some(_) if self.beginning.copy.is_some() => {
+                        format!("Codex could not copy the conversation: {error}")
+                    }
                     Some(_) => format!("Codex could not go on with this conversation: {error}"),
                     None => error,
                 })
@@ -862,6 +880,12 @@ impl CodexCodec {
                 }
                 // Without a list, what waits goes out as it was written.
                 self.skills.get_or_insert_default();
+                // Interrupted while it waited for this.
+                let waits = !self.busy && self.thread.is_some();
+                if waits && std::mem::take(&mut self.interrupt_wanted) {
+                    let dropped = self.waiting.pop_front();
+                    updates.extend(dropped.map(|_| turn_end(false, None)));
+                }
                 updates.extend(self.next_turn().map(Update::Send));
                 updates
             }
@@ -1038,7 +1062,9 @@ impl CodexCodec {
 
     fn turn_over(&mut self, turn: &Value) -> Vec<Update> {
         let ok = turn["status"].as_str() == Some("completed");
-        let mut updates = Vec::new();
+        // Before the end is said, with which the next turn may begin.
+        let at = turn["id"].as_str().map(|id| Update::At(id.into()));
+        let mut updates: Vec<Update> = at.into_iter().collect();
         if ok {
             for key in self.subagents.values().filter_map(|one| one.row.clone()) {
                 let progress = SubagentProgress {
@@ -1686,6 +1712,10 @@ impl CodexCodec {
 }
 
 impl ChatCodec for CodexCodec {
+    fn copies_ended_turns_only(&self) -> bool {
+        true
+    }
+
     fn begin(&mut self, how: Beginning) {
         self.beginning = how;
     }
