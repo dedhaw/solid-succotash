@@ -310,3 +310,72 @@ async fn models_routes_require_the_token() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+/// A config file edited by hand and broken is the daemon's problem to report,
+/// not a reason to forget the backends.
+#[tokio::test]
+async fn a_broken_config_file_is_reported_by_name() {
+    let (app, tmp) = app();
+    let file = tmp.path().join("data/models/config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "this is not toml").unwrap();
+
+    let read = Request::get("/api/models/config")
+        .body(Body::empty())
+        .unwrap();
+    let transcribe = audio_request("/api/models/transcribe", "audio/wav", b"abc".to_vec());
+    for request in [read, transcribe] {
+        let uri = request.uri().clone();
+        let (status, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        assert_eq!(body["code"], "internal", "{uri}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("config.toml is not valid"), "{message}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "this is not toml");
+}
+
+#[tokio::test]
+async fn a_config_over_the_body_limit_is_too_large() {
+    let (app, _tmp) = app();
+    let huge = json!({ "padding": "x".repeat(3 * 1024 * 1024) });
+    let (status, body) = send(&app, json_request("PUT", "/api/models/config", huge)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "too_large");
+}
+
+/// A connection that breaks in the middle of the recording.
+#[tokio::test]
+async fn audio_that_arrives_in_part_is_not_transcribed() {
+    let (app, tmp) = app();
+    let config = config_running(tmp.path(), "echo should-not-run");
+    send(&app, json_request("PUT", "/api/models/config", config)).await;
+    let parts = [
+        Ok(b"half".to_vec()),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    let request = Request::post("/api/models/transcribe")
+        .header("content-type", "audio/wav")
+        .body(Body::from_stream(futures_util::stream::iter(parts)))
+        .unwrap();
+    let (status, body) = send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+    assert_eq!(body["message"], "the audio could not be read");
+}
+
+/// Waits for the shortest limit a backend can have, one second.
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_backend_that_takes_too_long_is_a_gateway_timeout() {
+    let (app, tmp) = app();
+    let mut config = config_running(tmp.path(), "exec sleep 30");
+    config["speech_to_text"]["backends"][0]["timeout_secs"] = json!(1);
+    send(&app, json_request("PUT", "/api/models/config", config)).await;
+
+    let request = audio_request("/api/models/transcribe", "audio/wav", b"abc".to_vec());
+    let (status, body) = send(&app, request).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(body["code"], "timeout");
+    assert_eq!(body["message"], "timed out after 1 seconds");
+}

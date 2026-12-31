@@ -608,3 +608,25 @@ async fn terminal_events_reach_the_events_stream() {
     let (id, payload) = seen;
     assert_eq!(payload, json!({ "id": id, "exit_code": 2 }));
 }
+
+/// Keep-alive pings and messages from a newer client are not input.
+#[tokio::test]
+async fn websocket_ignores_pings_and_messages_it_does_not_know() {
+    let daemon = daemon().await;
+    let id = daemon.sh("read line; printf 'got<%s>' \"$line\"").await;
+    let mut socket = daemon.attach(&id).await;
+
+    socket.send(Message::Ping("p".into())).await.unwrap();
+    for text in ["not json", r#"{"type":"from-the-future"}"#] {
+        socket.send(Message::text(text)).await.unwrap();
+    }
+    socket
+        .send(Message::Binary(b"hello\n".to_vec().into()))
+        .await
+        .unwrap();
+    output_until(&mut socket, |text| text.contains("got<hello>")).await;
+
+    daemon
+        .call("DELETE", &format!("/api/terminal/{id}"), None)
+        .await;
+}

@@ -45,10 +45,22 @@ async fn run_to_end(command: &mut Command) -> Output {
         .unwrap()
 }
 
+/// The whole answer to `GET /health`.
+async fn health(addr: SocketAddr) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let request = format!("GET /health HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await?;
+    Ok(answer)
+}
+
 /// Starts the program on a free port and waits until it listens.
 async fn start(configure: impl Fn(&mut Command)) -> (Child, SocketAddr) {
     // The program does not tell which port it was given for port 0, so one is
-    // picked here. Something else can take it first: try again.
+    // picked here. It can still be taken when the program gets to it (even by
+    // a copy of this listener, in a program another test started at the same
+    // moment): it ends then, and another is tried.
     for _ in 0..5 {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -59,7 +71,7 @@ async fn start(configure: impl Fn(&mut Command)) -> (Child, SocketAddr) {
         let mut child = command.spawn().unwrap();
         let listening = async {
             while child.try_wait().unwrap().is_none() {
-                if TcpStream::connect(addr).await.is_ok() {
+                if health(addr).await.is_ok_and(|answer| !answer.is_empty()) {
                     return true;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -136,14 +148,7 @@ async fn it_serves_with_the_secret_and_limit_it_was_given() {
     })
     .await;
 
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = format!("GET /health HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut answer = String::new();
-    tokio::time::timeout(PATIENCE, stream.read_to_string(&mut answer))
-        .await
-        .expect("an answer in time")
-        .unwrap();
+    let answer = health(addr).await.unwrap();
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(answer.contains(r#""name":"workspace-relay""#), "{answer}");
 

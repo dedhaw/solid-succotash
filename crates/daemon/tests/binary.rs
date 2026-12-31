@@ -71,7 +71,9 @@ impl Daemon {
     /// `configure` adds arguments and variables.
     fn start(home: &Path, configure: impl Fn(&mut Command)) -> Self {
         // The program does not tell which port it was given for port 0, so
-        // one is picked here. Something else can take it first: try again.
+        // one is picked here. It can still be taken when the program gets to
+        // it (even by a copy of this listener, in a program another test
+        // started at the same moment): it ends then, and another is tried.
         for _ in 0..5 {
             let addr = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .and_then(|listener| listener.local_addr())
@@ -88,7 +90,7 @@ impl Daemon {
             };
             let started = Instant::now();
             while daemon.child.try_wait().unwrap().is_none() {
-                if TcpStream::connect(addr).is_ok() {
+                if daemon.is_up() {
                     return daemon;
                 }
                 assert!(started.elapsed() < PATIENCE, "it never listened");
@@ -98,23 +100,41 @@ impl Daemon {
         panic!("it ended every time instead of listening");
     }
 
+    /// Whether the daemon answers. Being able to connect is not enough: see
+    /// `start`.
+    fn is_up(&self) -> bool {
+        self.try_call("GET", "/health", "", "")
+            .is_ok_and(|(status, _)| status == 200)
+    }
+
     fn call(&self, method: &str, path: &str, token: &str, body: &str) -> (u16, Value) {
-        let mut stream = TcpStream::connect(self.addr).unwrap();
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        write!(
-            stream,
+        self.try_call(method, path, token, body).unwrap()
+    }
+
+    fn try_call(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: &str,
+    ) -> std::io::Result<(u16, Value)> {
+        let mut stream = TcpStream::connect(self.addr)?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        let request = format!(
             "{method} {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n\
              authorization: Bearer {token}\r\ncontent-type: application/json\r\n\
              content-length: {}\r\n\r\n{body}",
             self.addr,
             body.len()
-        )
-        .unwrap();
+        );
+        stream.write_all(request.as_bytes())?;
         let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        stream.read_to_string(&mut answer)?;
+        let (head, body) = answer
+            .split_once("\r\n\r\n")
+            .ok_or(std::io::ErrorKind::UnexpectedEof)?;
         let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+        Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
     }
 
     /// Ctrl+C, then waits for the program to end. True if it ended well.
