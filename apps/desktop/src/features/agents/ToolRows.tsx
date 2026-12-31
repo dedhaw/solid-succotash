@@ -9,7 +9,7 @@
  *
  * With `onAgent` a sub-agent's row is a button that shows the sub-agent.
  */
-import { type ReactNode, useRef, useState } from "react";
+import { memo, type ReactNode, useRef, useState } from "react";
 import type { PermissionItem, SubagentItem, ToolItem, ToolKind, ToolStatus } from "./chat";
 import { fold, summarize, toolLabel, type Unit } from "./tools";
 
@@ -63,7 +63,7 @@ interface RowProps {
   sub?: boolean;
 }
 
-function ToolRow({ item, fresh, sub = false }: RowProps & { item: ToolItem }) {
+const ToolRow = memo(function ToolRow({ item, fresh, sub = false }: RowProps & { item: ToolItem }) {
   const [open, setOpen] = useState(false);
   const live = item.status === "running";
   const counted = item.added !== null || item.removed !== null;
@@ -113,9 +113,9 @@ function ToolRow({ item, fresh, sub = false }: RowProps & { item: ToolItem }) {
       ) : null}
     </>
   );
-}
+});
 
-function SubagentRow({
+const SubagentRow = memo(function SubagentRow({
   item,
   fresh,
   sub = false,
@@ -160,7 +160,7 @@ function SubagentRow({
       )}
     </div>
   );
-}
+});
 
 export interface RunProps {
   /** Tool activity with nothing else in between, from `blocks` in `./tools`. */
@@ -232,13 +232,23 @@ export function runRows({
 
 const never = () => false;
 
+/** The same items in the same places: the units are built anew for every transcript. */
+function sameUnits(a: Unit[], b: Unit[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((unit, index) => {
+      const other = b[index];
+      return (
+        other !== undefined && unit.item === other.item && sameUnits(unit.children, other.children)
+      );
+    })
+  );
+}
+
+type FoldProps = Pick<RunProps, "units" | "permission" | "onAgent" | "sub">;
+
 /** The summary row of calls that are over. It opens to their rows. */
-function Fold({
-  units,
-  permission,
-  onAgent,
-  sub,
-}: Pick<RunProps, "units" | "permission" | "onAgent" | "sub">) {
+const Fold = memo(function Fold({ units, permission, onAgent, sub }: FoldProps) {
   const [open, setOpen] = useState(false);
   const summary = summarize(units);
   const bad = [
@@ -271,5 +281,14 @@ function Fold({
         </div>
       ) : null}
     </div>
+  );
+}, sameFold);
+
+function sameFold(before: FoldProps, after: FoldProps): boolean {
+  return (
+    before.permission === after.permission &&
+    before.onAgent === after.onAgent &&
+    before.sub === after.sub &&
+    sameUnits(before.units, after.units)
   );
 }

@@ -599,7 +599,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
 | `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
-| `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
+| `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. A fetch that fails with anything but `not_found` is tried again after 0.5s, 1s, 2s … up to every 15s, and at most 2000 events are kept while it waits. Returns a stop function |
 | `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. Returns a stop function |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
 | `CHAT_TOPIC` | `"agent_chat"` |
@@ -972,7 +972,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
-  (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
+  (`POST /permissions/{request_id}`). The whole target shows: a long command
+  wraps, and past about seven lines its block scrolls. Once answered, anywhere, it collapses
   to "Allowed" / "Denied" / "Not answered" and the target. There is no
   "always allow": the API has none.
 - **Model**: with no tab strip it is a selector on the text bar's top-left;
@@ -1005,7 +1006,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 
 | Written | Drawn |
 |---|---|
-| Paragraphs, headings, fenced and inline code, `**bold**`, `*italic*`, `~~struck~~` | As such. Headings never above `h3` |
+| Paragraphs, headings, fenced and inline code, `**bold**`, `*italic*`, `***both***`, `~~struck~~` | As such. Headings never above `h3`. The first word after a fence's marks is its language; the rest of that line (`title="a.ts"`) is allowed and not used |
+| `__bold__`, `_italic_` | As such, around whole words only: `snake_case_name` and `pkg/__init__.py` stay as written |
 | Lists | Nested, numbered, and task lists (`- [x]`) with a box that cannot be ticked |
 | Tables (`\| a \| b \|` over `\|---\|---\|`) | A table that scrolls sideways in its own box. Column alignment is kept |
 | `> quotes`, `---` rules | As such |
@@ -1016,7 +1018,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 | `<details>` with `<summary>` | A fold, with markdown read inside it |
 | A line that starts with `div p table center h1`…`h6 ul ol dl blockquote pre hr figure` or a sectioning tag | That block, to its closing tag, through the allowlist |
 | A fenced `html` block, or a page written straight into the text (`<!doctype html>` … `</html>`) | A preview: Preview / Source. A page starts on Preview, a snippet on Source |
-| `<!-- comments -->` | Nothing |
+| `<!-- comments -->` | Nothing. One that is never closed is text like any other |
 | A fenced `mermaid` block | Its source, as code. Not drawn: the diagrams feature is a canvas, not a Mermaid renderer |
 | Any other tag (`<script>`, `Vec<String>`) | In running text, the text as written. Inside an HTML block, unknown tags keep only what is inside them |
 
@@ -1063,7 +1065,7 @@ file that was written to attack whoever reads it.
   file over 20 MB is refused.
 - **Streaming.** Text may end mid-construct. An open fence, tag or fold runs
   to the end; half a tag at the very end (`<a href="htt`) is held back until
-  it is whole; a table is a table once its rule line is there; a page is
+  it is whole, and so is a comment that is not closed yet; a table is a table once its rule line is there; a page is
   previewed only once its fence is closed, so the frame does not reload with
   every word.
 

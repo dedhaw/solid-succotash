@@ -463,12 +463,20 @@ export function applyChatListEvent(sessions: ChatSession[], event: DaemonEvent):
   return sessions.map((session) => (session === known ? next : session));
 }
 
+/** How long to wait before fetching a transcript again after a failed fetch. */
+const RETRY_FIRST_MS = 500;
+const RETRY_MAX_MS = 15_000;
+/** The most events kept while a fetch is under way. Past it the oldest go. */
+const MAX_WAITING = 2000;
+
 /**
  * Keeps one chat's transcript current: calls `onChange` with the transcript
  * now and after every change, and with `null` once the session is removed.
  * Refetches when the event stream reconnects or an event was missed.
  * `onError` gets a failed fetch (a `DaemonError` with code `not_found` if the
- * session does not exist). Returns a function that stops watching.
+ * session does not exist). A fetch that fails for another reason is tried
+ * again, after 0.5s, 1s, 2s and so on up to every 15s, until it works or
+ * something newer takes its place. Returns a function that stops watching.
  */
 export function watchChat(
   id: string,
@@ -480,23 +488,51 @@ export function watchChat(
   let waiting: DaemonEvent[] = [];
   let load = 0;
   let closed = false;
+  // The session was removed: its events mean nothing until a new fetch.
+  let gone = false;
+  let retry: ReturnType<typeof setTimeout> | null = null;
 
-  const refetch = () => {
-    load += 1;
-    const mine = load;
-    current = null;
-    waiting = [];
+  const fetchNow = (mine: number, delay: number) => {
     fetchChat(id).then(
       (snapshot) => {
         if (closed || mine !== load) return;
-        current = waiting.reduce(applyChatEvent, snapshot);
+        const queued = waiting;
         waiting = [];
-        onChange(current);
+        let next: ChatTranscript = snapshot;
+        for (const event of queued) {
+          const seq = eventPosition(event)?.seq ?? 0;
+          // Events were lost while it loaded (or dropped here): start over.
+          if (seq > next.session.seq + 1) return refetch();
+          next = applyChatEvent(next, event);
+        }
+        current = next;
+        onChange(next);
       },
       (error: unknown) => {
-        if (!closed && mine === load) onError?.(error);
+        if (closed || mine !== load) return;
+        onError?.(error);
+        // The daemon does not have it: asking again will not change that.
+        if ((error as { code?: unknown } | null)?.code === "not_found") return;
+        retry = setTimeout(() => {
+          retry = null;
+          if (!closed && mine === load) fetchNow(mine, Math.min(delay * 2, RETRY_MAX_MS));
+        }, delay);
       },
     );
+  };
+
+  const cancelRetry = () => {
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
+  };
+
+  const refetch = () => {
+    load += 1;
+    current = null;
+    waiting = [];
+    gone = false;
+    cancelRetry();
+    fetchNow(load, RETRY_FIRST_MS);
   };
 
   const unsubscribe = subscribe((event) => {
@@ -507,15 +543,20 @@ export function watchChat(
       if ((event.payload as { id?: string }).id !== id) return;
       load += 1;
       current = null;
+      waiting = [];
+      gone = true;
+      cancelRetry();
       onChange(null);
       return;
     }
+    const position = eventPosition(event);
+    if (!position || position.id !== id || gone) return;
     if (!current) {
       waiting.push(event);
+      // The oldest are dropped; the gap they leave is seen when the fetch lands.
+      if (waiting.length > MAX_WAITING) waiting.splice(0, waiting.length - MAX_WAITING);
       return;
     }
-    const position = eventPosition(event);
-    if (!position || position.id !== id) return;
     // A gap means events were lost on the way (a slow connection can drop
     // some): the transcript is whole again after a refetch.
     if (position.seq > current.session.seq + 1) return refetch();
@@ -529,6 +570,7 @@ export function watchChat(
 
   return () => {
     closed = true;
+    cancelRetry();
     unsubscribe();
   };
 }

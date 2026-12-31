@@ -72,6 +72,21 @@ describe("parseBlocks", () => {
     ]);
   });
 
+  it("takes the first word of a fence's line as the language, whatever follows it", () => {
+    const fences = ['```ts title="x.ts"', "```diff a/b", "```python main.py", "~~~sh {1,3}"];
+    for (const open of fences) {
+      const close = open.startsWith("~") ? "~~~" : "```";
+      const lang = /[a-z]+/.exec(open)?.[0];
+      expect(parseBlocks(`Before\n${open}\nx = 1\n${close}\nAfter **all**`)).toEqual([
+        { type: "p", text: "Before" },
+        { type: "code", lang, text: "x = 1", closed: true },
+        { type: "p", text: "After **all**" },
+      ]);
+    }
+    // Code in backticks at the start of a line is not a fence.
+    expect(parseBlocks("```a``` and `b`")).toEqual([{ type: "p", text: "```a``` and `b`" }]);
+  });
+
   it("shows a fence that is still streaming as code to the end", () => {
     expect(parseBlocks("Look:\n```\nnpm te")).toEqual([
       { type: "p", text: "Look:" },
@@ -217,6 +232,43 @@ describe("Markdown", () => {
       "href",
       "https://example.com/a",
     );
+  });
+
+  it("draws emphasis written with underscores and with three stars", () => {
+    const { container } = render(
+      <Markdown text={"_one_ and __two__ and ***three*** and _four words_, (__five__)."} />,
+    );
+    const texts = (selector: string) =>
+      [...container.querySelectorAll(selector)].map((node) => node.textContent);
+    expect(texts("em")).toEqual(["one", "three", "four words"]);
+    expect(texts("strong")).toEqual(["two", "three", "five"]);
+    expect(container.querySelector("strong > em")).toHaveTextContent("three");
+    expect(container).toHaveTextContent("one and two and three and four words, (five).");
+  });
+
+  it("leaves underscores inside names and paths alone", () => {
+    const text =
+      "Set snake_case_name and other_name_ in pkg/__init__.py, __init__.py, _private.ts, a_b and MAX_RETRY_COUNT or 2_000 * 3_000.";
+    const { container } = render(<Markdown text={text} />);
+    expect(container.querySelector("em, strong")).toBeNull();
+    expect(container).toHaveTextContent(text);
+  });
+
+  it("hides a comment only when it is closed", () => {
+    const { container, rerender } = render(
+      <Markdown text={"Use <!-- to open a comment. This stays.\n\nSo does this."} />,
+    );
+    expect(container).toHaveTextContent("Use <!-- to open a comment. This stays.");
+    expect(container).toHaveTextContent("So does this.");
+    rerender(<Markdown text={"<!-- never closed\nstill here"} />);
+    expect(container).toHaveTextContent("<!-- never closed still here");
+    rerender(<Markdown text={"Kept <!-- a note --> too.\n\n<!-- gone\n-->\nEnd"} />);
+    expect(container).toHaveTextContent("Kept too.End");
+    expect(container).not.toHaveTextContent("note");
+    // One that is still being written is not shown half done.
+    rerender(<Markdown streaming text={"Kept <!-- a no"} />);
+    expect(container).toHaveTextContent("Kept");
+    expect(container).not.toHaveTextContent("a no");
   });
 
   it("opens web links in the browser tab, bare addresses too", () => {
