@@ -10,6 +10,7 @@ import type { Tab } from "../../app/workspace/model";
 import { everyTab, onTabsDropped, useWorkspace } from "../../app/workspace/store";
 import { knownChats, stopChat } from "./chat";
 import { chatAlive } from "./housekeeping";
+import { stopListing } from "./leftChats";
 
 function chatRefs(tabs: Tab[]): Set<string> {
   const refs = new Set<string>();
@@ -21,6 +22,7 @@ function stopClosed(before: Tab[]): void {
   const open = chatRefs(everyTab(useWorkspace.getState()));
   for (const ref of chatRefs(before)) {
     if (open.has(ref)) continue;
+    stopListing(ref);
     // Not a chat (a terminal agent goes on in its terminal), or already ended.
     const chat = knownChats()?.find((candidate) => candidate.id === ref);
     if (!chat || !chatAlive(chat)) continue;

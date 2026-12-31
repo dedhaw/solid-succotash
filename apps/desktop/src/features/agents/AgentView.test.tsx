@@ -15,6 +15,7 @@ import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, STAY_MS, staysIn, useAgentData } from "./agentData";
 import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import { draftKey, editDraft, resetDrafts, useDrafts } from "./drafts";
+import { useLeftChats } from "./leftChats";
 import { newAgentTab, takeAgentTabsAlong } from "./show";
 import { useSubagentView } from "./subagent";
 import tabKind from "./tab";
@@ -3716,6 +3717,23 @@ describe("the model", () => {
       body: { model: null },
     });
     expect(selector("Claude Code, Default")).toBeInTheDocument();
+  });
+
+  it("leaves the chat for another harness, and keeps it for the list of agents", async () => {
+    const user = userEvent.setup();
+    withCodex(true);
+    hold({
+      session: chat({ status: "idle", requested_model: OPUS.id }),
+      items: [said("i1", "Earlier")],
+    });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.click(selector("Claude Code, Opus 5.5"));
+    await user.click(section("Codex").getAllByRole("menuitemradio")[0] as HTMLElement);
+
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    expect(useLeftChats.getState().ids).toEqual(["c1"]);
   });
 
   it("follows a model changed in another window", async () => {

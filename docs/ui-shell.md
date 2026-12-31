@@ -962,6 +962,10 @@ too, and mounts `useEnvFeed(shown)`.
   workspace does not list a draft's chat. In a workspace of several worktrees
   each row also names the branch its agent works in (`AgentRow.worktree`:
   the branch of its home; null in a workspace of one).
+  A terminal agent's row says "Terminal", so it is not taken for a chat of the
+  same harness. A chat its tab left because another harness was picked has
+  ended, but stays listed (`features/agents/leftChats.ts`, kept in
+  localStorage) until its X, or until the tab that shows it again is closed.
   Each row has an X (`Close <title>, <harness>`, shown on hover, on focus,
   on the row of the tab in front, and always on a touch screen):
   `closeAgent(row)` closes the agent's tabs in the workspace on screen, as
