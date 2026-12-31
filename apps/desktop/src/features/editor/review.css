@@ -10,6 +10,10 @@
 /* ---------- "3 files changed +12 −3" ---------- */
 .rv-head {
   gap: 10px;
+  /* Its buttons are taller on a phone. */
+  height: auto;
+  min-height: 36px;
+  padding-block: 4px;
 }
 
 .rv-title {
@@ -22,8 +26,10 @@
 }
 
 .rv-counts {
+  display: inline-flex;
   flex: none;
-  font: 11.5px var(--font-mono);
+  gap: 7px;
+  font: 11.5px / 16px var(--font-mono);
   white-space: nowrap;
 }
 
@@ -43,10 +49,19 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--dim);
-  font: 11.5px var(--font-mono);
+  color: var(--text-faint);
+  font: 11.5px / 16px var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rv-wrap {
+  flex: none;
+}
+
+.rv-wrap[aria-pressed="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .rv-warn {
@@ -113,24 +128,30 @@
 .rv-nav-text {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 0 6px;
   min-width: 0;
+  height: 20px;
+  overflow: hidden;
+  line-height: 20px;
   white-space: nowrap;
 }
 
 .rv-nav-name {
   flex: 0 1 auto;
   min-width: 24px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .rv-nav-dir {
-  flex: 1 100 0;
+  /* With no room worth having it wraps onto a second line, which is cut off. */
+  flex: 1 1 32px;
   min-width: 0;
   overflow: hidden;
-  color: var(--dim);
+  color: var(--text-faint);
   font-size: 11.5px;
   text-overflow: ellipsis;
 }
@@ -147,7 +168,8 @@
   position: relative;
   flex: 1;
   min-width: 0;
-  padding: 2px 14px var(--ed-pad-bottom) 8px;
+  /* Nothing above the first header, or a diff would show there as it scrolls under. */
+  padding: 0 14px var(--ed-pad-bottom) 8px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--bg-active) transparent;
@@ -166,9 +188,7 @@
 
 /* ---------- one file ---------- */
 .rv-file {
-  margin-bottom: 10px;
-  /* Under a jump, the header stops at the top of the page, not behind it. */
-  scroll-margin-top: 2px;
+  margin-bottom: 12px;
 }
 
 .rv-file-head {
@@ -180,11 +200,20 @@
   gap: 10px;
   min-height: 34px;
   padding: 0 6px 0 4px;
-  border-radius: 10px 10px 0 0;
-  background: var(--bg-hover);
+  /* The page's own colour, behind the rounded corners: no code shows through them. */
+  background: var(--ed-bg);
 }
 
-.rv-file[data-collapsed] .rv-file-head {
+.rv-file-head::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 10px 10px 0 0;
+  background: var(--bg-hover);
+  content: "";
+}
+
+.rv-file[data-collapsed] .rv-file-head::before {
   border-radius: 10px;
 }
 
@@ -220,14 +249,34 @@
 }
 
 .rv-path {
+  display: flex;
   min-width: 0;
   overflow: hidden;
-  font: 12px var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font: 12px / 16px var(--font-mono);
+  white-space: pre;
 }
 
-.rv-file[data-status="deleted"] .rv-path {
+.rv-path-old,
+.rv-path-dir {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+}
+
+.rv-path-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rv-path-slash {
+  color: var(--text-muted);
+}
+
+.rv-file[data-status="deleted"] .rv-path-name {
   color: var(--text-muted);
   text-decoration: line-through;
 }
@@ -236,6 +285,7 @@
   flex: none;
   color: var(--warn);
   font-size: 11.5px;
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -266,75 +316,155 @@
 }
 
 .rv-file-body {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-top: 0;
   border-radius: 0 0 10px 10px;
-  background: var(--bg-sunken);
+  background: var(--bg);
 }
 
 .rv-lines {
-  padding: 5px 0;
+  padding: 4px 0;
   overflow-x: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--bg-active) transparent;
 }
 
 .rv-diff {
+  /* A number column: the digits and their padding. */
+  --rv-num-w: calc(var(--rv-digits) * 1ch + 18px);
+  --rv-sign-w: 24px;
+  /* What a row and its gutter are drawn on: opaque, so text can scroll under the gutter. */
+  --rv-row: var(--bg);
+  --rv-gutter: var(--bg);
   width: max-content;
   min-width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
   border-spacing: 0;
-  color: var(--text-muted);
-  font: 12px / 19px var(--font-mono);
+  color: var(--text-soft);
+  font: 12px / 20px var(--font-mono);
+  font-variant-ligatures: none;
   tab-size: 4;
 }
 
-/* Line numbers and signs are not part of what is copied. */
-.rv-num,
-.rv-sign {
-  width: 1px;
-  color: var(--dim);
+.rv-diff[data-wrap] {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.rv-col-num {
+  width: var(--rv-num-w);
+}
+
+.rv-col-sign {
+  width: var(--rv-sign-w);
+}
+
+.rv-row > td {
+  padding: 0;
+  background: var(--rv-row);
+  vertical-align: top;
+}
+
+/* Numbers and signs stay put as long lines scroll, and are not part of what is copied. */
+.rv-row > .rv-num,
+.rv-row > .rv-sign,
+.rv-row > .rv-gap {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
   white-space: nowrap;
   user-select: none;
 }
 
-.rv-num {
-  min-width: 34px;
-  padding: 0 6px 0 8px;
+.rv-row > .rv-num {
+  width: var(--rv-num-w);
+  min-width: var(--rv-num-w);
+  padding-right: 8px;
+  background: var(--rv-gutter);
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-.rv-sign {
-  padding: 0 6px;
+.rv-row > .rv-num.is-new {
+  left: var(--rv-num-w);
+}
+
+.rv-row > .rv-sign {
+  left: calc(2 * var(--rv-num-w));
+  width: var(--rv-sign-w);
+  min-width: var(--rv-sign-w);
   text-align: center;
 }
 
-.rv-code {
-  padding: 0 16px 0 0;
+.rv-row > .rv-code {
+  padding-right: 16px;
   white-space: pre;
 }
 
+.rv-diff[data-wrap] .rv-code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .rv-row.is-add {
-  background: color-mix(in srgb, var(--ok) 13%, transparent);
-  color: color-mix(in srgb, var(--ok) 60%, var(--text));
+  --rv-row: color-mix(in srgb, var(--ok) 12%, var(--bg));
+  --rv-gutter: color-mix(in srgb, var(--ok) 22%, var(--bg));
+  color: var(--text);
 }
 
 .rv-row.is-del {
-  background: color-mix(in srgb, var(--danger) 13%, transparent);
-  color: color-mix(in srgb, var(--danger) 60%, var(--text));
+  --rv-row: color-mix(in srgb, var(--danger) 12%, var(--bg));
+  --rv-gutter: color-mix(in srgb, var(--danger) 22%, var(--bg));
+  color: var(--text);
 }
 
-.rv-row.is-add .rv-sign,
-.rv-row.is-del .rv-sign {
-  color: inherit;
+.rv-row.is-add > .rv-num,
+.rv-row.is-del > .rv-num {
+  color: var(--text-muted);
 }
 
-.rv-row.is-hunk,
+.rv-row.is-add > .rv-sign {
+  color: var(--ok);
+}
+
+.rv-row.is-del > .rv-sign {
+  color: var(--danger);
+}
+
 .rv-row.is-note {
-  color: var(--dim);
+  color: var(--text-faint);
 }
 
-.rv-row.is-hunk .rv-code {
-  padding-top: 3px;
-  padding-bottom: 3px;
+/* Where lines are left out: a band across the table. */
+.rv-row.is-hunk {
+  --rv-row: var(--bg-raised);
+  color: var(--text-faint);
+}
+
+.rv-row.is-hunk > td {
+  padding-block: 4px;
+}
+
+.rv-row > .rv-gap {
+  text-align: center;
+}
+
+.rv-row > .rv-band {
+  overflow: hidden;
+  padding-right: 16px;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.rv-skipped {
+  font-family: var(--font-ui);
+}
+
+.rv-context {
+  margin-left: 14px;
+  color: var(--text-muted);
 }
 
 /* ---------- what stands in for a diff ---------- */
@@ -347,6 +477,10 @@
   padding: 9px 14px;
   color: var(--text-faint);
   font-size: 12.5px;
+}
+
+.rv-mode {
+  padding-bottom: 5px;
 }
 
 .rv-alone {

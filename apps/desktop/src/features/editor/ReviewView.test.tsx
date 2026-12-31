@@ -306,7 +306,7 @@ describe("the review tab", () => {
         kind: row.className,
       }));
     expect(rows).toEqual([
-      { cells: ["", "@@ -10,3 +10,3  function a() {"], kind: "rv-row is-hunk" },
+      { cells: ["9 unchanged linesfunction a() {"], kind: "rv-row is-hunk" },
       { cells: ["10", "10", " ", "keep"], kind: "rv-row is-ctx" },
       { cells: ["11", "", "-", "old line"], kind: "rv-row is-del" },
       { cells: ["", "11", "+", "new line"], kind: "rv-row is-add" },
@@ -315,6 +315,47 @@ describe("the review tab", () => {
     ]);
     expect(within(table).queryByText(/diff --git/)).not.toBeInTheDocument();
     expect(diffCalls("src/a.ts")[0]?.query).toMatchObject({ worktree: WT, path: "src/a.ts" });
+  });
+
+  it("marks the lines left out between hunks, and only those", async () => {
+    diffs = {
+      "src/a.ts": answer(
+        "src/a.ts",
+        "@@ -1,2 +1,3 @@\n one\n+two\n three\n@@ -40 +41 @@ function b() {\n-x\n+y\n@@ -42,0 +43 @@\n+z\n",
+      ),
+    };
+    await review();
+    const table = await section("src/a.ts").findByRole("table");
+    const bands = [...table.querySelectorAll(".rv-band")].map((each) => each.textContent);
+    expect(bands).toEqual(["37 unchanged linesfunction b() {", "1 unchanged line"]);
+    expect(within(table).queryByText(/@@/)).toBeNull();
+  });
+
+  it("wraps long lines until told not to, and remembers that", async () => {
+    await review();
+    const table = await section("src/a.ts").findByRole("table");
+    const wrap = screen.getByRole("button", { name: "Wrap long lines" });
+    expect(wrap).toHaveAttribute("aria-pressed", "true");
+    expect(table).toHaveAttribute("data-wrap");
+    await userEvent.click(wrap);
+    expect(wrap).toHaveAttribute("aria-pressed", "false");
+    expect(table).not.toHaveAttribute("data-wrap");
+    expect(localStorage.getItem("workspace.review.wrap")).toBe("off");
+  });
+
+  it("says so when only a file's mode changed, and leaves out counts of nothing", async () => {
+    files = [file("run.sh", { added: 0, removed: 0 }), file("src/b.ts", { added: 2, removed: 0 })];
+    diffs = {
+      "run.sh": answer(
+        "run.sh",
+        "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n",
+      ),
+    };
+    await review();
+    expect(await section("run.sh").findByText("Made executable.")).toBeInTheDocument();
+    expect(section("run.sh").queryByText("+0")).toBeNull();
+    expect(section("src/b.ts").getByText("+2")).toBeInTheDocument();
+    expect(section("src/b.ts").queryByText("\u22120")).toBeNull();
   });
 
   it("shows each kind of change in its own way", async () => {
@@ -407,10 +448,10 @@ describe("the review tab", () => {
     await userEvent.click(big.getByRole("button", { name: /Load diff/ }));
     expect(await big.findByText("huge")).toBeInTheDocument();
 
-    // The hunk row and the first rows; the rest on request.
-    expect(lines.getAllByRole("row")).toHaveLength(ROW_LIMIT + 1);
+    // The first rows (nothing is left out before them, so no band); the rest on request.
+    expect(lines.getAllByRole("row")).toHaveLength(ROW_LIMIT);
     await userEvent.click(lines.getByRole("button", { name: /Show 51 more lines/ }));
-    expect(lines.getAllByRole("row")).toHaveLength(ROW_LIMIT + 52);
+    expect(lines.getAllByRole("row")).toHaveLength(ROW_LIMIT + 51);
     expect(lines.queryByRole("button", { name: /more lines/ })).toBeNull();
   });
 

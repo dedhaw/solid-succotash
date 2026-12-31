@@ -5,14 +5,14 @@
  * whose `ref` is `review:<worktree>` (`open.ts`); the Environment tray's
  * "Review changes" opens it. See docs/features/changes.md.
  */
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, WrapText } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CodeIcon } from "../../app/icons/ws";
 import { Loader } from "../../app/ui/Loader";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { type ChangeStatus, type FileChange, splitPath } from "../environment/changes";
-import { type DiffRow, SIGNS } from "../environment/diff";
 import type { TabViewProps } from "../tabs";
+import { DiffTable } from "./DiffTable";
 import { openFile } from "./open";
 import { type DiffEntry, useDiffs, useReviewFeed } from "./reviewData";
 import { rootName, sameRoot } from "./store";
@@ -46,50 +46,41 @@ const hasNoDiff = (file: FileChange) => file.binary || isNested(file);
 const isDeferred = (file: FileChange) =>
   file.status === "deleted" || file.added + file.removed > LARGE_CHANGE;
 
-/** "+12 −3", in the colours of the tray, with words for a screen reader. */
+/** "+12 −3", in the colours of the tray, with words for a screen reader. A side with none is left out. */
 function Counts({ added, removed }: { added: number; removed: number }) {
   return (
     <span className="rv-counts">
-      <span className="rv-add" aria-hidden="true">{`+${added}`}</span>{" "}
-      <span className="rv-del" aria-hidden="true">{`\u2212${removed}`}</span>
+      {added > 0 ? <span className="rv-add" aria-hidden="true">{`+${added}`}</span> : null}
+      {removed > 0 ? <span className="rv-del" aria-hidden="true">{`\u2212${removed}`}</span> : null}
       <span className="sr-only">{`${added} added, ${removed} removed`}</span>
     </span>
   );
 }
 
-const DiffTable = memo(function DiffTable({ path, rows }: { path: string; rows: DiffRow[] }) {
+/** A file's path, its name brighter than its folders: a long path loses folders, never the name. */
+function PathText({ file }: { file: FileChange }) {
+  const cut = file.path.replace(/\/$/, "").lastIndexOf("/") + 1;
   return (
-    <table className="rv-diff" aria-label={`Diff of ${path}`}>
-      <thead className="sr-only">
-        <tr>
-          <th scope="col">Old line</th>
-          <th scope="col">New line</th>
-          <th scope="col">Change</th>
-          <th scope="col">Text</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row, index) =>
-          row.kind === "hunk" ? (
-            // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity; the list is replaced whole.
-            <tr key={index} className="rv-row is-hunk">
-              <td className="rv-num" colSpan={3} />
-              <td className="rv-code">{`@@ ${row.text}`}</td>
-            </tr>
-          ) : (
-            // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity; the list is replaced whole.
-            <tr key={index} className={`rv-row is-${row.kind}`}>
-              <td className="rv-num">{row.old}</td>
-              <td className="rv-num">{row.new}</td>
-              <td className="rv-sign">{SIGNS[row.kind]}</td>
-              <td className="rv-code">{row.text}</td>
-            </tr>
-          ),
-        )}
-      </tbody>
-    </table>
+    <span className="rv-path">
+      {file.old_path ? <span className="rv-path-old">{`${file.old_path} → `}</span> : null}
+      {cut > 0 ? <span className="rv-path-dir">{file.path.slice(0, cut - 1)}</span> : null}
+      <span className="rv-path-name">
+        {cut > 0 ? <span className="rv-path-slash">/</span> : null}
+        {file.path.slice(cut)}
+      </span>
+    </span>
   );
-});
+}
+
+const WRAP_KEY = "workspace.review.wrap";
+
+function savedWrap(): boolean {
+  try {
+    return localStorage.getItem(WRAP_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
 
 interface Actions {
   toggle: (path: string) => void;
@@ -109,6 +100,8 @@ interface SectionProps {
   forced: boolean;
   /** "Show … more lines" was pressed. */
   whole: boolean;
+  /** Long lines wrap. */
+  wrap: boolean;
   actions: Actions;
 }
 
@@ -118,6 +111,7 @@ const Section = memo(function Section({
   collapsed,
   forced,
   whole,
+  wrap,
   actions,
 }: SectionProps) {
   const bodyId = useId();
@@ -162,7 +156,7 @@ const Section = memo(function Section({
     );
   } else if (!entry) {
     // Roughly the room the diff will take, so the page moves less when it comes.
-    const room = Math.min(file.added + file.removed + 4, 24) * 19;
+    const room = Math.min(file.added + file.removed + 4, 24) * 20;
     body = (
       <div className="rv-wait" style={{ minHeight: room }}>
         <Loader size="inline" label="Loading diff…" />
@@ -189,17 +183,21 @@ const Section = memo(function Section({
       <p className="rv-note">
         {entry.truncated
           ? "The diff is too large to show."
-          : file.status === "untracked" || file.status === "added"
-            ? "Empty file."
-            : "No text changes."}
+          : (entry.mode ??
+            (file.status === "untracked" || file.status === "added"
+              ? "Empty file."
+              : file.status === "renamed"
+                ? "Moved without changes."
+                : "No text changes."))}
       </p>
     );
   } else {
     const more = (all?.length ?? 0) - rows.length;
     body = (
       <>
+        {entry.mode ? <p className="rv-note rv-mode">{entry.mode}</p> : null}
         <div className="rv-lines">
-          <DiffTable path={path} rows={rows} />
+          <DiffTable path={path} rows={rows} wrap={wrap} />
         </div>
         {more > 0 ? (
           <p className="rv-note">
@@ -239,14 +237,19 @@ const Section = memo(function Section({
             className="rv-toggle"
             aria-expanded={!collapsed}
             aria-controls={bodyId}
+            aria-label={file.old_path ? `${file.old_path} → ${path}` : path}
             title={file.old_path ? `${file.old_path} → ${path}` : path}
             onClick={() => actions.toggle(path)}
           >
             <ChevronRight className="rv-chev" size={14} aria-hidden="true" />
-            <span className="rv-path">{file.old_path ? `${file.old_path} → ${path}` : path}</span>
+            <PathText file={file} />
           </button>
         </h3>
-        <span className="rv-badge" data-status={file.status}>
+        {/* Most files are only modified: that is said, not shown. */}
+        <span
+          className={file.status === "modified" ? "sr-only" : "rv-badge"}
+          data-status={file.status}
+        >
           {STATUS[file.status]?.word ?? file.status}
         </span>
         {file.binary ? (
@@ -308,6 +311,15 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
   const [near, setNear] = useState<Flags>(NO_FLAGS);
   /** Bumped by Refresh: every diff is asked for again. */
   const [round, setRound] = useState(0);
+  const [wrap, setWrap] = useState(savedWrap);
+  const toggleWrap = () => {
+    setWrap(!wrap);
+    try {
+      localStorage.setItem(WRAP_KEY, wrap ? "off" : "on");
+    } catch {
+      // Storage is unavailable or full: the choice lasts for this tab only.
+    }
+  };
 
   // Where there is no way to tell what is near, every diff is wanted.
   const lazy = typeof IntersectionObserver !== "undefined";
@@ -420,6 +432,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
         collapsed={collapsed[file.path] === true}
         forced={forced[file.path] === true}
         whole={whole[file.path] === true}
+        wrap={wrap}
         actions={actions}
       />
     ));
@@ -442,6 +455,16 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
             Could not refresh
           </span>
         ) : null}
+        <button
+          type="button"
+          className="ws-iconbtn rv-wrap"
+          aria-label="Wrap long lines"
+          aria-pressed={wrap}
+          title={wrap ? "Long lines wrap" : "Long lines scroll sideways"}
+          onClick={toggleWrap}
+        >
+          <WrapText size={15} aria-hidden="true" />
+        </button>
         <button type="button" className="ed-btn" disabled={count === 0} onClick={toggleAll}>
           {allCollapsed ? "Expand all" : "Collapse all"}
         </button>
