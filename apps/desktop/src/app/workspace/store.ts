@@ -31,12 +31,14 @@ import {
   type OpenOptions,
   openTab,
   type PaneState,
+  patchTab,
   type SplitSide,
   sanitizePanes,
   setLayout,
   setSplitRatio,
   splitPane,
   type TabKind,
+  type TabPatch,
 } from "./model";
 
 export type WorkspaceStatus = "idle" | "working" | "needs" | "done";
@@ -90,6 +92,8 @@ export interface WorkspaceState extends PaneState {
   /** Jumps to the matching open tab, else opens one in the focused pane. */
   openTab: (kind: TabKind, options?: OpenOptions) => void;
   closeTab: (paneId: string, tabId: string) => void;
+  /** A feature names one of its tabs, or points it at something else: `ref`, `title`, `sub`. */
+  updateTab: (tabId: string, patch: TabPatch) => void;
   activateTab: (paneId: string, tabId: string) => void;
   /**
    * Moves a tab to another pane or reorders it in its own. `index` counts the
@@ -294,6 +298,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     openTab: (kind, options) => change((state) => openTab(state, kind, options)),
     closeTab: (paneId, tabId) => change((state) => closeTab(state, paneId, tabId)),
+    updateTab: (tabId, patch) => change((state) => patchTab(state, tabId, patch)),
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
     splitPane: (targetPaneId, side, tabId) =>
@@ -539,4 +544,5 @@ export type {
   SplitTree,
   Tab,
   TabKind,
+  TabPatch,
 } from "./model";
