@@ -1,8 +1,10 @@
 /**
  * What needs a person: every unanswered permission request and every
- * unanswered question of every chat session the daemon reports, across all repositories.
+ * unanswered question of every chat session the daemon reports, and every
+ * terminal agent that says it waits, across all repositories.
  *
- * There is one source: the daemon's chat sessions (`watchChats`), kept here by
+ * There is one source: the daemon's chat sessions (`watchChats`) and its
+ * terminal agents (`GET /api/agents/sessions`), kept here by
  * `useAttentionSync`. The bell, its list and the system notification are all
  * worked out from `chats`; nothing here remembers a request by itself, so an
  * answer given anywhere (the chat, the Agents tab, another window) removes it
@@ -11,6 +13,8 @@
 import { create } from "zustand";
 import { homeOf } from "../../app/workspace/store";
 import type { ChatSession, ToolKind } from "../agents/chat";
+import type { Session } from "../agents/types";
+import { showsWhole } from "../agents/whole";
 
 /** One thing waiting for a person. */
 export interface AttentionItem {
@@ -19,6 +23,8 @@ export interface AttentionItem {
   sessionId: string;
   /** Null when the agent waits without a permission request: nothing to allow or deny. */
   requestId: string | null;
+  /** An agent in a terminal: `sessionId` is its session's, and it is answered in its terminal. */
+  terminal?: true;
   /** The agent asks the person to choose: answered in the chat. `target` is the question. */
   question?: true;
   /** Nothing is asked: the agent finished, or failed, and nobody has looked yet. */
@@ -35,8 +41,12 @@ export interface AttentionItem {
    */
   home: string;
   kind: ToolKind | null;
+  /** The tool's name. */
+  tool?: string;
   /** The command, path, pattern or URL; the tool's name when it has none. */
   target: string | null;
+  /** `target` is not all that is asked: only the chat shows it, and only there can it be allowed. */
+  partial?: true;
   /** When the agent asked (ms since the epoch, the daemon's clock). */
   at: number;
 }
@@ -44,6 +54,8 @@ export interface AttentionItem {
 interface AttentionState {
   /** Every chat session on the daemon, oldest first. */
   chats: ChatSession[];
+  /** Every agent in a terminal, oldest first. */
+  sessions: Session[];
   /** Display names of providers by id, for the ones the daemon told us about. */
   names: Record<string, string>;
   /** The daemon has answered at least once: `chats` is what it said. */
@@ -52,12 +64,16 @@ interface AttentionState {
 
 export const useAttention = create<AttentionState>(() => ({
   chats: [],
+  sessions: [],
   names: {},
   loaded: false,
 }));
 
 /** What is waiting, oldest first. Pure. */
-export function attentionItems(chats: ChatSession[]): AttentionItem[] {
+export function attentionItems(
+  chats: ChatSession[],
+  sessions: readonly Session[] = [],
+): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const chat of chats) {
     const base = {
@@ -73,7 +89,9 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
         key: `${chat.id}:${request.request_id}`,
         requestId: request.request_id,
         kind: request.kind,
+        tool: request.tool,
         target: request.target ?? request.tool,
+        ...(showsWhole(request) ? {} : { partial: true as const }),
         at: request.at_ms,
       });
     }
@@ -100,6 +118,24 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
         at: chat.updated_at_ms,
       });
     }
+  }
+  for (const session of sessions) {
+    const { report } = session;
+    if (session.status !== "running" || report?.state !== "needs") continue;
+    items.push({
+      key: `${session.id}:needs:${report.at_ms}`,
+      sessionId: session.id,
+      terminal: true,
+      requestId: null,
+      ...(report.question ? { question: true as const } : {}),
+      title: session.title,
+      provider: session.provider,
+      worktree: session.worktree,
+      home: homeOf(session),
+      kind: null,
+      target: report.message,
+      at: report.at_ms,
+    });
   }
   return items.sort((a, b) => a.at - b.at);
 }
@@ -153,14 +189,18 @@ const VERBS: Record<ToolKind, string> = {
   other: "use",
 };
 
+/** Requests of Codex that their kind would play down. */
+const VERBS_OF_TOOL: Record<string, string> = { Delete: "delete", Network: "let a command reach" };
+
 /** "wants approval to run" or "asks", to go before the target; "needs you" when there is neither. */
 export function wants(
-  item: Pick<AttentionItem, "kind" | "requestId" | "question" | "finished">,
+  item: Pick<AttentionItem, "kind" | "requestId" | "question" | "finished" | "tool">,
 ): string {
   if (item.finished) return item.finished === "failed" ? "failed" : "finished";
   if (item.question) return "asks";
   if (item.requestId === null) return "needs you";
-  return `wants approval to ${VERBS[item.kind ?? "other"] ?? "use"}`;
+  const verb = VERBS_OF_TOOL[item.tool ?? ""] ?? VERBS[item.kind ?? "other"] ?? "use";
+  return `wants approval to ${verb}`;
 }
 
 /** "now", "3m ago", "2h ago", "4d ago". */
@@ -175,5 +215,5 @@ export function ago(at: number, now: number): string {
 
 /** Tests only. */
 export function resetAttention(): void {
-  useAttention.setState({ chats: [], names: {}, loaded: false });
+  useAttention.setState({ chats: [], sessions: [], names: {}, loaded: false });
 }

@@ -169,6 +169,20 @@ describe("Editor panel", () => {
     expect(files().queryByRole("button", { name: "main.rs" })).not.toBeInTheDocument();
   });
 
+  it("shows an icon beside every file and folder, by the kind of file", async () => {
+    repo();
+    render(<EditorPanel />);
+    const folder = await files().findByRole("button", { name: "src" });
+    expect(folder.querySelector(".lucide-folder")).not.toBeNull();
+    expect(
+      files().getByRole("button", { name: "README.md" }).querySelector(".lucide-file-text"),
+    ).not.toBeNull();
+
+    await userEvent.click(folder);
+    const code = await files().findByRole("button", { name: "main.rs" });
+    expect(code.querySelector(".lucide-code")).not.toBeNull();
+  });
+
   it("opens a file in a tab, marks edits as unsaved and saves with Ctrl+S", async () => {
     const daemon = repo();
     render(<EditorPanel />);

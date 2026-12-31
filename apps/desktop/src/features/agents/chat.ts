@@ -279,6 +279,8 @@ export interface PermissionItem extends ItemBase {
   tool: string;
   kind: ToolKind;
   target: string | null;
+  /** Ids of the `tool` items it is about, when the provider names them. See `isCallOf`. */
+  calls?: string[];
   status: PermissionStatus;
   /** What the request is for, in the provider's own words. Missing when it gave none. */
   description?: string | null;
@@ -575,6 +577,12 @@ export interface ChatSession {
    * and the next message starts its agent. Missing otherwise.
    */
   asleep?: boolean;
+  /**
+   * True while no turn runs but a sub-agent goes on, which `interruptChat`
+   * ends. `status` is then still what the turn made it, and the chat takes a
+   * message. Missing otherwise.
+   */
+  still_working?: boolean;
 }
 
 /** Where a chat was copied from. The source may be gone since. */
@@ -634,8 +642,7 @@ export interface ChatDeltaEvent {
  * in a terminal with `startSession` from `./api`.
  */
 export function providerSupportsChat(provider: Provider): boolean {
-  // `chat` is missing on a daemon older than chat sessions.
-  return (provider as Provider & { chat?: boolean }).chat === true;
+  return provider.chat === true;
 }
 
 const BASE = "/api/agents/chats";

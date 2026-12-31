@@ -18,6 +18,40 @@ export function asTyped(message: string): string {
   return shellCommand(message) === null ? message : ` ${message}`;
 }
 
+/** On the first line of a quote the app put in a text bar (`fenced`, textBar.ts). */
+export const QUOTED = "quoted";
+
+/**
+ * True for a text with such a quote in it. Somebody else may have written the
+ * quote, so the text is never run as a command, whatever is put before it:
+ * a shell would run the lines of the quote too.
+ */
+export function holdsQuote(text: string): boolean {
+  return /^[ \t]*`{3,}\S* quoted[ \t]*$/m.test(text);
+}
+
+/** The text is a command, for the person's shell (`!`) or with a name (`/`). */
+export function isCommand(text: string): boolean {
+  return shellCommand(text) !== null || text.trimStart().startsWith("/");
+}
+
+/**
+ * The text bar's text with dictated words in place of what is selected
+ * (`start` to `end`), apart from the words around them, and where the caret
+ * goes: after them.
+ */
+export function withSpoken(
+  text: string,
+  start: number,
+  end: number,
+  spoken: string,
+): { text: string; caret: number } {
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const head = `${before}${before && !/\s$/.test(before) ? " " : ""}${spoken}`;
+  return { text: `${head}${after && !/^\s/.test(after) ? " " : ""}${after}`, caret: head.length };
+}
+
 /** The last item, but for the shell commands the person ran after it: they are no part of a turn. */
 export function lastOfAgent(items: readonly ChatItem[]): ChatItem | undefined {
   let at = items.length - 1;

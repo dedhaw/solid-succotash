@@ -127,6 +127,7 @@ function NewAgent({
       title: "New agent",
       group: "Agents",
       shortcut: "Mod+Shift+A",
+      over: ["settings"],
       keywords: ["start", "run", "claude", "codex", "agy", "antigravity"],
       // The button's own rule.
       enabled: blocked === null,

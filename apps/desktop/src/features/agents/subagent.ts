@@ -9,10 +9,10 @@
  *     // view.items goes to <Transcript>; mainItems(items) is the chat itself.
  */
 import { create } from "zustand";
-import type { ChatItem, SubagentItem, ToolItem } from "./chat";
+import type { ChatItem, PermissionItem, SubagentItem, ToolItem, WorkflowItem } from "./chat";
 
 interface SubagentViewState {
-  /** The sub-agent on show, by chat id: the id of its `subagent` item. */
+  /** What is on show, by chat id: the id of a `subagent` or `workflow` item. */
   open: Record<string, string>;
 }
 
@@ -32,6 +32,16 @@ export function closeSubagent(chatId: string): void {
     const { [chatId]: _, ...open } = state.open;
     return { open };
   });
+}
+
+/**
+ * True if `item` is a call that `request` asks to allow: one it names, or,
+ * when it names none, one of the same tool for the same thing.
+ */
+export function isCallOf(request: PermissionItem, item: ChatItem): item is ToolItem {
+  if (item.type !== "tool") return false;
+  if (request.calls?.length) return request.calls.includes(item.id);
+  return item.tool === request.tool && item.target === request.target;
 }
 
 /** The chat without what its sub-agents said: that is shown with each of them. */
@@ -67,6 +77,12 @@ function own(item: ToolItem | SubagentItem): ChatItem {
   return mine;
 }
 
+/** The workflow on show, when what is on show is one. */
+export function workflowShown(items: ChatItem[], id: string): WorkflowItem | null {
+  const item = items.find((each) => each.id === id);
+  return item?.type === "workflow" ? item : null;
+}
+
 /** The transcript of one sub-agent. Null when the chat no longer has its item. */
 export function subagentView(items: ChatItem[], id: string): SubagentView | null {
   const agent = items.find((item) => item.id === id);
@@ -87,8 +103,7 @@ export function subagentView(items: ChatItem[], id: string): SubagentView | null
       // A request follows the call it is about: the nearest one for the same thing.
       for (let at = index - 1; at >= 0; at -= 1) {
         const call = items[at];
-        if (call?.type !== "tool" || call.tool !== item.tool || call.target !== item.target)
-          continue;
+        if (!call || !isCallOf(item, call)) continue;
         if (call.subagent && inside.has(call.subagent)) out.push(item);
         break;
       }

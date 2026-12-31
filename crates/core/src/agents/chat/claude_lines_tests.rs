@@ -264,6 +264,15 @@ fn rows_say_what_was_read_and_how_many_tasks_there_are() {
         row(&mut codec, "TodoWrite", tasks(3)).1.as_deref(),
         Some("3 tasks")
     );
+    let todos = json!({ "todos": [
+        { "content": "Read", "status": "completed", "activeForm": "Reading" },
+        { "content": "Write the test", "status": "in_progress", "activeForm": "Writing" },
+        { "content": "Run it", "status": "pending", "activeForm": "Running" },
+    ] });
+    assert_eq!(
+        row(&mut codec, "TodoWrite", todos).1.as_deref(),
+        Some("1 of 3 done: Write the test")
+    );
 }
 
 /// The CLI names files the way the file system does, whatever path the chat
@@ -524,6 +533,28 @@ fn a_turn_that_ends_while_the_agent_thinks_ends_the_thinking() {
 }
 
 #[test]
+fn a_line_cut_short_ends_the_turn_only_if_it_was_its_end() {
+    let ends = |start: &str| !codec().decode_cut(start).is_empty();
+    assert!(ends(
+        r#"{"total_cost_usd":0.1,"is_error":false,"result":"xxx"#
+    ));
+    // Cut in the denials already, or with the type first.
+    assert!(ends(
+        r#"{"total_cost_usd":0.1,"permission_denials":[{"tool_input":{"a":"x"#
+    ));
+    assert!(ends(r#"{"type":"result","result":"xxx"#));
+    // Another kind of line, whatever it quotes or holds.
+    for other in [
+        r#"{"type":"user","message":{"content":[{"type":"result","total_cost_usd":1},"x"#,
+        r#"{"type":"assistant","text":"{\"type\":\"result\",\"total_cost_usd\":1","x":"x"#,
+        r#"xxxxxx"#,
+        "",
+    ] {
+        assert!(!ends(other), "{other}");
+    }
+}
+
+#[test]
 fn work_that_would_end_with_the_process_is_known() {
     let mut codec = codec();
     assert!(!codec.has_work());
@@ -646,6 +677,29 @@ fn a_cli_that_does_not_take_the_rule_to_ask_is_no_secret() {
             if text.contains("may run without a request")),
         "{updates:?}"
     );
+}
+
+#[test]
+fn a_cli_that_says_nothing_about_the_rule_to_ask_is_no_secret_either() {
+    let hi = json!({ "type": "assistant", "message": {
+        "content": [{ "type": "text", "text": "Hi" }] } });
+    let warned = |updates: &[Update]| {
+        let about = |update: &&Update| matches!(update, Update::Notice { text, .. } if text.contains("may run without a request"));
+        updates.iter().filter(about).count()
+    };
+    // Its first message comes before an answer: there will be none.
+    let mut silent = codec();
+    silent.hello();
+    assert_eq!(warned(&decode(&mut silent, hi.clone())), 1);
+    assert_eq!(warned(&decode(&mut silent, hi.clone())), 0, "said once");
+
+    let mut answers = codec();
+    let [_, rule] = answers.hello().try_into().unwrap();
+    let rule: Value = serde_json::from_str(&rule).unwrap();
+    let taken = json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": rule["request_id"] } });
+    assert_eq!(decode(&mut answers, taken), vec![]);
+    assert_eq!(warned(&decode(&mut answers, hi)), 0);
 }
 
 #[test]

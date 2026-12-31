@@ -35,7 +35,12 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],
-      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/**/*.testing.ts", "src/**/testing.ts"],
+      exclude: [
+        "src/**/*.test.{ts,tsx}",
+        "src/test/**",
+        "src/**/*.testing.ts",
+        "src/**/testing.ts",
+      ],
       reporter: ["text", "html", "json-summary"],
       reportsDirectory: "coverage",
     },
