@@ -14,7 +14,7 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use workspace_core::Core;
-use workspace_protocol::worktrees::{Repo, RepoWorktrees, Worktree};
+use workspace_protocol::worktrees::{Repo, RepoPulls, RepoWorktrees, Worktree};
 use workspace_protocol::ApiError;
 
 /// Runs git for test setup, ignoring the user's and the system's git config.
@@ -618,6 +618,63 @@ async fn worktrees_removed_through_the_api_and_outside_it_are_both_announced() {
         next_event(&mut events, "removed").await.payload,
         json!({ "repo": repo.path, "repo_id": repo.id, "path": outside })
     );
+}
+
+#[tokio::test]
+async fn pull_requests_answer_per_repository_and_never_fail_for_want_of_github() {
+    let fx = Fixture::new();
+
+    let none: Vec<RepoPulls> = fx.ok(Method::GET, "/api/worktrees/pulls", None).await;
+    assert!(none.is_empty());
+
+    let error = fx
+        .fails(
+            Method::GET,
+            "/api/worktrees/pulls?repo=nope",
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    assert_eq!(error.code, "not_found");
+    let error = fx
+        .fails(
+            Method::GET,
+            "/api/worktrees/pulls?fresh=perhaps",
+            None,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+
+    // No worktree is on a branch, so there is nothing to ask gh about and it
+    // is not run: this answer is the same on any machine.
+    let dir = fx.repo("alpha");
+    git(&dir, &["checkout", "--quiet", "--detach"]);
+    let repo = fx.add_repo(&dir).await;
+    let (status, bytes) = fx
+        .send(
+            Method::GET,
+            &format!("/api/worktrees/pulls?repo={}&fresh=true", repo.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!([{ "repo": repo.id, "pulls": [], "unavailable": null }])
+    );
+
+    // On a branch, but with no remote. Whatever this machine has (no gh, gh
+    // signed out, gh signed in) the lookup ends before anything is sent to
+    // GitHub: gh finds the repository to ask about from the git remotes, and
+    // there are none. The reason differs; that there is one does not.
+    git(&dir, &["checkout", "--quiet", "main"]);
+    let all: Vec<RepoPulls> = fx.ok(Method::GET, "/api/worktrees/pulls", None).await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].repo, repo.id);
+    assert!(all[0].pulls.is_empty());
+    let reason = all[0].unavailable.as_deref().expect("a reason");
+    assert!(!reason.is_empty() && !reason.contains('\n'), "{reason:?}");
 }
 
 #[tokio::test]

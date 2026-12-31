@@ -35,7 +35,8 @@ export const verbs = {
       );
       return {
         topBar: switcher && !switcher.closest("[inert]") ? (switcher.textContent ?? "").trim() : "",
-        marked: row?.getAttribute("title") ?? "",
+        // The first line of a row's title is its path; more may follow (its pull request).
+        marked: (row?.getAttribute("title") ?? "").split("\\n")[0],
       };
     }`;
     const found = await read<{ topBar: string; marked: string }>(

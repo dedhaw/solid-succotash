@@ -219,8 +219,8 @@ impl Task {
 
     /// Watches repositories that were added and lets go of removed ones.
     async fn follow(&mut self, inner: &Inner) {
+        inner.forget_removed();
         let repos = inner.repos();
-        inner.forget_except(&repos);
         let watcher = &mut self.watcher;
         self.watched.retain(|id, watched| {
             let keep = repos.iter().any(|repo| repo.id == *id);

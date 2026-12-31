@@ -8,10 +8,13 @@
 //! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>` |
 //! | `POST` | `/` | create a worktree (`CreateWorktree`) |
 //! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
+//! | `GET` | `/pulls` | the pull request of each worktree's branch, for every repository or `?repo=<id>`; `&fresh=true` asks GitHub again |
 //! | `POST` | `/show` | make a worktree one of the user's workspaces (`ShowWorktree`) |
 //! | `POST` | `/hide` | stop showing it as a workspace (`ShowWorktree`) |
 //!
 //! Anything git refuses comes back as `400 invalid` with git's explanation.
+//! `/pulls` does not fail when pull requests cannot be looked up: that
+//! repository's `unavailable` says why.
 
 use axum::{
     extract::{
@@ -24,7 +27,7 @@ use axum::{
 };
 use serde::Deserialize;
 use workspace_protocol::worktrees::{
-    AddRepo, CreateWorktree, RemoveWorktree, Repo, RepoWorktrees, ShowWorktree, Worktree,
+    AddRepo, CreateWorktree, RemoveWorktree, Repo, RepoPulls, RepoWorktrees, ShowWorktree, Worktree,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -32,6 +35,7 @@ use crate::{error::ApiFailure, ApiResult, AppState};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create).delete(remove))
+        .route("/pulls", get(pulls))
         .route("/show", post(show))
         .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
@@ -41,6 +45,14 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize)]
 struct ListQuery {
     repo: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PullsQuery {
+    repo: Option<String>,
+    /// Ask `gh` again instead of reusing its last answer.
+    #[serde(default)]
+    fresh: bool,
 }
 
 /// A body or query that does not parse is the caller's mistake, reported in
@@ -98,6 +110,18 @@ async fn remove(
 ) -> ApiResult<StatusCode> {
     core.worktrees.remove(query(request)?).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn pulls(
+    State(core): State<AppState>,
+    request: Result<Query<PullsQuery>, QueryRejection>,
+) -> ApiResult<Json<Vec<RepoPulls>>> {
+    let request = query(request)?;
+    Ok(Json(
+        core.worktrees
+            .pulls(request.repo.as_deref(), request.fresh)
+            .await?,
+    ))
 }
 
 async fn show(
