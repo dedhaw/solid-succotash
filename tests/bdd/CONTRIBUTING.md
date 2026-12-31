@@ -259,8 +259,14 @@ every driver that named a bar or a layout class broke. So:
   in front) and `.st-tab[data-tab]` (the tab in the strip).
 - **One repository is open at a time.** A worktree is selected by opening its
   repository first (`selectWorktree` does both). The tabs of the stage (the
-  agent, terminals, files) belong to the open repository: switching
-  repository swaps them all.
+  agent, terminals, files) belong to the selected workspace: selecting another
+  one swaps them all. The other workspaces' stages stay in the page (`inert`,
+  in `.st-panes.st-parked`), so never take "the first agent tab" from the whole
+  window: `tabsOf`, `showTab` and `FOCUSED_PANE` look at the stage on screen.
+- **A workspace can hold several worktrees.** The sidebar then lists them under
+  its row. `workspaces` and `selectWorktree` know both kinds of row
+  (`WORKSPACE_ROW`, `WORKTREE_ROW`); a worktree made with git by hand is in
+  neither until it is shown from the Worktrees page.
 - **Do not click a row by its place in a list every scenario adds to** (the
   known repositories, the notification history). `findByText` returns a
   positional path, and a row another scenario adds moves yours before the

@@ -1,7 +1,7 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, open, q, read, see, textContaining, textOf } from "./page.js";
-import { connected, tabInFront } from "./shell.js";
+import { connected, tabInFront, WORKSPACE_ROW, WORKSPACES } from "./shell.js";
 
 // What the window itself remembers and shares (apps/desktop/src/app/store.ts):
 // the selected worktree and the tab in front across a reload, and the selected
@@ -30,9 +30,7 @@ export const verbs = {
     const path = repoPath(ctx, body.repo);
     const project = `(shell) => {
       const switcher = shell.querySelector('button[aria-label="Switch repository"]');
-      const row = shell.querySelector(
-        'nav[aria-label="Workspace"] section[aria-label="Workspaces"] button[aria-current="true"]',
-      );
+      const row = shell.querySelector(${JSON.stringify(`${WORKSPACES} ${WORKSPACE_ROW}[aria-current="true"]`)});
       return {
         topBar: switcher && !switcher.closest("[inert]") ? (switcher.textContent ?? "").trim() : "",
         // The first line of a row's title is its path; more may follow (its pull request).
