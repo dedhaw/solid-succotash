@@ -3,8 +3,9 @@
  * number, new line number, sign and text, with a band where lines of the file
  * are left out. See docs/features/changes.md, "The review tab".
  */
-import { type CSSProperties, memo } from "react";
+import { type CSSProperties, memo, useMemo } from "react";
 import { type DiffRow, SIGNS } from "../environment/diff";
+import { colourDiff, type Segment } from "./diffColour";
 
 /** The band over a hunk: how many lines are left out before it, and what it is in. */
 export interface HunkBand {
@@ -42,6 +43,22 @@ export function numberWidth(rows: readonly DiffRow[]): number {
   return Math.max(3, String(most).length);
 }
 
+/** A line's text in its colours. */
+function Text({ text, segments }: { text: string; segments: Segment[] | undefined }) {
+  if (!segments) return text;
+  return segments.map((segment, index) => {
+    const name = [segment.code, segment.changed ? "rv-changed" : ""].filter(Boolean).join(" ");
+    return name ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: segments have no identity; the list is replaced whole.
+      <span key={index} className={name}>
+        {segment.text}
+      </span>
+    ) : (
+      segment.text
+    );
+  });
+}
+
 interface DiffTableProps {
   path: string;
   rows: DiffRow[];
@@ -51,6 +68,7 @@ interface DiffTableProps {
 
 export const DiffTable = memo(function DiffTable({ path, rows, wrap }: DiffTableProps) {
   const bands = hunkBands(rows);
+  const colours = useMemo(() => colourDiff(rows, path), [rows, path]);
   return (
     <table
       className="rv-diff"
@@ -98,7 +116,9 @@ export const DiffTable = memo(function DiffTable({ path, rows, wrap }: DiffTable
               <td className="rv-num">{row.old}</td>
               <td className="rv-num is-new">{row.new}</td>
               <td className="rv-sign">{SIGNS[row.kind]}</td>
-              <td className="rv-code">{row.text}</td>
+              <td className="rv-code">
+                <Text text={row.text} segments={colours.get(row)} />
+              </td>
             </tr>
           );
         })}
