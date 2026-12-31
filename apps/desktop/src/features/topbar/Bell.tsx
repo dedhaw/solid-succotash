@@ -21,7 +21,8 @@ export function Bell() {
   useAttentionSync();
   const chats = useAttention((state) => state.chats);
   const loaded = useAttention((state) => state.loaded);
-  const items = useMemo(() => attentionItems(chats), [chats]);
+  const sessions = useAttention((state) => state.sessions);
+  const items = useMemo(() => attentionItems(chats, sessions), [chats, sessions]);
   const count = items.length;
   const finished = useMemo(() => finishedItems(chats), [chats]);
 
