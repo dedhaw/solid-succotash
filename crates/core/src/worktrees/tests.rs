@@ -1748,6 +1748,26 @@ async fn look_now(fx: &Fixture, repo: &Repo) {
         .expect("git lists the worktrees");
 }
 
+/// The look the service takes when it starts is over before a repository can
+/// be added, however late its task runs. A second one, at a moment nobody
+/// chose, would announce what the test (or an agent) is just making.
+#[tokio::test]
+async fn the_first_look_does_not_reach_a_repository_added_later() {
+    // Keeps the runtime busy before the service's own tasks get their turn.
+    tokio::spawn(async { std::thread::sleep(Duration::from_millis(50)) });
+    let fx = manual();
+    let (dir, _) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", path.to_str().unwrap()],
+    );
+    let mut events = fx.ctx.events.subscribe();
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
+}
+
 /// `git worktree remove X && git worktree add X` between two looks (inside
 /// one quiet period, or one poll when nothing is watched) is a different
 /// worktree at the same path. Whoever is linked to the old one must be told
