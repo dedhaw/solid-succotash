@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeBroadcastChannel } from "../test/fakeBroadcastChannel";
 
 const NO_WORKTREE = /Select a worktree/;
@@ -19,6 +19,12 @@ async function openWindow(search = "") {
   await daemon.initDaemon();
   return { App, shell: useShell };
 }
+
+// The first import reads the whole app from disk, which can take longer than a
+// test may on a busy machine. Every later `openWindow` finds it already read.
+beforeAll(async () => {
+  await import("./App");
+}, 60_000);
 
 beforeEach(() => {
   FakeBroadcastChannel.reset();
