@@ -11,7 +11,8 @@ the audio is sent to that daemon and transcribed there.
 
 The microphone in an agent's text bar records, and a second press stops and puts
 the words into the message where the caret is. Nothing is sent to the agent:
-read it, then press Enter. A recording also ends, and is transcribed, when its
+read it, then press Enter. If you are typing somewhere else when the words
+arrive, the keyboard stays there. A recording also ends, and is transcribed, when its
 tab goes off the screen, and after 10 minutes.
 
 Where the recording goes depends on what you set up:

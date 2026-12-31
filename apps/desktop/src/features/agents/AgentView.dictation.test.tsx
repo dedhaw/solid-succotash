@@ -52,6 +52,47 @@ beforeEach(() => {
   useWorkspace.getState().openRepo("r1");
 });
 
+async function show() {
+  const pane = useWorkspace.getState().panes[0];
+  const tab = pane?.tabs[0];
+  if (!pane || !tab) throw new Error("no agent tab");
+  const view = render(
+    <>
+      <AgentView tab={tab} paneId={pane.id} visible focused />
+      <input aria-label="Elsewhere" />
+    </>,
+  );
+  const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  await waitFor(() => expect(box).toBeEnabled());
+  return { ...view, box };
+}
+
+it("leaves the keyboard with who types in another field by then", async () => {
+  const { box } = await show();
+  await userEvent.type(box, "Fix");
+  const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+  await userEvent.click(elsewhere);
+  const caret = vi.spyOn(box, "setSelectionRange");
+  act(() => spoken.say("the login"));
+  await userEvent.keyboard("abc");
+  expect(elsewhere).toHaveValue("abc");
+  expect(box).toHaveValue("Fix the login");
+  expect(caret).not.toHaveBeenCalled();
+});
+
+it("gives the text bar the keyboard when it is nowhere, or on a button of the bar", async () => {
+  const { box } = await show();
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(document.body).toHaveFocus();
+  act(() => spoken.say("fix"));
+  expect(box).toHaveFocus();
+  act(() => screen.getByRole("button", { name: "Add files" }).focus());
+  expect(box).not.toHaveFocus();
+  act(() => spoken.say("it"));
+  expect(box).toHaveFocus();
+  expect(box).toHaveValue("fix it");
+});
+
 it("puts what was said at the caret, and sends nothing", async () => {
   const pane = useWorkspace.getState().panes[0];
   const tab = pane?.tabs[0];
