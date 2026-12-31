@@ -16,7 +16,8 @@ Slot name: `notify` in the daemon and core, `notifications` in the UI.
 | `test` | The "Send test notification" button, `POST /api/notify/test`. | `info` |
 
 One more notification is raised by the app, not the daemon: **an agent started
-waiting for a person** (a chat session got a permission request). It is a
+waiting for a person** (a chat session got a permission request, or an agent
+in a terminal says it waits). It is a
 system notification only, "<Harness> needs you" with the task and what is
 asked; it is not in the history and has no toast, because the bell in the top
 bar already lists it. It is skipped while the window is in front and showing

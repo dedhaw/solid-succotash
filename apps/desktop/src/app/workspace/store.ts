@@ -14,7 +14,7 @@
  */
 import { create } from "zustand";
 import type { ChatSession } from "../../features/agents/chat";
-import type { Session, SpawnedWorktree } from "../../features/agents/types";
+import { type Session, type SpawnedWorktree, sessionState } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { daemonKey, useShell, windowRole } from "../store";
@@ -927,8 +927,8 @@ function runsOf(workspace: WorkspacePlace): Run[] {
     (session): Run => ({
       provider: session.provider,
       started: session.started_at_ms,
-      status: session.status === "running" ? "working" : "done",
-      since: session.started_at_ms,
+      status: CHAT_STATUS[sessionState(session)] ?? "idle",
+      since: session.report?.at_ms ?? session.started_at_ms,
     }),
   );
   return [...terminal, ...here.chats.map(chatRun)].sort((a, b) => b.started - a.started);

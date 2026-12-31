@@ -4,10 +4,12 @@
 //! `exited` event), so none outlives the test.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::sync::broadcast;
 use tokio::time::timeout;
+use workspace_protocol::agents::AgentState;
 use workspace_protocol::terminal::CreateTerminal;
 use workspace_protocol::Event;
 
@@ -509,6 +511,7 @@ async fn spawner_runs_the_requested_program_and_returns_the_terminal_id() {
             args: vec!["-c".into(), "printf \"$AGENT\"; exit 5".into()],
             env: vec![("AGENT".into(), "claude".into())],
             title: Some("Claude Code".into()),
+            reports: false,
         })
         .await
         .unwrap();
@@ -1093,6 +1096,7 @@ async fn respawn_starts_a_process_in_a_restored_terminal_under_the_same_id() {
         args: vec!["-c".into(), script.into()],
         env: Vec::new(),
         title: None,
+        reports: false,
     };
     Spawner::respawn(
         &rx.fx.service,
@@ -1518,6 +1522,7 @@ async fn at_the_limit_only_a_terminal_that_is_there_can_be_started() {
         args: vec!["-c".into(), "exit 4".into()],
         env: Vec::new(),
         title: None,
+        reports: false,
     };
     Spawner::respawn(&rx.fx.service, "t3", request).unwrap();
     assert_eq!(rx.fx.exit_code("t3").await, Some(4));
@@ -1526,6 +1531,77 @@ async fn at_the_limit_only_a_terminal_that_is_there_can_be_started() {
     rx.fx.service.remove("t0").unwrap();
     let created = rx.fx.service.create(rx.fx.sh("exit 0")).unwrap();
     assert_eq!(rx.fx.exit_code(&created.id).await, Some(0));
+}
+
+/// An agent that asks whether it is understood, prints what it read back, and
+/// then says what each line it is sent tells it to.
+fn reporting_agent(cwd: PathBuf, reports: bool) -> SpawnRequest {
+    let script = r#"
+        stty raw -echo
+        printf '\033]7501;?\033\\'
+        printf 'got:'; dd bs=1 count=10 2>/dev/null | od -An -c | tr -d ' \n'
+        stty -raw
+        while read -r line; do printf '\033]7501;state=%s\033\\' "$line"; done"#;
+    SpawnRequest {
+        cwd,
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        env: Vec::new(),
+        title: None,
+        reports,
+    }
+}
+
+#[tokio::test]
+async fn an_agent_is_answered_and_what_it_says_is_kept_until_it_ends() {
+    let mut fx = fixture();
+    let cwd = PathBuf::from(fx.cwd());
+    let id = Spawner::spawn(&fx.service, reporting_agent(cwd, true))
+        .await
+        .unwrap();
+    // Nobody is attached: the daemon itself answers.
+    let mut attachment = fx.service.attach(&id).unwrap();
+    output_until(&mut attachment, |seen| seen.contains(r"got:033]7501;?033\")).await;
+    assert_eq!(fx.service.report(&id), None, "it said nothing yet");
+
+    fx.service
+        .write(&id, b"blocked:kind=question:msg=UmVkIG9yIGJsdWU/\n")
+        .unwrap();
+    fx.event("status", &id).await;
+    let waits = fx.service.report(&id).unwrap();
+    assert_eq!(waits.state, AgentState::Needs);
+    assert!(waits.question && waits.at_ms > 0);
+    assert_eq!(waits.message.as_deref(), Some("Red or blue?"));
+
+    // Saying the same again is no news; the next event is the next state's.
+    fx.service
+        .write(&id, b"blocked:kind=question:msg=UmVkIG9yIGJsdWU/\n")
+        .unwrap();
+    fx.service.write(&id, b"working\n").unwrap();
+    fx.event("status", &id).await;
+    assert_eq!(fx.service.report(&id).unwrap().state, AgentState::Working);
+
+    fx.service.write(&id, b"blocked\n").unwrap();
+    fx.event("status", &id).await;
+    fx.service.kill(&id).unwrap();
+    fx.event("exited", &id).await;
+    assert_eq!(fx.service.report(&id), None, "nothing waits any more");
+}
+
+#[tokio::test]
+async fn a_program_that_is_no_agent_is_not_answered() {
+    let fx = fixture();
+    let id = Spawner::spawn(&fx.service, reporting_agent(PathBuf::from(fx.cwd()), false))
+        .await
+        .unwrap();
+    let mut attachment = fx.service.attach(&id).unwrap();
+    output_until(&mut attachment, |seen| seen.contains("got:")).await;
+    // What it reads first is what a person types.
+    fx.service.write(&id, b"0123456789\n").unwrap();
+    output_until(&mut attachment, |seen| seen.contains("0123456789")).await;
+    fx.service.write(&id, b"blocked\n").unwrap();
+    output_until(&mut attachment, |seen| seen.contains("state=blocked")).await;
+    assert_eq!(fx.service.report(&id), None);
 }
 
 #[tokio::test]
@@ -1545,6 +1621,7 @@ async fn a_respawn_that_fails_leaves_the_terminal_as_it_was() {
         args: Vec::new(),
         env: Vec::new(),
         title: Some("Another".into()),
+        reports: false,
     };
     let refused = Spawner::respawn(&rx.fx.service, &ended.id, request);
     assert!(

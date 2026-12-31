@@ -31,6 +31,7 @@ mod activity;
 mod scrollback;
 #[cfg(unix)]
 pub(crate) mod signal;
+mod status;
 mod store;
 
 /// Variables by which other terminals tell programs who they are.
@@ -69,8 +70,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::watch;
+use workspace_protocol::agents::AgentReport;
 use workspace_protocol::terminal::{
-    CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo,
+    CreateTerminal, TerminalActivity, TerminalCreated, TerminalExited, TerminalInfo, TerminalStatus,
 };
 
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
@@ -300,6 +302,8 @@ struct State {
     scrollback: Scrollback,
     /// `Some` once the process has ended.
     exit: Option<Option<i32>>,
+    /// What the agent in it last said it is doing.
+    report: Option<AgentReport>,
 }
 
 /// A validated request to start a terminal.
@@ -311,6 +315,8 @@ struct Spec {
     cols: Option<u16>,
     rows: Option<u16>,
     title: Option<String>,
+    /// Listen to what the program says it is doing.
+    reports: bool,
 }
 
 /// The terminal a process is started as.
@@ -381,6 +387,7 @@ impl Service {
                 cols: request.cols,
                 rows: request.rows,
                 title: request.title,
+                reports: false,
             },
             Place::New,
         )
@@ -424,6 +431,7 @@ impl Service {
                     cols: None,
                     rows: None,
                     title: Some(meta.title.clone()),
+                    reports: false,
                 },
                 Place::Again {
                     id: meta.id.clone(),
@@ -455,6 +463,7 @@ impl Service {
                 scrollback: seeded,
                 // Cut off counts as killed: no exit code.
                 exit: Some(meta.exit_code.filter(|_| meta.ended)),
+                report: None,
             })),
             changed,
             events: self.ctx.events.clone(),
@@ -630,6 +639,7 @@ impl Service {
             state: Arc::new(Mutex::new(State {
                 scrollback,
                 exit: None,
+                report: None,
             })),
             changed,
             events: self.ctx.events.clone(),
@@ -644,6 +654,7 @@ impl Service {
         });
 
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let answers = spec.reports.then(|| input_tx.clone());
         let (kill_tx, kill_rx) = mpsc::channel::<()>();
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
 
@@ -680,7 +691,7 @@ impl Service {
         let spawned = [
             std::thread::Builder::new().name(name("read")).spawn({
                 let shared = shared.clone();
-                move || read_output(reader, &shared, drained_tx)
+                move || read_output(reader, &shared, answers, drained_tx)
             }),
             std::thread::Builder::new()
                 .name(name("write"))
@@ -723,6 +734,12 @@ impl Spawner for Service {
             .active_at_ms
             .load(Ordering::Relaxed);
         (at > 0).then_some(at)
+    }
+
+    fn report(&self, id: &str) -> Option<AgentReport> {
+        let terminals = lock(&self.terminals);
+        let state = lock(&terminals.get(id)?.shared.state);
+        state.report.clone().filter(|_| state.exit.is_none())
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
@@ -778,6 +795,7 @@ fn spawn_spec(request: SpawnRequest) -> Spec {
         cols: None,
         rows: None,
         title: request.title,
+        reports: request.reports,
     }
 }
 
@@ -816,10 +834,7 @@ impl Terminal {
 impl Shared {
     /// Notes that the process printed something or was sent input just now.
     fn touch(&self) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-        self.active_at_ms.store(now, Ordering::Relaxed);
+        self.active_at_ms.store(now_ms(), Ordering::Relaxed);
     }
 
     /// What the store keeps about this terminal. Whether it has ended is
@@ -977,6 +992,59 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// Takes in what the agent in the terminal says about itself, and
+    /// announces it when it is news.
+    fn said(&self, said: status::Said, answers: &mpsc::Sender<Vec<u8>>) {
+        let report = match said {
+            status::Said::Asks => {
+                // Fails only when the terminal is gone.
+                let _ = answers.send(status::ANSWER.to_vec());
+                return;
+            }
+            status::Said::Nothing => None,
+            status::Said::Is {
+                state,
+                question,
+                message,
+            } => Some(AgentReport {
+                state,
+                question,
+                message,
+                at_ms: now_ms(),
+            }),
+        };
+        {
+            let mut state = lock(&self.state);
+            let same = match (&state.report, &report) {
+                (Some(before), Some(now)) => {
+                    (before.state, before.question, &before.message)
+                        == (now.state, now.question, &now.message)
+                }
+                (before, now) => before.is_none() && now.is_none(),
+            };
+            if same {
+                return;
+            }
+            state.report = report;
+        }
+        self.events.publish(
+            "terminal",
+            "status",
+            TerminalStatus {
+                id: self.id.clone(),
+            },
+        );
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 fn not_found(id: &str) -> Error {
     Error::NotFound(format!("terminal {id}"))
 }
@@ -1120,8 +1188,15 @@ fn resolve_title(title: Option<String>, program: Option<&str>, command: &Command
 }
 
 /// Reader thread: pty output into the scrollback, where attached clients pick
-/// it up, until the pty reports end-of-file.
-fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc::Sender<()>) {
+/// it up, until the pty reports end-of-file. With `answers`, what goes to the
+/// process as input, it also listens to what the process says it is doing.
+fn read_output(
+    mut reader: Box<dyn Read + Send>,
+    shared: &Shared,
+    answers: Option<mpsc::Sender<Vec<u8>>>,
+    _drained: mpsc::Sender<()>,
+) {
+    let mut status = status::Reader::default();
     let mut buffer = [0u8; 8192];
     loop {
         match reader.read(&mut buffer) {
@@ -1143,6 +1218,11 @@ fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc
                     shared.store.wake();
                 }
                 shared.changed.send_replace(());
+                if let Some(answers) = &answers {
+                    for said in status.read(&buffer[..read]) {
+                        shared.said(said, answers);
+                    }
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             // Linux reports a closed pty as EIO rather than end-of-file.

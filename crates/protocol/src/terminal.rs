@@ -115,6 +115,13 @@ pub struct TerminalActivity {
     pub live_cwd: Option<String>,
 }
 
+/// Payload of the `terminal` / `status` event: the agent in a terminal says it
+/// is doing something else now. What it says is in its `Session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalStatus {
+    pub id: String,
+}
+
 /// Payload of the `terminal` / `exited` event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalExited {

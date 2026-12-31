@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { ChatSession } from "../agents/chat";
+import type { AgentReport, Session } from "../agents/types";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
-import { chatSession, pendingRequest, waitingChat } from "./testing";
+import { chatSession, pendingRequest, terminalAgent, waitingChat } from "./testing";
 
 let report: (chats: ChatSession[]) => void = () => {};
 const stopWatching = vi.fn();
@@ -11,6 +12,8 @@ const showNative = vi.fn().mockResolvedValue(true);
 const announces = vi.fn(() => true);
 const getSettings = vi.fn();
 const fetchProviders = vi.fn();
+const fetchSessions = vi.fn<() => Promise<Session[]>>();
+let publish: (event: { topic: string; kind: string }) => void = () => {};
 
 vi.mock("../agents/chat", async (original) => ({
   ...(await original<typeof import("../agents/chat")>()),
@@ -19,7 +22,19 @@ vi.mock("../agents/chat", async (original) => ({
     return stopWatching;
   },
 }));
-vi.mock("../agents/api", () => ({ fetchProviders: () => fetchProviders() }));
+vi.mock("../agents/api", () => ({
+  fetchProviders: () => fetchProviders(),
+  fetchSessions: () => fetchSessions(),
+}));
+vi.mock("../../lib/events", async (original) => ({
+  ...(await original<typeof import("../../lib/events")>()),
+  subscribe: (handler: typeof publish) => {
+    publish = handler;
+    return () => {
+      publish = () => {};
+    };
+  },
+}));
 vi.mock("../notifications/api", () => ({ getSettings: () => getSettings() }));
 vi.mock("../notifications/native", () => ({
   announcesNatively: () => announces(),
@@ -59,6 +74,7 @@ beforeEach(() => {
   announces.mockReturnValue(true);
   getSettings.mockResolvedValue({ agents: true, terminals: "off", sound: true });
   fetchProviders.mockResolvedValue([]);
+  fetchSessions.mockResolvedValue([]);
   focused = false;
   vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });
@@ -190,6 +206,62 @@ describe("attention sync", () => {
     stop();
     stop = () => {};
     expect(stopWatching).toHaveBeenCalled();
+  });
+});
+
+describe("an agent in a terminal", () => {
+  /** The daemon lists the agent saying this, and tells the window. */
+  const says = async (report: Partial<AgentReport> | undefined, more: Partial<Session> = {}) => {
+    fetchSessions.mockResolvedValue([terminalAgent(report, more)]);
+    publish({ topic: "agents", kind: "status" });
+    await settle();
+  };
+  const waiting = () =>
+    attentionItems(useAttention.getState().chats, useAttention.getState().sessions);
+
+  it("is announced and listed when it says it needs the person, until it says otherwise", async () => {
+    await settle();
+    await says({ state: "working" });
+    expect(waiting()).toEqual([]);
+
+    await says({ state: "needs", message: "approve Bash: npm install", at_ms: 7 });
+    expect(waiting()).toMatchObject([
+      { sessionId: "s1", terminal: true, requestId: null, target: "approve Bash: npm install" },
+    ]);
+    expect(showNative).toHaveBeenCalledTimes(1);
+    expect(showNative).toHaveBeenCalledWith(
+      {
+        id: "attention-s1:needs:7",
+        title: "Codex needs you",
+        body: "Fix the login redirect\nApprove Bash: npm install",
+      },
+      true,
+    );
+
+    await says({ state: "needs", message: "approve Bash: npm install", at_ms: 7 });
+    expect(showNative).toHaveBeenCalledTimes(1);
+    await says({ state: "done" });
+    expect(waiting()).toEqual([]);
+    await says({ state: "needs", question: true, message: "Red or blue?", at_ms: 9 });
+    expect(showNative).toHaveBeenCalledTimes(2);
+    expect(showNative.mock.lastCall?.[0].body).toBe("Fix the login redirect\nAsks Red or blue?");
+  });
+
+  it("is never taken to need the person when it says nothing, or has ended", async () => {
+    await settle();
+    await says(undefined);
+    await says({ state: "needs" }, { status: "failed", exit_code: 1 });
+    expect(waiting()).toEqual([]);
+    expect(showNative).not.toHaveBeenCalled();
+  });
+
+  it("is not announced when it was already waiting as the window opened", async () => {
+    stop();
+    fetchSessions.mockResolvedValue([terminalAgent({ state: "needs" })]);
+    stop = startAttentionSync();
+    await settle();
+    expect(waiting()).toHaveLength(1);
+    expect(showNative).not.toHaveBeenCalled();
   });
 });
 

@@ -49,8 +49,8 @@ use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
     AgentKind, AuthStatus, ChatSession, LoginStarted, Provider, ProviderModels, Session,
-    SessionFinished, SessionMoved, SessionStarted, SessionStatus, SpawnedWorktree, SpawningAgent,
-    StartSession, WorktreeSpawned,
+    SessionFinished, SessionMoved, SessionReported, SessionStarted, SessionStatus, SpawnedWorktree,
+    SpawningAgent, StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
@@ -497,6 +497,7 @@ impl Service {
                 args,
                 env: self.runner.env(),
                 title: Some(format!("{title_prefix} {}", provider.name)),
+                reports: false,
             })
             .await?;
         Ok(LoginStarted { terminal_id })
@@ -521,6 +522,7 @@ impl Service {
                 args: provider.session_args(prompt.as_deref(), model.as_deref()),
                 env: self.runner.env(),
                 title: Some(title.clone()),
+                reports: true,
             })
             .await?;
         let session = Session {
@@ -535,6 +537,7 @@ impl Service {
             model,
             home: worktree.clone(),
             worktree,
+            report: None,
         };
         sessions.push(session.clone());
         self.shared.save(&sessions);
@@ -575,7 +578,15 @@ impl Service {
 
     /// Every tracked session, oldest first.
     pub async fn sessions(&self) -> Vec<Session> {
-        self.shared.sessions.lock().await.clone()
+        let mut sessions = self.shared.sessions.lock().await.clone();
+        // Asked for each time and never saved: an agent started again has
+        // said nothing yet.
+        for session in &mut sessions {
+            if session.status == SessionStatus::Running {
+                session.report = self.spawner.report(&session.terminal_id);
+            }
+        }
+        sessions
     }
 
     /// Every worktree an agent created that is still there, oldest first.
@@ -729,6 +740,7 @@ impl Shared {
     async fn on_event(&self, event: &Event) {
         match (event.topic.as_str(), event.kind.as_str()) {
             ("terminal", "exited") => self.on_terminal_exited(event).await,
+            ("terminal", "status") => self.on_terminal_status(event).await,
             ("worktrees", "created") => self.on_worktree_created(event).await,
             ("worktrees", "removed") => self.on_worktree_removed(event).await,
             ("worktrees", "listed") => self.on_worktrees_listed(event).await,
@@ -737,6 +749,29 @@ impl Shared {
             #[cfg(test)]
             ("test", "barrier") => self.events.publish("test", "passed", event.payload.clone()),
             _ => {}
+        }
+    }
+
+    /// Passes on that an agent says it is doing something else now.
+    async fn on_terminal_status(&self, event: &Event) {
+        let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
+            return;
+        };
+        let changed = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .iter()
+                .find(|session| {
+                    session.terminal_id == terminal_id && session.status == SessionStatus::Running
+                })
+                .map(|session| SessionReported {
+                    id: session.id.clone(),
+                    provider: session.provider.clone(),
+                    worktree: session.worktree.clone(),
+                })
+        };
+        if let Some(changed) = changed {
+            self.events.publish("agents", "status", changed);
         }
     }
 
@@ -1648,6 +1683,7 @@ fn resume_session(
             args: provider.resume_session_args(session.model.as_deref()),
             env: runner.env(),
             title: Some(session.title.clone()),
+            reports: true,
         },
     )
 }

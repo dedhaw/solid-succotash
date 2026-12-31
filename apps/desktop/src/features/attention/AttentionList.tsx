@@ -32,7 +32,9 @@ export const LEAVE_MS = 340;
  * False, with a toast, when that worktree is gone or is not a workspace:
  * nothing is opened for a folder the daemon does not list as one.
  */
-export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): boolean {
+export function goToAgent(
+  item: Pick<AttentionItem, "sessionId" | "home" | "terminal" | "provider">,
+): boolean {
   const store = useWorkspace.getState();
   const listed = (id: string | undefined) =>
     id === undefined ? undefined : store.workspaces.find((workspace) => workspace.id === id);
@@ -51,7 +53,13 @@ export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): bool
     return false;
   }
   const shown = useWorkspace.getState().workspaceId;
-  if (shown !== null) showAgentTab(shown, { id: item.sessionId, kind: "chat" });
+  if (shown !== null) {
+    showAgentTab(shown, {
+      id: item.sessionId,
+      kind: item.terminal ? "terminal" : "chat",
+      provider: item.provider,
+    });
+  }
   return true;
 }
 

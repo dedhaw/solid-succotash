@@ -19,6 +19,10 @@ vi.mock("../agents/chat", async (original) => ({
   },
   answerPermission: (...args: unknown[]) => answerPermission(...args),
 }));
+vi.mock("../agents/api", async (original) => ({
+  ...(await original<typeof import("../agents/api")>()),
+  fetchSessions: () => Promise.resolve([]),
+}));
 vi.mock("../notifications/native", () => ({
   announcesNatively: () => false,
   showNative: vi.fn(),

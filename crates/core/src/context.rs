@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use workspace_protocol::agents::AgentReport;
 
 use crate::{EventBus, Result};
 
@@ -21,6 +22,8 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
     /// Shown in the terminal tab.
     pub title: Option<String>,
+    /// It is an agent: listen to what it says it is doing ([`Spawner::report`]).
+    pub reports: bool,
 }
 
 /// Starts processes in terminals. Implemented by `terminal::Service`.
@@ -55,6 +58,14 @@ pub trait Spawner: Send + Sync {
         let _ = id;
         None
     }
+
+    /// What the agent in the terminal `id` last said it is doing. `None` when
+    /// it said nothing, or has ended. Every change is announced as
+    /// `Event { topic: "terminal", kind: "status", payload: { id } }`.
+    fn report(&self, id: &str) -> Option<AgentReport> {
+        let _ = id;
+        None
+    }
 }
 
 #[cfg(test)]
@@ -79,10 +90,12 @@ mod tests {
             args: Vec::new(),
             env: Vec::new(),
             title: None,
+            reports: false,
         };
         // An error, not silence: the caller must not believe it was started.
         let error = OnlySpawns.respawn("t7", request).unwrap_err();
         assert!(error.to_string().contains("t7"), "{error}");
         assert_eq!(OnlySpawns.last_activity_ms("t7"), None);
+        assert_eq!(OnlySpawns.report("t7"), None);
     }
 }
