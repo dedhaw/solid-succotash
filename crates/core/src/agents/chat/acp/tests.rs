@@ -1089,3 +1089,28 @@ fn an_error_that_comes_as_a_text_fails_the_turn() {
     assert!(shows(&updates));
     assert_eq!(ended(&updates), Some((false, None)));
 }
+
+#[test]
+fn only_a_turn_can_fail_with_an_error_that_came_as_a_text() {
+    let error = |text: &str| {
+        news(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": "e",
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    let ends = |id: u64| reply(id, json!({ "stopReason": "end_turn" }));
+    let (mut codec, id) = working();
+    codec.decode(&ends(id));
+    // Too late for its turn: shown, and the next one is not blamed for it.
+    let late = codec.decode(&error("\n⚠ agent executor error: late\n"));
+    assert!(matches!(&late[..], [Update::TextDelta { .. }]), "{late:?}");
+    let id = sent(&codec.user_message("Hello"))["id"].as_u64().unwrap();
+    assert_eq!(ended(&codec.decode(&ends(id))), Some((true, None)));
+    // Without a reason.
+    let id = sent(&codec.user_message("Hello"))["id"].as_u64().unwrap();
+    codec.decode(&error("\n⚠ agent executor error:\n"));
+    let Some((false, Some(said))) = ended(&codec.decode(&ends(id))) else {
+        panic!("it did not fail")
+    };
+    assert!(said.contains("did not say why"), "{said}");
+}

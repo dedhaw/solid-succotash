@@ -372,6 +372,11 @@ pub trait ChatAdapter: Send + Sync {
     fn limits_args(&self) -> Option<Vec<String>> {
         None
     }
+    /// Whether to run it after a turn that ended with `error`, which is empty
+    /// for one that went well. Not when nobody is signed in.
+    fn limits_after(&self, _error: &str) -> bool {
+        true
+    }
     /// What that command said of the limits that `model` counts against.
     fn limits(&self, _output: &[u8], _model: Option<&str>) -> Vec<RateLimit> {
         Vec::new()
@@ -964,9 +969,10 @@ struct State {
     /// A person stopped the agent since a limit did: it does not wait for
     /// that one. Not saved: after a restart no more is said about it.
     limit_declined: bool,
-    /// A turn has ended since the usage limits were last asked for, for a
-    /// provider that has to be asked ([`usage`]).
-    turn_ended: bool,
+    /// The error of the last turn that has ended since the usage limits were
+    /// asked for, empty if there was none. For a provider that has to be
+    /// asked ([`usage`]).
+    turn_ended: Option<String>,
 }
 
 impl Service {
@@ -1391,7 +1397,7 @@ impl Service {
                 opened_ms: now,
                 limit_tries: 0,
                 limit_declined: false,
-                turn_ended: false,
+                turn_ended: None,
             }),
         });
 
@@ -3183,8 +3189,7 @@ impl State {
                 output_tokens,
                 num_turns,
             } => {
-                // Not after one that failed: nobody may be signed in.
-                self.turn_ended |= ok;
+                self.turn_ended = Some(error.clone().unwrap_or_default());
                 // If a limit stopped this one too, that is said next.
                 self.session.limit_stop = None;
                 let interrupted = self.interrupting;
@@ -3700,7 +3705,7 @@ fn restore(
         opened_ms: saved.opened_at_ms,
         limit_tries: saved.limit_tries,
         limit_declined: false,
-        turn_ended: false,
+        turn_ended: None,
     };
     state.shell.untold = saved.untold;
     state.workflow_dirs = saved.workflow_dirs;
