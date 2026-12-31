@@ -473,15 +473,23 @@
 }
 
 @media (max-width: 700px), (hover: none) and (pointer: coarse) {
-  /* As tall as the button at all times, so typing does not move the text. */
+  /* As tall as a tap needs at all times, so typing does not move the text. */
   .ed-head {
     height: 44px;
   }
 
   .ed-btn.ed-save {
+    position: relative;
     display: block;
     flex: none;
-    height: 44px;
+    min-height: 0;
+  }
+
+  /* What can be tapped is taller than what is drawn. */
+  .ed-btn.ed-save::after {
+    position: absolute;
+    inset: -8px 0;
+    content: "";
   }
 }
 
