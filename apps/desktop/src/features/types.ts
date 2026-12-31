@@ -15,6 +15,11 @@ export interface FeatureDef {
   area: FeatureArea;
   /** Lower comes first within its area. */
   order: number;
+  /**
+   * Settings sections only: extra words the palette matches for the shell's
+   * "Open <title> settings" command.
+   */
+  keywords?: string[];
   Panel: ComponentType;
   /**
    * Mounted once for the life of each full workspace window, outside any

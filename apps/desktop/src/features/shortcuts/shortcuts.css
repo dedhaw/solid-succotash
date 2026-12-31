@@ -1,0 +1,139 @@
+/* Settings → Keyboard shortcuts. The page follows the other settings pages
+   (see windows.css); the keys look as they do in the command palette. */
+.shortcuts-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-width: 640px;
+}
+
+.shortcuts-panel h1 {
+  margin: 0;
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.shortcuts-panel h2 {
+  margin: 0;
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+
+.shortcuts-panel p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.shortcuts-panel kbd {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--radius-s);
+  background: var(--bg-active);
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--text-s);
+}
+
+.shortcuts-tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.shortcuts-search {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.shortcuts-search::placeholder {
+  color: var(--text-faint);
+}
+
+.shortcuts-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.shortcuts-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 30px;
+  color: var(--text-muted);
+}
+
+.shortcuts-toggle input {
+  accent-color: var(--accent);
+}
+
+.shortcuts-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.shortcuts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}
+
+.shortcuts-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-3);
+}
+
+.shortcuts-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.shortcuts-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shortcuts-off .shortcuts-name {
+  color: var(--text-muted);
+}
+
+.shortcuts-note,
+.shortcuts-or {
+  color: var(--text-faint);
+  font-size: var(--text-s);
+}
+
+.shortcuts-note {
+  flex: none;
+}
+
+.shortcuts-keys,
+.shortcuts-key {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@media (max-width: 700px) {
+  .shortcuts-list li {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+
+  .shortcuts-name {
+    white-space: normal;
+  }
+}
