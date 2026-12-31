@@ -211,6 +211,39 @@ fn an_interrupted_turn_takes_its_sub_agents_along() {
 }
 
 #[test]
+fn a_sub_agent_that_outlives_its_turn_can_be_interrupted() {
+    let mut codec = working();
+    let started = |thread: &str, id: &str| {
+        let turn = json!({ "id": id, "status": "inProgress", "rootTurnId": "turn-1" });
+        sub_said(thread, "turn/started", json!({ "turn": turn }))
+    };
+    codec.decode(&started("sub-a", "t-a"));
+    codec.decode(&over("completed"));
+    assert!(codec.still_works());
+    let lines = codec.interrupt_rest();
+    let [line] = &lines[..] else {
+        panic!("{lines:?}")
+    };
+    let line: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(line["method"], "turn/interrupt");
+    assert_eq!(
+        line["params"],
+        json!({ "threadId": "sub-a", "turnId": "t-a" })
+    );
+    // One that it had just asked for.
+    let late = sent(&codec.decode(&started("sub-b", "t-b")));
+    assert_eq!(late[0]["params"]["threadId"], "sub-b");
+    for (thread, id) in [("sub-a", "t-a"), ("sub-b", "t-b")] {
+        let turn = json!({ "turn": { "id": id, "status": "interrupted" } });
+        // Its commands are ended too.
+        let lines = sent(&codec.decode(&sub_said(thread, "turn/completed", turn)));
+        assert_eq!(lines[0]["method"], "thread/backgroundTerminals/clean");
+    }
+    assert!(!codec.still_works());
+    assert_eq!(codec.interrupt_rest(), Vec::<String>::new());
+}
+
+#[test]
 fn a_sub_agent_that_outlives_its_turn_keeps_the_agent_awake() {
     let mut codec = working();
     let turn = json!({ "turn": { "id": "t-a", "status": "completed" } });
@@ -1393,6 +1426,11 @@ while IFS= read -r line; do
         *crash*) exit 3 ;;
         *ask*) printf '%s\n' "{\"method\":\"item/commandExecution/requestApproval\",\"id\":7,\"params\":{\"threadId\":\"$T\",\"itemId\":\"e\",\"command\":\"sleep 600\"}}" ;;
         *wait*) ;;
+        *delegate*)
+          (T=sub; say turn/started '"turn":{"id":"s","rootTurnId":"t"}'
+           say item/started '"item":{"type":"commandExecution","id":"se","command":"sleep 600"}')
+          say item/completed '"item":{"type":"commandExecution","id":"e","status":"completed","exitCode":0}'
+          say turn/completed '"turn":{"id":"t","status":"completed","error":null}' ;;
         *)
           say item/completed '"item":{"type":"commandExecution","id":"e","status":"completed","aggregatedOutput":"ok\n","exitCode":0}'
           say item/agentMessage/delta '"itemId":"m1","delta":"Do"'
@@ -1400,6 +1438,9 @@ while IFS= read -r line; do
           say item/completed '"item":{"type":"agentMessage","id":"m1","text":"Done"}'
           say turn/completed '"turn":{"id":"t","status":"completed","error":null}' ;;
       esac ;;
+    *'"method":"turn/interrupt"'*'"threadId":"sub"'*)
+      printf '%s\n' "{\"id\":$id,\"result\":{}}"
+      (T=sub; say turn/completed '"turn":{"id":"s","status":"interrupted","error":null}') ;;
     *'"method":"turn/interrupt"'*)
       printf '%s\n' "{\"id\":$id,\"result\":{}}"
       say turn/completed '"turn":{"id":"t","status":"interrupted","error":null}' ;;
@@ -1540,6 +1581,38 @@ async fn an_interrupt_stops_the_command_and_the_chat_goes_on() {
             transcript.session.status == ChatStatus::Done
         })
         .await;
+}
+
+#[tokio::test]
+async fn an_interrupt_after_the_turn_ends_the_sub_agent_that_goes_on() {
+    let bench = Bench::new();
+    let id = bench.start("delegate").await;
+    let sub = |transcript: &ChatTranscript| transcript.session.subagents[0].status;
+    let done = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Done;
+    let transcript = bench.until(&id, done).await;
+    assert!(transcript.session.still_working);
+    assert_eq!(sub(&transcript), ToolStatus::Running);
+    assert!(!transcript.session.unseen, "it has not finished");
+    bench.chat.seen(&id).unwrap();
+    bench.chat.interrupt(&id).unwrap();
+    let transcript = bench.until(&id, |now| !now.session.still_working).await;
+    assert_eq!(sub(&transcript), ToolStatus::Stopped);
+    // The turn itself ended well, and now all of it is over.
+    assert_eq!(transcript.session.status, ChatStatus::Done);
+    assert!(transcript.session.unseen);
+}
+
+#[tokio::test]
+async fn after_a_restart_no_sub_agent_goes_on() {
+    let bench = Bench::new();
+    let id = bench.start("delegate").await;
+    let still = |transcript: &ChatTranscript| transcript.session.still_working;
+    bench.until(&id, still).await;
+    bench.chat.shutdown();
+    let bench = Bench::at(bench.tmp);
+    let transcript = bench.chat.transcript(&id).unwrap();
+    assert!(!transcript.session.still_working);
+    assert_ne!(transcript.session.subagents[0].status, ToolStatus::Running);
 }
 
 #[tokio::test]

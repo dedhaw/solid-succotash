@@ -928,6 +928,21 @@ describe("helpers", () => {
     expect(diffLines("")).toEqual({ lines: [], more: 0 });
   });
 
+  it("counts a chat as working while its sub-agent goes on after the turn", () => {
+    const row = (status: ChatSession["status"]) =>
+      agentRows(
+        {
+          chats: [chat({ status, still_working: true, worktree: "/code/app" })],
+          sessions: [],
+          providers: {},
+        },
+        { path: "/code/app" },
+      );
+    expect(row("done")[0]?.status).toBe("working");
+    expect(busyCount(row("done"))).toBe(1);
+    expect(row("needs")[0]?.status).toBe("needs");
+  });
+
   it("turns chats and terminal sessions into rows", () => {
     const rows = agentRows(
       {

@@ -480,6 +480,15 @@ pub trait ChatCodec: Send {
     fn has_work(&self) -> bool {
         false
     }
+    /// Asked while no turn of the chat runs: a sub-agent goes on, and
+    /// [`ChatCodec::interrupt_rest`] can end that.
+    fn still_works(&self) -> bool {
+        false
+    }
+    /// The lines that end what sub-agents do while no turn of the chat runs.
+    fn interrupt_rest(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The providers that can chat, by provider id. Only built-in providers are
@@ -1200,6 +1209,7 @@ impl Service {
                     forked_from: None,
                     mcp_servers: Vec::new(),
                     asleep: false,
+                    still_working: false,
                     unseen: false,
                 },
                 published: None,
@@ -1397,8 +1407,17 @@ impl Service {
         let mut state = entry.state.lock().unwrap();
         // Between turns only a background sub-agent can be waiting for the person.
         let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
-        if !state.session.running || !(state.turn_active || asked) {
+        if !state.session.running {
             return Ok(());
+        }
+        if !state.turn_active {
+            let rest = state.codec.interrupt_rest();
+            if !rest.is_empty() || !asked {
+                for line in rest {
+                    state.write(line);
+                }
+                return Ok(());
+            }
         }
         let Some(line) = state.codec.interrupt() else {
             return Err(Error::Invalid(format!(
@@ -2272,6 +2291,8 @@ impl State {
     /// Publishes the session if anything a client can see has changed.
     fn publish_session(&mut self) {
         self.session.status = self.status();
+        self.session.still_working =
+            self.session.running && !self.turn_active && self.codec.still_works();
         self.note_unseen();
         let unchanged = self.published.as_ref().is_some_and(|published| {
             // The event counter moves with every delta; that is not news.
@@ -3570,6 +3591,8 @@ fn restore(
 /// worktree that is gone (one removed while the daemon was not running is
 /// never announced as removed), and a home that is still there.
 fn tidy_session(session: &mut ChatSession) {
+    // Its sub-agents were in the process that is gone.
+    session.still_working = false;
     session.worktree = real_if_there(&session.worktree);
     session.spawned.retain(|made| Path::new(made).is_dir());
     session.home = match session.home.as_str() {
@@ -3594,6 +3617,7 @@ fn tidy_session(session: &mut ChatSession) {
 /// the background does not count: a server may be left running for good.
 fn is_over(session: &ChatSession) -> bool {
     matches!(session.status, ChatStatus::Done | ChatStatus::Failed)
+        && !session.still_working
         && session
             .subagents
             .iter()
