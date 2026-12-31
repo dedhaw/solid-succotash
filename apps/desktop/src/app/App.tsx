@@ -11,10 +11,10 @@ import { EnvTray } from "./shell/EnvTray";
 import { Sidebar } from "./shell/Sidebar";
 import { Stage } from "./shell/Stage";
 import { TopBar } from "./shell/TopBar";
-import { useTrayFits } from "./shell/useTrayFits";
+import { useTray } from "./shell/useTray";
 import { useShell } from "./store";
 import { Loader } from "./ui/Loader";
-import { selectSidebarShown, selectTrayVisible, useWorkspace } from "./workspace/store";
+import { selectSidebarShown, useWorkspace } from "./workspace/store";
 import { useRepoOpening, useWorkspaceSync } from "./workspace/sync";
 
 /** `?view=<featureId>` renders one panel with no shell: used by pop-out and widget windows. */
@@ -119,14 +119,17 @@ function Shell() {
   useWorkspaceSync();
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const sidebarShown = useWorkspace(selectSidebarShown);
-  const trayFits = useTrayFits();
-  const trayVisible = useWorkspace(selectTrayVisible) && trayFits;
+  const tray = useTray();
   // No repository: the welcome screen, until something asks for a panel
   // anyway (a terminal in the home folder).
   const welcome = useShell((state) => !hasRepo && !state.welcomeDismissed);
   // Narrow screens only: the sidebar becomes a slide-over drawer (see mobile.css).
   const drawer = useDrawer();
   const opening = useRepoOpening((state) => state.opening);
+  const trayShown = tray.open && !welcome;
+  // "shown": over a single pane, whose view keeps clear of it. "beside": the
+  // stage ends at it, so split panes share what is left.
+  const trayAttr = !trayShown ? "hidden" : tray.place === "beside" ? "beside" : "shown";
 
   return (
     <div
@@ -134,7 +137,7 @@ function Shell() {
       data-repo={hasRepo ? "open" : "none"}
       data-welcome={welcome ? "shown" : "hidden"}
       data-sidebar={sidebarShown ? "open" : "pill"}
-      data-tray={trayVisible && !welcome ? "shown" : "hidden"}
+      data-tray={trayAttr}
       data-drawer={drawer}
     >
       <TopBar />
@@ -152,7 +155,11 @@ function Shell() {
         ) : null}
       </div>
       <Sidebar open={sidebarShown} drawer={drawer} />
-      <EnvTray shown={trayVisible && !welcome} />
+      <EnvTray
+        shown={trayShown}
+        available={tray.place !== null && !welcome}
+        onToggle={tray.toggle}
+      />
 
       <DrawerScrim />
       <SettingsView />

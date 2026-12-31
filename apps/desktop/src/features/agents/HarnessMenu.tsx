@@ -28,9 +28,18 @@ export interface HarnessMenuProps {
   /** False while a turn runs: the harness cannot change under it. */
   canChange: boolean;
   onPick: (provider: Provider) => void;
+  /** A harness was chosen (the one in use too): the menu is closing and focus needs a home. */
+  onDone?: () => void;
 }
 
-export function HarnessMenu({ tabId, placement, current, canChange, onPick }: HarnessMenuProps) {
+export function HarnessMenu({
+  tabId,
+  placement,
+  current,
+  canChange,
+  onPick,
+  onDone,
+}: HarnessMenuProps) {
   const open = useAgentData((state) => state.menu === tabId);
   const providers = useAgentData((state) => state.providers);
   const closeMenu = useAgentData((state) => state.closeMenu);
@@ -144,6 +153,7 @@ export function HarnessMenu({ tabId, placement, current, canChange, onPick }: Ha
               onClick={() => {
                 closeMenu();
                 if (!on) onPick(provider);
+                onDone?.();
               }}
             >
               <span className="ag-menu-dot" />

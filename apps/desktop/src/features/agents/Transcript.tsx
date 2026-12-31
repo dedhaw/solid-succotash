@@ -323,6 +323,8 @@ function row(
 
 export interface TranscriptProps {
   items: ChatItem[];
+  /** The pane the tab is in. Moving to another pane loses the scroll position: it is put back. */
+  paneId?: string;
   /** False until the chat's transcript has been loaded: what comes with it is not "new". */
   loaded: boolean;
   /** A chat is bound and its transcript has not come yet: the loader shows. */
@@ -346,6 +348,7 @@ export interface TranscriptProps {
 
 export function Transcript({
   items,
+  paneId,
   loaded,
   loading = false,
   pending,
@@ -360,6 +363,8 @@ export function Transcript({
   const scroller = useRef<HTMLDivElement>(null);
   /** The reader is at the end, so new content keeps it in view. */
   const stick = useRef(true);
+  /** Where the reader is, for when the view is moved to another pane. */
+  const lastTop = useRef(0);
   /** Whether each item rises in: decided once, when it is first drawn. */
   const fresh = useRef(new Map<string, boolean>());
   const wasLoaded = useRef(false);
@@ -414,8 +419,23 @@ export function Transcript({
       if (stick.current) toEnd(false);
     });
     observer.observe(node);
+    // The content too: it grows after a row is drawn (the dots unfold, an image loads).
+    const chat = node.querySelector(".ag-chat");
+    if (chat) observer.observe(chat);
     return () => observer.disconnect();
   }, [visible]);
+
+  // Moved to another pane: the browser put the scroll back at the top.
+  const pane = useRef(paneId);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: toEnd only reads refs
+  useLayoutEffect(() => {
+    if (pane.current === paneId) return;
+    pane.current = paneId;
+    const node = scroller.current;
+    if (!node) return;
+    if (stick.current) toEnd(false);
+    else node.scrollTop = lastTop.current;
+  }, [paneId]);
 
   return (
     <div
@@ -423,6 +443,7 @@ export function Transcript({
       className={entering ? "ag-scroll ag-layer-in" : "ag-scroll"}
       onScroll={(event) => {
         const node = event.currentTarget;
+        lastTop.current = node.scrollTop;
         stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX;
       }}
     >

@@ -71,6 +71,10 @@
     display: none;
   }
 
+  .shell[data-tray="beside"] .st-stage {
+    right: 0;
+  }
+
   .shell[data-tray="shown"] .st-strip {
     padding-right: 0;
   }

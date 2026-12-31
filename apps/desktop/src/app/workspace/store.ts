@@ -99,6 +99,12 @@ export interface WorkspaceState extends PaneState {
   /** Id of the selected workspace, or null without a repository. */
   workspaceId: string | null;
   trayTab: TrayTab;
+  /**
+   * The Environment tray as the person left it: open (true) or pushed away
+   * (false). Null until they choose: it then follows the window's size
+   * (`app/shell/useTray.ts`). Remembered.
+   */
+  trayOpen: boolean | null;
 
   /**
    * Opens a known repository (by id): in the workspace last selected there
@@ -139,6 +145,8 @@ export interface WorkspaceState extends PaneState {
   /** Applies a preset: panes are added or merged to fit. */
   setLayout: (layout: LayoutPreset) => void;
   setTrayTab: (tab: TrayTab) => void;
+  /** Opens or pushes away the Environment tray; null hands it back to the window's size. */
+  setTrayOpen: (open: boolean | null) => void;
 
   /**
    * Overrides a workspace's status until cleared with null. The daemon only
@@ -201,6 +209,7 @@ const RECENT_MAX = 12;
 
 interface Saved {
   sidebarOpen?: boolean;
+  trayOpen?: boolean;
   /** By daemon key and repository path. */
   repos: Record<string, SavedRepo>;
   /** The open repositories by daemon key, most recently used first. */
@@ -230,6 +239,7 @@ function load(): Saved {
     }
     return {
       sidebarOpen: typeof parsed?.sidebarOpen === "boolean" ? parsed.sidebarOpen : undefined,
+      trayOpen: typeof parsed?.trayOpen === "boolean" ? parsed.trayOpen : undefined,
       repos: parsed?.repos && typeof parsed.repos === "object" ? parsed.repos : {},
       open,
     };
@@ -440,6 +450,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     workspaces: [],
     workspaceId: null,
     trayTab: "files",
+    trayOpen: load().trayOpen ?? null,
     ...initialPanes(),
 
     openRepo: (repoId) => {
@@ -510,6 +521,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }),
       ),
     setTrayTab: (trayTab) => set({ trayTab }),
+    setTrayOpen: (trayOpen) => {
+      if (get().trayOpen === trayOpen) return;
+      set({ trayOpen });
+      save((saved) => {
+        if (trayOpen === null) delete saved.trayOpen;
+        else saved.trayOpen = trayOpen;
+      });
+    },
 
     setWorkspaceStatus: (workspaceId, status) => {
       const next = { ...statusOverrides };
@@ -818,13 +837,25 @@ function followWorktree(path: string | null): void {
 /** One pane holding one tab: drawn with no tab strip. */
 export const selectSolo = (state: WorkspaceState): boolean => isSolo(state);
 
-/** The Environment tray shows for a single pane whose visible tab is an agent or an editor. */
-export const selectTrayVisible = (state: WorkspaceState): boolean => {
+/**
+ * Where the Environment tray goes. Over the right side of a single pane whose
+ * visible tab is an agent or an editor (the view keeps clear of it); beside
+ * the panes of a split layout (the stage ends at it). Null: no tray, which is
+ * a single pane showing anything else, or no repository.
+ */
+export type TrayPlace = "over" | "beside";
+
+export const selectTrayPlace = (state: WorkspaceState): TrayPlace | null => {
   const only = state.panes[0];
-  if (state.repo === null || state.panes.length !== 1 || !only) return false;
+  if (state.repo === null || !only) return null;
+  if (state.panes.length > 1) return "beside";
   const kind = activeTab(only)?.kind;
-  return kind === "agent" || kind === "editor";
+  return kind === "agent" || kind === "editor" ? "over" : null;
 };
+
+/** The layout has an Environment tray. Whether it is open is `useTray` (app/shell). */
+export const selectTrayVisible = (state: WorkspaceState): boolean =>
+  selectTrayPlace(state) !== null;
 
 /** The sidebar is drawn as the full tray, not the pill. */
 export const selectSidebarShown = (state: WorkspaceState): boolean =>
@@ -972,6 +1003,7 @@ export function resetWorkspace(): void {
     workspaces: [],
     workspaceId: null,
     trayTab: "files",
+    trayOpen: null,
     ...initialPanes(),
   });
 }

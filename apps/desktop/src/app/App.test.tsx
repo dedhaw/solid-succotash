@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PING_TIMEOUT_MS, resetDaemon, setDaemon } from "../lib/daemon";
 import { App } from "./App";
 import { runCommand, useCommandStore } from "./commands";
@@ -16,6 +16,22 @@ beforeEach(() => {
   useRepoPrompt.setState({ open: false });
   useRepoOpening.setState({ opening: null });
 });
+
+/** Answers every `min-width` media query: a wide window (true) or a small one (false). */
+function windowWidth(wide: boolean) {
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("min-width") ? wide : false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  })) as unknown as typeof window.matchMedia;
+  onTestFinished(() => {
+    window.matchMedia = matchMedia;
+  });
+}
 
 function respondWith(routes: Record<string, unknown>) {
   vi.stubGlobal(
@@ -197,6 +213,37 @@ describe("App shell", () => {
     expect(useWorkspace.getState().trayTab).toBe("changes");
   });
 
+  it("pushes the Environment tray away with its arrow tab, and brings it back", async () => {
+    windowWidth(true);
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    const shell = container.querySelector(".shell");
+    await userEvent.click(screen.getByRole("button", { name: "Hide environment" }));
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+    expect(useWorkspace.getState().trayOpen).toBe(false);
+    expect(screen.queryByRole("complementary", { name: "Environment" })).not.toBeInTheDocument();
+
+    // It stays away in a split layout too, until it is asked back.
+    await userEvent.keyboard("{Control>}[Backslash]{/Control}");
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+    await userEvent.click(screen.getByRole("button", { name: "Show environment" }));
+    expect(shell).toHaveAttribute("data-tray", "beside");
+    // Open is what a window this wide does anyway: the choice is dropped.
+    expect(useWorkspace.getState().trayOpen).toBeNull();
+  });
+
+  it("starts with the Environment tray pushed away in a window too small for it", async () => {
+    windowWidth(false);
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    const shell = container.querySelector(".shell");
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+    // The arrow tab is there, and opens it over the small window all the same.
+    await userEvent.click(screen.getByRole("button", { name: "Show environment" }));
+    expect(shell).toHaveAttribute("data-tray", "shown");
+    expect(useWorkspace.getState().trayOpen).toBe(true);
+  });
+
   it("lists the repository's worktrees as workspaces, with what their agents are doing", async () => {
     render(<App />);
     const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
@@ -252,6 +299,7 @@ describe("App shell", () => {
   });
 
   it("splits side by side with Mod+\\ without remounting a tab's view, and back", async () => {
+    windowWidth(true);
     const { container } = render(<App />);
     await screen.findByRole("button", { name: /^feat\/login/ });
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
@@ -259,9 +307,11 @@ describe("App shell", () => {
 
     await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(2));
     expect(container.querySelectorAll(".st-handle")).toHaveLength(1);
-    expect(screen.getAllByRole("tablist")).toHaveLength(2);
+    expect(container.querySelectorAll('.st-pane [role="tablist"]')).toHaveLength(2);
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
-    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
+    // Split panes keep the Environment tray: it goes beside them.
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "beside");
+    expect(screen.getByRole("complementary", { name: "Environment" })).toBeInTheDocument();
 
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
     await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(1));

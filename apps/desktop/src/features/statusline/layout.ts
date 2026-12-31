@@ -142,6 +142,9 @@ function storage(): Storage | null {
 }
 
 /** The remembered order and limit, or the defaults when nothing usable is stored. */
+/** Sent on the window when the pills' order or count is saved; `detail` is the `PillPrefs`. */
+export const PREFS_EVENT = "statusline:prefs";
+
 export function loadPrefs(): PillPrefs {
   try {
     const stored = storage()?.getItem(STORAGE_KEY);
@@ -167,4 +170,8 @@ export function savePrefs(prefs: PillPrefs): void {
   } catch {
     // Private mode or a full disk: the order lasts until the window closes.
   }
+  // Every line of pills in the window shows the same order: tell the others.
+  // Later, not now: this is called while one of them renders.
+  if (typeof window === "undefined") return;
+  queueMicrotask(() => window.dispatchEvent(new CustomEvent(PREFS_EVENT, { detail: prefs })));
 }
