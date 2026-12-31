@@ -343,7 +343,9 @@ impl Inner {
                     return;
                 }
                 let code = exit_code(&event.payload);
-                let (title, body, level) = agent_finished(text("provider"), text("worktree"), code);
+                let name = text("provider_name").filter(|name| !name.is_empty());
+                let name = name.or(text("provider"));
+                let (title, body, level) = agent_finished(name, text("worktree"), code);
                 // No exit code means the agent was stopped, which the user
                 // did themselves: keep it in the history without announcing.
                 let announce = code.is_some();
