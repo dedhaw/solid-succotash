@@ -7,6 +7,7 @@ import type {
   WebPressAction,
   WebWaitForAction,
 } from "@sageox/attest";
+import { knowMachine } from "../daemon/api.js";
 
 /**
  * Small wrappers over the built-in `web` executor's deterministic actions.
@@ -29,6 +30,7 @@ export function q(value: string): string {
 function baseUrl(ctx: VerbContext): string {
   const base = ctx.session.baseUrl;
   if (!base) throw new Error("session.baseUrl is not set; run the suite with `make bdd`.");
+  knowMachine();
   return base;
 }
 
@@ -158,7 +160,8 @@ export async function press(ctx: VerbContext, key: string, label: string): Promi
  * letter: Mod+S to save. The executor's `press` has no modifier keys, so
  * this hands the page the key event itself, on whatever has the focus.
  *
- * It is the suite's one input that is not a real key press or click. Use it
+ * This and `functionKey` are the suite's only input that is not a real key
+ * press or click. Use it
  * only where a shortcut is the way the app offers (saving a file in the
  * editor has no button), never to reach something a control on screen does.
  */
@@ -175,6 +178,24 @@ export async function shortcut(ctx: VerbContext, letter: string, label: string):
   }`;
   const sent = await read<{ sent: boolean }>(ctx, "body", send, label, { highlight: false });
   if (!sent?.sent) throw new Error(`${label}: the shortcut could not be sent.`);
+}
+
+/**
+ * Presses a function key (F2 to rename a workspace) on whatever has the
+ * focus. The executor's `press` does not know these keys, so the page is
+ * handed the event, under the same rule as `shortcut`: only where the key (or
+ * a double click, which the executor does not have either) is the way.
+ */
+export async function functionKey(ctx: VerbContext, key: "F2", label: string): Promise<void> {
+  const send = `() => {
+    const target = document.activeElement ?? document.body;
+    target.dispatchEvent(new KeyboardEvent("keydown", {
+      key: ${JSON.stringify(key)}, code: ${JSON.stringify(key)}, bubbles: true, cancelable: true,
+    }));
+    return { sent: true };
+  }`;
+  const sent = await read<{ sent: boolean }>(ctx, "body", send, label, { highlight: false });
+  if (!sent?.sent) throw new Error(`${label}: the key could not be sent.`);
 }
 
 /** Any JSON object: what the page reads return is checked by the caller. */

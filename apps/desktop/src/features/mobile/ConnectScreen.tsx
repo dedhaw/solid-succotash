@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useCover } from "../../app/covers";
 import { useShell } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
@@ -52,7 +53,10 @@ export function ConnectScreen() {
   }, [ask, url, token]);
 
   const unreachable = status === "offline" || (status === "connecting" && stalled);
-  if (embedded !== null || !(unreachable || refused) || dismissed) return null;
+  const shown = embedded === null && (unreachable || refused) && !dismissed;
+  const screen = useRef<HTMLDivElement>(null);
+  useCover("dialog", shown, screen);
+  if (!shown) return null;
 
   const chosen = hasChosenDaemon();
   // The daemon is expected on this very device: the user picked a loopback
@@ -61,7 +65,13 @@ export function ConnectScreen() {
   // A VPN has no part in reaching it, so the advice below is different.
   const local = isLoopbackUrl(target.url) && (chosen || !isTauri());
   return (
-    <div className="connect-screen" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+    <div
+      className="connect-screen"
+      ref={screen}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="connect-title"
+    >
       <div className="connect-card">
         <h1 id="connect-title">
           {refused

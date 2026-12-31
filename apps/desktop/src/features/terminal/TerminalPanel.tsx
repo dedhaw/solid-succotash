@@ -1,18 +1,14 @@
 import { Plus, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Command, isMac, useCommands } from "../../app/commands";
 import { useIsFront, useShell } from "../../app/store";
 import { DaemonError, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
-import { createTerminal, listTerminals, removeTerminal } from "./api";
+import { clearTerminal, createTerminal, listTerminals, removeTerminal } from "./api";
 import type { FocusTerminalDetail, TerminalInfo } from "./types";
 import "./terminal.css";
 import { Loader } from "../../app/ui/Loader";
-
-// Loaded on first use: xterm.js is large, and only needed once a terminal exists.
-const TerminalView = lazy(() =>
-  import("./TerminalView").then((module) => ({ default: module.TerminalView })),
-);
+import { TerminalEmbed } from "./TerminalEmbed";
 
 function describe(error: unknown): string {
   if (error instanceof DaemonError) return error.message;
@@ -199,8 +195,9 @@ export function TerminalPanel() {
       id: "terminal.new",
       title: "New terminal",
       group: "Terminal",
-      // Control+Shift+` as in VS Code (a terminal that has the focus keeps Control keys).
-      shortcut: ["Mod+T", "Ctrl+Shift+`"],
+      // Control+Shift+` as in VS Code. Outside a Mac it is what opens one from
+      // a terminal, which keeps Control+T; on a Mac Command+T does.
+      shortcut: ["Mod+T", isMac() ? "Ctrl+Shift+`" : "Mod+Shift+`"],
       keywords: ["shell", "console", "open"],
       run: () => {
         showPanel();
@@ -218,6 +215,14 @@ export function TerminalPanel() {
       run: () => {
         if (current) return close(current);
       },
+    },
+    {
+      id: "terminal.clear",
+      title: "Clear terminal",
+      group: "Terminal",
+      keywords: ["scrollback", "screen", "output", "erase"],
+      enabled: front && current !== undefined,
+      run: () => (current ? clearTerminal(current.id) : undefined),
     },
     {
       id: "terminal.next",
@@ -363,15 +368,13 @@ export function TerminalPanel() {
             aria-labelledby={`terminal-tab-${terminal.id}`}
             hidden={terminal.id !== current?.id}
           >
-            <Suspense fallback={null}>
-              <TerminalView
-                id={terminal.id}
-                title={terminal.title}
-                active={terminal.id === current?.id}
-                shell={terminal.shell === true}
-                onDisconnect={refresh}
-              />
-            </Suspense>
+            <TerminalEmbed
+              id={terminal.id}
+              title={terminal.title}
+              active={terminal.id === current?.id}
+              shell={terminal.shell === true}
+              onDisconnect={refresh}
+            />
           </div>
         ))}
       </div>

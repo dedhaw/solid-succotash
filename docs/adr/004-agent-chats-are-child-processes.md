@@ -80,5 +80,5 @@ is recorded.
 ## Amendment (2026-12-31)
 
 Codex can run as a chat too, through `codex app-server`:
-[ADR-017](017-codex-chats-through-app-server.md), once it is accepted. What
+[ADR-017](017-codex-chats-through-app-server.md). What
 this record says about how a chat runs holds for it.
