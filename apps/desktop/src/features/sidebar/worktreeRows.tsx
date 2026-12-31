@@ -211,7 +211,12 @@ function WorktreeRow({
           <span className="sr-only">{STATUS_WORDS[worktree.status]}</span>
           {pull ? <PullBadge pull={pull} /> : null}
           <span className="sb-meta">
-            <span className="sb-dot" data-status={worktree.status} aria-hidden="true" />
+            <span
+              className="sb-dot"
+              data-status={worktree.status}
+              data-unseen={worktree.unseen || undefined}
+              aria-hidden="true"
+            />
           </span>
         </button>
         {acts > 0 ? (
