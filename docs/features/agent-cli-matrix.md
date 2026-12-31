@@ -64,7 +64,7 @@ Codex in a terminal. The chat, with the real CLI:
 | An MCP server's tool | asks, allowed and denied. A server's own question is refused, also one that copies Codex's words [^forge], except when Codex is set to call that tool without asking (see [agents.md](agents.md)) |
 | A sub-agent's command | asks, allowed and denied, also after the chat's own turn ended. Interrupt ends it, with #445 also after that turn [^later] |
 | Codex's own questions | yes, with #421 |
-| Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model. For a model that takes none, the app says so before sending and keeps the picture, with #471 [^later] |
+| Images | yes, with #422: one picture; six of together 20 MB with a stand-in for the model. For a model that takes none, the app says so before sending and keeps the picture, with #471 [^later]; not for the first message of a chat on Codex's own default model |
 | Context meter | yes, with #423 |
 | Its plan | yes, with #468: a row says how far it is, and a sub-agent's plan is under the sub-agent [^later]. Codex makes plans only with `tools.update_plan.enabled = true` in its own settings |
 | Usage and limits | no: #389 |
