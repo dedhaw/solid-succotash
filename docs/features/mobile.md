@@ -265,8 +265,7 @@ Not verified:
   desktop. On a phone it belongs in the Keychain / Keystore.
 - **Entering the token.** Typing a long secret on a phone is unpleasant; a QR
   code shown by the desktop app would fix that.
-- **Features not designed for touch yet.** Terminal (no Ctrl / Esc / arrow
-  keys on the on-screen keyboard), editor, and the browser panel (a native
-  child webview on desktop) each need their own small-screen pass.
+- **Features not designed for touch yet.** The editor and the browser panel (a
+  native child webview on desktop) each need their own small-screen pass.
 - **Launch screen and store metadata**, and an Android icon.
 - **CI** does not build mobile targets.

@@ -15,8 +15,10 @@ import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
-import { focusForTyping } from "../../lib/touch";
+import { focusForTyping, isTouchOnly } from "../../lib/touch";
 import { terminalSocketUrl } from "./api";
+import { KeyRow } from "./KeyRow";
+import { type ExtraKey, keyBytes, withCtrl } from "./keys";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
 
@@ -92,6 +94,28 @@ export function TerminalView({
     if (!current || current.readyState !== WebSocket.OPEN || exited.current) return;
     current.send(bytes);
   }, []);
+
+  // Ctrl of the key row (KeyRow.tsx) goes with whatever is typed next. The ref
+  // is what counts: two keys can arrive before React draws again.
+  const ctrlHeld = useRef(false);
+  const [ctrl, setCtrl] = useState(false);
+  const holdCtrl = useCallback((held: boolean) => {
+    ctrlHeld.current = held;
+    setCtrl(held);
+  }, []);
+  const typed = useCallback(
+    (bytes: Uint8Array<ArrayBuffer>) => {
+      const held = ctrlHeld.current;
+      if (held) holdCtrl(false);
+      sendInput(held ? withCtrl(bytes) : bytes);
+    },
+    [sendInput, holdCtrl],
+  );
+  const onKey = (key: ExtraKey) => {
+    const bytes = keyBytes(key, ctrlHeld.current, xterm.current?.applicationCursor() ?? false);
+    holdCtrl(false);
+    sendInput(new TextEncoder().encode(bytes));
+  };
 
   useEffect(() => {
     if (typeof WebSocket === "undefined") return;
@@ -239,10 +263,13 @@ export function TerminalView({
       <Xterm
         ref={xterm}
         label={`Terminal: ${title}`}
-        onInput={sendInput}
+        onInput={typed}
         onResize={sendResize}
         onLink={openLink}
       />
+      {isTouchOnly() ? (
+        <KeyRow ctrl={ctrl} onCtrl={() => holdCtrl(!ctrlHeld.current)} onKey={onKey} />
+      ) : null}
       {connected === false ? (
         <p className="tl-notice" role="status">
           <LoaderMark />

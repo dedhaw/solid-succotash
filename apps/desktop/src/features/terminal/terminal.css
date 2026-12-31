@@ -201,6 +201,50 @@
   height: 100%;
 }
 
+/* Touch screens: the keys their keyboard lacks, under the terminal (KeyRow.tsx). */
+.tl-term:has(> .tl-keys) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+
+.tl-term:has(> .tl-keys) > .tl-xterm {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.tl-keys {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  /* Out to the edges the terminal's padding leaves. */
+  margin: 4px 0 4px -14px;
+}
+
+.tl-keys button {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-muted);
+  font: 13px var(--font-ui);
+}
+
+.tl-keys button:active {
+  background: var(--bg-hover);
+}
+
+.tl-keys button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
 /* Files are being dragged over the terminal: dropping them types their paths. */
 .tl-term[data-dropping]::after {
   content: "";
