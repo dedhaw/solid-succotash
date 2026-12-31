@@ -20,7 +20,8 @@ import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
-  console.log("2.1.352 (Claude Code)");
+  // scripts/bdd.sh stops the run when a CLI does not say this.
+  console.log("2.1.352 (stand-in for Claude Code)");
   process.exit(0);
 }
 if (!args.includes("stream-json")) process.exit(0);
