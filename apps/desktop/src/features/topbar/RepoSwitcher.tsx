@@ -20,7 +20,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatShortcut } from "../../app/commands";
+import { formatShortcut, isComposing } from "../../app/commands";
 import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
 import { useShell } from "../../app/store";
@@ -222,7 +222,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const root = menu.current;
-    if (!root) return;
+    if (!root || isComposing(event)) return;
     if (event.key === "Tab") {
       // A menu is one stop: Tab leaves it.
       close(true);

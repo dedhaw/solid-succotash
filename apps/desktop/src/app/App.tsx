@@ -4,7 +4,7 @@ import { DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { Welcome } from "../features/welcome/Welcome";
 import { daemonReady, onDaemonChange, pingDaemon } from "../lib/daemon";
-import { CommandLayer } from "./commands";
+import { CommandLayer, isComposing } from "./commands";
 import { Overlays } from "./overlays/Overlays";
 import { ShellCommands } from "./shell/commands";
 import { EnvTray } from "./shell/EnvTray";
@@ -65,7 +65,7 @@ function SettingsView() {
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
       if (
         document.querySelector(
           ".palette, .ov-scrim.ov-open, [role=menu]:not([inert]), [role=listbox]",

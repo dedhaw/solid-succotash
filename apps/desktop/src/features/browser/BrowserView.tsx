@@ -21,7 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type Command, useCommandStore, useCommands } from "../../app/commands";
+import { type Command, isComposing, useCommandStore, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { follow, isCovered } from "./follow";
@@ -561,7 +561,7 @@ export function BrowserView({
                 event.target.scrollLeft = 0;
               }}
               onKeyDown={(event) => {
-                if (event.key === "Escape") event.currentTarget.blur();
+                if (event.key === "Escape" && !isComposing(event)) event.currentTarget.blur();
               }}
             />
             {/* What the row shows while it is not being edited: the host, then the rest dimmed. */}
