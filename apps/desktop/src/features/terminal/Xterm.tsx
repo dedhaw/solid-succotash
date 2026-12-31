@@ -3,9 +3,11 @@
  * the user types; it knows nothing about the daemon. Tests mock this module,
  * because jsdom cannot lay out or draw a terminal.
  */
+
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
+import { isComposing } from "../../app/commands";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 
@@ -222,7 +224,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermP
       // Every event of the press is ours (key down, press and up), or xterm
       // would still send its own bytes for one of them.
       event.preventDefault();
-      if (event.type !== "keydown" || event.isComposing) return false;
+      if (event.type !== "keydown" || isComposing(event)) return false;
       if (override === "copy") {
         const selection = term.getSelection();
         if (selection) void navigator.clipboard?.writeText(selection).catch(() => {});

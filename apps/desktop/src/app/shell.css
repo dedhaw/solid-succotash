@@ -249,6 +249,16 @@ input:focus-visible {
   }
 }
 
+/* All that a dialog covers, made inert as one (App.tsx). It takes no part in the layout. */
+.shell-behind {
+  display: contents;
+}
+
+/* A cover holds the keyboard until one of its controls has it: no ring around all of it. */
+[data-cover]:focus {
+  outline: none;
+}
+
 .settings {
   position: fixed;
   inset: var(--topbar-h) 0 0;

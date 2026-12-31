@@ -461,6 +461,7 @@ describe("Xterm", () => {
     it("sends nothing while a word is being picked in an input method", () => {
       const sent = typed();
       expect(press("keydown", { shiftKey: true, isComposing: true }).passed).toBe(false);
+      expect(press("keydown", { shiftKey: true, keyCode: 229 }).passed).toBe(false);
       expect(sent()).toEqual([]);
     });
 
