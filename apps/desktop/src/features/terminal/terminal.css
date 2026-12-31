@@ -38,6 +38,8 @@
 }
 
 .terminal-tabs {
+  /* Holds the tabs' hidden labels, which would otherwise widen the page. */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
