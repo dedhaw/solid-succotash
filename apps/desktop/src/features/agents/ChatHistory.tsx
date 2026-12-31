@@ -10,12 +10,13 @@
  * reached with Tab. The view does the work (`onOpen`, `onRename`,
  * `onRemove`); this draws the list and says what was chosen.
  */
-import { Check, Pencil, Trash2 } from "lucide-react";
+import { Check, GitFork, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { chatsOf, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { ago } from "../attention/store";
 import { providerName, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
+import { copyOf } from "./fork";
 import { type ChatMark, chatMark, cleanTitle, historyRows, TITLE_MAX } from "./history";
 
 const MARK_WORD: Record<ChatMark, string> = {
@@ -251,6 +252,12 @@ export function ChatHistory({
                 >
                   <span className="ag-history-dot" data-mark={mark ?? "idle"} aria-hidden="true" />
                   <span className="ag-history-title">{title}</span>
+                  {chat.forked_from ? (
+                    <span className="ag-history-tag" title={copyOf(chat.forked_from)}>
+                      <GitFork size={12} aria-hidden="true" />
+                      {chat.forked_from.rewound ? "Rewound" : "Copy"}
+                    </span>
+                  ) : null}
                   {here ? (
                     <span className="ag-history-tag">
                       <Check size={12} aria-hidden="true" />

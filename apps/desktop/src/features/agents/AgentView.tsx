@@ -107,8 +107,12 @@ import {
   saveEdit,
   useDrafts,
 } from "./drafts";
+
 import { EffortPick } from "./EffortPick";
 import { effortChoices, effortLevels } from "./effort";
+
+import { canRewindTo, copyChat, rewindPoints } from "./fork";
+
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
 import { McpList, McpNote } from "./McpList";
@@ -127,7 +131,9 @@ import {
 import { Pictures } from "./Pictures";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
+import { RewindList } from "./RewindList";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
@@ -466,6 +472,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * what its filter starts with. `count` tells one opening from the next.
    */
   const [chatList, setChatList] = useState<{ filter: string; count: number } | null>(null);
+  /** The list of messages to go back to is open over the text bar (`RewindList.tsx`). */
+  const [rewinding, setRewinding] = useState(false);
+  /** A copy of the chat is on its way: a second press does not make another. */
+  const copying = useRef(false);
   // Typing goes on in the text bar after a press on anything else here.
   const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
 
@@ -485,12 +495,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setSentHere([]);
       setRecall(null);
       setChatList(null);
+      setRewinding(false);
     }
   }
   // Another chat in the same workspace starts at its own end, not where the
   // last one was scrolled to. The first message of an empty chat is no move.
   const [shown, setShown] = useState({ chat: tab.ref, count: 0 });
   if (shown.chat !== tab.ref) {
+    setRewinding(false);
     setShown({ chat: tab.ref, count: shown.count + (shown.chat === undefined ? 0 : 1) });
   }
 
@@ -630,6 +642,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const stalled = session !== null && (!session.running || session.status === "failed");
   const paused = queue.length > 0 && (held || stalled);
 
+  /**
+   * The chat can be copied, whole (fork) or up to a message (rewind). Not
+   * offered over a sub-agent's view: a copy is of the chat, not of that.
+   */
+  const canFork = session?.can_fork === true && userCount > 0 && !sub;
+  const canRewind = canFork && session.rewindable_from !== undefined && !busy;
+
   // The slash menu: open while a command's name is being typed, until Escape.
   const slashId = useId();
   const slash = chatMode ? slashQuery(text) : null;
@@ -654,8 +673,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       slashCommands(listed, [
         ...(noEffort ? (["effort"] as const) : []),
         ...(noServers ? (["mcp"] as const) : []),
+        ...(canFork ? [] : (["fork", "rewind"] as const)),
       ]),
-    [listed, noEffort, noServers],
+    [listed, noEffort, canFork, noServers],
   );
   const matches = useMemo(
     () => (slashWanted ? matchCommands(commands, slash ?? "") : []),
@@ -754,7 +774,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     mentioned !== undefined ||
     Boolean(hinted?.argument_hint) ||
     chatList !== null ||
-    mcpOpen;
+    mcpOpen ||
+    rewinding;
   useLayoutEffect(() => {
     const node = bar.current;
     const root = node?.closest(".ag-root");
@@ -1060,9 +1081,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     leaveChat();
   };
 
-  /** Opens the chat history over the text bar, its filter starting with `filter`. */
+  /** Opens the list of the chat's MCP servers over the text bar. */
   const showServers = () => {
     setChatList(null);
+    setRewinding(false);
     if (session) setMcpOf(session.id);
   };
   const lookAtServers = (reconnect?: string) => {
@@ -1072,8 +1094,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .catch((cause: unknown) => setError(message(cause)));
   };
 
-  const showHistory = (filter = "") =>
+  /** Opens the chat history over the text bar, its filter starting with `filter`. */
+  const showHistory = (filter = "") => {
+    setMcpOf(null);
     setChatList((open) => ({ filter, count: (open?.count ?? 0) + 1 }));
+  };
 
   /**
    * The history is closed, and typing goes on in the text bar; not after a
@@ -1109,6 +1134,95 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     setFresh(tab.id, worktree, false);
     if (scope) noteShown(tab.id, scope, chat.id);
     updateTab(tab.id, { ref: chat.id });
+  };
+
+  /**
+   * `/fork`: the chat is copied, and the copy opens in a tab of its own
+   * beside this one. Of a chat in the middle of a turn it has what came
+   * before that turn, which goes on here.
+   */
+  const fork = async () => {
+    if (!session || !workspace || copying.current) return;
+    copying.current = true;
+    // The copy is announced before the answer: no other tab takes it meanwhile.
+    const settled = beginStart(tab.id, session, useAgentData.getState().chats ?? []);
+    setError(null);
+    try {
+      const copy = await copyChat(session, workspace);
+      showChatBeside(workspace.id, copy.id, paneId);
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      settled();
+      copying.current = false;
+    }
+  };
+
+  /**
+   * "Rewind to here": this tab goes on in a copy of the chat that ends before
+   * one of its messages, whose text is in the text bar to be changed and
+   * sent. The chat it leaves stays in the history.
+   */
+  const rewindTo = async (id: string) => {
+    const back = items.find((item) => item.id === id);
+    if (!session || !worktree || !workspace || back?.type !== "user" || copying.current) return;
+    copying.current = true;
+    // The copy is announced before the answer: no other tab takes it meanwhile.
+    const settled = beginStart(tab.id, session, useAgentData.getState().chats ?? []);
+    setError(null);
+    try {
+      const copy = await copyChat(session, workspace, id);
+      setRewinding(false);
+      const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab;
+      // The tab moved on meanwhile: the copy is in the history.
+      if (bound?.ref !== session.id) return;
+      setPending(null);
+      setRecall(null);
+      stopLeft();
+      setFresh(tab.id, worktree, false);
+      if (scope) noteShown(tab.id, scope, copy.id);
+      updateTab(tab.id, { ref: copy.id });
+      // What was being typed is not lost: Up brings it back. What is queued
+      // was written for the chat the tab leaves, and waits to be sent on.
+      editDraft(key, saveEdit);
+      const { text: typed, images: had = [] } = draftOf(key);
+      if (typed.trim() !== "") setSentHere((earlier) => [...earlier, typed]);
+      // Words come back with Up, pictures would not: they stay in the bar.
+      const pictures = [...(back.images ?? []), ...had].slice(0, MAX_PICTURES);
+      editDraft(key, (draft) => ({
+        ...draft,
+        text: back.text,
+        images: pictures.length > 0 ? pictures : undefined,
+        held: draft.queue.length > 0,
+      }));
+      setSlashClosed(back.text);
+      caret.current = back.text.length;
+      focusInput();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      settled();
+      copying.current = false;
+    }
+  };
+
+  /** Why the chat cannot be copied, for a command typed all the same. */
+  const noCopy = (what: "fork" | "rewind") =>
+    !session || userCount === 0
+      ? `There is nothing to ${what} yet.`
+      : session.can_fork !== true
+        ? `${name} cannot copy a conversation.`
+        : null;
+
+  /** `/rewind`: the messages to go back to, over the text bar. */
+  const showRewind = () => {
+    const why =
+      noCopy("rewind") ??
+      (busy ? "The agent is still working. Stop it first (Escape), then rewind." : null);
+    setError(why);
+    if (why !== null) return;
+    setMcpOf(null);
+    setRewinding(true);
   };
 
   /** Gives a chat another title. The daemon's `session` event says so everywhere. */
@@ -1224,6 +1338,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       case "stop":
         if (turn) stopTurn();
         return true;
+      case "fork":
+      case "rewind": {
+        // Over a sub-agent's view: it is the chat that is copied.
+        if (session) closeSubagent(session.id);
+        if (command.run === "rewind") showRewind();
+        else {
+          const why = noCopy("fork");
+          if (why === null) void fork();
+          else setError(why);
+        }
+        return true;
+      }
       case "plan":
       case "mode": {
         const wanted = command.run === "plan" ? "plan" : modeNamed(args);
@@ -1454,6 +1580,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       keywords: ["title", "name"],
       enabled: focused && visible && chatMode && session !== null,
       run: typeRename,
+    },
+    {
+      id: "agents.fork",
+      title: "Fork chat",
+      group: "Agents",
+      keywords: ["copy", "branch", "duplicate", "split"],
+      enabled: focused && visible && canFork,
+      run: () => void fork(),
+    },
+    {
+      id: "agents.rewind",
+      title: "Rewind chat",
+      group: "Agents",
+      keywords: ["back", "undo", "earlier", "message", "edit", "checkpoint"],
+      enabled: focused && visible && canRewind,
+      run: showRewind,
     },
   ]);
 
@@ -1802,6 +1944,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
+            onRewind={canRewind ? (id) => void rewindTo(id) : undefined}
+            canRewind={(id) => canRewindTo(session, id)}
             after={
               <Queued
                 queue={queue}
@@ -2023,6 +2167,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onRefresh={lookAtServers}
                 onClose={(away) => {
                   setMcpOf(null);
+                  if (!away) focusInput();
+                }}
+              />
+            ) : rewinding ? (
+              <RewindList
+                id={slashId}
+                messages={rewindPoints(session, items)}
+                onPick={(back) => void rewindTo(back.id)}
+                onClose={(away) => {
+                  setRewinding(false);
                   if (!away) focusInput();
                 }}
               />
