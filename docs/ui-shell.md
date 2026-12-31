@@ -235,13 +235,13 @@ staggered rise.
   (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
   refreshes the list.
 - **Terminals**, **Browsers**: one row per open pane tab of that kind (click:
-  `activateTab`; `+`: `openTab(kind, { fresh: true })`). The row of the tab in
-  front in the focused pane is lit (`.sb-active`, `aria-current`). A row
-  shows the kind's `Label` when its `tab.tsx` has one (in `span.sb-tab`), else
-  its icon and `label`: a terminal or browser tab gets a live title in the
-  sidebar by defining `Label`. There is no close button on these rows (the
-  prototype has none) and no subtitle (`zsh`, the page's site): nothing
-  provides one yet.
+  `activateTab`; `+`: `newTerminalTab()` for a terminal, `openTab("browser",
+  { fresh: true })` for a browser). The row of the tab in front in the focused
+  pane is lit (`.sb-active`, `aria-current`). A row shows the tab's `title`
+  and, quieter on the right, its `sub` (both kept by the tab's feature with
+  `updateTab`); a tab with no `title` yet shows the kind's `Label` (in
+  `span.sb-tab`), else its icon and `label`. There is no close button on these
+  rows (the prototype has none).
 - `rows.tsx`: `usePresence(items)` + `<Row>` keep a removed row in place
   while it collapses (`.sb-leaving`, `ROW_MS`) and grow an added one in
   (`.sb-entering`). The lists are keyed by repository, so switching
