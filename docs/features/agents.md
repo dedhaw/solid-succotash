@@ -1325,6 +1325,9 @@ null, an empty list or false); a daemon from before the field never sends it:
   the 4 MiB of detail. The numbers are the provider's: one that is absent was
   not reported, so a client shows none. What the agents of a workflow say and
   call is not in the transcript.
+- A permission request or question outlives a turn while a sub-agent goes on
+  after it, since it may be that sub-agent's. The chat stays `needs` until it is
+  answered or the CLI withdraws it. An interrupt cancels it.
 - What was left in the background (`background` on a `tool` or `subagent`, and
   every `workflow`) goes on when a turn fails, and ends with an interrupt:
   Claude Code stops it then (recorded).

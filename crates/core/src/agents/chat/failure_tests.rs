@@ -824,6 +824,42 @@ async fn an_update_about_the_wrong_or_no_item_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_request_outlives_the_turn_only_with_a_sub_agent_that_may_have_made_it() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(None).await;
+    let waiting = |id: &str| {
+        let session = bench.session(id);
+        (
+            session.pending.len(),
+            session.questions.len(),
+            session.status,
+        )
+    };
+    let asks = || [subagent("a1"), permission("r1"), question("q1")];
+
+    bench.tell(&id, asks());
+    bench.tell(&id, [turn_end(true)]);
+    assert_eq!(waiting(&id), (1, 1, ChatStatus::Needs));
+    // The CLI withdraws what it no longer wants answered.
+    let withdrawn = |request_id: &str| Update::PermissionCancelled {
+        request_id: request_id.into(),
+    };
+    bench.tell(&id, [withdrawn("r1"), withdrawn("q1")]);
+    assert_eq!(waiting(&id), (0, 0, ChatStatus::Done));
+
+    // Nobody is left who could want an answer.
+    bench.tell(&id, [permission("r2"), question("q2")]);
+    bench.tell(&id, [tool_end("a1", None), turn_end(true)]);
+    assert_eq!(waiting(&id), (0, 0, ChatStatus::Done));
+
+    // This one ran in the foreground, so it ends with the turn that failed.
+    let id = bench.start(None).await;
+    bench.tell(&id, asks());
+    bench.tell(&id, [turn_end(false)]);
+    assert_eq!(waiting(&id), (0, 0, ChatStatus::Failed));
+}
+
+#[tokio::test]
 async fn a_long_chat_drops_its_oldest_items_and_goes_on_without_them() {
     let bench = Bench::new(plain(SILENT));
     let id = bench.start(None).await;

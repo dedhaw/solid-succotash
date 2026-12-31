@@ -2946,27 +2946,10 @@ impl State {
 
     /// Closes whatever is still open: streamed text ends, unanswered requests
     /// are cancelled, and what runs gets `outcome`, but for what `outlives`
-    /// it. A sub-agent that goes on keeps its own calls and text.
+    /// it. A sub-agent that goes on keeps its own calls and text, and while
+    /// one does, the requests stay.
     fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
         self.end_worktree_calls(outlives != Outlives::Subagents);
-        for request_id in self
-            .session
-            .pending
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_permission(&request_id, PermissionStatus::Cancelled);
-        }
-        for request_id in self
-            .session
-            .questions
-            .iter()
-            .map(|pending| pending.request_id.clone())
-            .collect::<Vec<_>>()
-        {
-            self.resolve_question(&request_id, None);
-        }
         // Thinking and compacting last no longer than the turn.
         self.session.activity = None;
         let mut still_running: Vec<String> = Vec::new();
@@ -2996,6 +2979,29 @@ impl State {
             };
             if goes_on {
                 still_running.push(item.id.clone());
+            }
+        }
+        // A request of a sub-agent that goes on still waits for its answer.
+        // Whose each request is, is not kept here, so all stay while one goes
+        // on; those the CLI no longer wants answered it withdraws itself.
+        if still_running.is_empty() {
+            for request_id in self
+                .session
+                .pending
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_permission(&request_id, PermissionStatus::Cancelled);
+            }
+            for request_id in self
+                .session
+                .questions
+                .iter()
+                .map(|pending| pending.request_id.clone())
+                .collect::<Vec<_>>()
+            {
+                self.resolve_question(&request_id, None);
             }
         }
         let goes_on = |subagent: &Option<String>| {
