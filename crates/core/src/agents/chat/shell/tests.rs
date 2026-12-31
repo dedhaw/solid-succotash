@@ -1,4 +1,4 @@
-use workspace_protocol::agents::{ChatStatus, ChatTranscript, StartChat};
+use workspace_protocol::agents::{ChatSettingsPatch, ChatStatus, ChatTranscript, StartChat};
 
 use super::super::tests::{replay, texts, Harness};
 use super::*;
@@ -387,4 +387,90 @@ fn what_the_agent_is_told_is_bounded_and_cannot_end_its_own_quotation() {
     assert!(!text.contains("run 1<") && text.contains("<bash-input>run 2</bash-input>"));
     assert_eq!(text.matches("</bash-stdout>").count(), MAX_UNTOLD);
     assert!(text.contains("In /w, exit code 1:"));
+}
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+#[tokio::test]
+async fn a_command_goes_on_while_the_agent_sleeps() {
+    let h = Harness::new();
+    let id = h.start(Some("hello")).await.id;
+    h.until_status(&id, ChatStatus::Done).await;
+    h.agents.chat.run_shell(&id, STUBBORN).unwrap();
+    let running = h.until(&id, printed(" .")).await;
+    let pid = pid_of(&running);
+
+    assert_eq!(h.agents.chat.put_idle_to_sleep(now_ms() + DAY), 1);
+    let asleep = h.until(&id, |now| now.session.asleep).await;
+    assert_eq!(commands(&asleep)[0].1, ToolStatus::Running);
+    assert!(alive(&pid));
+
+    let item = asleep.items.last().unwrap().id.clone();
+    h.agents.chat.stop_shell(&id, &item).unwrap();
+    let ended = h.until(&id, over).await;
+    assert!(ended.session.asleep, "its end wakes nobody");
+    // The agent is told of it when it wakes.
+    h.agents.chat.send(&id, "which").await.unwrap();
+    let told = h.until(&id, |now| texts(now).len() == 2).await;
+    assert!(texts(&told)[1].starts_with("Saw ["), "{:?}", texts(&told));
+}
+
+#[tokio::test]
+async fn a_chat_with_a_running_command_is_not_deleted_for_its_age() {
+    let h = Harness::new();
+    let id = h.start(Some("hello")).await.id;
+    h.until_status(&id, ChatStatus::Done).await;
+    let chat = &h.agents.chat;
+    chat.stop(&id).await.unwrap();
+    chat.run_shell(&id, STUBBORN).unwrap();
+    let running = h.until(&id, printed(" .")).await;
+    let item = running.items.last().unwrap().id.clone();
+    let patch = ChatSettingsPatch {
+        delete_unused_days: Some(30),
+        ..ChatSettingsPatch::default()
+    };
+    chat.update_settings(patch).unwrap();
+    // Windows have been there for ten minutes, `day` days from now.
+    let windows = |day: u64| {
+        let now = now_ms() + day * DAY;
+        chat.chats_open(&[], now);
+        chat.chats_open(&[], now + 10 * 60 * 1000);
+        now + 10 * 60 * 1000
+    };
+
+    let now = windows(40);
+    let found = chat.cleanup(30, now);
+    assert!(found.unused.is_empty());
+    assert_eq!(found.running_commands, std::slice::from_ref(&id));
+    assert_eq!(chat.delete_unused(now), 0);
+    assert!(alive(&pid_of(&running)));
+
+    // Once it is over the chat is as old as any other.
+    chat.stop_shell(&id, &item).unwrap();
+    h.until(&id, over).await;
+    let now = windows(80);
+    assert!(chat.cleanup(30, now).running_commands.is_empty());
+    assert_eq!(chat.delete_unused(now), 1);
+    assert!(chat.run_shell(&id, "true").is_err());
+}
+
+#[tokio::test]
+async fn the_end_of_a_long_command_counts_as_use_of_its_chat() {
+    let h = Harness::new();
+    let id = h.start(Some("hello")).await.id;
+    h.until_status(&id, ChatStatus::Done).await;
+    h.agents.chat.stop(&id).await.unwrap();
+    h.agents.chat.run_shell(&id, STUBBORN).unwrap();
+    let running = h.until(&id, printed(" .")).await;
+    let entry = h.agents.chat.entry(&id).unwrap();
+    {
+        // As if all this had been long ago.
+        let mut state = entry.state.lock().unwrap();
+        state.session.updated_at_ms = 1;
+        state.opened_ms = 1;
+    }
+    let item = running.items.last().unwrap().id.clone();
+    h.agents.chat.stop_shell(&id, &item).unwrap();
+    h.until(&id, over).await;
+    assert!(h.agents.chat.cleanup(1, now_ms()).unused.is_empty());
 }

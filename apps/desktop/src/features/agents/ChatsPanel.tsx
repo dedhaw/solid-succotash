@@ -4,11 +4,20 @@
  * talks to it.
  */
 import { useCallback, useEffect, useState } from "react";
+import { confirm } from "../../app/overlays";
 import { Loader } from "../../app/ui/Loader";
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { CHAT_TOPIC } from "./chat";
-import { type ChatSettings, fetchChatSettings, updateChatSettings } from "./housekeeping";
+import { GoneChats } from "./GoneChats";
+import {
+  type ChatSettings,
+  countChats,
+  fetchChatCleanup,
+  fetchChatSettings,
+  updateChatSettings,
+} from "./housekeeping";
+import { reportOpenChats } from "./openChats";
 import "./chats.css";
 
 const MINUTE = 60;
@@ -20,6 +29,14 @@ const SLEEP_CHOICES: [seconds: number, label: string][] = [
   [24 * 60 * MINUTE, "1 day"],
   [0, "Never"],
 ];
+
+const DELETE_CHOICES: [days: number, label: string][] = [
+  [0, "Never"],
+  [30, "30 days"],
+  [90, "90 days"],
+  [365, "1 year"],
+];
+const daysLabel = (days: number) => (days === 1 ? "1 day" : `${days} days`);
 
 /** The choices, with the one in use when it is none of them (set through the API). */
 function withCurrent(
@@ -78,6 +95,33 @@ export function ChatsPanel() {
     }
   };
 
+  /** Deleting is for good: says how many would go now, and asks. */
+  const changeDeleting = async (days: number) => {
+    try {
+      if (days > 0) {
+        // What this window has open counts as used from here on.
+        await reportOpenChats();
+        const { unused } = await fetchChatCleanup(days);
+        const label = DELETE_CHOICES.find(([value]) => value === days)?.[1] ?? daysLabel(days);
+        const now =
+          unused.length === 0
+            ? "No chat is that old now."
+            : `${countChats(unused.length)} would be deleted now, within about a quarter of an hour.`;
+        const agreed = await confirm({
+          title: `Delete chats not used for ${label}?`,
+          body: `${now} From then on it is done once a day. A chat that is open in a tab, or whose agent runs, is kept. A deleted chat cannot be brought back.`,
+          confirmLabel:
+            unused.length === 0 ? "Turn on" : `Turn on and delete ${countChats(unused.length)}`,
+          danger: true,
+        });
+        if (!agreed) return;
+      }
+      await change({ delete_unused_days: days });
+    } catch (cause) {
+      setError(message(cause));
+    }
+  };
+
   return (
     <div className="chats-panel">
       <h2>Chats</h2>
@@ -124,6 +168,32 @@ export function ChatsPanel() {
           </p>
         </section>
       ) : null}
+      {settings?.delete_unused_days !== undefined ? (
+        <section aria-labelledby="chats-old">
+          <h3 id="chats-old">Old chats</h3>
+          <label className="chats-row">
+            Delete chats not used for
+            <select
+              value={settings.delete_unused_days}
+              onChange={(event) => void changeDeleting(Number(event.target.value))}
+            >
+              {withCurrent(DELETE_CHOICES, settings.delete_unused_days, daysLabel).map(
+                ([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <p className="chats-muted">
+            {settings.delete_unused_days === 0
+              ? "No chat is ever deleted by itself."
+              : "Chats nobody has used for that long are deleted for good, once a day while the app is open. A chat that is open in a tab, or whose agent runs, is kept."}
+          </p>
+        </section>
+      ) : null}
+      {settings?.delete_unused_days !== undefined ? <GoneChats /> : null}
       {error !== null ? (
         <p role="alert" className="chats-problem">
           {error}

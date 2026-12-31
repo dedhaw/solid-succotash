@@ -356,7 +356,23 @@ async fn a_copy_not_yet_spoken_to_survives_a_restart_and_two_copies_do_not_mix()
     let copy_of_copy = h.fork(&whole, None);
     assert_eq!(copy_of_copy.title, "Words (copy 2)");
 
+    // Nor does the time of idle agents change it.
+    let much_later = crate::agents::now_ms() + 24 * 60 * 60 * 1000;
+    let begins = |h: &Harness| {
+        let entry = h.agents.chat.entry(&whole).unwrap();
+        let state = entry.state.lock().unwrap();
+        (state.lineage.clone(), state.session.clone())
+    };
+    let before = begins(&h);
+    assert!(before.0.start.is_some());
+    assert_eq!(h.agents.chat.put_idle_to_sleep(much_later), 1);
+    h.until(&source, |now| now.session.asleep).await;
+    assert_eq!(begins(&h), before);
+
     let h = h.restart();
+    let after = begins(&h);
+    assert_eq!(after.0, before.0);
+    assert!(!after.1.running && !after.1.asleep && after.1.resumable);
     assert_eq!(h.say(&source, "LEMON").await, "PLUM+ROCKET+LEMON");
     assert_eq!(h.say(&back, "TIGER").await, "PLUM+TIGER");
     assert_eq!(h.say(&whole, "MANGO").await, "PLUM+ROCKET+MANGO");

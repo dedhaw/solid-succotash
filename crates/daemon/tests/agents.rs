@@ -960,6 +960,27 @@ async fn how_idle_agents_are_looked_after_is_set_over_http() {
     let (_, settings) = h.send("GET", path, None).await;
     assert_eq!(settings["sleep_after_secs"], 0);
 
+    assert_eq!(settings["delete_unused_days"], 0, "never, unless it is set");
+    let patch = json!({ "delete_unused_days": 90 });
+    let (_, settings) = h.send("PATCH", path, Some(patch)).await;
+    assert_eq!(settings["delete_unused_days"], 90);
+    assert_eq!(settings["sleep_after_secs"], 0);
+    let open = json!({ "chats": ["nope"] });
+    let (status, _) = h.send("POST", "/api/agents/open-chats", Some(open)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let cleanup = "/api/agents/chat-cleanup";
+    let (status, found) = h.send("GET", &format!("{cleanup}?days=30"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        found,
+        json!({ "unused": [], "worktree_gone": [], "running_commands": [] })
+    );
+    let (status, _) = h.send("GET", cleanup, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, error) = h.send("GET", &format!("{cleanup}?days=x"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+
     let start = json!({ "provider": "claude", "worktree": h.worktree() });
     let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
     assert!(session.get("asleep").is_none(), "said only when it is");

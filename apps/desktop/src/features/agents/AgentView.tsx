@@ -118,7 +118,7 @@ import { effortChoices, effortLevels } from "./effort";
 import { canRewindTo, copyChat, rewindPoints } from "./fork";
 
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
-import { chatAlive, noteTyping } from "./housekeeping";
+import { chatAlive, commandsWarning, noteTyping } from "./housekeeping";
 import { LimitNote } from "./LimitNote";
 import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
@@ -1356,11 +1356,17 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    */
   const deleteChat = async (chat: ChatSession) => {
     const name = chat.title.trim() || "this chat";
+    const commands = await commandsWarning([chat.id]);
+    const removed = "The chat and its transcript are removed for good.";
     const sure = await confirm({
       title: `Delete ${chat.title.trim() ? `"${name}"` : name}?`,
-      body: midTurn(chat)
-        ? "Its agent is in the middle of a turn and is stopped. The chat and its transcript are removed for good."
-        : "The chat and its transcript are removed for good.",
+      body: [
+        midTurn(chat) ? "Its agent is in the middle of a turn and is stopped." : "",
+        commands,
+        removed,
+      ]
+        .filter(Boolean)
+        .join(" "),
       confirmLabel: midTurn(chat) ? "Stop and delete" : "Delete",
       danger: true,
     });

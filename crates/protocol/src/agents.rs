@@ -955,12 +955,16 @@ pub const DEFAULT_SLEEP_AFTER_SECS: u64 = 30 * 60;
 pub struct ChatSettings {
     /// Seconds an agent sits idle before its process is shut down. 0: never.
     pub sleep_after_secs: u64,
+    /// Chats nobody has used for this many days are deleted, for good. 0:
+    /// never, which is what holds unless a person sets it.
+    pub delete_unused_days: u32,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
         Self {
             sleep_after_secs: DEFAULT_SLEEP_AFTER_SECS,
+            delete_unused_days: 0,
         }
     }
 }
@@ -970,6 +974,38 @@ impl Default for ChatSettings {
 #[serde(default)]
 pub struct ChatSettingsPatch {
     pub sleep_after_secs: Option<u64>,
+    pub delete_unused_days: Option<u32>,
+}
+
+/// Query of `GET /api/agents/chat-cleanup`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCleanupQuery {
+    /// Absent or 0: `unused` is empty.
+    #[serde(default)]
+    pub days: u32,
+}
+
+/// Response of `GET /api/agents/chat-cleanup`: chats that could go, by id.
+/// Asking deletes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCleanup {
+    /// What `delete_unused_days` set to `days` would delete now.
+    pub unused: Vec<String>,
+    /// Chats without a live agent whose worktree is no directory (any more)
+    /// and whose work did not move into another one that is.
+    pub worktree_gone: Vec<String>,
+    /// Chats in which a shell command of the person's (`!npm run dev`) runs
+    /// now, whether their agent is alive or not. Deleting one ends it.
+    #[serde(default)]
+    pub running_commands: Vec<String>,
+}
+
+/// Body of `POST /api/agents/open-chats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenChats {
+    /// Ids of every chat that a tab of this window holds. Unknown ids are
+    /// ignored.
+    pub chats: Vec<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so

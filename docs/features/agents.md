@@ -489,6 +489,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/typing` | | Says that a person writes to the chat: its agent is not shut down for being idle now | `204` |
 | `GET /chat-settings` | | How the daemon looks after chats | `ChatSettings` |
 | `PATCH /chat-settings` | any of the fields of `ChatSettings` | Changes only what is given | The `ChatSettings` |
+| `GET /chat-cleanup?days=` | | Which chats could be deleted. Deletes nothing | `{ unused, worktree_gone, running_commands }`, lists of ids. `running_commands`: the chats in which a shell command of the person's runs now |
+| `POST /open-chats` | `{ chats }`, ids | Says which chats the tabs of a window hold | `204` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -516,7 +518,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   `user` item holds the path of the copy, never the picture, so a saved chat
   stays small. A dropped file is removed after a week and a file of the
   worktree changes; the copy stays until the last chat that shows it is
-  deleted. A picture sent again by the path of its copy is not copied again.
+  deleted. A copy that no saved chat shows (its message was dropped from a
+  very long chat, or the daemon crashed) is removed at the next start of the
+  daemon if it is over a day old and every saved chat could be read. A picture sent again by the path of its copy is not copied again.
 - `make_worktree: true` is for a chat started in a workspace that has no
   worktree yet (docs/ui-shell.md, "Workspaces without a worktree"):
   `worktree` is the repository's main worktree, and the agent is asked to
@@ -980,6 +984,44 @@ with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
 
+### Deleting chats
+
+A chat is deleted for good (its file, and its pictures that no other chat
+shows; an agent that is alive is stopped first) in these cases and no other:
+
+1. A person deletes it: `DELETE /chats/{id}`, from the agent tab's history.
+2. A person deletes chats of removed worktrees in Settings, Chats, one or all
+   of them, after a confirmation.
+3. A person removes a worktree in Settings and ticks "Also delete its chats".
+   The box is never ticked beforehand. Removing a worktree in any other way
+   (the sidebar, the command line, an agent) keeps its chats.
+4. A person has set `ChatSettings.delete_unused_days` (Settings, Chats;
+   Never, 30 days, 90 days, 1 year), after being told how many chats that
+   deletes now. It is `0`, never, unless it is set, also when the settings
+   cannot be read.
+
+For 4, a chat goes when it has no process (it ended or is asleep, and no
+[shell command](#shell-commands) of the person's runs in it), is not in a turn, waits for nobody, and was not **used** for that many days: nothing
+happened in it (`updated_at_ms`) and nobody had it open. Someone has it open
+when its transcript is asked for, or when a window lists it in `POST
+/open-chats`, which each window sends at its start, when its tabs change and
+every five minutes. It lists what its tabs hold in every workspace and in
+every repository of that daemon, on screen or not (`openChats.ts`).
+
+The daemon looks once a day, and soon after the setting changed; but only
+while windows report, and only once they have for ten minutes without a gap of
+over twelve. So after a start of the daemon it waits until the windows have
+said what is open, and with no window open it deletes nothing. What it deletes
+is published as `removed`, like any other. A message that arrives first keeps
+the chat; one that arrives after is refused with `404`.
+
+Deleting a chat ends a shell command that runs in it. The app says so when it
+asks (`commandsWarning` in `housekeeping.ts`). An agent that falls asleep does
+not end one.
+
+Claude Code keeps its own record of each conversation in the user's
+`~/.claude`. The daemon never touches that.
+
 ### After a restart
 
 Every chat is written to `<data dir>/agents/chats/<id>.json`: the session, the
@@ -1395,7 +1437,8 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 `housekeeping.ts` beside it has `chatAlive(chat)` (`running` or `asleep`: ask
 this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
 `fetchChatSettings()` (null on a daemon that has none) and
-`updateChatSettings(patch)`.
+`updateChatSettings(patch)`, `fetchChatCleanup(days)` and `deleteChats(ids)`
+(for good: ask first).
 
 ### Providers
 
@@ -2458,10 +2501,17 @@ Installed, sign-in unknown, Not installed) and offers:
 
 ### Settings: Chats
 
-`ChatsPanel.tsx`, feature id `chats`: after how long an idle agent is shut
-down (10 minutes, 30 minutes, 1 hour, 4 hours, 1 day, or never). The setting
-is the daemon's: every window and device on that daemon shows the same. See
-[Agents that sleep](#agents-that-sleep).
+`ChatsPanel.tsx`, feature id `chats`. The settings are the daemon's: every
+window and device on that daemon shows the same.
+
+- After how long an idle agent is shut down (10 minutes, 30 minutes, 1 hour,
+  4 hours, 1 day, or never). See [Agents that sleep](#agents-that-sleep).
+- After how long an unused chat is deleted (never, 30 days, 90 days, 1 year).
+  Any choice but never says how many chats would go now and asks first. See
+  [Deleting chats](#deleting-chats).
+- The chats whose worktree is gone (`GoneChats.tsx`), with their number, to
+  delete one or all after a confirmation. A worktree on a disk that is not
+  connected looks gone too, which the confirmation says.
 
 ## For tests in other crates
 
