@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Loading">
+<style>.ld-box{animation:ld-box 1.6s ease-in-out infinite both}
+.ld-b2{animation-delay:.2s}.ld-b3{animation-delay:.4s}.ld-b4{animation-delay:.6s}
+@keyframes ld-box{0%,60%,100%{opacity:.25}20%,40%{opacity:1}}
+.ld-eye{transform-box:fill-box;transform-origin:center;animation:ld-blink 3.2s ease-in-out infinite}
+@keyframes ld-blink{0%,44%,52%,100%{transform:scaleY(1)}48%{transform:scaleY(.1)}}
+.ld-pupil{animation:ld-look 3.2s ease-in-out infinite}
+@keyframes ld-look{0%,12%,88%,100%{transform:translateX(0)}22%,40%{transform:translateX(-1.800px)}58%,78%{transform:translateX(1.800px)}}
+.ld-rise{animation:ld-rise 2.6s cubic-bezier(.3,0,.2,1) infinite}
+@keyframes ld-rise{0%,8%,92%,100%{transform:translateY(34px)}30%,70%{transform:translateY(0)}}
+.ld-glance{animation:ld-glance 1.8s ease-in-out infinite}
+@keyframes ld-glance{0%,100%{transform:translateX(-2px)}50%{transform:translateX(2px)}}
+@media (prefers-reduced-motion: reduce){.ld-box,.ld-eye,.ld-pupil,.ld-rise,.ld-glance{animation:none}}</style>
+<rect class="ld-box" x="42.09" y="31.2" width="45.61" height="45.61" rx="7.3" fill="#1b1917"/>
+<rect class="ld-box ld-b2" x="12.3" y="31.2" width="27.19" height="27.19" rx="5.44" fill="#1b1917"/>
+<rect class="ld-box ld-b3" x="12.3" y="60.99" width="15.81" height="15.81" rx="3.16" fill="#1b1917"/>
+<rect class="ld-box ld-b4" x="30.71" y="60.99" width="8.78" height="15.81" rx="2.6" fill="#ffb3c1"/>
+</svg>
