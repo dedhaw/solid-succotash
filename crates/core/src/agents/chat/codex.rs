@@ -22,7 +22,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -41,7 +41,7 @@ use super::{
     ToolCall, Update,
 };
 use workspace_protocol::agents::{
-    ActivityKind, ChatActivity, ChatQuestion, ContextUsage, DiffHunk, PermissionDecision,
+    ActivityKind, ChatActivity, ChatMode, ChatQuestion, ContextUsage, DiffHunk, PermissionDecision,
     PermissionDetail, QuestionOption, RateLimit, ToolKind, ToolStatus,
 };
 
@@ -78,6 +78,16 @@ impl ChatAdapter for CodexAdapter {
 
     fn told_in_conversation(&self) -> bool {
         true
+    }
+
+    fn default_mode(&self) -> Option<ChatMode> {
+        Some(ChatMode::Ask)
+    }
+
+    /// No Auto: what Codex has like it runs commands without asking
+    /// (ADR-017).
+    fn modes(&self) -> &'static [ChatMode] {
+        &[ChatMode::Ask, ChatMode::AcceptEdits, ChatMode::Plan]
     }
 
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
@@ -269,8 +279,16 @@ struct CodexCodec {
     /// has taken the answer, and who is to be told.
     reasons: HashMap<String, (Asker, String)>,
     beginning: Beginning,
+    /// What is asked about. Read when Codex asks, so that a change holds at
+    /// once, also in a turn that runs.
+    mode: ChatMode,
+    /// The conversation can still be in Codex's plan mode, which it keeps
+    /// until a turn says otherwise, also when it is opened again.
+    leave_plan: bool,
     /// The model Codex says it uses.
     model: Option<String>,
+    /// The effort it says it uses. `None`: the model's own.
+    effort: Option<String>,
     /// Settings to change once the conversation is open and the defaults
     /// are known.
     changes_wanted: Vec<Setting>,
@@ -326,7 +344,10 @@ impl CodexCodec {
             requests: HashMap::new(),
             reasons: HashMap::new(),
             beginning: Beginning::default(),
+            mode: ChatMode::Ask,
+            leave_plan: false,
             model: None,
+            effort: None,
             changes_wanted: Vec::new(),
             config: None,
             defaults: None,
@@ -522,23 +543,62 @@ impl CodexCodec {
             let path = self.skills.as_ref().and_then(|skills| skills.get(&name));
             input.extend(path.map(|path| json!({ "type": "skill", "name": name, "path": path })));
         }
-        let params = json!({
-            "threadId": thread,
-            "input": input,
-            // Of this turn and those after it. Null leaves it as it is.
-            "effort": self.beginning.effort.take(),
-            "approvalPolicy": "untrusted",
-            "approvalsReviewer": "user",
+        let effort = self.beginning.effort.take();
+        self.effort = effort.clone().or(self.effort.take());
+        let sandbox = if self.mode == ChatMode::Plan {
+            json!({ "type": "readOnly", "networkAccess": false })
+        } else {
             // Files of the worktree and the temporary folders, no network.
-            "sandboxPolicy": {
+            json!({
                 "type": "workspaceWrite",
                 "writableRoots": [],
                 "networkAccess": false,
                 "excludeTmpdirEnvVar": false,
                 "excludeSlashTmp": false,
-            },
+            })
+        };
+        let mut params = json!({
+            "threadId": thread,
+            "input": input,
+            // Of this turn and those after it. Null leaves it as it is.
+            "effort": effort,
+            // In every mode: Codex has no policy that asks about commands but
+            // not about files. In Accept edits the codec answers those.
+            "approvalPolicy": "untrusted",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": sandbox,
         });
+        if let Some(mode) = self.collaboration_mode() {
+            params["collaborationMode"] = mode;
+        }
         Some(self.request(Asked::Turn, "turn/start", params))
+    }
+
+    /// What a turn says about Codex's plan mode, if it has to. It replaces the
+    /// model and the effort, so it names those in use, or on their way.
+    fn collaboration_mode(&mut self) -> Option<Value> {
+        let plans = self.mode == ChatMode::Plan;
+        if !plans && !self.leave_plan {
+            return None;
+        }
+        let (mut model, mut effort) = (self.model.clone()?, self.effort.clone());
+        for asked in self.asked.values() {
+            match asked {
+                Asked::Change(Setting::Model(_), value) => model = value.clone(),
+                Asked::Change(Setting::Effort(_), value) => effort = Some(value.clone()),
+                _ => {}
+            }
+        }
+        self.leave_plan = plans;
+        Some(json!({
+            "mode": if plans { "plan" } else { "default" },
+            "settings": {
+                "model": model,
+                "reasoning_effort": effort,
+                // Codex's own for the mode.
+                "developer_instructions": null,
+            },
+        }))
     }
 
     fn interrupt_turn(&mut self, turn: &str) -> String {
@@ -790,6 +850,7 @@ impl CodexCodec {
                     self.model = Some(model.to_string());
                     updates.push(Update::Model(model.to_string()));
                 }
+                self.effort = result["reasoningEffort"].as_str().map(str::to_string);
                 updates.extend(self.more_changes());
                 // Interrupted before it could begin.
                 if std::mem::take(&mut self.interrupt_wanted) && self.waiting.pop_front().is_some()
@@ -812,6 +873,8 @@ impl CodexCodec {
             (Asked::Turn, Some(error)) => {
                 self.busy = false;
                 self.interrupt_wanted = false;
+                // Whether it took the mode is not known.
+                self.leave_plan = true;
                 let mut updates = vec![turn_end(false, Some(error))];
                 updates.extend(self.next_turn().map(Update::Send));
                 updates
@@ -848,7 +911,10 @@ impl CodexCodec {
                             self.model = Some(value.clone());
                             Update::Model(value)
                         }
-                        Setting::Effort(_) => Update::EffortInUse(Some(value)),
+                        Setting::Effort(_) => {
+                            self.effort = Some(value.clone());
+                            Update::EffortInUse(Some(value))
+                        }
                     });
                 }
                 updates.push(setting.update(accepted));
@@ -1002,6 +1068,14 @@ impl CodexCodec {
                     _ => Vec::new(),
                 }
             }
+            // The plan that a turn in plan mode ends with, in Markdown.
+            "item/plan/delta" => match (params["itemId"].as_str(), params["delta"].as_str()) {
+                (Some(key), Some(text)) => vec![Update::TextDelta {
+                    key: key.into(),
+                    text: text.into(),
+                }],
+                _ => Vec::new(),
+            },
             "item/started" if compacts(&params["item"]) => {
                 vec![Update::Activity(Some(ChatActivity {
                     kind: ActivityKind::Compacting,
@@ -1155,7 +1229,7 @@ impl CodexCodec {
         let Some(id) = item["id"].as_str() else {
             return Vec::new();
         };
-        if item["type"].as_str() == Some("agentMessage") {
+        if matches!(item["type"].as_str(), Some("agentMessage" | "plan")) {
             return vec![Update::TextEnd {
                 key: id.into(),
                 text: item["text"].as_str().map(str::to_string),
@@ -1377,6 +1451,20 @@ impl CodexCodec {
                 },
             ];
         };
+        if let Ask::Files { changes, .. } = &ask {
+            match self.mode {
+                ChatMode::AcceptEdits
+                    // A reason is a wish for more than the change, such as to
+                    // make it outside the sandbox.
+                    if params["reason"].is_null() && in_worktree(&self.cwd, changes) =>
+                {
+                    return vec![Update::Send(decided(id, "accept"))];
+                }
+                // A turn in plan mode, or one that ran when it was chosen.
+                ChatMode::Plan => return vec![Update::Send(decided(id, "decline"))],
+                _ => {}
+            }
+        }
         if self.requests.len() >= MAX_REQUESTS {
             return vec![
                 Update::Send(refusal(id, method)),
@@ -1687,7 +1775,16 @@ impl CodexCodec {
 
 impl ChatCodec for CodexCodec {
     fn begin(&mut self, how: Beginning) {
+        self.mode = how.mode.unwrap_or(ChatMode::Ask);
+        self.leave_plan = how.session.is_some();
         self.beginning = how;
+    }
+
+    /// Nothing to write: files are asked about as the mode says from now on,
+    /// and the next turn is told the rest.
+    fn set_mode(&mut self, mode: ChatMode) -> Option<String> {
+        self.mode = mode;
+        Some(String::new())
     }
 
     fn set_model(&mut self, model: Option<&str>) -> Option<String> {
@@ -2356,6 +2453,71 @@ fn look_for(cwd: &str, changes: &[Value]) -> Option<Receiver<Vec<String>>> {
         return None;
     }
     Some(there)
+}
+
+fn decided(id: &Value, decision: &str) -> String {
+    json!({ "id": id, "result": { "decision": decision } }).to_string()
+}
+
+/// True if a change touches only files of the worktree that Accept edits may
+/// change without asking. Looked up on a thread of its own, like
+/// [`look_for`]: no answer in time is a no.
+fn in_worktree(cwd: &str, changes: &[Value]) -> bool {
+    let mut paths = Vec::new();
+    for change in changes {
+        let to = &change["kind"]["move_path"];
+        for path in [&change["path"], to].into_iter().filter(|it| !it.is_null()) {
+            let Some(path) = path.as_str() else {
+                return false;
+            };
+            paths.push(PathBuf::from(path));
+        }
+    }
+    if LOOKING.fetch_add(1, Ordering::Relaxed) >= MAX_LOOKING {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    let root = PathBuf::from(cwd);
+    let (answer, inside) = channel();
+    let looks = std::thread::Builder::new().spawn(move || {
+        let all = root
+            .canonicalize()
+            .is_ok_and(|real| paths.iter().all(|path| plain_file(&root, &real, path)));
+        let _ = answer.send(all);
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+    });
+    if looks.is_err() {
+        LOOKING.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    inside.recv_timeout(LOOK_LIMIT).unwrap_or(false)
+}
+
+/// True if `path` is in the worktree, as written and with every link
+/// followed, and nothing on the way there begins with a dot. Such files are
+/// often settings that run something: `.git/hooks`, `.codex`, `.vscode`.
+/// `real`: `root` with every link followed.
+fn plain_file(root: &Path, real: &Path, path: &Path) -> bool {
+    let plain = |inside: &Path| {
+        inside.components().next().is_some()
+            && inside.components().all(|part| match part {
+                Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
+                _ => false,
+            })
+    };
+    let written = path.strip_prefix(root).or_else(|_| path.strip_prefix(real));
+    if !written.is_ok_and(plain) {
+        return false;
+    }
+    // The file, or the nearest folder that is there. A link to nothing is
+    // there too, and leads nobody knows where.
+    let there = path
+        .ancestors()
+        .find(|place| place.symlink_metadata().is_ok());
+    let Some(there) = there.and_then(|place| place.canonicalize().ok()) else {
+        return false;
+    };
+    there == real || there.strip_prefix(real).is_ok_and(plain)
 }
 
 /// The first field with something in it that is not one of `names`.

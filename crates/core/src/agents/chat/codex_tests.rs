@@ -1918,6 +1918,14 @@ impl ChatAdapter for Scripted {
         CodexAdapter.told_in_conversation()
     }
 
+    fn default_mode(&self) -> Option<ChatMode> {
+        CodexAdapter.default_mode()
+    }
+
+    fn modes(&self) -> &'static [ChatMode] {
+        CodexAdapter.modes()
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         CodexAdapter.codec(worktree)
     }
@@ -2244,4 +2252,272 @@ fn asked_too_early_the_mcp_servers_come_with_the_conversation() {
     codec.decode(r#"{"id":1,"result":{}}"#);
     let lines = sent(&codec.decode(&open_answer(2)));
     assert_eq!(lines.last().unwrap()["method"], "mcpServerStatus/list");
+}
+
+fn in_mode(worktree: &Path, mode: ChatMode, session: Option<&str>) -> CodexCodec {
+    let mut codec = CodexCodec::new(worktree);
+    codec.begin(Beginning {
+        mode: Some(mode),
+        session: session.map(str::to_string),
+        ..Beginning::default()
+    });
+    codec.hello();
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    codec.decode(
+        &json!({ "id": 2, "result": { "thread": { "id": THREAD }, "model": "m", "reasoningEffort": "high" } })
+            .to_string(),
+    );
+    codec.decode(r#"{"id":3,"result":{"data":[]}}"#);
+    codec
+}
+
+/// The turn that the next message starts, after the one that runs, if any.
+fn turn(codec: &mut CodexCodec) -> Value {
+    let line = codec.user_message("go");
+    let turn: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(turn["method"], "turn/start");
+    codec.decode(&said("turn/started", json!({ "turn": { "id": "turn-1" } })));
+    turn["params"].clone()
+}
+
+fn add(path: &Path) -> Value {
+    json!({ "path": path, "kind": { "type": "add" }, "diff": "x\n" })
+}
+
+/// What Codex is told without anybody being asked. `None`: the person is.
+fn answered_by_itself(codec: &mut CodexCodec, changes: Value, more: Value) -> Option<String> {
+    let updates = asks_change(codec, changes, more);
+    let lines = sent(&updates);
+    match lines.as_slice() {
+        [] => {
+            shown(updates);
+            None
+        }
+        [line] => {
+            assert_eq!(line["id"], 1);
+            Some(line["result"]["decision"].as_str().unwrap().to_string())
+        }
+        more => panic!("{more:?}"),
+    }
+}
+
+/// A worktree with a folder `src`, a file `a.txt`, a `.git` and links, and a
+/// folder beside it.
+fn worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, beside) = (base.join("w"), base.join("beside"));
+    for folder in [&root.join("src"), &root.join(".git/hooks"), &beside] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    std::fs::write(beside.join("b.txt"), "b\n").unwrap();
+    #[cfg(unix)]
+    for (to, link) in [
+        (beside.clone(), "out"),
+        (beside.join("b.txt"), "b-link.txt"),
+        (beside.join("none.txt"), "nowhere.txt"),
+        (root.join(".git"), "git"),
+        (root.join("src"), "code"),
+    ] {
+        std::os::unix::fs::symlink(to, root.join(link)).unwrap();
+    }
+    (tmp, root, beside)
+}
+
+#[test]
+fn accept_edits_answers_for_files_of_the_worktree_only() {
+    let (_tmp, root, beside) = worktree();
+    let mut codec = in_mode(&root, ChatMode::AcceptEdits, None);
+    let turn = turn(&mut codec);
+    assert_eq!(turn["approvalPolicy"], "untrusted");
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
+    assert!(turn.get("collaborationMode").is_none());
+
+    let yes = Some("accept".to_string());
+    let mut one = |change: Value| answered_by_itself(&mut codec, json!([change]), json!({}));
+    let update = |path: PathBuf, to: Option<PathBuf>| {
+        json!({ "path": path, "kind": { "type": "update", "move_path": to },
+            "diff": "@@ -1 +1 @@\n-a\n+b\n" })
+    };
+    assert_eq!(one(add(&root.join("new.txt"))), yes);
+    assert_eq!(one(add(&root.join("src/new/deep/file.rs"))), yes);
+    assert_eq!(one(update(root.join("a.txt"), None)), yes);
+    assert_eq!(
+        one(update(root.join("a.txt"), Some(root.join("src/a.txt")))),
+        yes
+    );
+    let delete = json!({ "path": root.join("a.txt"), "kind": { "type": "delete" }, "diff": "a\n" });
+    assert_eq!(one(delete), yes);
+
+    for path in [
+        beside.join("c.txt"),
+        beside.join("b.txt"),
+        root.join("../beside/c.txt"),
+        root.join("src/../../beside/c.txt"),
+        root.clone(),
+        PathBuf::from("a.txt"),
+        // What runs something, or tells an agent what it may do.
+        root.join(".git/hooks/pre-commit"),
+        root.join("src/.git/config"),
+        root.join(".codex/config.toml"),
+        root.join(".vscode/tasks.json"),
+        root.join(".env"),
+    ] {
+        assert_eq!(one(add(&path)), None, "{}", path.display());
+    }
+    assert_eq!(
+        one(update(root.join("a.txt"), Some(beside.join("a.txt")))),
+        None
+    );
+    let into_git = root.join(".git/hooks/a");
+    assert_eq!(one(update(root.join("a.txt"), Some(into_git))), None);
+    #[cfg(unix)]
+    {
+        assert_eq!(one(add(&root.join("code/new.rs"))), yes);
+        for link in ["out/c.txt", "b-link.txt", "nowhere.txt", "git/hooks/a"] {
+            assert_eq!(one(add(&root.join(link))), None, "{link}");
+        }
+    }
+
+    // One file too many, and more rights than the change needs.
+    let both = json!([add(&root.join("new.txt")), add(&beside.join("c.txt"))]);
+    assert_eq!(answered_by_itself(&mut codec, both, json!({})), None);
+    let file = || json!([add(&root.join("new.txt"))]);
+    let reason = json!({ "reason": "command failed; retry without sandbox?" });
+    assert_eq!(answered_by_itself(&mut codec, file(), reason), None);
+    let updates = asks_change(&mut codec, file(), json!({ "grantRoot": root }));
+    assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+    let updates = asks_change(&mut codec, file(), json!({ "somethingNew": true }));
+    assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+}
+
+#[test]
+fn accept_edits_still_asks_about_a_command() {
+    let (_tmp, root, _) = worktree();
+    let mut codec = in_mode(&root, ChatMode::AcceptEdits, None);
+    turn(&mut codec);
+    let ask = json!({ "method": "item/commandExecution/requestApproval", "id": 9, "params": {
+        "threadId": THREAD, "turnId": "turn-1", "itemId": "exec-1", "startedAtMs": 1,
+        "command": "touch a.txt", "cwd": root } });
+    let updates = codec.decode(&ask.to_string());
+    assert!(sent(&updates).is_empty());
+    shown(updates);
+}
+
+#[test]
+fn a_change_of_mode_holds_for_the_next_request_of_the_same_turn() {
+    let (_tmp, root, _) = worktree();
+    let file = || json!([add(&root.join("new.txt"))]);
+    let mut codec = in_mode(&root, ChatMode::Ask, None);
+    turn(&mut codec);
+    let mut now = |mode| {
+        // Nothing to send, but not refused.
+        assert_eq!(codec.set_mode(mode).as_deref(), Some(""));
+        answered_by_itself(&mut codec, file(), json!({}))
+    };
+    assert_eq!(now(ChatMode::AcceptEdits).as_deref(), Some("accept"));
+    assert_eq!(now(ChatMode::Ask), None);
+    assert_eq!(now(ChatMode::Plan).as_deref(), Some("decline"));
+    assert_eq!(now(ChatMode::Ask), None);
+}
+
+#[test]
+fn plan_mode_is_codexs_own_and_ends_with_the_next_turn_in_another() {
+    let mut codec = in_mode(Path::new("/w"), ChatMode::Plan, None);
+    let mut after = |mode: Option<ChatMode>| {
+        if let Some(mode) = mode {
+            codec.set_mode(mode);
+        }
+        let turn = turn(&mut codec);
+        assert_eq!(turn["approvalPolicy"], "untrusted");
+        codec.decode(&over("completed"));
+        let kind = turn["sandboxPolicy"]["type"].as_str().unwrap().to_string();
+        (kind, turn["collaborationMode"].clone())
+    };
+    // It replaces model and effort, so they are named.
+    let mode = |name: &str| {
+        json!({ "mode": name, "settings": { "model": "m", "reasoning_effort": "high",
+            "developer_instructions": null } })
+    };
+    assert_eq!(after(None), ("readOnly".into(), mode("plan")));
+    assert_eq!(after(None), ("readOnly".into(), mode("plan")));
+    let ask = after(Some(ChatMode::Ask));
+    assert_eq!(ask, ("workspaceWrite".into(), mode("default")));
+    assert_eq!(after(None), ("workspaceWrite".into(), Value::Null));
+}
+
+#[test]
+fn a_conversation_that_is_opened_again_is_taken_out_of_plan_mode() {
+    let mut codec = in_mode(Path::new("/w"), ChatMode::Ask, Some(THREAD));
+    assert_eq!(turn(&mut codec)["collaborationMode"]["mode"], "default");
+    codec.decode(&over("completed"));
+    assert!(turn(&mut codec).get("collaborationMode").is_none());
+}
+
+#[test]
+fn plan_mode_keeps_a_model_and_an_effort_that_are_on_their_way() {
+    let mut codec = in_mode(Path::new("/w"), ChatMode::Plan, None);
+    codec.set_model(Some("other"));
+    let settings = turn(&mut codec)["collaborationMode"]["settings"].clone();
+    assert_eq!(
+        (&settings["model"], &settings["reasoning_effort"]),
+        (&json!("other"), &json!("high"))
+    );
+    codec.decode(&over("completed"));
+    codec.decode(r#"{"id":4,"result":{}}"#);
+    codec.set_effort(Some("low"));
+    let settings = turn(&mut codec)["collaborationMode"]["settings"].clone();
+    assert_eq!(
+        (&settings["model"], &settings["reasoning_effort"]),
+        (&json!("other"), &json!("low"))
+    );
+}
+
+#[test]
+fn the_plan_of_a_turn_in_plan_mode_is_shown() {
+    let mut codec = in_mode(Path::new("/w"), ChatMode::Plan, None);
+    turn(&mut codec);
+    let delta = said(
+        "item/plan/delta",
+        json!({ "itemId": "plan-1", "delta": "# Tea\n" }),
+    );
+    assert_eq!(
+        codec.decode(&delta),
+        [Update::TextDelta {
+            key: "plan-1".into(),
+            text: "# Tea\n".into()
+        }]
+    );
+    let item = json!({ "item": { "type": "plan", "id": "plan-1", "text": "# Tea\n- boil\n" } });
+    assert_eq!(
+        codec.decode(&said("item/completed", item)),
+        [Update::TextEnd {
+            key: "plan-1".into(),
+            text: Some("# Tea\n- boil\n".into())
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_chat_starts_in_ask_and_has_no_mode_that_never_asks() {
+    let bench = Bench::new();
+    let mode = |id: &str| bench.chat.transcript(id).unwrap().session.mode;
+    let id = bench.start("hello").await;
+    assert_eq!(mode(&id), Some(ChatMode::Ask));
+    assert!(bench.chat.set_mode(&id, ChatMode::Auto).is_err());
+    assert_eq!(mode(&id), Some(ChatMode::Ask));
+    bench.chat.set_mode(&id, ChatMode::AcceptEdits).unwrap();
+    assert_eq!(mode(&id), Some(ChatMode::AcceptEdits));
+
+    // Picked for another agent, which has it.
+    let request = StartChat {
+        provider: "codex".into(),
+        worktree: bench.tmp.path().to_str().unwrap().into(),
+        prompt: Some("hello".into()),
+        mode: Some(ChatMode::Auto),
+        ..StartChat::default()
+    };
+    let other = bench.chat.start(request).await.unwrap();
+    assert_eq!(other.mode, Some(ChatMode::Ask));
 }

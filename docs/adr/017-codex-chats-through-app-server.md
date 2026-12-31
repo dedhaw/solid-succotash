@@ -84,6 +84,34 @@ conversation: `default_mode_request_user_input`, without which Codex cannot
 ask the person anything. If Codex drops it, it is ignored with a warning, and
 there are no questions.
 
+### Amendment: modes (decided by the owner, 2026-12-31)
+
+A Codex chat has the modes that ask less often in the other chats too
+([#498](https://github.com/dedhaw/solid-succotash/issues/498)). It still starts
+in Ask, and only the person changes the mode.
+
+| Mode | Codex is told | Who answers |
+|---|---|---|
+| Ask | `untrusted`, `workspaceWrite` | the person, for every command and change |
+| Accept edits | the same | the daemon says yes to a change of files in the worktree; the person is asked about all else |
+| Plan | `untrusted`, `readOnly`, and Codex's own plan mode (`collaborationMode`) | the daemon says no to a change of files; the person is asked about commands |
+
+Codex has no policy that asks about commands but not about files: with
+`on-request` it runs a command in the sandbox without asking (tried with
+0.180.0). So Accept edits is not a policy of Codex: it still asks, and the
+daemon answers. It says yes only if it knows every file of the change, each is
+in the worktree with all links followed, none has a name on its way that begins
+with a dot (`.git/hooks`, `.codex`, `.vscode`: files that can run something or
+change what an agent may do), and Codex wants no more than the change. If in
+doubt, the person is asked.
+
+Left out is Auto: a mode that runs commands without asking was not asked for.
+
+Codex keeps its plan mode until a turn says otherwise, also when the
+conversation is opened again. So the first turn after Plan, and the first of a
+conversation that is opened again, says `default`. That setting replaces the
+model and the effort, so both are named in it.
+
 ## Consequences
 
 ### Positive
@@ -104,6 +132,9 @@ there are no questions.
 - The default MUST be to ask: `untrusted`, answered by the person. In the
   recordings that asked before every command it started, even `cat`, and
   every change to a file. Input for a running command is the exception above.
+- A command MUST be asked about in every mode. A change of files MUST be
+  answered by the daemon only as the amendment says, by the mode at the time of
+  the request, so that going back to Ask holds at once.
 - A request for a command MUST NOT look as if the sandbox held, unless Codex
   says so itself one day.
 - What a sub-agent runs MUST be shown, asked about and ended like what the
@@ -126,7 +157,12 @@ there are no questions.
   `an_interrupted_turn_takes_its_commands_along`,
   `an_interrupted_turn_takes_its_sub_agents_along`,
   `what_a_sub_agent_does_is_shown_as_its_own`,
-  `input_for_a_running_command_is_shown`.
+  `input_for_a_running_command_is_shown`,
+  `accept_edits_answers_for_files_of_the_worktree_only`,
+  `accept_edits_still_asks_about_a_command`,
+  `a_change_of_mode_holds_for_the_next_request_of_the_same_turn`,
+  `plan_mode_is_codexs_own_and_ends_with_the_next_turn_in_another`,
+  `a_chat_starts_in_ask_and_has_no_mode_that_never_asks`.
 - Review only for registering the adapter.
 
 ## Alternatives considered

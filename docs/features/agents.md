@@ -2104,7 +2104,18 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   in front waits until the skills are known. The commands of Codex's own
   terminal screen (`/status`, `/review`) are not there. (Recorded with 0.180.0
   and a stand-in for the model.)
-- Not there: cost, modes, forking and rewinding.
+- **Its modes are Ask, Accept edits and Plan.** Each new chat starts in Ask: a
+  mode picked for another agent does not count. Commands are asked about in all
+  of them. In Accept edits the daemon allows changes to files of the worktree,
+  also new, moved and deleted ones. It still asks about a file outside it, one
+  behind a link that leads out, one with a name on its way that begins with a
+  dot (`.git`, `.codex`, `.env`), and a change that Codex wants to make outside
+  its sandbox. Plan is Codex's own plan mode with a sandbox that only reads;
+  changes to files are refused, and the plan is shown as text. A change of mode
+  counts from the next request on, but Codex's plan mode and the sandbox begin
+  and end with the next turn. (Checked with 0.180.0 and a stand-in for the
+  model.)
+- Not there: cost, forking and rewinding.
 
 What an Antigravity chat does and does not do (`chat/acp/`,
 [ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`
