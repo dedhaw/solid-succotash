@@ -64,6 +64,11 @@ keyframes `ws-pop`, `ws-fade`, `ws-rise`, `ws-pulse`. A global
 `prefers-reduced-motion` rule there shortens every animation and transition,
 so regions need not repeat it.
 
+Icons: the shell's own regions (top bar, sidebar, tab strips, the new-tab
+menu) draw the design's icon set, `app/icons/ws.tsx` (the prototype's
+`icons.js`: 24x24, 1.6 stroke), so a tab kind's `Icon` comes from there too.
+Everything else uses lucide-react.
+
 Stylesheet order: `tokens.css` and `shell.css` load first, each region's
 stylesheet with its component, `mobile.css` last.
 
@@ -539,6 +544,8 @@ tab`, `Move this tab to a new pane on the right / below`
 - The daemon status is a dot in the top bar; it says "Connecting" / "Daemon
   offline" in words only when not connected.
 - Account (the pill's left button) opens Settings → Machines.
+- Escape closes the settings dialog, unless the palette, a confirmation or a
+  menu is open over it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.

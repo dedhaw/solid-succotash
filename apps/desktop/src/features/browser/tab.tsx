@@ -5,8 +5,8 @@
  * step as the page navigates, so the tab comes back on its page after a
  * restart and the sidebar can list it. See docs/ui-shell.md.
  */
-import { Globe } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { GlobeIcon } from "../../app/icons/ws";
 import { findTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps, TabViewProps } from "../tabs";
@@ -68,7 +68,7 @@ function BrowserTabLabel({ tab }: TabLabelProps) {
   return (
     <>
       <span className="st-tab-icon">
-        <Globe size={13} aria-hidden="true" />
+        <GlobeIcon size={13} />
       </span>
       <span className="st-tab-title" title={browserTabUrl(tab) || undefined}>
         {browserTabLabel(tab)}
@@ -81,7 +81,7 @@ const tab: TabKindDef = {
   kind: "browser",
   feature: "browser",
   label: "Browser",
-  Icon: Globe,
+  Icon: GlobeIcon,
   View: BrowserTabView,
   Label: BrowserTabLabel,
 };

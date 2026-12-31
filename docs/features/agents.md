@@ -53,8 +53,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
 
-    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms }
+    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned }
       status: "running" | "finished" | "failed"
+      spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
 
     POST /sessions body: { provider, worktree, prompt?, title? }
 
@@ -94,12 +95,39 @@ Details worth knowing:
 |---|---|---|
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
+| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree } }` |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
 success, null means killed). `started` always comes before `finished`.
 
 The service consumes `terminal`/`exited` (`{ id, exit_code }`): that is the
-only way it learns that an agent ended.
+only way it learns that an agent ended. It also consumes `worktrees`/`created`
+and `worktrees`/`removed`, described next.
+
+### Worktrees an agent creates
+
+An agent can make a worktree itself (`git worktree add`, or its harness does).
+The worktrees feature notices and publishes `worktrees`/`created` with
+`origin: "external"`. This service then works out which agent made it:
+
+1. The candidates are the running terminal sessions and the chats whose agent
+   is alive, whose `worktree` is another worktree of the same repository.
+2. If exactly one chat ran a tool call in the last five minutes that names the
+   new worktree (its path, its directory name or its branch), that chat made
+   it.
+3. Otherwise, if there is exactly one candidate, that one made it.
+4. Otherwise nobody did. The service never guesses.
+
+The winner's `spawned` gains the path, and `agents`/`worktree_spawned` says so:
+`agent.kind` is `terminal` (a `Session`) or `chat` (a `ChatSession`),
+`agent.worktree` is where the agent itself runs, `branch` is null for a
+worktree with no branch. A chat also publishes `agent_chat`/`session`.
+
+A worktree is linked once, however often it is announced. On
+`worktrees`/`removed` its path leaves every `spawned`.
+
+Rule 3 means a worktree a person makes by hand while one agent runs in that
+repository is taken to be the agent's.
 
 ## Chat sessions
 
@@ -155,6 +183,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       cost_usd,        // total so far, as the agent reports it; null if unknown
       pending,         // PendingPermission[]: unanswered requests, oldest first
       subagents,       // SubagentSummary[]: every sub-agent started, oldest first
+      spawned,         // string[]: paths of the worktrees this agent created
       started_at_ms, updated_at_ms,
       seq              // number of this session's last event (see Events)
     }
@@ -231,7 +260,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 
 | kind | payload | Means |
 |---|---|---|
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `model`, `cost_usd` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `spawned`, `model`, `cost_usd` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |

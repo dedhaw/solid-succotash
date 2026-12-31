@@ -217,6 +217,7 @@ async fn session_lifecycle_over_http() {
             "status": "running",
             "exit_code": null,
             "started_at_ms": started_at_ms,
+            "spawned": [],
         }])
     );
     {
@@ -445,6 +446,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "cost_usd": null,
             "pending": [pending],
             "subagents": [],
+            "spawned": [],
             "started_at_ms": session["started_at_ms"],
             "updated_at_ms": session["updated_at_ms"],
             "seq": session["seq"],
@@ -697,4 +699,55 @@ async fn bad_chat_requests_get_json_errors() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(error["code"], "invalid", "{body}");
     }
+}
+
+#[tokio::test]
+async fn a_worktree_an_agent_makes_shows_on_its_session() {
+    let h = Harness::new();
+    let (_, session) = h
+        .start(json!({ "provider": "claude", "worktree": h.worktree() }))
+        .await;
+    let new = h.tmp.path().join("made-by-agent");
+    let mut events = h.core.ctx.events.subscribe();
+
+    // What the worktrees feature says when it notices a worktree it did not make.
+    h.core.ctx.events.publish(
+        "worktrees",
+        "created",
+        json!({
+            "repo": h.worktree(),
+            "repo_id": "r1",
+            "path": new,
+            "branch": null,
+            "origin": "external",
+            "worktrees": [h.worktree(), new],
+        }),
+    );
+
+    let announced = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic == "agents" && event.kind == "worktree_spawned" {
+                return event.payload;
+            }
+        }
+    })
+    .await
+    .expect("no agents/worktree_spawned event within 2s");
+    assert_eq!(
+        announced,
+        json!({
+            "repo": h.worktree(),
+            "path": new,
+            "branch": null,
+            "agent": {
+                "kind": "terminal",
+                "id": session["id"],
+                "provider": "claude",
+                "worktree": h.worktree(),
+            },
+        })
+    );
+    let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
+    assert_eq!(sessions[0]["spawned"], json!([new]));
 }

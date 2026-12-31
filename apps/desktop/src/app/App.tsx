@@ -56,6 +56,24 @@ function SettingsView() {
   const openSettings = useShell((state) => state.openSettings);
   const closeSettings = useShell((state) => state.closeSettings);
   const panels = featuresIn("settings");
+  const open = settings !== null;
+  // Escape closes the dialog, unless something drawn over it (the palette, a
+  // confirmation, a menu) is open and takes the key itself.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        document.querySelector(
+          ".palette, .ov-scrim.ov-open, [role=menu]:not([inert]), [role=listbox]",
+        )
+      )
+        return;
+      closeSettings();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, closeSettings]);
   if (settings === null) return null;
   const current = findFeature(settings) ?? panels[0];
 

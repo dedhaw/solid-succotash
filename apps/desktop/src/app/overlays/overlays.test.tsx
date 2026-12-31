@@ -52,6 +52,19 @@ describe("toasts", () => {
     expect(screen.queryByText("Copied")).not.toBeInTheDocument();
   });
 
+  it("can carry a button: it runs, and the toast goes", () => {
+    vi.useFakeTimers();
+    render(<Overlays />);
+    const show = vi.fn();
+    act(() => void toast("Claude Code opened fix/cart", { action: { label: "Show", run: show } }));
+    // The text is not a button here: only "Show" acts.
+    expect(screen.getByText("Claude Code opened fix/cart").closest("button")).toBeNull();
+    act(() => screen.getByRole("button", { name: "Show" }).click());
+    expect(show).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(TOAST_LEAVE_MS));
+    expect(screen.queryByText("Claude Code opened fix/cart")).not.toBeInTheDocument();
+  });
+
   it("push the oldest out when the stack is full", () => {
     vi.useFakeTimers();
     render(<Overlays />);

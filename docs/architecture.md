@@ -80,6 +80,7 @@ unchanged.
 | `terminal` | `exited` | `{ id, exit_code }` (`exit_code` null if killed) |
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
+| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree } }`: an agent created a worktree |
 | `agent_chat` | `session` | a whole `ChatSession`: started, or its status, pending permission requests or sub-agents changed |
 | `agent_chat` | `item` | `{ session_id, seq, item }`: a transcript item was added or replaced |
 | `agent_chat` | `delta` | `{ session_id, seq, item_id, text }`: more streamed text |

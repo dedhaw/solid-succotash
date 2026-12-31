@@ -6,10 +6,10 @@
  *
  * What the tray lists is the sidebar feature's: features/sidebar.
  */
-import { UserIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { SidebarContents } from "../../features/sidebar/SidebarContents";
 import { SettingsIcon } from "../icons/settings";
+import { UserIcon } from "../icons/ws";
 import { useShell } from "../store";
 import "./sidebar.css";
 
@@ -35,7 +35,7 @@ export function Sidebar({ open, drawer }: { open: boolean; drawer?: "open" | "cl
         title="Machines"
         onClick={() => openSettings("network")}
       >
-        <UserIcon size={18} weight="duotone" aria-hidden="true" />
+        <UserIcon size={18} strokeWidth={1.7} />
       </button>
       <button
         type="button"

@@ -154,6 +154,8 @@ export interface ChatSession {
   updated_at_ms: number;
   /** Number of this session's last event (`session`, `item` or `delta`). */
   seq: number;
+  /** Paths of the worktrees this agent created. */
+  spawned?: string[];
 }
 
 export interface ChatTranscript {
