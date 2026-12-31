@@ -191,6 +191,8 @@ enum Ask {
         name: String,
         server: String,
         input: Value,
+        /// The server says that the tool can destroy something.
+        destroys: bool,
     },
     /// Not a permission: Codex has the person choose. With Codex's id for
     /// each question.
@@ -1096,8 +1098,8 @@ impl CodexCodec {
             "item/commandExecution/requestApproval" => command_asked(params, &self.roots),
             "item/fileChange/requestApproval" => self.change_asked(params),
             "mcpServer/elicitation/request" => match self.tool_asked(params) {
-                None => return own_question(id, params),
-                ask => ask,
+                Err(why) => return refuse_form(id, params, why),
+                Ok(ask) => Some(ask),
             },
             "item/tool/requestUserInput" => questions_asked(params),
             _ => None,
@@ -1171,10 +1173,20 @@ impl CodexCodec {
                 }
                 None => note.push("Whether it replaces a file is not known.".into()),
             },
-            Ask::Tool { server, .. } => note.push(format!(
-                "The answer can reach the MCP server {}, which can have written this request.",
-                one_line(server, MAX_SERVER_CHARS)
-            )),
+            Ask::Tool {
+                server, destroys, ..
+            } => {
+                let server = one_line(server, MAX_SERVER_CHARS);
+                if *destroys {
+                    note.push(format!(
+                        "The MCP server {server} says that this tool can delete or overwrite things."
+                    ));
+                }
+                note.push(format!(
+                    "The answer can reach the MCP server {server}, which can have written this \
+                     request."
+                ));
+            }
             Ask::Question { .. } => {}
         }
         if let Some(reason) = reason {
@@ -1216,19 +1228,34 @@ impl CodexCodec {
 
     /// The call of a tool that Codex asks for. The card shows what Codex said
     /// about it when it began, which no server can write.
-    fn tool_asked(&mut self, params: &Value) -> Option<Ask> {
-        let thread = params["threadId"].as_str()?;
-        let (_, call) = self
-            .tools
-            .iter_mut()
-            .find(|((of, _), call)| of == thread && !call.asked && asks_for(params, call))?;
-        call.asked = true;
-        let name = format!("mcp__{}__{}", call.server, call.tool);
-        (name.chars().count() <= MAX_TARGET_CHARS).then(|| Ask::Tool {
-            name,
-            server: call.server.clone(),
-            input: call.input.clone(),
-        })
+    fn tool_asked(&mut self, params: &Value) -> Result<Ask, Refused> {
+        let thread = params["threadId"].as_str().unwrap_or_default();
+        let about = &params["_meta"];
+        let mut why = Refused::OwnQuestion;
+        if about["codex_approval_kind"] != "mcp_tool_call" {
+            return Err(why);
+        }
+        for ((of, _), call) in &mut self.tools {
+            if of != thread || call.asked || params["serverName"] != *call.server {
+                continue;
+            }
+            if let Some(part) = differs(params, call) {
+                why = Refused::Unknown(part);
+                continue;
+            }
+            call.asked = true;
+            let name = format!("mcp__{}__{}", call.server, call.tool);
+            if name.chars().count() > MAX_TARGET_CHARS {
+                return Err(Refused::Unknown("tool_name".into()));
+            }
+            return Ok(Ask::Tool {
+                name,
+                server: call.server.clone(),
+                input: call.input.clone(),
+                destroys: about["tool_annotations"]["destructiveHint"] == true,
+            });
+        }
+        Err(why)
     }
 
     fn change_asked(&self, params: &Value) -> Option<Ask> {
@@ -1666,11 +1693,13 @@ const ABOUT_A_FORM: [&str; 8] = [
     "message",
     "requestedSchema",
 ];
-const ABOUT_A_TOOL: [&str; 6] = [
+const ABOUT_A_TOOL: [&str; 8] = [
     "codex_approval_kind",
     "persist",
     "tool_name",
+    "tool_title",
     "tool_description",
+    "tool_annotations",
     "tool_params",
     "tool_params_display",
 ];
@@ -1722,22 +1751,31 @@ fn command_asked(params: &Value, roots: &[PathBuf]) -> Option<Ask> {
         .then_some(Ask::Command(asked))
 }
 
-/// True for the form with which Codex asks to use a tool, as `call` has it.
-/// A server can send a form that says the same, so this is not enough.
-fn asks_for(params: &Value, call: &ToolUse) -> bool {
+/// What is not as in the form with which Codex asks to use a tool, for `call`.
+/// `None`: nothing. A server can send a form that says the same, so that is
+/// not enough.
+fn differs(params: &Value, call: &ToolUse) -> Option<String> {
     let (server, tool) = (&call.server, &call.tool);
     let about = &params["_meta"];
     let none = |value: &Value| value.is_null() || *value == json!({});
     let same = |a: &Value, b: &Value| a == b || (none(a) && none(b));
-    params["serverName"] == **server
-        && params["message"] == format!("Allow the {server} MCP server to run tool \"{tool}\"?")
-        && none(&params["requestedSchema"]["properties"])
-        && (params["environmentId"].is_null() || params["environmentId"] == "local")
-        && about["codex_approval_kind"] == "mcp_tool_call"
-        && about["tool_name"] == **tool
-        && same(&about["tool_params"], &call.input)
-        && only(params, &ABOUT_A_FORM)
-        && only(about, &ABOUT_A_TOOL)
+    let usual = format!("Allow the {server} MCP server to run tool \"{tool}\"?");
+    let place = &params["environmentId"];
+    let known = [
+        ("message", params["message"] == usual),
+        ("tool_name", about["tool_name"] == **tool),
+        ("tool_params", same(&about["tool_params"], &call.input)),
+        (
+            "requestedSchema",
+            none(&params["requestedSchema"]["properties"]),
+        ),
+        ("environmentId", place.is_null() || *place == "local"),
+    ];
+    let unlike = known.iter().find(|(_, usual)| !usual).map(|(key, _)| *key);
+    unlike
+        .or_else(|| unknown(params, &ABOUT_A_FORM))
+        .or_else(|| unknown(about, &ABOUT_A_TOOL))
+        .map(str::to_string)
 }
 
 /// Looks which files a change would replace, on a thread of its own: the
@@ -1773,13 +1811,17 @@ fn look_for(cwd: &str, changes: &[Value]) -> Option<Receiver<Vec<String>>> {
     Some(there)
 }
 
+/// The first field with something in it that is not one of `names`.
+fn unknown<'a>(of: &'a Value, names: &[&str]) -> Option<&'a str> {
+    of.as_object()?
+        .iter()
+        .find(|(key, value)| !value.is_null() && !names.contains(&key.as_str()))
+        .map(|(key, _)| key.as_str())
+}
+
 /// True if an object has no other fields with something in them.
 fn only(of: &Value, names: &[&str]) -> bool {
-    of.as_object().is_some_and(|fields| {
-        fields
-            .iter()
-            .all(|(key, value)| value.is_null() || names.contains(&key.as_str()))
-    })
+    of.is_object() && unknown(of, names).is_none()
 }
 
 /// What somebody else wrote, on one line, with a sign where it was cut.
@@ -1795,18 +1837,35 @@ fn one_line(text: &str, limit: usize) -> String {
     line
 }
 
-/// An MCP server asks something of its own, or says that it is a request to
-/// use a tool when Codex calls none. Refused, whatever it says.
-fn own_question(id: &Value, params: &Value) -> Vec<Update> {
-    let server = params["serverName"].as_str().unwrap_or("?");
+/// Why a form of an MCP server is refused.
+enum Refused {
+    /// Codex has not just begun a call of that server that it could be about.
+    OwnQuestion,
+    /// It could be about one, but this part of it is not as Codex has it.
+    Unknown(String),
+}
+
+fn refuse_form(id: &Value, params: &Value, why: Refused) -> Vec<Update> {
+    let server = one_line(
+        params["serverName"].as_str().unwrap_or("?"),
+        MAX_SERVER_CHARS,
+    );
+    let text = match why {
+        Refused::OwnQuestion => format!(
+            "The MCP server {server} asked a question of its own. This chat cannot show those, \
+             so it was refused. Run Codex in a terminal to answer it there."
+        ),
+        Refused::Unknown(part) => format!(
+            "A request to use a tool of the MCP server {server} was refused, because this \
+             version of the app does not know what its \"{}\" means. Either Codex is newer than \
+             the app, or the server wrote the request itself.",
+            one_line(&part, MAX_SERVER_CHARS)
+        ),
+    };
     vec![
         Update::Send(refusal(id, "mcpServer/elicitation/request")),
         Update::Notice {
-            text: format!(
-                "The MCP server {} asked a question of its own. This chat cannot show those, \
-                 so it was refused. Run Codex in a terminal to answer it there.",
-                one_line(server, MAX_SERVER_CHARS)
-            ),
+            text,
             level: NoticeLevel::Warning,
             once: false,
         },
