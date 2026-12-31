@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use workspace_protocol::agents::{PermissionDecision, ToolKind, ToolStatus};
+use workspace_protocol::agents::{ChatMode, PermissionDecision, ToolKind, ToolStatus};
 
 use super::{ChatAdapter, ChatCodec, ToolCall, Update};
 
@@ -38,6 +38,27 @@ const MAX_TARGET_CHARS: usize = 2000;
 const MAX_ERROR_CHARS: usize = 2000;
 
 pub struct ClaudeAdapter;
+
+/// The CLI's name for a mode.
+fn mode_name(mode: ChatMode) -> &'static str {
+    match mode {
+        ChatMode::Auto => "auto",
+        ChatMode::Ask => "default",
+        ChatMode::AcceptEdits => "acceptEdits",
+        ChatMode::Plan => "plan",
+    }
+}
+
+/// The mode the CLI names. `None` for one this app does not offer.
+fn mode_named(name: &str) -> Option<ChatMode> {
+    match name {
+        "auto" => Some(ChatMode::Auto),
+        "default" | "manual" => Some(ChatMode::Ask),
+        "acceptEdits" => Some(ChatMode::AcceptEdits),
+        "plan" => Some(ChatMode::Plan),
+        _ => None,
+    }
+}
 
 impl ChatAdapter for ClaudeAdapter {
     fn args(&self) -> Vec<String> {
@@ -65,6 +86,14 @@ impl ChatAdapter for ClaudeAdapter {
         Some(vec!["--resume".to_string(), session_id.to_string()])
     }
 
+    fn default_mode(&self) -> Option<ChatMode> {
+        Some(ChatMode::Auto)
+    }
+
+    fn mode_args(&self, mode: ChatMode) -> Vec<String> {
+        vec!["--permission-mode".to_string(), mode_name(mode).to_string()]
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         Box::new(ClaudeCodec::new(worktree))
     }
@@ -85,6 +114,9 @@ pub struct ClaudeCodec {
     interrupts: u64,
     /// The conversation's id as last reported.
     session: Option<String>,
+    mode_requests: u64,
+    /// The mode the CLI last said it is in.
+    mode: Option<ChatMode>,
 }
 
 impl ClaudeCodec {
@@ -104,6 +136,8 @@ impl ClaudeCodec {
             permission_inputs: HashMap::new(),
             interrupts: 0,
             session: None,
+            mode_requests: 0,
+            mode: None,
         }
     }
 
@@ -115,6 +149,29 @@ impl ClaudeCodec {
         if self.session.as_deref() != Some(id) {
             self.session = Some(id.to_string());
             updates.push(Update::ProviderSession(id.to_string()));
+        }
+    }
+
+    /// Reports the mode a `system` line says the CLI is in.
+    fn note_mode(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let Some(mode) = message["permissionMode"].as_str().and_then(mode_named) else {
+            return;
+        };
+        self.mode = Some(mode);
+        updates.push(Update::Mode(mode));
+    }
+
+    /// The CLI refused a change of mode we asked for: the mode is still the
+    /// one it last named.
+    fn on_control_response(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let response = &message["response"];
+        let ours = response["request_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("mode-"));
+        if ours && response["subtype"] == "error" {
+            if let Some(mode) = self.mode {
+                updates.push(Update::Mode(mode));
+            }
         }
     }
 
@@ -323,7 +380,9 @@ impl ClaudeCodec {
                 if let Some(model) = message["model"].as_str() {
                     updates.push(Update::Model(model.to_string()));
                 }
+                self.note_mode(message, updates);
             }
+            Some("status") => self.note_mode(message, updates),
             Some("task_notification") => {
                 let Some(id) = message["tool_use_id"].as_str() else {
                     return;
@@ -420,6 +479,7 @@ impl ChatCodec for ClaudeCodec {
             "user" => self.on_user(&message, &mut updates),
             "system" => self.on_system(&message, &mut updates),
             "control_request" => self.on_control_request(&message, &mut updates),
+            "control_response" => self.on_control_response(&message, &mut updates),
             "control_cancel_request" => {
                 if let Some(request_id) = message["request_id"].as_str() {
                     self.permission_inputs.remove(request_id);
@@ -451,6 +511,18 @@ impl ChatCodec for ClaudeCodec {
                 "type": "control_request",
                 "request_id": format!("interrupt-{}", self.interrupts),
                 "request": { "subtype": "interrupt" },
+            })
+            .to_string(),
+        )
+    }
+
+    fn set_mode(&mut self, mode: ChatMode) -> Option<String> {
+        self.mode_requests += 1;
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": format!("mode-{}", self.mode_requests),
+                "request": { "subtype": "set_permission_mode", "mode": mode_name(mode) },
             })
             .to_string(),
         )
@@ -565,6 +637,68 @@ mod tests {
         assert!(args.contains(&"--include-partial-messages".to_string()));
         // Nothing here may switch permission prompts off.
         assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
+    }
+
+    #[test]
+    fn a_chat_starts_in_auto_mode_and_no_mode_skips_every_check() {
+        assert_eq!(ClaudeAdapter.default_mode(), Some(ChatMode::Auto));
+        assert_eq!(
+            ClaudeAdapter.mode_args(ChatMode::Auto),
+            ["--permission-mode", "auto"]
+        );
+        for mode in [
+            ChatMode::Auto,
+            ChatMode::Ask,
+            ChatMode::AcceptEdits,
+            ChatMode::Plan,
+        ] {
+            let name = mode_name(mode);
+            assert!(!name.to_lowercase().contains("bypass"), "{name}");
+            assert_eq!(mode_named(name), Some(mode));
+        }
+        assert_eq!(mode_named("bypassPermissions"), None);
+    }
+
+    #[test]
+    fn a_mode_change_is_asked_for_and_the_cli_has_the_last_word() {
+        let mut codec = codec();
+        let line: Value = serde_json::from_str(&codec.set_mode(ChatMode::Ask).unwrap()).unwrap();
+        assert_eq!(line["type"], "control_request");
+        assert_eq!(line["request_id"], "mode-1");
+        assert_eq!(line["request"]["subtype"], "set_permission_mode");
+        assert_eq!(line["request"]["mode"], "default");
+
+        let status = json!({ "type": "system", "subtype": "status", "status": null,
+            "permissionMode": "plan" });
+        assert_eq!(
+            decode(&mut codec, status),
+            vec![Update::Mode(ChatMode::Plan)]
+        );
+        let init = json!({ "type": "system", "subtype": "init", "permissionMode": "acceptEdits" });
+        assert_eq!(
+            decode(&mut codec, init),
+            vec![Update::Mode(ChatMode::AcceptEdits)]
+        );
+        // A mode this app does not offer, and a status line about something else.
+        let other = json!({ "type": "system", "subtype": "status",
+            "permissionMode": "bypassPermissions" });
+        assert_eq!(decode(&mut codec, other), vec![]);
+        let compacting = json!({ "type": "system", "subtype": "status", "status": "compacting" });
+        assert_eq!(decode(&mut codec, compacting), vec![]);
+
+        // Refused: the mode is still the one the CLI last named.
+        let refused = json!({ "type": "control_response", "response": {
+            "subtype": "error", "request_id": "mode-1", "error": "not available" } });
+        assert_eq!(
+            decode(&mut codec, refused),
+            vec![Update::Mode(ChatMode::AcceptEdits)]
+        );
+        let fine = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": "mode-1", "response": { "mode": "default" } } });
+        assert_eq!(decode(&mut codec, fine), vec![]);
+        let not_ours = json!({ "type": "control_response", "response": {
+            "subtype": "error", "request_id": "interrupt-1", "error": "no turn" } });
+        assert_eq!(decode(&mut codec, not_ours), vec![]);
     }
 
     #[test]

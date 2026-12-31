@@ -8,7 +8,7 @@ import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData } from "./agentData";
-import type { ChatItem, ChatSession, ChatTranscript } from "./chat";
+import type { ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import tabKind from "./tab";
 import type { Provider, Session } from "./types";
 
@@ -172,6 +172,11 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     if (!transcript) throw new DaemonError(404, "not_found", "no such chat");
     if (!rest) return transcript;
     if (rest === "/messages") return said("u-next", body?.text ?? "");
+    if (rest === "/mode") {
+      const session = { ...transcript.session, mode: body?.mode as ChatMode };
+      daemon.chats.set(id, { ...transcript, session });
+      return session;
+    }
     return undefined;
   }
   throw new Error(`unexpected request: ${method} ${path}`);
@@ -506,6 +511,67 @@ describe("a running chat", () => {
 
     await waitFor(() => expect(onlyTab().ref).toBe("new2"));
     expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
+  });
+});
+
+describe("the mode", () => {
+  const mode = () => screen.getByRole("button", { name: /^Mode: / });
+
+  it("is auto for a new chat, and the first message starts the chat in the mode picked", async () => {
+    const user = userEvent.setup();
+    await show();
+
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    // Shift+Tab in the text bar goes on to the next one.
+    await user.type(box(), "{Shift>}{Tab}{/Shift}");
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    expect(box()).toHaveFocus();
+
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { mode: "accept_edits" },
+    });
+  });
+
+  it("starts a chat in auto when nothing was picked", async () => {
+    const user = userEvent.setup();
+    await show();
+
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { mode: "auto" } });
+  });
+
+  it("of a running chat is the daemon's, changes there, and follows what the agent says", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle", mode: "plan" }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: Plan"));
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Auto");
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "auto" },
+    });
+
+    // The agent left the mode by itself.
+    emit("session", chat({ status: "idle", mode: "ask", seq: 2 }));
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+  });
+
+  it("is not offered for a running chat that has none", async () => {
+    hold({ session: chat({ status: "idle" }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+
+    await screen.findByRole("textbox", { name: "Message" });
+    await waitFor(() => expect(calls("GET", "/api/agents/chats/c1")).not.toHaveLength(0));
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: /^Mode: / })).toBeNull();
   });
 });
 

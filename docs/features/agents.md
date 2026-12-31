@@ -204,11 +204,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, title? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, title?, mode? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
+| `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -230,6 +231,18 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   Answers `404 not_found` when the request is not pending: already answered
   (in another window, say), withdrawn by the agent, or unknown. Allow means
   "this one call": there is no "always allow" here.
+- `mode` says how much the agent does without asking: `"auto"` (the default:
+  it acts by itself, and the provider's own safety check stops what looks
+  risky, so routine commands are not asked about), `"ask"` (edits and commands
+  are asked about), `"accept_edits"` (file edits are made, the rest is asked
+  about) or `"plan"` (it reads and plans and changes nothing). There is no
+  mode that skips every check. `POST /mode` works in the middle of a turn and
+  holds from the agent's next action; it answers `400 invalid` once the
+  session has ended. The session shows the new mode at once; if the agent
+  refuses the change, or changes mode by itself (leaving plan mode), a
+  `session` event says which mode it is really in. For Claude Code this is
+  `--permission-mode` at the start and a `set_permission_mode` control request
+  afterwards. A restored chat is started again in the mode it was in.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
@@ -296,6 +309,7 @@ chat was last saved:
       running,         // the agent's process is alive and can take a message
       model,           // e.g. "claude-fable-5-2"; null until the agent says
       cost_usd,        // total so far, as the agent reports it; null if unknown
+      mode,            // "auto" | "ask" | "accept_edits" | "plan"; null if the provider has no modes
       pending,         // PendingPermission[]: unanswered requests, oldest first
       subagents,       // SubagentSummary[]: every sub-agent started, oldest first
       spawned,         // string[]: paths of the worktrees this agent created
