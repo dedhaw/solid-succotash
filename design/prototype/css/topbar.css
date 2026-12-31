@@ -1,0 +1,117 @@
+/* Top bar and window-level overlays. Prefix tb-. */
+
+/* ---------- bar ---------- */
+.tb-bar { display: flex; align-items: center; padding: 0 14px; user-select: none; }
+.tb-left { position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; }
+.tb-lights { display: flex; gap: 8px; }
+.tb-lights span { width: 12px; height: 12px; border-radius: 50%; background: var(--border-strong); }
+.tb-right { position: relative; z-index: 1; display: flex; align-items: center; gap: 4px; margin-left: auto; margin-right: 4px; }
+.tb-anchor { position: relative; display: flex; }
+
+/* things that exist only while a repo is open: fade and slide in */
+.tb-repo-only { opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity var(--med) var(--ease), transform var(--med) var(--ease), visibility 0s linear var(--med); }
+.tb-has-repo .tb-repo-only { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.tb-bar .ws-iconbtn { color: var(--faint); }
+.tb-bar .ws-iconbtn:hover, .tb-bar .ws-iconbtn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+
+/* ---------- centre: label <-> switcher ---------- */
+.tb-centre { position: absolute; left: 0; right: 0; top: 0; height: 40px; display: grid; place-items: center; pointer-events: none; }
+.tb-centre > * { grid-area: 1 / 1; }
+.tb-label { color: var(--faint); font-size: 12px; font-weight: 500; transition: opacity var(--med) var(--ease), transform var(--med) var(--ease); }
+.tb-has-repo .tb-label { opacity: 0; transform: translateY(-8px); }
+.tb-switch-wrap { justify-content: center; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity var(--med) var(--ease), transform var(--med) var(--ease), visibility 0s linear var(--med); }
+.tb-has-repo .tb-switch-wrap { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; pointer-events: auto; }
+.tb-switch { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: 500 12.5px var(--sans); transition: background-color var(--fast) ease, transform var(--fast) ease; }
+.tb-switch svg { color: var(--faint); }
+.tb-switch:hover, .tb-switch[aria-expanded="true"] { background: var(--hover); }
+.tb-switch:active { transform: translateY(1px); }
+
+/* " / branch" hangs to the right of the switcher (which stays centred) while the sidebar is closed */
+.tb-branch { position: absolute; left: 100%; top: 1px; display: flex; align-items: center; gap: 7px; height: 26px; padding-left: 1px; font-size: 12px; white-space: nowrap; pointer-events: none;
+  opacity: 0; visibility: hidden; transform: translateX(-8px); transition: opacity var(--med) var(--ease), transform var(--med) var(--ease), visibility 0s linear var(--med); }
+.tb-branch.tb-on { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.tb-branch-slash { color: var(--dim); }
+.tb-branch-name { color: var(--accent); transition: opacity 150ms ease, transform 150ms ease; }
+.tb-branch-name.tb-swap { opacity: 0; transform: translateY(3px); }
+
+/* ---------- menus (kept in the DOM, opened with .tb-open) ---------- */
+.tb-menu { top: 32px; z-index: 6; animation: none; opacity: 0; visibility: hidden; transform: translateY(-6px) scale(0.97); pointer-events: none;
+  transition: opacity var(--fast) var(--ease), transform var(--fast) var(--ease), visibility 0s linear var(--fast); }
+.tb-menu.tb-open { opacity: 1; visibility: visible; transform: none; pointer-events: auto; transition-delay: 0s; }
+.tb-divider { height: 1px; margin: 6px 4px; background: var(--border); }
+.tb-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 8px 8px; }
+.tb-pop-title { font-weight: 600; }
+
+/* repo menu */
+.tb-repo-menu { left: 50%; width: 264px; margin-left: -132px; }
+.tb-repo-item { height: auto; padding: 7px 10px; }
+.tb-repo-text { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 1px; }
+.tb-repo-name { color: var(--text); font-weight: 500; }
+.tb-repo-path { overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.tb-check { display: grid; place-items: center; width: 14px; color: var(--accent); }
+
+/* layout menu */
+.tb-layout-menu { right: -34px; min-width: 0; padding: 8px; border-radius: 16px; transform-origin: top right; }
+.tb-layout-name { color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+.tb-tiles { display: grid; grid-template-columns: repeat(4, auto); gap: 4px; }
+.tb-tile { display: grid; place-items: center; padding: 9px 10px; border: 0; border-radius: 10px; background: none; color: var(--dim); transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) ease; }
+.tb-tile:hover { background: var(--hover); color: var(--muted); }
+.tb-tile:active { transform: scale(0.95); }
+.tb-tile[aria-checked="true"] { background: var(--hover); color: var(--accent); }
+.tb-diagram { position: relative; display: block; width: 44px; height: 30px; }
+.tb-diagram span { position: absolute; border-radius: 3.5px; background: currentColor; opacity: 0.85; }
+
+/* ---------- bell ---------- */
+.tb-bell { position: relative; }
+.tb-bell-icon { display: grid; place-items: center; transform-origin: 50% 15%; }
+.tb-bell-icon.tb-shake { animation: tb-shake 520ms var(--ease-in-out); }
+@keyframes tb-shake { 20% { transform: rotate(-16deg); } 40% { transform: rotate(13deg); } 60% { transform: rotate(-8deg); } 80% { transform: rotate(4deg); } }
+.tb-badge { position: absolute; top: -3px; right: -4px; display: grid; place-items: center; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--warn); color: var(--accent-ink); font-size: 10px; font-weight: 700; line-height: 1; box-shadow: 0 0 0 2px var(--sunken);
+  opacity: 0; transform: scale(0.3); transition: opacity var(--fast) ease, transform var(--med) cubic-bezier(0.3, 1.6, 0.5, 1); }
+.tb-badge.tb-on { opacity: 1; transform: none; }
+
+/* attention popover */
+.tb-attn-menu { right: -4px; top: 34px; width: 320px; padding: 8px; border-radius: 16px; transform-origin: top right; }
+.tb-attn-count { color: var(--faint); font-size: 11.5px; }
+.tb-attn-menu.tb-empty .tb-pop-head { display: none; }
+.tb-attn-empty { display: none; padding: 8px; color: var(--muted); animation: ws-fade var(--med) var(--ease); }
+.tb-attn-menu.tb-empty .tb-attn-empty { display: block; }
+.tb-attn-list { display: flex; flex-direction: column; }
+.tb-attn-item { display: flex; flex-direction: column; flex: none; margin-bottom: 4px; border-radius: 10px; background: var(--hover); overflow: hidden; animation: ws-rise var(--med) var(--ease);
+  transition: height var(--med) var(--ease), margin var(--med) var(--ease), opacity var(--fast) ease, transform var(--med) var(--ease); }
+.tb-attn-item:last-child { margin-bottom: 0; }
+.tb-attn-item.tb-leaving { height: 0 !important; margin-bottom: 0; opacity: 0; transform: translateX(12px); }
+.tb-attn-body { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px 10px 8px; border: 0; background: none; text-align: left; transition: background-color var(--fast) ease; }
+.tb-attn-body:hover { background: var(--active); }
+.tb-attn-dot { flex: none; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--warn); }
+.tb-attn-text { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 2px; }
+.tb-attn-branch { overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.tb-attn-title { color: var(--text); font-size: 12.5px; font-weight: 600; }
+.tb-attn-cmd { overflow: hidden; color: var(--accent); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.tb-attn-actions { display: flex; gap: 6px; padding: 0 10px 10px 27px; }
+
+/* ---------- flat buttons ---------- */
+.tb-btn { height: 26px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--active); color: var(--text-soft); font: 500 12px var(--sans); transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) ease, filter var(--fast) ease; }
+.tb-btn:hover { background: var(--border-strong); color: var(--text); }
+.tb-btn:active { transform: translateY(1px); }
+.tb-btn-primary { background: var(--accent); color: var(--accent-ink); }
+.tb-btn-primary:hover { background: var(--accent); color: var(--accent-ink); filter: brightness(1.08); }
+.tb-btn-danger { background: var(--danger); color: #2a0f0b; font-weight: 600; }
+.tb-btn-danger:hover { background: var(--danger); color: #2a0f0b; filter: brightness(1.1); }
+.tb-btn-lg { height: 32px; padding: 0 14px; border-radius: 10px; font-size: 12.5px; }
+
+/* ---------- toasts ---------- */
+#overlays > .tb-toasts { position: absolute; left: 0; right: 0; bottom: 84px; display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.tb-toast { flex: none; padding-top: 8px; transition: height var(--med) var(--ease), padding var(--med) var(--ease), opacity var(--fast) ease, transform var(--med) var(--ease); animation: tb-toast-in var(--med) var(--ease); }
+.tb-toast-in { display: block; max-width: 560px; padding: 9px 14px; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); box-shadow: 0 14px 32px rgba(5, 4, 3, 0.55); color: var(--text-soft); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto; }
+.tb-toast.tb-leaving { height: 0 !important; padding-top: 0; opacity: 0; transform: translateY(10px) scale(0.97); }
+@keyframes tb-toast-in { from { opacity: 0; transform: translateY(14px) scale(0.97); } }
+
+/* ---------- confirm modal ---------- */
+#overlays > .tb-scrim { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5, 4, 3, 0.62); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--med) var(--ease), visibility 0s linear var(--med); }
+#overlays > .tb-scrim.tb-open { opacity: 1; visibility: visible; pointer-events: auto; transition-delay: 0s; }
+.tb-modal { width: 400px; max-width: calc(100% - 48px); padding: 20px; border: 1px solid var(--border); border-radius: 18px; background: var(--raised); box-shadow: 0 28px 70px rgba(5, 4, 3, 0.7); transform: translateY(10px) scale(0.96); opacity: 0; transition: transform var(--med) var(--ease), opacity var(--fast) ease; }
+.tb-scrim.tb-open .tb-modal { transform: none; opacity: 1; }
+.tb-modal-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.tb-modal-body { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.tb-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
