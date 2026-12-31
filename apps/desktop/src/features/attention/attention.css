@@ -64,6 +64,19 @@
   transform: none;
 }
 
+/* Nobody waits, but something finished that nobody has looked at. */
+.at-news {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--bg-sunken);
+  pointer-events: none;
+}
+
 /* The digit pops again each time the count changes. */
 .at-badge-digit {
   display: block;
@@ -200,6 +213,14 @@
   margin-top: 5px;
   border-radius: 50%;
   background: var(--warn);
+}
+
+.at-dot[data-finished="done"] {
+  background: var(--ok);
+}
+
+.at-dot[data-finished="failed"] {
+  background: var(--danger);
 }
 
 .at-text {

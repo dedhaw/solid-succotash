@@ -1344,7 +1344,11 @@ impl CodexCodec {
             |text: &str, limit: usize| head(text, if whole { MAX_WHOLE_BYTES } else { limit });
         let json = |text: &str| {
             let (text, truncated) = cut(text, MAX_JSON_BYTES);
-            Some(PermissionDetail::Json { text, truncated })
+            Some(PermissionDetail::Json {
+                text,
+                truncated,
+                notes: vec![],
+            })
         };
         match ask {
             Ask::Command(asked) => {
@@ -1353,7 +1357,11 @@ impl CodexCodec {
                     return json(&serde_json::to_string_pretty(asked).unwrap_or_default());
                 };
                 let (text, truncated) = cut(command, MAX_COMMAND_BYTES);
-                Some(PermissionDetail::Command { text, truncated })
+                Some(PermissionDetail::Command {
+                    text,
+                    truncated,
+                    notes: vec![],
+                })
             }
             Ask::Files { changes, .. } => {
                 if let [change] = changes.as_slice() {
@@ -1365,6 +1373,7 @@ impl CodexCodec {
                             path,
                             text,
                             truncated,
+                            notes: vec![],
                         });
                     }
                     if let Some(all) = file_change(change).filter(|_| only_hunks(change)) {
@@ -1373,6 +1382,7 @@ impl CodexCodec {
                             path,
                             hunks,
                             truncated,
+                            notes: vec![],
                         });
                     }
                 }

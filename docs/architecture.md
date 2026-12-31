@@ -121,6 +121,7 @@ unchanged.
 | `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list (a branch switch, a lock, a worktree shown or hidden, a change to a workspace: `POST /api/workspaces/move`, `PATCH /api/workspaces/{id}`, a worktree joining or leaving one) |
 | `worktrees` | `listed` | `{ repo, repo_id, worktrees }`: every worktree path of a repository, shown or not, at the daemon's first look at it (at start, and when it is registered). For reconciling remembered paths: what went away meanwhile got no `removed` |
 | `worktrees` | `copied` | `{ repo, repo_id, path, copied, skipped, skipped_total, error }`: ignored files were copied into a new worktree, or could not be (see [features/worktrees.md](features/worktrees.md)) |
+| `worktrees` | `setup` | `{ repo, repo_id, path, setup }`: how a worktree's setup command stands changed: it waits for approval, runs, ended or failed |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `connection` | `lagged` | `{ missed }`. Sent by the daemon to one client, in place of the `missed` events that client was too slow to receive (the bus keeps 1024): read again whatever is shown |
