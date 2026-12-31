@@ -136,7 +136,7 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
 | `Mod+Shift+A` | New agent (a terminal agent, from Settings → Terminal agents) | agents |
-| `Mod+Shift+J` | Go to the next agent that needs you: approvals and questions first, then what finished and nobody has looked at, round and round, in every open repository | attention |
+| `Mod+Shift+J` | Go to the next agent that needs you: approvals and questions first, those of agents in a terminal too, then what finished and nobody has looked at, round and round, in every open repository | attention |
 | `Mod+Shift+M` | Change agent mode (while an agent chat is focused; `Shift+Tab` in its text bar does the same) | agents |
 | `Mod+T`, ``Ctrl+Shift+` `` (outside a Mac it works from a terminal too) | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |
