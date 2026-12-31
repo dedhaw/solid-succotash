@@ -153,7 +153,7 @@ import {
   writtenPath,
 } from "./messageImages";
 import { Pictures } from "./Pictures";
-import { pullStepText, pullStepTitle } from "./pullStep";
+import { PullStepNote } from "./PullStepNote";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
 import { RewindList } from "./RewindList";
@@ -741,7 +741,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const busy = turn || pendingShown;
   /** The turn is over and a sub-agent goes on; a message can be sent all the same. */
   const stillWorking = !turn && session?.still_working === true;
-  /** A command of the agent's waits for a pull request's checks, or merges one. */
+  /** The agent waits for a pull request's checks, merges one, or monitors one. */
   const pullStep = session?.status === "needs" ? undefined : session?.pull_step;
   /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
   const activity = session?.status === "working" ? session.activity : undefined;
@@ -1792,7 +1792,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /**
    * A row of the slash menu was chosen. `complete` (Tab) writes its name
    * into the text bar for its arguments to follow; otherwise it runs, unless
-   * it cannot do without arguments.
+   * it cannot do without arguments, or offers them and was not typed in full.
    */
   const pickSlash = (command: SlashCommand, complete: boolean, now = false) => {
     // `/rename` starts from the title in use.
@@ -1800,7 +1800,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       typeRename();
       return;
     }
-    if (complete || needsArguments(command)) {
+    const offered = command.offers === true && slash !== command.name;
+    if (complete || offered || needsArguments(command)) {
       setText(`/${command.name} `);
       focusInput();
       return;
@@ -2473,11 +2474,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             {session && stillWorking ? (
               <StillWorking subagents={session.subagents} onStop={stopTurn} />
             ) : null}
-            {pullStep ? (
-              <span className="ag-still ag-pull-step" role="status" title={pullStepTitle(pullStep)}>
-                {pullStepText(pullStep)}
-              </span>
-            ) : null}
+            {pullStep ? <PullStepNote step={pullStep} /> : null}
             {neverAsks ? (
               <span
                 className="ag-never-asks"

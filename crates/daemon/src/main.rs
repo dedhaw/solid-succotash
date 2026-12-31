@@ -73,6 +73,9 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("could not listen on {addr}"))?;
+    // `/monitor-pr` in a chat runs it (ADR-025). First, so that an agent that
+    // is carried on finds it.
+    workspace_core::agents::skills::install_at_start();
     let core = Arc::new(Core::new(&data_dir)?);
     let (token, made) = match token {
         Some(token) => (token, false),

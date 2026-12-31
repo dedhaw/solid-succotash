@@ -62,6 +62,7 @@ const STATUS_WORDS: Record<Workspace["status"], string> = {
 const WAIT_WORDS: Record<NonNullable<Workspace["waits"]>, string> = {
   checks: "waiting on checks",
   merging: "merging",
+  monitoring: "monitoring",
 };
 
 /** "2m", "1h 5m"; nothing under a minute. */

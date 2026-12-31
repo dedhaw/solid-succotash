@@ -22,6 +22,8 @@ fn workspaced(home: &Path) -> Command {
         "WORKSPACE_TOKEN",
         "WORKSPACE_DATA_DIR",
         "XDG_DATA_HOME",
+        // It writes a skill there: with this one, into the real folder.
+        "CLAUDE_CONFIG_DIR",
         "RUST_LOG",
     ] {
         command.env_remove(name);
@@ -360,6 +362,22 @@ fn it_serves_with_a_token_from_the_environment_and_state_in_the_home_directory()
 /// Whatever runs in a terminal could use it from anywhere the daemon can be
 /// reached.
 #[cfg(unix)]
+#[test]
+fn it_installs_its_skill_for_claude_code_in_its_own_home_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let skill = ".claude/skills/monitor-pr/SKILL.md";
+    let none = tmp.path().join("none");
+    std::fs::create_dir(&none).unwrap();
+    drop(Daemon::start(&none, |_| {}));
+    assert!(!none.join(".claude").exists(), "Claude Code is not used");
+
+    let used = tmp.path().join("used");
+    std::fs::create_dir_all(used.join(".claude")).unwrap();
+    drop(Daemon::start(&used, |_| {}));
+    let text = std::fs::read_to_string(used.join(skill)).unwrap();
+    assert!(text.starts_with("---\nname: monitor-pr\n"));
+}
+
 #[test]
 fn what_it_starts_does_not_get_its_token() {
     let home = tempfile::tempdir().unwrap();

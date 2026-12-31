@@ -14,6 +14,7 @@
  */
 import { create } from "zustand";
 import type { ChatSession } from "../../features/agents/chat";
+import { type PullWait, pullWait } from "../../features/agents/pullStep";
 import { type Session, type SpawnedWorktree, sessionState } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
@@ -81,7 +82,7 @@ export interface WorkspaceWorktree {
 }
 
 /** What an agent at work is doing about a pull request, when its commands say. */
-export type PullWait = "checks" | "merging";
+export type { PullWait };
 
 /**
  * A workspace of the open repository: a named group of one or more of its
@@ -949,6 +950,7 @@ function runsOf(workspace: WorkspacePlace): Run[] {
 }
 
 function chatRun(session: ChatSession): Run {
+  const waits = session.pull_step && pullWait(session.pull_step);
   return {
     provider: session.provider,
     started: session.started_at_ms,
@@ -961,7 +963,7 @@ function chatRun(session: ChatSession): Run {
           : (CHAT_STATUS[session.status] ?? "idle"),
     since: chatSince[session.id] ?? session.updated_at_ms,
     unseen: session.unseen === true,
-    ...(session.pull_step ? { waits: session.pull_step.kind } : {}),
+    ...(waits ? { waits } : {}),
   };
 }
 

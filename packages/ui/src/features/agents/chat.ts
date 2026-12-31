@@ -620,7 +620,7 @@ export interface ChatSession {
   still_working?: boolean;
   /**
    * The agent has a command running that waits for a pull request's checks,
-   * or merges one; also after the turn, for a command in the background.
+   * or merges one, or it monitors one (`/monitor-pr`); also after the turn, for a command in the background.
    * Missing otherwise, and on an older daemon.
    */
   pull_step?: PullStep;
@@ -628,9 +628,20 @@ export interface ChatSession {
 
 /** What a chat's agent is doing about a pull request right now. */
 export interface PullStep {
-  kind: "checks" | "merging";
-  /** The pull request's number, when the command names it. */
+  /** `monitoring`: it was asked to with `/monitor-pr`. A newer daemon may send others. */
+  kind: "checks" | "merging" | "monitoring";
+  /** The pull request's number, when it is known. */
   number?: number;
+  /** How its checks stand, while it is monitored and once the daemon has read them. */
+  checks?: PullStepChecks;
+}
+
+/** The checks of a monitored pull request, counted. */
+export interface PullStepChecks {
+  total: number;
+  /** Not finished yet. */
+  pending: number;
+  failed: number;
 }
 
 /** Where a chat was copied from. The source may be gone since. */

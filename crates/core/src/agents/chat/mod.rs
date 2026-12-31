@@ -33,6 +33,7 @@ mod leftovers;
 mod limit;
 mod line_diff;
 mod mcp;
+mod monitor;
 mod plan;
 mod pull_step;
 mod shell;
@@ -56,8 +57,8 @@ use workspace_protocol::agents::{
     ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatSession, ChatStatus,
     ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
     PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
-    QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
-    TranscriptMissing, WorkflowAgentStatus, WorkflowTranscript,
+    PullStepKind, QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind,
+    ToolStatus, TranscriptMissing, WorkflowAgentStatus, WorkflowTranscript,
 };
 
 use super::models::{check_effort, validate_effort, validate_model};
@@ -991,6 +992,8 @@ struct State {
     /// asked for, empty if there was none. For a provider that has to be
     /// asked ([`usage`]).
     turn_ended: Option<String>,
+    /// What the chat was asked to monitor, until that is over.
+    monitor: Option<monitor::Monitor>,
 }
 
 impl Service {
@@ -1079,6 +1082,16 @@ impl Service {
     /// that lists none. Nothing is started to find out.
     pub fn commands(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
         self.commands.get(provider.trim(), worktree)
+    }
+
+    /// Has the checks of the pull requests that chats monitor read with
+    /// `pulls`, for as long as this service lives.
+    pub(super) fn count_checks(&self, pulls: Arc<dyn super::Worktrees>) {
+        tokio::spawn(monitor::keep_counts(
+            Arc::downgrade(&self.keeper),
+            pulls,
+            self.ctx.events.subscribe(),
+        ));
     }
 
     pub(super) fn chats(&self) -> Chats {
@@ -1417,6 +1430,7 @@ impl Service {
                 limit_tries: 0,
                 limit_declined: false,
                 turn_ended: None,
+                monitor: None,
             }),
         });
 
@@ -1583,6 +1597,9 @@ impl Service {
             return Ok(());
         }
         if !state.turn_active {
+            // Whatever still runs, nobody wants it monitored any more.
+            state.monitor = None;
+            state.publish_session();
             let rest = state.codec.interrupt_rest();
             if !rest.is_empty() || !asked {
                 for line in rest {
@@ -2473,10 +2490,7 @@ impl State {
         self.session.status = self.status();
         self.session.still_working =
             self.session.running && !self.turn_active && self.codec.still_works();
-        self.session.pull_step = match self.session.running {
-            true => pull_step::of_items(&self.items),
-            false => None,
-        };
+        self.session.pull_step = self.pull_step_now();
         self.note_unseen();
         let unchanged = self.published.as_ref().is_some_and(|published| {
             // The event counter moves with every delta; that is not news.
@@ -2671,11 +2685,13 @@ impl State {
         });
         self.lineage.said(number, self.first_item);
         self.note_rewindable();
+        self.monitor_from(text);
+        let text = self.sent_for(text);
         // The transcript keeps the user's words; the agent also reads the note.
         let text = match self.note.take() {
             Some(note) if text.is_empty() => note,
             Some(note) => format!("{text}\n\n{note}"),
-            None => text.to_string(),
+            None => text.into_owned(),
         };
         let line = if data.is_empty() {
             self.codec.user_message(&text)
@@ -3259,6 +3275,7 @@ impl State {
                     self.turn_from = None;
                 }
                 self.interrupting = false;
+                self.monitored_turn_ended(ok);
                 self.resting = if interrupted {
                     ChatStatus::Idle
                 } else if ok {
@@ -3569,6 +3586,7 @@ impl State {
         }
         self.turn_active = false;
         self.turn_from = None;
+        self.monitor = None;
         self.owed = 0;
         self.interrupting = false;
         let asleep = std::mem::take(&mut self.falling_asleep);
@@ -3595,6 +3613,7 @@ impl State {
         self.unproven = false;
         self.turn_active = false;
         self.turn_from = None;
+        self.monitor = None;
         self.owed = 0;
         self.interrupting = false;
         self.resting = ChatStatus::Failed;
@@ -3619,6 +3638,11 @@ fn restore(
 ) -> (Arc<Entry>, Option<Resume>) {
     let mut saved = saved;
     let as_saved = saved.session.clone();
+    // Merging may be a part of it: the transcript says.
+    let monitored = as_saved
+        .pull_step
+        .as_ref()
+        .is_some_and(|step| step.kind != PullStepKind::Checks);
     tidy_session(&mut saved.session);
     let tidied = saved.session != as_saved;
     let was = {
@@ -3744,6 +3768,7 @@ fn restore(
         limit_tries: saved.limit_tries,
         limit_declined: false,
         turn_ended: None,
+        monitor: None,
     };
     state.shell.untold = saved.untold;
     state.workflow_dirs = saved.workflow_dirs;
@@ -3773,6 +3798,10 @@ fn restore(
         // Working again from the start: the turn goes on once the agent is up,
         // and until then no other message can be sent.
         state.turn_active = true;
+        if monitored {
+            state.monitor_again();
+            state.session.pull_step = state.pull_step_now();
+        }
     }
     state.session.seq += RESTORE_SEQ_GAP;
     state.session.status = state.status();
@@ -4535,5 +4564,7 @@ mod failure_tests;
 mod fork_tests;
 #[cfg(test)]
 mod limit_tests;
+#[cfg(test)]
+mod monitor_tests;
 #[cfg(test)]
 mod tests;

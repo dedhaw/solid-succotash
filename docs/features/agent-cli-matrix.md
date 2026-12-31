@@ -33,6 +33,7 @@ written; works with that pull request. **no**: broken or missing in the app.
 | Stop leaves nothing running | yes | yes | fixed by #227 and #251 [^server] | fixed by #251 | yes |
 | Message during a turn | daemon refuses it (400); the app's queue was not tested | yes | yes | yes | yes |
 | Slash commands | yes | yes | yes | yes | yes |
+| `/monitor-pr` | the CLI lists the skill the app installs [^monitor]; a run was not tested | not tested | not tested | not tested | not tested |
 | Reads an image | yes | yes | yes | attached; the free model used takes none | yes |
 | Comes back after a daemon restart | yes | yes | yes | yes | yes |
 | The same, started but never used | not tested | fixed by #286 | yes | yes | fixed by #255 |
@@ -124,6 +125,8 @@ session status was right in every row above unless it says otherwise.
     does not say what it waits for.
 [^bg]: Codex keeps a command it had put in the background; its `/stop` ends
     it. That is its own design.
+[^monitor]: Claude Code 2.1.352, asked for its commands with the skill in its
+    folder. A chat of another provider is sent the skill's text instead.
 [^forge]: The real CLI and two test servers, with a stand-in for the model.
 [^web]: The web UI in headless Chrome, with a stand-in for the model.
 [^server]: Seen with a private app server, not with the shared one.

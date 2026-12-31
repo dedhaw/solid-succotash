@@ -76,7 +76,29 @@ pub(super) fn of_command(command: &str) -> Option<PullStep> {
     Some(PullStep {
         kind,
         number: of_pull.or_else(|| words.iter().copied().find_map(from_url)),
+        checks: None,
     })
+}
+
+/// The pull request a person named in what they wrote after a command, and how
+/// `gh` is asked for it: the first word when it is a number (`12`, `#12`),
+/// else the first `#12` or address of a pull request's page anywhere. Never
+/// anything but digits or an `http` address, so never an option of `gh`.
+pub(super) fn named(arguments: &str) -> Option<(u64, String)> {
+    arguments
+        .split_whitespace()
+        .enumerate()
+        .find_map(|(at, word)| {
+            let word = word.trim_matches(|ch: char| "<>()[],.;:!?\"'`".contains(ch));
+            if word.starts_with("https://") || word.starts_with("http://") {
+                let number = from_url(word)?;
+                let (page, _) = word.split_once("/pull/")?;
+                // As far as the number: what follows is a tab of the page.
+                return Some((number, format!("{page}/pull/{number}")));
+            }
+            let number = number(word).filter(|_| at == 0 || word.starts_with('#'))?;
+            Some((number, number.to_string()))
+        })
 }
 
 /// A pull request's number, written as one (`12`, `#12`) or as its page.
@@ -166,6 +188,39 @@ mod tests {
         assert_eq!(number("0"), None);
         assert_eq!(number("12345678901"), None);
         assert_eq!(number("--merge"), None);
+    }
+
+    #[test]
+    fn a_person_names_a_pull_request_by_number_or_address() {
+        for (arguments, number, pull) in [
+            ("12", 12, "12"),
+            ("#12", 12, "12"),
+            (" #7, and merge it", 7, "7"),
+            ("the one of 3 days ago, #8.", 8, "8"),
+            (
+                "https://github.com/o/r/pull/45/files?w=1#diff",
+                45,
+                "https://github.com/o/r/pull/45",
+            ),
+            (
+                "watch <https://github.com/o/r/pull/45>",
+                45,
+                "https://github.com/o/r/pull/45",
+            ),
+        ] {
+            assert_eq!(named(arguments), Some((number, pull.into())), "{arguments}");
+        }
+        for arguments in [
+            "",
+            "and merge",
+            "mine, with 3 failures",
+            "--repo o/r",
+            "-12",
+            "$(touch x)",
+            "https://github.com/o/r",
+        ] {
+            assert_eq!(named(arguments), None, "{arguments}");
+        }
     }
 
     #[test]

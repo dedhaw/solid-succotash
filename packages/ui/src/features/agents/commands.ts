@@ -4,7 +4,9 @@
  *
  * Most are the provider's own. The daemon lists them (`fetchChatCommands`)
  * and the message is sent as it stands: the provider's CLI runs it. A few are
- * the app's (`APP_COMMANDS`): they act on the tab and are never sent.
+ * the app's (`APP_COMMANDS`): they act on the tab and are never sent. Those
+ * the daemon knows for every provider (`SENT_COMMANDS`) are sent like the
+ * provider's own, and are listed without asking the CLI.
  *
  *     const all = slashCommands(listed);
  *     const query = slashQuery(text);            // "co" for "/co"; null for "fix /co"
@@ -43,6 +45,11 @@ export interface SlashCommand extends ChatCommand {
    * it from the list before a letter of its name is typed.
    */
   discards?: true;
+  /**
+   * Its arguments are optional and worth a thought: choosing it before its
+   * name is typed in full writes it into the text bar, to add to or send.
+   */
+  offers?: true;
 }
 
 /** Commands the app runs itself. They win over a provider's of the same name. */
@@ -147,7 +154,23 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
 ];
 
 /**
- * The app's commands, then the provider's that the app does not have.
+ * Commands sent to the agent as any message is, which work with every
+ * provider: the daemon sees to it. Listed also before the CLI has listed its
+ * own, in place of its own of the same name (the skill the app installs).
+ */
+export const SENT_COMMANDS: readonly SlashCommand[] = [
+  {
+    name: "monitor-pr",
+    description: "Watch a pull request's checks and look into the ones that fail",
+    argument_hint: "[number]",
+    aliases: [],
+    offers: true,
+  },
+];
+
+/**
+ * The app's commands, those sent for every provider, then the provider's
+ * that are not among them.
  * `without`: commands of the app that have nothing to act on in this chat
  * (`effort` for a model without levels, `fork` for a chat that cannot be
  * copied); the provider's own is listed then.
@@ -157,8 +180,9 @@ export function slashCommands(
   without: readonly AppRun[] = [],
 ): SlashCommand[] {
   const apps = APP_COMMANDS.filter((command) => !command.run || !without.includes(command.run));
-  const own = new Set(apps.map((command) => command.name));
-  return [...apps, ...listed.filter((command) => !own.has(command.name))];
+  const first = [...apps, ...SENT_COMMANDS];
+  const own = new Set(first.map((command) => command.name));
+  return [...first, ...listed.filter((command) => !own.has(command.name))];
 }
 
 /**

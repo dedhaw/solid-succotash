@@ -704,6 +704,61 @@ describe("a running chat", () => {
     expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "done");
   });
 
+  it("says that the agent monitors a pull request, and announces only news of its checks", async () => {
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    let seq = 9;
+    const checks = (total: number, pending: number, failed: number) =>
+      act(() => {
+        const pull_step = {
+          kind: "monitoring" as const,
+          number: 532,
+          checks: { total, pending, failed },
+        };
+        emit("session", chat({ status: "done", pull_step, seq: seq++ }));
+      });
+    const note = () => document.querySelector(".ag-pull-step");
+    checks(7, 5, 0);
+    expect(screen.getByText("Monitoring #532 · 5 of 7 checks left")).not.toHaveAttribute("role");
+    const said = note()?.querySelector("[role=status]");
+    expect(said).toHaveTextContent(/^Monitoring #532$/);
+    expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
+    // The tab's tooltip has it too.
+    expect(document.querySelector(".st-tab-title")?.getAttribute("title")).toContain(
+      "Monitoring #532 · 5 of 7 checks left",
+    );
+
+    // One more passed: shown, not announced.
+    checks(7, 4, 0);
+    expect(screen.getByText("Monitoring #532 · 4 of 7 checks left")).toBeInTheDocument();
+    expect(said).toHaveTextContent(/^Monitoring #532$/);
+    expect(note()).not.toHaveAttribute("data-failed");
+
+    checks(7, 3, 1);
+    expect(screen.getByText("Monitoring #532 · 3 of 7 checks left · 1 failed")).toBeInTheDocument();
+    expect(said).toHaveTextContent("Monitoring #532 · 1 failed");
+    expect(note()).toHaveAttribute("data-failed");
+
+    checks(7, 0, 0);
+    expect(said).toHaveTextContent("Monitoring #532 · all 7 checks passed");
+    emit("session", chat({ status: "done", seq }));
+    expect(note()).toBeNull();
+  });
+
+  it("queues /monitor-pr while the agent works, and sends it after the turn", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    await user.type(box(), "/monitor-pr 532{Enter}");
+    expect(box()).toHaveValue("");
+    expect(messages()).toHaveLength(0);
+    const queue = screen.getByRole("list", { name: "Queued messages" });
+    expect(within(queue).getByRole("listitem")).toHaveTextContent("/monitor-pr 532");
+    ends(9);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "/monitor-pr 532" } });
+  });
+
   it("stops with the button, and sends the next message to the same chat", async () => {
     const user = userEvent.setup();
     await show();
@@ -1019,7 +1074,7 @@ describe("slash commands", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
 
     await user.type(box(), "/");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(10));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(11));
     const [path] =
       api.mock.calls.find(([called]) => called.startsWith("/api/agents/commands")) ?? [];
     expect(new URLSearchParams(String(path).split("?")[1]).get("worktree")).toBe(WT);
@@ -1033,6 +1088,7 @@ describe("slash commands", () => {
       "/resume [title]Show this workspace's chats: open, rename or delete one",
       "/rename <title>Give this chat another title",
       "/stopStop the agent's turn",
+      "/monitor-pr [number]Watch a pull request's checks and look into the ones that fail",
       "/compact [instructions]Does compact",
       "/usageDoes usage",
       "/contextDoes context",
@@ -1209,6 +1265,34 @@ describe("slash commands", () => {
     expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
   });
 
+  it.each([
+    ["with a number", "/mon", "532", "/monitor-pr 532"],
+    ["without one", "/mon", "", "/monitor-pr"],
+    ["at once when typed in full", "/monitor-pr", null, "/monitor-pr"],
+  ])("send /monitor-pr %s", async (_, typed, number, text) => {
+    const user = userEvent.setup();
+    // The agent lists the installed skill too: one row all the same.
+    daemon.commands = [command("monitor-pr")];
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+    const sent = () => calls("POST", "/api/agents/chats/c1/messages");
+
+    await user.type(box(), typed);
+    expect(options()).toHaveLength(1);
+    await user.keyboard("{Enter}");
+    if (number !== null) {
+      // Chosen, it is written into the bar, which says what it takes.
+      expect(box()).toHaveValue("/monitor-pr ");
+      expect(screen.getByText("[number]")).toBeInTheDocument();
+      expect(sent()).toHaveLength(0);
+      await user.type(box(), `${number}{Enter}`);
+    }
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]?.[1]).toMatchObject({ body: { text } });
+    expect(box()).toHaveValue("");
+  });
+
   it("can be picked with the pointer, and closed with Escape until the text changes", async () => {
     const user = userEvent.setup();
     daemon.commands = listed;
@@ -1251,6 +1335,7 @@ describe("slash commands", () => {
         "/resume",
         "/rename",
         "/stop",
+        "/monitor-pr",
       ]),
     );
     await user.type(box(), "my-skill now{Enter}");

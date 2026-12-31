@@ -14,6 +14,7 @@ import { AgentLogo } from "./AgentLogo";
 import { AgentView } from "./AgentView";
 import { harnessFor, modelFor, providerName, useAgentData } from "./agentData";
 import { chatTitle } from "./history";
+import { pullStepText } from "./pullStep";
 import { runningModel } from "./runningModel";
 import { sessionState } from "./types";
 
@@ -64,7 +65,7 @@ export function AgentName({
     terminal?.provider ??
     harnessFor(tab.id, { providers, models, picked }, fallback);
   const state = chat?.status ?? (terminal ? sessionState(terminal) : "idle");
-  // After the turn a sub-agent goes on, or a command waits for a pull request's checks.
+  // After the turn a sub-agent goes on, or the agent is not done with a pull request.
   const goesOn =
     (chat?.still_working === true || chat?.pull_step !== undefined) && state !== "needs";
   const status = goesOn ? "working" : state === "failed" ? "done" : state;
@@ -79,6 +80,7 @@ export function AgentName({
   const model = runningModel(models, id, chat, asked);
   /** All of it, for whatever part of the label is cut short. */
   const lines = [title ? `${shown}: ${title}` : shown];
+  if (chat?.pull_step && state !== "needs") lines.push(pullStepText(chat.pull_step));
   if (menu) lines.push(`Model: ${model}`);
   if (worktree) lines.push(`Worktree: ${worktree}`);
   const full = lines.join("\n");

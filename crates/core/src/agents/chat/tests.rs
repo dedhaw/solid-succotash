@@ -30,7 +30,7 @@ pub(super) struct Harness {
     spawner: Arc<FakeSpawner>,
     bus: EventBus,
     events: Receiver<Event>,
-    tmp: Arc<tempfile::TempDir>,
+    pub(super) tmp: Arc<tempfile::TempDir>,
 }
 
 impl Harness {
@@ -40,7 +40,7 @@ impl Harness {
 
     /// A service on the data directory `tmp`, with what an earlier one saved
     /// there. `installed` says whether the provider's CLI can be found.
-    fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
+    pub(super) fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
         Self::with_runner(tmp, installed, |runner| runner)
     }
 
@@ -2752,6 +2752,7 @@ async fn a_chat_says_that_its_agent_waits_for_a_pull_requests_checks() {
         Some(PullStep {
             kind: PullStepKind::Checks,
             number: Some(12),
+            checks: None,
         })
     );
     // The command ended: nothing is waited for any more.
