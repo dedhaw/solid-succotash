@@ -6,7 +6,8 @@ the status line they set up for Claude Code prints, cut into pills. This
 feature runs that command for a worktree and returns its output as text and
 as styled pieces.
 
-This is an API with a TypeScript client. The pills themselves are built on it.
+This is an API with a TypeScript client, and the pills component built on it
+(see [The pills](#the-pills)).
 
 ## What "the user's status line" is
 
@@ -52,6 +53,7 @@ configured command.
 | Logic | `crates/core/src/statusline/` (`mod.rs` runs the command, `settings.rs` finds it, `ansi.rs` parses the output) |
 | HTTP | `crates/daemon/src/routes/statusline.rs` |
 | Client | `apps/desktop/src/features/statusline/api.ts` (mirrors the wire types) |
+| Pills | `apps/desktop/src/features/statusline/StatusPills.tsx` (+ `useStatusLine.ts`, `layout.ts`, `statuspills.css`) |
 
 Nothing is stored or cached. Every call runs the command once.
 
@@ -215,6 +217,59 @@ abort the previous request (`signal`) before sending the next.
 
 From Rust: `core.statusline.run(StatusLineRequest)`.
 
+## The pills
+
+`<StatusPills worktree sessionId? model? extra? />` is the whole feature for a
+view: it fetches, draws and remembers. The agent chat renders it on the text
+bar's line. It ports the prototype's pills (`design/prototype/js/agent.js`,
+`.ag-pill*` in `css/agent.css`); its classes are `sl-`.
+
+- **One pill per line** of output (`pills(status)`), in the script's colours
+  (`cssColor`). Bars are the `━` and `─` the script printed. Where the script
+  left text uncoloured, `━` is drawn in `--ok` and `─` and the separators in
+  `--dim`, as in the design. Hyperlinks are not clickable.
+- **Nothing is rendered** (no element, no words) for `not_configured`,
+  `disabled`, `untrusted`, `failed`, `empty`, or a worktree the daemon
+  refuses. `timed_out` keeps the last good pills (or, without any, what the
+  command printed in time). An unreachable daemon keeps them too.
+- **Fetching** (`useStatusLine.ts`): on mount; when `worktree`, `sessionId`,
+  `model` or `extra` change by value; every `refresh_interval`; on `agents` /
+  `started` and `finished` for the worktree and `connection` / `open`; when
+  the window is focused or shown again. One request at a time, at most one
+  start a second, none while the document is hidden (one is made when it is
+  shown again). A change of worktree aborts the request in flight; a change
+  of the rest lets it finish and asks once more with the newest values. The
+  pills on screen stay until an answer replaces them, and each pill keeps its
+  element across refreshes, so the line does not jump.
+- **Overflow** (`layout.ts`, `fitCount`): every pill is also rendered out of
+  sight at its own width; with those widths and the measured width of the
+  component (a `ResizeObserver`, since the line changes with the sidebar, the
+  tray and the splits) as many pills as fit are drawn and the rest become
+  24px circles carrying the first word of the pill cut to three characters:
+  each by name up to two, beyond that two names and "+N". At least one pill
+  is always drawn; alone and still too wide, it is cut with an ellipsis.
+  Clicking the stack wraps the line to show every pill, with one circle to
+  close it again. A circle's tooltip is the pill's full text.
+- **Reordering**: drag a pill by its six-dot grip; the others slide out of
+  the way (220ms) and it settles on release (180ms). Dropped on the stack it
+  becomes a circle; a named circle dragged out of the stack becomes a pill
+  where it is dropped. With the keyboard: focus a grip, then Left / Right.
+- **What is remembered** (`localStorage`, `workspace.statusPills.v1`, one
+  entry for the whole app): `order`, and `shown`, the most pills to draw
+  before stacking (set by dragging onto or out of the stack; unset means as
+  many as fit). **A pill is identified by its line number** in the status
+  line's output, not by its text: the text changes on every refresh (a
+  percentage, a cost, the model's name), while a script prints its lines in
+  the same order. Lines the order has not seen follow in printed order, and
+  lines that are absent for a while keep their place for when they return.
+- New pills scale and fade in (`sl-pill-in`, the prototype's `ag-pill-in`).
+  Motion stops under `prefers-reduced-motion`.
+
+The component fills the width its parent gives it (`flex: 1; min-width: 0`)
+and has no margin of its own. A host can set `--ag-ring` (the surface behind
+the circles) and `--ag-chip` (a circle's fill), as the prototype's `.ag-root`
+does.
+
 ## Safety
 
 The feature runs a shell command, so what it will run is narrow.
@@ -262,13 +317,25 @@ one-liners as the command.
 - `crates/daemon/tests/statusline.rs`: the route end to end, including the
   exact JSON the client mirrors and that a command in the request never runs.
 - `apps/desktop/src/features/statusline/api.test.ts`: the client and helpers.
+- `apps/desktop/src/features/statusline/layout.test.ts`: how many pills fit,
+  the circles, the remembered order.
+- `apps/desktop/src/features/statusline/StatusPills.test.tsx`: what is drawn
+  for each `reason`, every refetch trigger with fake timers, overflow with
+  stubbed widths, reordering by keyboard and by pointer.
 
 ## Known gaps
 
-- **The pills are not built yet**, and nothing passes `session_id`, `model` or
-  `extra` yet. Until the UI passes them, a script's model, context and cost
-  show their "unknown" forms. The daemon does not read Claude Code's session
-  transcripts to fill them in.
+- **The pills have not been looked at on screen**: built from the prototype's
+  stylesheet and tested in jsdom, which lays nothing out.
+- **What the pills can show depends on their host** passing `sessionId`,
+  `model` and `extra` (cost, context use). Without them a script's model,
+  context and cost show their "unknown" forms. The daemon does not read
+  Claude Code's session transcripts to fill them in.
+- **One pill per line only.** A status line that prints everything on one
+  line is one long pill; `pills(status, true)` would cut it at separators but
+  nothing chooses that yet.
+- The prototype shows a single pill below 520px of view width whatever fits;
+  here the measured width alone decides.
 - **Trust is read from an undocumented file.** `~/.claude.json` and its
   `hasTrustDialogAccepted` key are Claude Code's private state (checked
   against Claude Code 2.1.352). If the format changes the answer becomes
