@@ -91,6 +91,8 @@
 //!   description there. A command left in the background has
 //!   `task_type: "local_bash"` and answers its call at once with
 //!   `tool_use_result.backgroundTaskId`.
+//! - A `Workflow` call starts a task that runs agents of its own: see
+//!   [`super::workflow`].
 //! - While a `thinking` block is streamed, `system`/`thinking_tokens` lines
 //!   count its tokens (`estimated_tokens`); the thinking itself comes empty.
 //!   `system`/`status` with `status: "compacting"` lasts until the next
@@ -131,6 +133,7 @@ use workspace_protocol::agents::{
 };
 
 use super::super::models::is_effort_level;
+use super::workflow::{self, WorkflowProgress};
 use super::{mcp, ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
@@ -183,7 +186,7 @@ const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
 /// agent that used one is not shut down for being idle.
 const TIMER_TOOLS: [&str; 2] = ["CronCreate", "ScheduleWakeup"];
 /// The tool a sub-agent hands its report back with.
-const HANDBACK_TOOL: &str = "SubagentHandback";
+pub(super) const HANDBACK_TOOL: &str = "SubagentHandback";
 /// Commands left running in the background that are remembered until they end.
 const MAX_BACKGROUND_SHELLS: usize = 200;
 /// Usage windows kept from one rate-limit line, and how long a name may be.
@@ -310,6 +313,8 @@ pub struct ClaudeCodec {
     closed_text: Option<String>,
     /// Tool-use ids that are sub-agents.
     subagents: HashSet<String>,
+    /// Tool-use ids of `Workflow` calls that have not ended.
+    workflows: HashSet<String>,
     /// Input of each unanswered permission request: allowing one echoes it.
     permission_inputs: HashMap<String, Value>,
     /// The ways to "always allow" each unanswered request, by the id we gave
@@ -372,6 +377,7 @@ impl ClaudeCodec {
             open_text: None,
             closed_text: None,
             subagents: HashSet::new(),
+            workflows: HashSet::new(),
             permission_inputs: HashMap::new(),
             permission_suggestions: HashMap::new(),
             open_tools: HashMap::new(),
@@ -579,6 +585,14 @@ impl ClaudeCodec {
             })
             .to_string(),
         )
+    }
+
+    fn workflow_news(&self, message: &Value) -> WorkflowProgress {
+        let mut news = workflow::read(message);
+        for agent in &mut news.agents {
+            agent.activity = agent.activity.take().map(|text| self.relative(&text));
+        }
+        news
     }
 
     fn new_text_key(&mut self) -> String {
@@ -899,6 +913,18 @@ impl ClaudeCodec {
                             parent: parent.clone(),
                             background: input["run_in_background"] == true,
                         });
+                    } else if name == "Workflow" {
+                        self.workflows.insert(id.to_string());
+                        updates.push(Update::Workflow {
+                            key: id.to_string(),
+                            // A saved one has a name; that of a script comes
+                            // when it starts.
+                            name: input["name"]
+                                .as_str()
+                                .map(bounded_target)
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| name.to_string()),
+                        });
                     } else if name == HANDBACK_TOOL && parent.is_some() {
                         // Its report: its last words, not something it did.
                         if let (Some(parent), Some(text)) = (&parent, input["message"].as_str()) {
@@ -965,6 +991,11 @@ impl ClaudeCodec {
                                 && meta["call_ended"].is_null()))
                 });
             let is_subagent = self.subagents.contains(id);
+            if !failed && result["status"] == "async_launched" && self.workflows.contains(id) {
+                // It goes on in the background until its `task_notification`.
+                continue;
+            }
+            self.workflows.remove(id);
             if is_subagent && !failed {
                 // A sub-agent sent to the background answers at once with a
                 // status other than "completed"; its end comes later as a
@@ -1168,15 +1199,19 @@ impl ClaudeCodec {
                 };
                 let background = message["is_backgrounded"].as_bool();
                 if self.subagents.contains(id) {
-                    if background.is_some() {
-                        updates.push(Update::SubagentProgress {
-                            key: id.to_string(),
-                            progress: SubagentProgress {
-                                background,
-                                ..SubagentProgress::default()
-                            },
-                        });
-                    }
+                    updates.push(Update::SubagentProgress {
+                        key: id.to_string(),
+                        progress: SubagentProgress {
+                            background,
+                            started: true,
+                            ..SubagentProgress::default()
+                        },
+                    });
+                } else if self.workflows.contains(id) {
+                    updates.push(Update::WorkflowProgress {
+                        key: id.to_string(),
+                        progress: self.workflow_news(message),
+                    });
                 } else if message["task_type"] == "local_bash" && background == Some(true) {
                     self.shell_in_background(id, updates);
                 }
@@ -1195,6 +1230,11 @@ impl ClaudeCodec {
                                 .filter(|text| !text.is_empty()),
                             ..task_usage(&message["usage"])
                         },
+                    });
+                } else if self.workflows.contains(id) {
+                    updates.push(Update::WorkflowProgress {
+                        key: id.to_string(),
+                        progress: self.workflow_news(message),
                     });
                 }
             }
@@ -1230,6 +1270,11 @@ impl ClaudeCodec {
                             result: report.map(|report| bounded_text(report.trim())),
                             ..task_usage(&message["usage"])
                         },
+                    });
+                } else if self.workflows.remove(id) {
+                    updates.push(Update::WorkflowProgress {
+                        key: id.to_string(),
+                        progress: self.workflow_news(message),
                     });
                 } else if self.background_shells.remove(id) {
                     // "Background command "…" completed (exit code 0)".
@@ -1439,7 +1484,7 @@ impl ClaudeCodec {
 }
 
 /// What a sub-agent's task says it has used so far.
-fn task_usage(usage: &Value) -> SubagentProgress {
+pub(super) fn task_usage(usage: &Value) -> SubagentProgress {
     SubagentProgress {
         tool_uses: count(&usage["tool_uses"]),
         tokens: usage["total_tokens"].as_u64(),
@@ -1449,7 +1494,7 @@ fn task_usage(usage: &Value) -> SubagentProgress {
 }
 
 /// A count as a `u32`. `None` for what is not a whole number that fits.
-fn count(value: &Value) -> Option<u32> {
+pub(super) fn count(value: &Value) -> Option<u32> {
     value.as_u64().and_then(|count| u32::try_from(count).ok())
 }
 
@@ -2207,7 +2252,7 @@ fn cut(text: &str, limit: usize) -> String {
 }
 
 /// `text` on one line, cut to `limit` characters with an ellipsis.
-fn one_line(text: &str, limit: usize) -> String {
+pub(super) fn one_line(text: &str, limit: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= limit {
         return line;
@@ -4171,6 +4216,7 @@ mod tests {
                 key: "toolu_0169".into(),
                 progress: SubagentProgress {
                     background: Some(false),
+                    started: true,
                     ..SubagentProgress::default()
                 },
             }]

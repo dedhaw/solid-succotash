@@ -1709,7 +1709,12 @@ async fn a_chat_says_what_a_turn_cost_how_full_it_is_and_what_its_sub_agents_did
         json!({ "id": "i3", "at_ms": inner["at_ms"], "type": "subagent", "name": "Explore",
                 "description": "List the files", "prompt": "List what is here",
                 "status": "running", "activity": "Running List directory contents",
-                "tool_uses": 1, "tokens": 10250, "duration_ms": 982, "subagent": "i2" })
+                "tool_uses": 1, "tokens": 10250, "duration_ms": 982, "subagent": "i2",
+                "started_at_ms": inner["started_at_ms"] })
+    );
+    assert!(
+        inner["started_at_ms"].is_u64(),
+        "its task_started line came"
     );
 
     // A command left in the background says so, and no activity is named
