@@ -1971,6 +1971,10 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   its `activity`. Codex 0.179.0 gives its model the tool for it only with
   `tools.update_plan.enabled` in the person's own settings, which the daemon
   leaves as they are.
+- **Compacting**: the item `contextCompaction` is the session's `activity`
+  while it runs, and a line says afterwards that the conversation was
+  compacted. Codex does not say how long it was. (Recorded with 0.180.0 and a
+  stand-in for the model.)
 - Not there: usage limits, cost, slash commands,
   modes, forking and rewinding.
 
