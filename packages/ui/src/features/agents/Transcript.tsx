@@ -51,7 +51,7 @@ export function isLong(text: string): boolean {
 
 /**
  * A message the reader sent, its pictures over its words. A very long one (a pasted log, say) shows its
- * first twelve lines or so, and "Show more". Copy shows when it is pointed at.
+ * first twelve lines or so, and "Show more". Copy shows under its end when it is pointed at.
  */
 const UserBubble = memo(function UserBubble({
   text,
@@ -76,29 +76,31 @@ const UserBubble = memo(function UserBubble({
       {text === "" ? null : (
         <div className={long && !open ? "ag-user ag-clamp" : "ag-user"}>{text}</div>
       )}
-      {long ? (
-        <button
-          type="button"
-          className="ag-user-more"
-          aria-expanded={open}
-          onClick={() => setOpen((was) => !was)}
-        >
-          {open ? "Show less" : "Show more"}
-        </button>
-      ) : null}
-      <div className="ag-user-acts">
-        {onRewind ? (
+      <div className="ag-user-foot">
+        <div className="ag-user-acts">
+          {onRewind ? (
+            <button
+              type="button"
+              className="ag-rewind"
+              aria-label="Rewind to here"
+              title={`Rewind to here: go on in a new chat from before this message. ${FILES_STAY}`}
+              onClick={onRewind}
+            >
+              <Undo2 size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+          {text === "" ? null : <CopyButton text={text} what="message" />}
+        </div>
+        {long ? (
           <button
             type="button"
-            className="ag-rewind"
-            aria-label="Rewind to here"
-            title={`Rewind to here: go on in a new chat from before this message. ${FILES_STAY}`}
-            onClick={onRewind}
+            className="ag-user-more"
+            aria-expanded={open}
+            onClick={() => setOpen((was) => !was)}
           >
-            <Undo2 size={13} aria-hidden="true" />
+            {open ? "Show less" : "Show more"}
           </button>
         ) : null}
-        {text === "" ? null : <CopyButton text={text} what="message" />}
       </div>
     </div>
   );
