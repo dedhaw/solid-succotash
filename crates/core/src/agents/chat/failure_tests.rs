@@ -340,6 +340,13 @@ fn permission(request_id: &str) -> Update {
     }
 }
 
+fn permission_about(request_id: &str, about: &[&str]) -> Update {
+    Update::PermissionAbout {
+        about: about.iter().map(|key| key.to_string()).collect(),
+        permission: Box::new(permission(request_id)),
+    }
+}
+
 fn question(request_id: &str) -> Update {
     Update::Question {
         request_id: request_id.into(),
@@ -1083,6 +1090,60 @@ async fn what_was_already_said_is_not_shown_twice() {
     assert!(bench.told().is_empty());
 }
 
+/// The calls each request is about, by the request's id.
+fn calls_of(items: &[ChatItem]) -> Vec<(String, Vec<String>)> {
+    let of = |item: &ChatItem| match &item.body {
+        ChatItemBody::Permission {
+            request_id, calls, ..
+        } => Some((request_id.clone(), calls.clone())),
+        _ => None,
+    };
+    items.iter().filter_map(of).collect()
+}
+
+#[tokio::test]
+async fn a_request_has_the_calls_it_came_with_and_no_others() {
+    let mut bench = Bench::new(plain(SILENT));
+    let id = bench.start(None).await;
+    bench.tell(&id, [tool("t1"), tool("t2"), tool("t3")]);
+    let row = bench.transcript(&id).items;
+    let row = |at: usize| row[at].id.clone();
+    bench.told();
+
+    // Side by side, not in the order of the calls, one of them without a row.
+    let asks = [
+        permission_about("r2", &["t3", "gone", "t2"]),
+        permission("r0"),
+        permission_about("r1", &["t1"]),
+        permission_about("r3", &["gone"]),
+        permission("r4"),
+    ];
+    bench.tell(&id, asks);
+    let expected = [
+        ("r2".to_string(), vec![row(2), row(1)]),
+        ("r0".to_string(), vec![]),
+        ("r1".to_string(), vec![row(0)]),
+        ("r3".to_string(), vec![]),
+        ("r4".to_string(), vec![]),
+    ];
+    assert_eq!(calls_of(&bench.transcript(&id).items), expected);
+    // A client never sees a request before its calls.
+    let mut told = Vec::new();
+    while let Ok(event) = bench.events.try_recv() {
+        if let Ok(item) = serde_json::from_value::<ChatItem>(event.payload["item"].clone()) {
+            told.push(item);
+        }
+    }
+    assert_eq!(calls_of(&told), expected);
+
+    // Said again with other calls: the request keeps the ones it has, and
+    // they are not left for the next one.
+    bench.tell(&id, [permission_about("r1", &["t2"]), permission("r5")]);
+    let now = calls_of(&bench.transcript(&id).items);
+    assert_eq!(now[..5], expected);
+    assert_eq!(now[5], ("r5".to_string(), vec![]));
+}
+
 #[tokio::test]
 async fn an_update_about_the_wrong_or_no_item_changes_nothing() {
     let mut bench = Bench::new(plain(SILENT));
@@ -1303,6 +1364,7 @@ fn every_kind_of_detail_counts_and_can_be_dropped() {
         tool: "Bash".into(),
         kind: ToolKind::Command,
         target: Some("make".into()),
+        calls: Vec::new(),
         status: PermissionStatus::Allowed,
         description: None,
         detail,

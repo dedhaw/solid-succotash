@@ -27,6 +27,7 @@ import { reducedMotion } from "./motion";
 import { Pictures } from "./Pictures";
 import { type AnswerQuestion, QuestionRow } from "./Question";
 import { ShellRow } from "./ShellRow";
+import { isCallOf } from "./subagent";
 import { rowClass, runRows } from "./ToolRows";
 import { blocks } from "./tools";
 import { activityText, turnSummary, whenText } from "./usage";
@@ -117,20 +118,18 @@ export function arrange(items: ChatItem[]): ChatItem[] {
       out.push(item);
       continue;
     }
-    // Its call: the nearest one before it in this turn, for the same thing.
+    // Its call: the nearest one before it in this turn, or each one it names.
     let at = -1;
     for (let index = out.length - 1; index >= 0; index -= 1) {
       const other = out[index];
       if (!other || other.type === "user" || other.type === "result") break;
-      if (other.type === "permission") continue;
-      if (other.type === "tool" && other.tool === item.tool && other.target === item.target) {
-        at = index;
-        break;
-      }
+      if (!isCallOf(item, other)) continue;
+      at = index;
+      if (item.status !== "allowed") out.splice(index, 1);
+      if (!item.calls?.length) break;
     }
     if (at < 0) out.push(item);
-    else if (item.status === "allowed") out.splice(at, 0, item);
-    else out.splice(at, 1, item);
+    else out.splice(at, 0, item);
   }
   return out;
 }

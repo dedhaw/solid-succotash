@@ -279,6 +279,8 @@ export interface PermissionItem extends ItemBase {
   tool: string;
   kind: ToolKind;
   target: string | null;
+  /** Ids of the `tool` items it is about, when the provider names them. See `isCallOf`. */
+  calls?: string[];
   status: PermissionStatus;
   /** What the request is for, in the provider's own words. Missing when it gave none. */
   description?: string | null;

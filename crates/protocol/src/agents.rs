@@ -540,6 +540,10 @@ pub enum ChatItemBody {
         tool: String,
         kind: ToolKind,
         target: Option<String>,
+        /// The `tool` items this is about, by id, when the provider says so.
+        /// Empty: the nearest one before it with the same tool and target.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calls: Vec<String>,
         status: PermissionStatus,
         /// What the request is for, in the provider's own words. Absent when
         /// it gave none.
@@ -1666,6 +1670,7 @@ mod tests {
                 tool: "Bash".into(),
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
+                calls: vec![],
                 status: PermissionStatus::Pending,
                 description: None,
                 detail: None,
