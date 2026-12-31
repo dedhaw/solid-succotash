@@ -643,6 +643,30 @@ describe("a running chat", () => {
     expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Stop, do this" } });
   });
 
+  it("sends the message queued last on Control+Enter with nothing typed", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    await user.type(box(), "Later{Enter}");
+    await user.type(box(), "Do this{Enter}");
+    await user.type(box(), "{Control>}{Enter}{/Control}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(messages()).toHaveLength(0);
+
+    ends(9, true);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Do this" } });
+  });
+
+  it("does nothing on Control+Enter with nothing typed and nothing queued", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    await user.type(box(), "{Control>}{Enter}{/Control}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+    expect(messages()).toHaveLength(0);
+  });
+
   it("says that a sub-agent goes on after the turn, and interrupts it", async () => {
     const user = userEvent.setup();
     await show();

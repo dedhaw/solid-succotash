@@ -731,7 +731,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   changed keeps its place and is not sent: when the turn ends the queue waits
   for the change to be saved (`Draft.editing` in `drafts.ts`).
   Control+Enter (or Command+Enter) puts the message first in the queue and
-  interrupts the turn, so it goes as soon as the agent lets go. The queue is
+  interrupts the turn, so it goes as soon as the agent lets go. With nothing
+  typed it does the same to the message queued last: Enter, then
+  Control+Enter, sends what Enter queued. The queue is
   the view's own, not the daemon's: it is kept with what is being written, for
   each tab in each workspace (see "Drafts" under "The agent tab"). The view
   takes the chat for working from the moment a new `user` item arrives, not
