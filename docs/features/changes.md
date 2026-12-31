@@ -221,28 +221,36 @@ layout like any tab. It is the "Files changed" page of a pull request, for
 what is uncommitted:
 
 - **Header**: "N files changed +A −R", the branch (the folder's name for a
-  worktree the window does not list), **Collapse all** / **Expand all** and
-  **Refresh**. "N+" and a line under the header when the list is `truncated`.
+  worktree the window does not list), **Wrap long lines** (on until it is
+  turned off; kept in localStorage as `workspace.review.wrap`), **Collapse
+  all** / **Expand all** and **Refresh**. A count of nothing ("+0") is left out,
+  here and below. "N+" and a line under the header when the list is `truncated`.
 - **Changed files** (a `nav` on the left, hidden when the tab is narrower
   than 620px): one button per file with a status letter (`A M D R U !`, the
   word for screen readers), name, folder and counts. A click scrolls to the
   file's section and moves focus to its heading.
 - **One section per file**, in the list's order: a heading that is a button
   (`aria-expanded`) and folds the section, the path (`old → new` for a
-  rename), the status in words, the counts (or `binary`), and **Open file**,
+  rename; one too long for its room loses folders, never the name), the status
+  in words (only a screen reader hears "Modified"), the counts (or `binary`), and **Open file**,
   which opens the file in an editor tab (`openFile`); a deleted file and a
   nested repository have none. The heading stays at the top of the page while
   its diff scrolls.
-- **The diff** is a table: old line number, new line number, the sign
+- **The diff** (`DiffTable.tsx`) is a table: old line number, new line number, the sign
   (`+`, `-`, or `\` for git's "No newline at end of file") and the text, in a
-  monospace font; hunk headers as rows of their own. Added and removed lines
-  are coloured as in the tray (`--ok`, `--danger`), and the sign is always
-  there, so colour is not the only mark. Numbers and signs are not selected
+  monospace font. In place of git's `@@` line, a band says how many unchanged
+  lines are left out before a hunk and what the hunk is in; a hunk that leaves
+  nothing out has none. Added and removed lines stand on a tint of `--ok` or
+  `--danger`, stronger under the numbers, and the sign is always there, so
+  colour is not the only mark. Long lines wrap; with wrapping off they scroll
+  sideways and the numbers and signs stay put. Numbers and signs are not selected
   when text is copied. `parseDiff` in `features/environment/diff.ts` reads the
   diff for both the tab and the tray's preview (`diffLines`).
 - **Instead of a diff**: "Binary file…" for a file with `binary` set and "A
   folder with a repository of its own…" for a path ending in `/` (neither is
-  asked for); "Empty file." or "No text changes." for an empty diff; "This
+  asked for); "Empty file.", "Moved without changes." or "No text changes." for an empty
+  diff, or what became of the file's mode ("Made executable."), which is also
+  said over a diff; "This
   file was deleted." and **Load diff** for a deleted file; "Large diff: N
   lines changed." and **Load diff** when more than 1000 lines changed
   (`LARGE_CHANGE`). A diff longer than 2000 rows (`ROW_LIMIT`) shows those and
