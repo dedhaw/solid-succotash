@@ -25,6 +25,8 @@ export type PutFailed = Exclude<PutText, "done">;
 export const PUT_FAILED: Record<PutFailed, string> = {
   "no text bar": "That agent has no text bar.",
   busy: "A queued message is being changed in that agent's text bar. Save or cancel that first.",
+  command:
+    "A command is being typed in that agent's text bar, and this would become part of it. Send or clear that first.",
 };
 
 export interface Pick {

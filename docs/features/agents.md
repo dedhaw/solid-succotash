@@ -2496,13 +2496,26 @@ read, change and send. `textBar.ts` is the only way in, and it never sends:
 
 - `putInTextBar(worktree, tabId, text)` adds it after what is already there and
   shows the tab; `tabId` null opens a new agent tab. It says what became of the
-  text: `done`, `no text bar`, or `busy` while a queued message is being
-  changed there. Keep the text until it is `done`.
+  text: `done`, `no text bar`, `busy` while a queued message is being changed
+  there, or `command` when a command is there (it starts with `!` or `/`): what
+  comes after a `!` is run in the person's shell. Keep the text until it is
+  `done`.
 - `hasTextBar` is true only for a tab that shows a text bar for certain. An
   agent that runs in a terminal has none.
 - `AgentPick.tsx` lets the person pick which agent: `useAgentPick(worktree)` and
   `<AgentPick />`.
-- `fenced(text, language)` quotes a text that may hold backticks.
+- `fenced(text, language)` quotes a text that may hold backticks. Its first line
+  ends in `quoted`, which is how `holdsQuote` (`composer.ts`) knows such a quote.
+  A text without one is put in a quote by `putInTextBar`.
+- **A text with such a quote is never a command**, also when a `!` or a `/` is
+  put before it later, or it comes back from the queue or with Up: Enter says so
+  and sends nothing. Take the quote's first line away by hand and it is a text
+  like any other.
+- **It names no file** (`withoutMentions`): each `@` that could begin a file's
+  name has a backslash before it. Claude Code 2.1.352 puts the file that `@path`
+  names in the message, also in a fence, and also from outside the worktree
+  (`@/…`, `@../…`). Checked by running it, with a stand-in for the API that kept
+  what it was sent. What other agents do with `@` was not checked.
 
 The review tab's comments use it (docs/features/changes.md, "Comments"), and
 what GitHub says about a pull request (docs/features/worktrees.md, "Handing it
