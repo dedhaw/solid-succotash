@@ -5,6 +5,7 @@
  * uncommitted (a folder shows it while closed); a click opens the file in an
  * editor tab, in that worktree.
  */
+
 import { Braces, ChevronRight, Code, File, FileText, Folder, Shapes } from "lucide-react";
 import {
   type ComponentType,
@@ -14,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { leaveTrayMenu } from "../../app/shell/leaveTrayMenu";
 import { Loader } from "../../app/ui/Loader";
 import { activeTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
@@ -195,6 +197,7 @@ export function FilesTab({ active }: { active: boolean }) {
     if (!root) return;
     setPicked(path);
     openFile(root, path);
+    leaveTrayMenu();
   };
 
   const dot = (path: string) => {
