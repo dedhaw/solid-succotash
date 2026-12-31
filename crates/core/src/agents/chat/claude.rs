@@ -42,6 +42,18 @@
 //!   full name in `response.model`, or `error` for a model it does not know
 //!   (checked by sending both, without a turn).
 //!
+//! - A tool's result is a `user` line with a `tool_result` block and, for
+//!   the agent's own calls, a `tool_use_result` beside it: `stdout` and
+//!   `stderr` for `Bash`, `structuredPatch` for `Edit`, `type: "create"` and
+//!   `content` for a new file. A sub-agent's own calls come with the block
+//!   only.
+//! - A `can_use_tool` request also has a `description` and
+//!   `permission_suggestions`: `addRules`, `addDirectories` and `setMode`
+//!   entries, each with a `destination`. One sent back in the answer's
+//!   `updatedPermissions` is applied; with `destination: "session"` it holds
+//!   for the conversation and nothing is written to a settings file (checked
+//!   for `addRules` and `setMode`).
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 

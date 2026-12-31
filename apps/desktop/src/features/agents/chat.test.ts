@@ -386,6 +386,7 @@ describe("chat API calls", () => {
     await chat.removeChat("c1");
     await chat.answerPermission("c1", "r 1", "allow");
     await chat.answerPermission("c1", "r1", "deny", "not now");
+    await chat.answerPermission("c1", "r2", "allow", undefined, "s0");
     expect(api.mock.calls).toEqual([
       [
         "/api/agents/chats",
@@ -400,6 +401,10 @@ describe("chat API calls", () => {
       [
         "/api/agents/chats/c1/permissions/r1",
         { method: "POST", body: { decision: "deny", message: "not now" } },
+      ],
+      [
+        "/api/agents/chats/c1/permissions/r2",
+        { method: "POST", body: { decision: "allow", suggestion: "s0" } },
       ],
     ]);
   });
