@@ -852,6 +852,7 @@ See docs/features/updates-ui.md.
 
 `Welcome.tsx` (no props) + `welcome.css`. Always mounted in `.shell-welcome`;
 hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
+The app's mark (`AppMark`, 64 px) sits over the prompt.
 "Open a repository ⌘O" turns into a path field (the daemon may be another
 machine, so there is no native folder picker) with the known repositories
 under it.
@@ -1174,20 +1175,29 @@ one the view's code imports, and no request for it is made again.
 ### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
 
 The app has one loader. Anything that makes a person wait shows it, never a
-line of grey text on its own and never a stock spinner. The mark is a trunk
-with three branches that grow out of it one after another and draw back in
-(1.3s loop, CSS only, so it keeps moving while the JS thread is busy).
+line of grey text on its own and never a stock spinner. The mark is drawn from
+the app icon (`design/loaders/`): the frog and its golden-cut boxes, as inline
+SVG that CSS alone animates, so it keeps moving while the JS thread is busy.
 
 ```tsx
-<Loader size="inline|block|stage" label="Loading agents…" hideLabel? immediate? fill? className? />
-<LoaderMark />   // the mark alone, aria-hidden
+<Loader size="inline|block|stage" variant? label="Loading agents…" hideLabel? immediate? fill? className? />
+<LoaderMark size? variant? />   // the mark alone, aria-hidden
 ```
 
 | Size | Mark | Use it for |
 |---|---|---|
-| `inline` | 14px, label beside it | A line in a list, a row or a settings panel that has not loaded ("Loading…", "Checking installed agents…"). It takes the text colour and size of where it sits. |
-| `block` | 24px, label under it | A pane or tab whose content has not come: a file opening, a terminal starting, a chat's transcript. Add `fill` to centre it in the nearest positioned ancestor. |
-| `stage` | 40px, label under it, trunk in `--pop` | A wait that takes over the main stage. Only opening a repository does today ("Opening solid-succotash…", `useRepoOpening`). |
+| `inline` | 14px, **boxes**, label beside it | A line in a list, a row or a settings panel that has not loaded ("Loading…", "Checking installed agents…"). It takes the text colour and size of where it sits. |
+| `block` | 24px, **froak**, label under it | A pane or tab whose content has not come: a file opening, a terminal starting, a chat's transcript. Add `fill` to centre it in the nearest positioned ancestor. |
+| `stage` | 40px, **peek**, label under it | A wait that takes over the main stage. Only opening a repository does today ("Opening solid-succotash…", `useRepoOpening`). |
+
+There are four drawings. Each size has its own; `variant` names another.
+
+| Variant | What moves | Loop | Smallest size |
+|---|---|---|---|
+| `boxes` | The four boxes light up one after another, largest first | 1.6s | 14px |
+| `froak` | The frog's face: the pupils glance from side to side and the eyes blink | 3.2s | 14px |
+| `peek` | The frog rises from behind the big box, waits, and sinks | 2.6s | 24px |
+| `blink` | The frog behind the big box looks left, blinks, and looks right | 3.2s | 24px |
 
 Rules:
 
@@ -1203,10 +1213,56 @@ Rules:
   and put `<LoaderMark />` in front of it. A button is not a status region, so
   it gets the mark, not a `Loader`.
 - **No layout shift**: the mark's box has a fixed size and only transforms and
-  opacity move. Reduced motion leaves the mark drawn and still.
-- **Colour**: `currentColor`. Style the text around it, not the mark.
+  opacity move. Reduced motion leaves the mark drawn and still: all boxes
+  lit, the frog up with its eyes open.
+- **Colour**: the boxes are `currentColor`, so style the text around them, not
+  the mark; at `block` and `stage` the smallest box is blush. The frog has the
+  icon's colours, for the dark and the light scheme (`--ws-loader-frog`,
+  `-white`, `-ink`, `-face`, `-big` in `loader.css`): bone (`--accent`) on
+  dark, `--text` on light, behind a blush box. At `inline` the frog is
+  `currentColor` too.
 - The browser tab keeps its own loading bar (`tl-load`): a page load is
   progress along the address row, as in the prototype.
+
+### The app's mark: `app/ui/AppMark.tsx`, `app-mark.css` (shared)
+
+The icon from `design/icon/` as a component: a frog looking over the largest
+of four boxes cut by the golden ratio. It has no letters, and no name is
+written next to it.
+
+```tsx
+<AppMark size={64} tile? title? className? />
+```
+
+- **Size**: `size` is the width and height in px (64 by default). At 32 px and
+  below the two smallest boxes are drawn as one, as in the `-small` icon files.
+- **Tile**: without `tile` the frog and the boxes sit straight on the surface;
+  this is what the app's own screens use. `tile` draws the rounded square of
+  the app icon behind them, for a place where the mark stands for the app
+  among other apps.
+- **Colour**: the icon's six colours (the table in `design/icon/README.md`)
+  are custom properties on `.ws-mark`, `--ws-mark-tile`, `-box`, `-big`,
+  `-frog`, `-eye` and `-pupil`. The dark drawing goes with the dark scheme and
+  the light one with the light scheme (`prefers-color-scheme`, as in
+  `tokens.css`). They are the icon's own colours, not theme tokens.
+- **Screen readers**: decoration by default (`aria-hidden`). Give `title` only
+  where the mark stands alone with no text that says the same; it then is an
+  image with that name.
+- The SVG is inline and has no `id`s, so any number can be on a page. The frog
+  is cut short of the big box in the path itself, where the icon files paint a
+  stroke in the tile's colour, so the gap shows the surface behind it.
+
+Where it is shown:
+
+| Place | Size | File |
+|---|---|---|
+| Welcome screen, over "Open a repository" and over the path field | 64 px | `features/welcome/Welcome.tsx` (`.wl-mark`) |
+| Connect screen ("Connect to your machine" and its other headings), over the heading | 56 px | `features/mobile/ConnectScreen.tsx` (`.connect-mark`) |
+| Pairing prompt ("Connect to this machine?"), over the heading | 56 px | `features/mobile/PairScreen.tsx` (`.connect-mark`) |
+
+The list of what is running on a narrow screen (`Running.tsx`) and Settings →
+Connection do not show it: they are working screens, not the app introducing
+itself.
 
 ### Menus
 

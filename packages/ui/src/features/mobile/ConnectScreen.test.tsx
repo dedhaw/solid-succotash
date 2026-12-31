@@ -33,6 +33,12 @@ describe("connect screen", () => {
       vi.mocked(invoke).mockRejectedValue("this build has no embedded daemon");
       const dialog = await renderScreen();
       expect(dialog).toHaveAccessibleName("Connect to your machine");
+      // The app's mark is over the heading, as decoration.
+      const mark = dialog.querySelector(".ws-mark");
+      expect(mark).toHaveAttribute("aria-hidden", "true");
+      expect(mark?.compareDocumentPosition(screen.getByRole("heading", { level: 1 }))).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
       expect(screen.getByText(/Turn on your VPN/)).toBeInTheDocument();
       expect(screen.getByLabelText("Address")).toHaveValue("");
       expect(screen.getByLabelText("Token")).toHaveAttribute("type", "password");
