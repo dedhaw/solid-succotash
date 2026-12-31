@@ -112,6 +112,18 @@ fn reveal_command(dir: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
     }
 }
 
+/// The folder a dialog returned, as the text the UI sends to the daemon, whose
+/// API takes paths as JSON strings.
+#[cfg(desktop)]
+fn chosen_path(folder: tauri_plugin_dialog::FilePath) -> Result<String, String> {
+    folder
+        .into_path()
+        .map_err(|error| format!("native: {error}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "native: that folder's name is not valid Unicode".to_string())
+}
+
 #[cfg(desktop)]
 mod os {
     use std::path::Path;
@@ -132,20 +144,11 @@ mod os {
             .pick_folder(move |folder| {
                 let _ = sender.send(folder);
             });
-        let Some(folder) = receiver
+        receiver
             .await
             .map_err(|_| "native: the folder dialog closed unexpectedly".to_string())?
-        else {
-            return Ok(None);
-        };
-        let path = folder
-            .into_path()
-            .map_err(|error| format!("native: {error}"))?;
-        // The daemon's API takes paths as JSON strings.
-        path.into_os_string()
-            .into_string()
-            .map(Some)
-            .map_err(|_| "native: that folder's name is not valid Unicode".to_string())
+            .map(super::chosen_path)
+            .transpose()
     }
 
     pub fn reveal(dir: &Path) -> Result<(), String> {
@@ -282,5 +285,36 @@ mod tests {
         } else {
             assert_eq!(args.len(), 1);
         }
+    }
+
+    #[test]
+    fn a_title_is_measured_in_characters() {
+        // Two bytes each: a limit in bytes would refuse this one.
+        let longest = "é".repeat(MAX_TITLE_LEN);
+        assert_eq!(parse_title(&json!({ "title": longest })), Ok(longest));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_chosen_folder_reaches_the_ui_as_a_plain_path() {
+        use std::os::unix::ffi::OsStringExt;
+        use tauri_plugin_dialog::FilePath;
+
+        let path = |bytes: &[u8]| PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()));
+        assert_eq!(
+            chosen_path(FilePath::Path(path("/code/my répo".as_bytes()))),
+            Ok("/code/my répo".to_string())
+        );
+        // A dialog may answer with a file URL, whose escapes are undone.
+        let url = url::Url::parse("file:///code/my%20repo").unwrap();
+        assert_eq!(
+            chosen_path(FilePath::Url(url)),
+            Ok("/code/my repo".to_string())
+        );
+        let url = url::Url::parse("https://example.com/repo").unwrap();
+        assert!(chosen_path(FilePath::Url(url)).is_err());
+        // Never a mangled path to a folder that does not exist.
+        let error = chosen_path(FilePath::Path(path(b"/code/\xff"))).unwrap_err();
+        assert!(error.contains("not valid Unicode"), "{error}");
     }
 }
