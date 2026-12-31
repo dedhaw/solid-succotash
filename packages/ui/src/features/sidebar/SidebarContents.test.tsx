@@ -21,7 +21,7 @@ import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktre
 import { closeFeedback, useFeedback } from "../worktrees/feedback";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
-import { SidebarContents, subtitle } from "./SidebarContents";
+import { SidebarContents, scrollHints, subtitle } from "./SidebarContents";
 
 vi.mock("../../lib/native", async (original) => ({
   ...(await original<typeof import("../../lib/native")>()),
@@ -571,6 +571,53 @@ describe("Workspaces", () => {
     expect(added).toHaveTextContent("fix/cart");
     expect(added).toHaveClass("sb-entering");
     expect(rows("Workspaces")[0]).not.toHaveClass("sb-entering");
+  });
+});
+
+describe("More workspaces than the list shows", () => {
+  it("says which way rows are out of sight", () => {
+    const box = { clientHeight: 300, scrollHeight: 300 };
+    expect(scrollHints({ ...box, scrollTop: 0 })).toEqual({ above: false, below: false });
+    const long = { clientHeight: 300, scrollHeight: 900 };
+    expect(scrollHints({ ...long, scrollTop: 0 })).toEqual({ above: false, below: true });
+    expect(scrollHints({ ...long, scrollTop: 250 })).toEqual({ above: true, below: true });
+    expect(scrollHints({ ...long, scrollTop: 600 })).toEqual({ above: true, below: false });
+    // Rounded sizes: a pixel short of the end is the end.
+    expect(scrollHints({ ...long, scrollTop: 599 })).toEqual({ above: true, below: false });
+  });
+
+  it("marks the list while it has more below or above, and not at its end", () => {
+    open();
+    render(<SidebarContents />);
+    const list = document.querySelector(".sb-ws-list") as HTMLElement;
+    const wrap = list.parentElement as HTMLElement;
+    // Everything fits (jsdom lays nothing out: every size is 0).
+    expect(wrap).not.toHaveAttribute("data-more-below");
+    expect(wrap).not.toHaveAttribute("data-more-above");
+
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
+    fireEvent.scroll(list, { target: { scrollTop: 0 } });
+    expect(wrap).toHaveAttribute("data-more-below");
+    expect(wrap).not.toHaveAttribute("data-more-above");
+    // What the section may not shrink under: all its rows.
+    const section = screen.getByRole("region", { name: "Workspaces" });
+    expect(section.style.getPropertyValue("--sb-ws-need")).toBe("901px");
+
+    fireEvent.scroll(list, { target: { scrollTop: 600 } });
+    expect(wrap).toHaveAttribute("data-more-above");
+    expect(wrap).not.toHaveAttribute("data-more-below");
+  });
+
+  it("the lists below it are marked empty until they hold a tab", () => {
+    open();
+    render(<SidebarContents />);
+    const head = (name: string) =>
+      screen.getByRole("region", { name }).querySelector(".sb-head") as HTMLElement;
+    expect(head("Terminals")).toHaveClass("sb-head-empty");
+    act(() => store().openTab("term", { fresh: true }));
+    expect(head("Terminals")).not.toHaveClass("sb-head-empty");
+    expect(head("Browsers")).toHaveClass("sb-head-empty");
   });
 });
 

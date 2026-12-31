@@ -706,6 +706,16 @@ To add a kind: add it to `TabKind`, `TAB_KINDS` and `KIND_FEATURE` in
 while the sidebar is a pill. Every item carries `style="--i: n"` for the
 staggered rise.
 
+- **Sizes**: Workspaces is the largest list. `nav.sb-lists` is a column as
+  tall as the tray; the lists below (`section.sb-tools`) take what their
+  rows need, an empty one a shorter heading (`.sb-head-empty`), and
+  Workspaces (`section.sb-ws-sec`) takes the rest and scrolls inside it
+  (`ul.sb-ws-list`). It gives way only down to 55% of the tray, or to its
+  own rows when they are fewer (`--sb-ws-need`, measured in
+  `SidebarContents.tsx`); past that the tray scrolls as a whole. While
+  workspaces are out of sight, `.sb-ws-scroll` carries `data-more-below`
+  or `data-more-above` (`scrollHints`): that edge fades into the tray under
+  a chevron (`.sb-more`).
 - **Workspaces**: one row per `workspaces[]` entry: branch, a subtitle
   (`your checkout` for an idle main, else `<provider name> · working 2m |
   needs you | done | idle`, with `waiting on checks` or `merging` in place of
