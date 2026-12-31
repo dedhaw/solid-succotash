@@ -36,7 +36,7 @@ All paths are under `apps/desktop/src/`.
 │   └─ .sb-foot ×2                 Account, Settings (travel by transform)
 ├─ .env-region#tray > aside.env-tray   <EnvTray/>                    app/shell/EnvTray.tsx
 │       ├─ .env-tabs               tab row
-│       └─ .env-panel              the active tab's Body             features/environment
+│       └─ .env-panel > .env-page  one per tab, each tab's Body       features/environment
 └─ settings dialog, command palette, <Overlays/>, feature Backgrounds
 ```
 
@@ -236,13 +236,13 @@ staggered rise.
   (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
   refreshes the list.
 - **Terminals**, **Browsers**: one row per open pane tab of that kind (click:
-  `activateTab`; `+`: `openTab(kind, { fresh: true })`). The row of the tab in
-  front in the focused pane is lit (`.sb-active`, `aria-current`). A row
-  shows the kind's `Label` when its `tab.tsx` has one (in `span.sb-tab`), else
-  its icon and `label`: a terminal or browser tab gets a live title in the
-  sidebar by defining `Label`. There is no close button on these rows (the
-  prototype has none) and no subtitle (`zsh`, the page's site): nothing
-  provides one yet.
+  `activateTab`; `+`: `newTerminalTab()` for a terminal, `openTab("browser",
+  { fresh: true })` for a browser). The row of the tab in front in the focused
+  pane is lit (`.sb-active`, `aria-current`). A row shows the tab's `title`
+  and, quieter on the right, its `sub` (both kept by the tab's feature with
+  `updateTab`); a tab with no `title` yet shows the kind's `Label` (in
+  `span.sb-tab`), else its icon and `label`. There is no close button on these
+  rows (the prototype has none).
 - `rows.tsx`: `usePresence(items)` + `<Row>` keep a removed row in place
   while it collapses (`.sb-leaving`, `ROW_MS`) and grow an added one in
   (`.sb-entering`). The lists are keyed by repository, so switching
@@ -289,14 +289,37 @@ layout menu (the design dropped it).
 
 ### Environment tray: `features/environment/` (owner: environment PR; one file per tab)
 
-`index.ts` exports `trayTabs: TrayTabDef[]` (`{ id, label, Body, Badge? }`);
-`FilesTab.tsx`, `AgentsTab.tsx`, `ChangesTab.tsx` are placeholders; `env.css`.
-`Body` is mounted only while its tab is selected. The container
-(`app/shell/EnvTray.tsx`, `app/shell/tray.css`: tray, tab row with the curved
-joins, `.env-panel`) belongs to the environment owner too.
+`index.ts` exports `trayTabs: TrayTabDef[]` (`{ id, label, Body, Badge? }`).
+Every `Body` stays mounted (so a page can slide out) and gets
+`{ active }`: true while its tab shows and the tray is on screen. The
+container (`app/shell/EnvTray.tsx`, `app/shell/tray.css`: tray, tab row,
+travelling indicator `.env-ind` with the curved joins, `.env-panel` whose
+height animates between tabs, `.env-page`s) belongs to the environment owner
+too, and mounts `useEnvFeed(shown)`.
 
-Files tab: open a file with `useWorkspace.getState().openTab("editor")` and
-the existing `workspace:open-file` event (see docs/features/editor.md).
+- `data.ts`: the `useEnv` store (`changes` by worktree path, `chats`,
+  `sessions`, `providers`) and its feed: `watchChats`, `/api/agents/sessions`
+  on `agents` events, and `/api/changes` for the selected worktree while the
+  tray shows (docs/features/changes.md says when). `agentRows(state,
+  worktree)` and `busyCount(rows)` are what the Agents tab and its badge show.
+- `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
+  listed when first opened, listed again when files appear or go), change dots
+  from `changeMarks` (amber; green for a new file; a folder's dot shows while
+  it is closed). A click calls `openFile(worktree, path)`:
+  `openTab("editor", { ref: path })` with the worktree-relative path, and the
+  `workspace:open-file` event with the absolute path for the editor panel
+  that still keeps its own open files (docs/features/editor.md). The row of
+  the file the editor in front shows (`tab.ref`) is marked.
+- `AgentsTab.tsx`: the selected workspace's chats (provider name, status dot,
+  "Needs you" / "Failed"), each with its sub-agents beneath and, while it
+  waits, what it asks for with Allow / Deny (`answerPermission`); then agents
+  run in a terminal as plain rows. A click shows the agent tab whose `ref` is
+  the session id, else the workspace's agent tab, else opens one. `AgentsBadge`
+  counts the agents working or waiting.
+- `ChangesTab.tsx`: see docs/features/changes.md.
+- `motion.tsx`: `Fold` (a block that animates its height), `useLingering`
+  (rows that stay for their fold when they leave), `Tick` (text that ticks
+  when it changes). `env.css` has the timing.
 
 ### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` (owner: stage PR)
 
@@ -389,7 +412,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast enter and collapse out; modal and scrim in and out | — |
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles, fade in and fade out; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray; sliding tab highlight with the curved joins; tabs grow in and out; tab drag (lift, ghost, drop zones, strip gap and marker, landing); handle hover/drag/keyboard | A closed tab's view fading out (`.st-gone`): the view unmounts with its tab |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
-| `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
+| `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/tab.tsx` | — | All |
 | `editor.*` | `ed-` | `features/editor/tab.tsx` | — | All |
@@ -425,5 +448,5 @@ tab`, `Move this tab to a new pane on the right / below`
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray shows beside a lone agent tab or a lone editor tab.
-- Placeholders: the agent view, all three Environment bodies, the bell, and whatever the table above still lists.
+- Placeholders: the agent view, the bell, and whatever the table above still lists.
 - `tests/bdd` drivers have not been updated to the new shell.

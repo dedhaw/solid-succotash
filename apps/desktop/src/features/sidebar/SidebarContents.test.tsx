@@ -339,6 +339,17 @@ describe("Terminals and Browsers", () => {
     expect(browser).not.toHaveAttribute("aria-current");
   });
 
+  it("show the title and the quieter second line a tab's feature gave it", () => {
+    open();
+    render(<SidebarContents />);
+    act(() => store().openTab("term", { fresh: true }));
+    const tab = store().panes[0]?.tabs.find((candidate) => candidate.kind === "term");
+    act(() => store().updateTab(tab?.id ?? "", { title: "Terminal 2", sub: "zsh" }));
+    const [row] = rows("Terminals");
+    expect(within(row as HTMLElement).getByRole("button")).toHaveTextContent("Terminal 2");
+    expect((row as HTMLElement).querySelector(".sb-sub")).toHaveTextContent("zsh");
+  });
+
   it("open another tab with +, and drop the row when its tab closes", async () => {
     open();
     render(<SidebarContents />);
