@@ -48,8 +48,8 @@ import {
 import "./worktrees.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { PullBadge } from "./PullBadge";
-import { SetupForm } from "./Setup";
 import { describePull, openPull, pullLink, refreshPulls, usePull } from "./pulls";
+import { SetupForm } from "./Setup";
 
 /**
  * What a command asks one part of the panel to do, for the state that lives
