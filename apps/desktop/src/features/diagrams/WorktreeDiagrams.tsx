@@ -1,6 +1,7 @@
 import { Pencil, Plus, Shapes, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "../../app/overlays";
+import { Loader } from "../../app/ui/Loader";
 import {
   createDiagram,
   type DiagramEntry,
@@ -839,9 +840,7 @@ export function WorktreeDiagrams({
               />
             </div>
           ) : loading ? (
-            <p className="sr-only" role="status">
-              Opening {displayName(loading)}
-            </p>
+            <Loader label={`Opening ${displayName(loading)}`} fill />
           ) : problem ? (
             <p className="dg-message" role="alert">
               <strong>{displayName(problem.file)} cannot be opened.</strong>

@@ -15,6 +15,7 @@ import { fetchProviders, removeTerminal, startLogin, startLogout } from "./api";
 import type { Provider } from "./types";
 import "../terminal/terminal.css";
 import "./accounts.css";
+import { Loader, LoaderMark } from "../../app/ui/Loader";
 
 // Loaded on first use, as the Terminal tab does: xterm.js is large.
 const TerminalView = lazy(() =>
@@ -241,6 +242,7 @@ export function AccountsPanel() {
             disabled={checking}
             onClick={loadProviders}
           >
+            {checking && providers !== null ? <LoaderMark /> : null}
             {checking && providers !== null ? "Checking…" : "Check again"}
           </button>
         </div>
@@ -266,8 +268,8 @@ export function AccountsPanel() {
         ) : null}
         {providers === null ? (
           error ? null : (
-            <p className="accounts-note" role="status">
-              Checking installed agents…
+            <p className="accounts-note">
+              <Loader size="inline" label="Checking installed agents…" />
             </p>
           )
         ) : providers.length === 0 ? (
@@ -311,6 +313,7 @@ export function AccountsPanel() {
                         aria-label={`Sign in to ${provider.name}`}
                         onClick={() => start(provider, "login")}
                       >
+                        {starting === provider.id ? <LoaderMark /> : null}
                         {starting === provider.id ? "Starting…" : "Sign in"}
                       </button>
                     ) : null}
@@ -322,6 +325,7 @@ export function AccountsPanel() {
                         aria-label={`Sign out of ${provider.name}`}
                         onClick={() => start(provider, "logout")}
                       >
+                        {starting === provider.id ? <LoaderMark /> : null}
                         {starting === provider.id ? "Starting…" : "Sign out"}
                       </button>
                     ) : null}

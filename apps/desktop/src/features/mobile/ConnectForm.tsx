@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { LoaderMark } from "../../app/ui/Loader";
 import { setDaemon } from "../../lib/daemon";
 import { checkDaemon } from "./connect";
 
@@ -109,6 +110,7 @@ export function ConnectForm({
 
       <div className="connect-actions">
         <button type="submit" className="connect-primary" disabled={checking}>
+          {checking ? <LoaderMark /> : null}
           {checking ? "Checking…" : "Connect"}
         </button>
         {onCancel ? (

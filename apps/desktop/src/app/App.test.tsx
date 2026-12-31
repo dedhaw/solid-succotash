@@ -6,7 +6,7 @@ import { App } from "./App";
 import { runCommand, useCommandStore } from "./commands";
 import { useShell } from "./store";
 import { resetWorkspace, useWorkspace } from "./workspace/store";
-import { refreshWorktrees, useRepoPrompt } from "./workspace/sync";
+import { refreshWorktrees, useRepoOpening, useRepoPrompt } from "./workspace/sync";
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
@@ -14,6 +14,7 @@ beforeEach(() => {
   useShell.setState({ settings: null, activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
   useRepoPrompt.setState({ open: false });
+  useRepoOpening.setState({ opening: null });
 });
 
 function respondWith(routes: Record<string, unknown>) {
@@ -99,6 +100,41 @@ describe("Welcome screen", () => {
     await userEvent.type(screen.getByLabelText("Path of the repository to open"), "/nope{Enter}");
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(useShell.getState().activeWorktree).toBeNull();
+    // The loader went with the failure: the path field and its error are back.
+    expect(useRepoOpening.getState().opening).toBeNull();
+    expect(screen.queryByText("Opening nope…")).not.toBeInTheDocument();
+  });
+
+  it("shows the loader with the repository's name from the pick until it is open", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        if (init?.method === "POST" && pathname === "/api/worktrees/repos") {
+          return new Promise<Response>((resolve) => {
+            answer = resolve;
+          });
+        }
+        const body =
+          pathname === "/api/worktrees" ? [{ repo, worktrees: [worktree], error: null }] : {};
+        return new Response(JSON.stringify(body), { status: 200 });
+      }),
+    );
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: "Open a repository" }));
+    await userEvent.type(
+      screen.getByLabelText("Path of the repository to open"),
+      "/code/app/{Enter}",
+    );
+
+    const label = await screen.findByText("Opening app…");
+    expect(label.closest("[role=status]")).toHaveAttribute("data-size", "stage");
+    expect(useShell.getState().activeWorktree).toBeNull();
+
+    await act(async () => answer(new Response(JSON.stringify(repo), { status: 200 })));
+    await waitFor(() => expect(useShell.getState().activeWorktree).toBe("/code/app"));
+    await waitFor(() => expect(screen.queryByText("Opening app…")).not.toBeInTheDocument());
   });
 
   it("lists the repositories the daemon knows once asked, and opens one on click", async () => {

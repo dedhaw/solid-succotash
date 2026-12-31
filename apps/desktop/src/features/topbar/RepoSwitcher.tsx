@@ -30,6 +30,7 @@ import {
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import { canPickFolder } from "../../lib/native";
 import "./topbar.css";
+import { Loader } from "../../app/ui/Loader";
 
 /** The menu's close animation (`--fast`). */
 export const MENU_LEAVE_MS = 160;
@@ -136,6 +137,7 @@ function OpenByPath({ onOpened }: { onOpened: () => void }) {
         autoCapitalize="off"
         autoCorrect="off"
       />
+      {busy ? <Loader size="inline" label="Opening…" className="tb-path-busy" /> : null}
       {error ? (
         <p className="tb-path-error" id={errorId} role="alert">
           {error}

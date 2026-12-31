@@ -1,0 +1,163 @@
+/* The loader (app/ui/Loader.tsx). Prefix ws-loader.
+   The mark is a trunk with three branches of different lengths. In a loop of
+   1.3s each branch grows out of the trunk and lights up, top to bottom, holds,
+   and draws back in. Only transforms and opacity move, inside a box of fixed
+   size, so nothing around it shifts.
+
+   Colour is currentColor: the mark takes the colour of the text it sits in.
+   Only the stage size lights its trunk with the pop.
+
+   Reduced motion: the global rule in shell.css ends every animation at once,
+   which leaves the mark at rest, fully drawn and still.
+
+   The defaults are wrapped in :where(), so a class the caller adds
+   (`className`) always wins, whatever order the stylesheets load in. */
+
+:where(.ws-loader) {
+  /* Before this, a wait shows nothing: quick answers never flash a loader. */
+  --ws-loader-delay: 150ms;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--text-m);
+  line-height: 1.4;
+  text-align: center;
+  animation: ws-loader-in var(--med) var(--ease) var(--ws-loader-delay) backwards;
+}
+
+.ws-loader[data-immediate] {
+  --ws-loader-delay: 0ms;
+}
+
+:where(.ws-loader[data-size="inline"]) {
+  display: inline-flex;
+  flex-direction: row;
+  gap: 7px;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  vertical-align: middle;
+}
+
+:where(.ws-loader[data-size="stage"]) {
+  gap: 16px;
+  font-size: var(--text-l);
+}
+
+.ws-loader-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- the mark ---------- */
+.ws-loader-mark {
+  --ws-loader-size: 14px;
+  --ws-loader-stroke: 2px;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--ws-loader-size);
+  height: var(--ws-loader-size);
+  vertical-align: -2px;
+}
+
+.ws-loader-mark[data-size="block"] {
+  --ws-loader-size: 24px;
+  --ws-loader-stroke: 2.5px;
+}
+
+.ws-loader-mark[data-size="stage"] {
+  --ws-loader-size: 40px;
+  --ws-loader-stroke: 3px;
+}
+
+.ws-loader-trunk,
+.ws-loader-branch {
+  position: absolute;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+
+.ws-loader-trunk {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--ws-loader-stroke);
+  opacity: 0.45;
+}
+
+.ws-loader-mark[data-size="stage"] .ws-loader-trunk {
+  background: var(--pop);
+  opacity: 1;
+}
+
+.ws-loader-branch {
+  left: calc(var(--ws-loader-stroke) * 2.2);
+  height: var(--ws-loader-stroke);
+  transform-origin: left center;
+  animation: ws-loader-grow 1300ms var(--ease-in-out) infinite backwards;
+}
+
+/* Three lengths, so the mark is not a list of equal bars even when still. */
+.ws-loader-branch:nth-child(2) {
+  top: 12%;
+  right: 0;
+  animation-delay: var(--ws-loader-delay, 0ms);
+}
+
+.ws-loader-branch:nth-child(3) {
+  top: calc(50% - var(--ws-loader-stroke) / 2);
+  right: 34%;
+  animation-delay: calc(var(--ws-loader-delay, 0ms) + 140ms);
+}
+
+.ws-loader-branch:nth-child(4) {
+  bottom: 12%;
+  right: 16%;
+  animation-delay: calc(var(--ws-loader-delay, 0ms) + 280ms);
+}
+
+@keyframes ws-loader-grow {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scaleX(0.3);
+  }
+  38%,
+  62% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes ws-loader-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------- placement helpers ---------- */
+/* In the middle of the nearest positioned ancestor: a pane with nothing in it yet. */
+.ws-loader[data-fill] {
+  position: absolute;
+  inset: 0;
+  padding: var(--space-4);
+  pointer-events: none;
+}
+
+/* Beside the label of a busy button, or in front of a line of status text.
+   Zero specificity: a parent that already spaces its children with `gap`
+   (the list below) keeps its own spacing. */
+:where(button, p, dd) > .ws-loader-mark:first-child {
+  margin-right: 6px;
+}
+
+:where(.agents-button, .models-button, .models-result, .notify-muted, .tl-notice)
+  > .ws-loader-mark:first-child {
+  margin-right: 0;
+}

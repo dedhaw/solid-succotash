@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "../../app/store";
+import { LoaderMark } from "../../app/ui/Loader";
 import { terminalSocketUrl } from "./api";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
@@ -170,6 +171,7 @@ export function TerminalView({
       />
       {connected === false ? (
         <p className="tl-notice" role="status">
+          <LoaderMark />
           Connection lost. Reconnecting…
         </p>
       ) : null}

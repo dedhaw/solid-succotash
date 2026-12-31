@@ -9,7 +9,7 @@ work owns, and what is still a placeholder.
 
 Rule of thumb: **a feature pull request edits only the files listed as its
 own below.** The shell files (`app/App.tsx`, `app/shell.css`, `app/tokens.css`,
-`app/mobile.css`, `app/workspace/*`, `app/overlays/*`, `features/tabKinds.ts`,
+`app/mobile.css`, `app/workspace/*`, `app/overlays/*`, `app/ui/*`, `features/tabKinds.ts`,
 `features/tabs.ts`, `features/registry.ts`) are shared: change them only when
 the contract itself has to change, and keep such a change small.
 
@@ -196,7 +196,10 @@ daemon's message), `askForRepository()` (what "Open a repository" and Mod+O
 do: the system folder dialog where `lib/native.ts` has one, else it asks for
 the path field) and `useRepoPrompt` (`{ open, setOpen }`: the path field is
 asked for; the welcome screen shows it with no repository, the switcher
-otherwise).
+otherwise) and `useRepoOpening` (`{ opening: { name } | null }`: set by
+`openRepoByPath` from the moment a repository is picked until its workspace
+is on screen or the daemon refused it; the shell draws the stage loader,
+`.shell-opening`, while it is set, and the caller shows the error).
 
 ### How this relates to `useShell`
 
@@ -548,6 +551,43 @@ One confirm at a time; Escape, Cancel, a press on the scrim or a second
 and `aria-hidden` while closed, `.ov-open` while open) so it animates both
 ways. Focus starts on the confirm button, or on Cancel when `danger`; Tab
 stays inside; focus returns to where it was on close.
+
+### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
+
+The app has one loader. Anything that makes a person wait shows it, never a
+line of grey text on its own and never a stock spinner. The mark is a trunk
+with three branches that grow out of it one after another and draw back in
+(1.3s loop, CSS only, so it keeps moving while the JS thread is busy).
+
+```tsx
+<Loader size="inline|block|stage" label="Loading agents…" hideLabel? immediate? fill? className? />
+<LoaderMark />   // the mark alone, aria-hidden
+```
+
+| Size | Mark | Use it for |
+|---|---|---|
+| `inline` | 14px, label beside it | A line in a list, a row or a settings panel that has not loaded ("Loading…", "Checking installed agents…"). It takes the text colour and size of where it sits. |
+| `block` | 24px, label under it | A pane or tab whose content has not come: a file opening, a terminal starting, a chat's transcript. Add `fill` to centre it in the nearest positioned ancestor. |
+| `stage` | 40px, label under it, trunk in `--pop` | A wait that takes over the main stage. Only opening a repository does today ("Opening solid-succotash…", `useRepoOpening`). |
+
+Rules:
+
+- **Label**: always give one, a sentence that says what is being waited for
+  and ends in "…" ("Opening main.rs…", not "Please wait"). It is the status
+  text for screen readers (`role="status"`, `aria-live="polite"`) and what
+  tests query; `hideLabel` keeps it for screen readers only.
+- **Delay**: the loader is invisible for its first 150ms and then fades in, so
+  an answer that comes quickly never flashes one. Do not add timers of your
+  own. `immediate` skips the delay; use it only inside something that already
+  waited (the stage overlay does).
+- **Busy buttons** keep their busy word as the label ("Opening", "Creating…")
+  and put `<LoaderMark />` in front of it. A button is not a status region, so
+  it gets the mark, not a `Loader`.
+- **No layout shift**: the mark's box has a fixed size and only transforms and
+  opacity move. Reduced motion leaves the mark drawn and still.
+- **Colour**: `currentColor`. Style the text around it, not the mark.
+- The browser tab keeps its own loading bar (`tl-load`): a page load is
+  progress along the address row, as in the prototype.
 
 ### Menus
 
