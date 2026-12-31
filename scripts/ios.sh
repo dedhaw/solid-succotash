@@ -13,13 +13,10 @@ bundle_id=app.workspace.mobile
 
 init() {
   npm run tauri -w @workspace/mobile -- ios init "$@"
-  # The new project has Tauri's logo. iOS wants square icons with no
-  # transparency, so the corners are filled with the icon's own background.
-  local icons
-  icons=$(mktemp -d)
-  npm run tauri -w @workspace/mobile -- icon src-tauri/icons/icon.png --ios-color '#16181c' --output "$icons" >/dev/null
-  cp "$icons"/ios/*.png "$project/Assets.xcassets/AppIcon.appiconset/"
-  rm -rf "$icons"
+  # The new project has Tauri's logo: `ios init` does not read src-tauri/icons.
+  # Ours are in icons/ios, under the names the project's asset catalog uses
+  # (square, no transparency; how they are made: docs/features/mobile.md).
+  cp apps/mobile/src-tauri/icons/ios/AppIcon-*.png "$project/Assets.xcassets/AppIcon.appiconset/"
 }
 
 sim() {

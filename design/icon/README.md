@@ -28,6 +28,7 @@ The icon agreed on the design canvas on 31 Dec 2026. Design only: the apps still
 ## Not done yet
 
 - The real icon files for the Mac and iPhone apps (`apps/desktop/src-tauri/icons`, `apps/mobile/src-tauri/icons`) and the favicon.
+  - Done for the iPhone app: `apps/mobile/src-tauri/icons` has the dark drawing on a square tile with no rounded corners and no transparency, as iOS wants (see `docs/features/mobile.md`).
 - A one-colour version for the menu bar.
 - At 16 px the pupil is about one pixel tall, so that size may need its own drawing.
 - The icon has not been checked against existing logos or trademarks.

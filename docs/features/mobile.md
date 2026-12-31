@@ -186,7 +186,8 @@ Android:
 
 1. `make setup`
 2. `make ios-init`, once per checkout. Creates `apps/mobile/src-tauri/gen/apple`
-   and puts our icon in it (the generated project has Tauri's).
+   and copies our icon into it from `apps/mobile/src-tauri/icons/ios` (the
+   generated project has Tauri's; see [The app icon](#the-app-icon)).
 3. Start a daemon to connect to. The simulator shares the Mac's network, so
    `make daemon` and then `127.0.0.1` with the token the daemon shows.
 4. `make ios-sim SIM="iPhone 17"` builds a debug app with the UI inside it,
@@ -227,6 +228,31 @@ So `Info.ios.plist`, which the Tauri CLI merges into the app's `Info.plist`,
 has only the last one. A blocked request looks the same to the UI as a machine
 that is off: "Couldn't reach ...".
 
+### The app icon
+
+The icon is the dark drawing from [`design/icon`](../../design/icon/README.md).
+iOS wants a square with no transparency and cuts the corners itself, so the
+phone's files are not `icon-dark.svg` as it is: the tile is drawn as a plain
+`#1b1917` square with no rounded corners.
+
+- `apps/mobile/src-tauri/icons/ios/AppIcon-*.png` are the 18 files of the Xcode
+  asset catalog, with the names `tauri icon` gives them. `AppIcon-512@2x.png`
+  is the 1024 px source. None has an alpha channel
+  (`sips -g hasAlpha apps/mobile/src-tauri/icons/ios/*.png`).
+- `tauri ios init` does not read them; it writes Tauri's logo.
+  `scripts/ios.sh init` copies ours over it. After changing the icon, run
+  `make ios-init` again or copy the files into
+  `gen/apple/Assets.xcassets/AppIcon.appiconset` yourself.
+- `icons/icon.png` (512 px) is the one `tauri.conf.json` lists. It is the same
+  square drawing but keeps an alpha channel, all opaque, because Tauri's build
+  refuses a PNG that is not RGBA.
+
+To make them again: take `design/icon/icon-dark.svg`, remove `rx="22.5"` from
+the first `rect`, render it at 1024 px (headless Chrome's `--screenshot` gives
+a PNG with no alpha), and scale that to each size with
+`sips -z <px> <px> AppIcon-512@2x.png --out <name>`. Do not use the files
+`tauri icon` writes to `icons/ios` as they are: they have an alpha channel.
+
 ### Why the Xcode project is not committed
 
 `src-tauri/gen/` stays in `.gitignore`. Tauri's documentation does not say
@@ -237,8 +263,8 @@ hand:
 
 - Everything we set has a place outside it that `ios-init` and each build read:
   `Info.ios.plist`, `tauri.conf.json` / `tauri.ios.conf.json` (name, version,
-  signing team, entitlements, frameworks), and the icon step in
-  `scripts/ios.sh`. If the project itself has to change, `bundle.iOS.template`
+  signing team, entitlements, frameworks), `src-tauri/icons/ios` and the icon
+  step in `scripts/ios.sh`. If the project itself has to change, `bundle.iOS.template`
   takes a `project.yml` of our own.
 - Builds write to it (the version in its `Info.plist`), so a committed copy
   shows up as changed.
