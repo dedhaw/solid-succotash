@@ -3007,4 +3007,8 @@ fn validate_message(text: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+mod claude_lines_tests;
+#[cfg(test)]
+mod failure_tests;
+#[cfg(test)]
 mod tests;
