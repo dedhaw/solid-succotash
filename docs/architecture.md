@@ -202,7 +202,9 @@ at the files changed and picks:
 
 | You changed | Tests that run |
 |---|---|
-| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests |
+| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests, and for its protocol and core files those of the features whose code uses it |
+| A route file (`crates/daemon/src/routes/`) | Also the daemon's `api` tests: every route wants the token, listed in a test or not |
+| Agents or worktrees; the terminal | Also the daemon's `attach` tests; its `binary` tests |
 | Shared Rust code (`lib.rs`, events, errors, auth, the route table), any `Cargo.toml`, `Cargo.lock` | Every Rust test |
 | UI source under `apps/desktop/src/` | The UI tests that import the changed files |
 | UI config, dependencies or test setup | Every UI test |
@@ -215,7 +217,9 @@ A push to `main` runs the whole fast suite, which catches the rare case where
 a change breaks a feature it does not touch. `make test-changed` does the same
 selection locally; `make test` still runs everything fast.
 
-The rules are tested by `scripts/affected.test.sh`, which CI runs first. A new
+The rules are tested by `scripts/affected.test.sh`, which CI runs first. It
+also fails for a test file of the daemon that no path leads to. Not covered before a merge: the desktop shell, whose tests
+also read `apps/desktop/src/features/windows/Background.tsx`. A new
 feature slot must be added to `FEATURES` in `scripts/affected.sh`; until it
 is, changes to it run every Rust test.
 
