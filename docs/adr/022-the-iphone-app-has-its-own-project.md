@@ -1,8 +1,8 @@
 # ADR-022: The iPhone app has its own project
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-31
-**Decision makers:** dedhaw, who asked for the folders. The bundle id waits for them
+**Decision makers:** dedhaw
 **Related:** [ADR-003](003-one-feature-one-slot-per-layer.md), [ADR-005](005-the-phone-runs-no-daemon.md), [ADR-008](008-native-access-through-narrow-commands.md), [ADR-013](013-the-phone-keeps-tokens-in-the-keychain.md)
 
 ## Context
