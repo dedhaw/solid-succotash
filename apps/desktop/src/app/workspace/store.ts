@@ -1161,7 +1161,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (tab && guard && !guard(tab, paneId)) return;
       }
       const closed = closedTabOf(home.stage, paneId, tabId);
-      changeIn(holds, (state) => closeTab(state, paneId, tabId));
+      changeIn(holds, (state) => closeTab(state, paneId, tabId, home.ws));
       if (closed && !findTabAnywhere(get(), (candidate) => candidate.id === tabId)) {
         const repo = get().repo?.id ?? null;
         set({

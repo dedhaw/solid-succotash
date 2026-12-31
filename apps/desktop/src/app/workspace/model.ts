@@ -407,7 +407,13 @@ function dropPane(state: PaneState, paneId: string): PaneState {
  * Closes a tab. A pane left empty goes away, and its sibling takes the space.
  * The last tab of the last pane is replaced by an agent tab: never empty.
  */
-export function closeTab(state: PaneState, paneId: string, tabId: string): PaneState {
+export function closeTab(
+  state: PaneState,
+  paneId: string,
+  tabId: string,
+  /** The workspace the stage belongs to, for the agent tab that takes a closed agent tab's place. */
+  home: string | null = null,
+): PaneState {
   const pane = findPane(state, paneId);
   if (!pane) return state;
   const index = pane.tabs.findIndex((tab) => tab.id === tabId);
@@ -418,7 +424,10 @@ export function closeTab(state: PaneState, paneId: string, tabId: string): PaneS
     return replacePane(state, { ...pane, tabs, active });
   }
   if (state.panes.length > 1) return dropPane(state, paneId);
-  const tab = newTab("agent");
+  // An agent tab that was closed is not shown again by the tab that takes its
+  // place: that one is pinned to the workspace, which makes it an empty chat.
+  const closed = pane.tabs[index];
+  const tab = newTab("agent", closed?.kind === "agent" && home !== null ? { ws: home } : {});
   return replacePane(state, { ...pane, tabs: [tab], active: tab.id });
 }
 
