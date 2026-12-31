@@ -253,6 +253,34 @@ describe("a terminal tab", () => {
     expect(screen.getByRole("heading")).toHaveTextContent("Terminal 3");
   });
 
+  it("is not called ended, nor started again, while the daemon has not answered yet", async () => {
+    daemon.terminals = [terminal("kept")];
+    // The app has just started: the daemon is not listing terminals yet.
+    const listing = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    let up = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      up
+        ? listing(input, init)
+        : Response.json({ code: "internal", message: "starting" }, { status: 503 }),
+    );
+    act(() => useWorkspace.getState().openTab("term", { ref: "kept" }));
+    render(<Window />);
+
+    expect(await screen.findByTestId("view-kept")).toBeInTheDocument();
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByText("Terminal ended")).not.toBeInTheDocument();
+    expect(only().ref).toBe("kept");
+
+    up = true;
+    act(() => useShell.setState({ daemonStatus: "online" }));
+    await waitFor(() => expect(daemon.sent("GET").length).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.getByTestId("view-kept")).toBeInTheDocument();
+    expect(screen.queryByText("Terminal ended")).not.toBeInTheDocument();
+    expect(daemon.sent("POST")).toEqual([]);
+  });
+
   it("offers a restart when its terminal is gone, and keeps its name", async () => {
     render(<Window />);
     openOn("lost", "Terminal 4");

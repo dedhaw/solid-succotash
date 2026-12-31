@@ -543,7 +543,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   worktree that no other agent tab shows; with none, it is an empty chat. A
   tab opened for one workspace (`ws` set: a second agent tab, a split)
   always starts as an empty chat. No error is shown for a chat the
-  daemon no longer has.
+  daemon no longer has. A tab keeps its binding until the daemon's list of
+  chats is known: only an answer (or a `404` from a daemon that has no chats
+  at all) can unbind it, not a request that failed while the daemon was
+  still starting after the app was reopened.
 - **Empty chat**: only the 44px "Ask anything" text bar. Enter sends,
   Shift+Enter is a new line, and the bar grows with its text (to 160px). The
   first message is `POST /chats` with the prompt; later ones `POST

@@ -1,6 +1,6 @@
 /** What a workspace row's hover buttons do: show its folder, and close it. */
 import { confirm, toast } from "../../app/overlays";
-import { useWorkspace, type Workspace } from "../../app/workspace/store";
+import { leaveWorktree, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { refreshWorktrees } from "../../app/workspace/sync";
 import { DaemonError } from "../../lib/daemon";
 import { fileManagerName, revealInFileManager } from "../../lib/native";
@@ -23,7 +23,8 @@ export async function revealWorkspace(workspace: Workspace): Promise<void> {
  * Closes a workspace: after a confirm, its worktree folder is deleted from
  * disk (the branch is kept). git refuses while the folder has uncommitted
  * changes; that is asked about once more before forcing. The main worktree
- * cannot be closed.
+ * cannot be closed. Closing the selected workspace shows the one used before
+ * it (main when there is none): never the welcome screen.
  */
 export async function closeWorkspace(workspace: Workspace): Promise<void> {
   const repo = useWorkspace.getState().repo;
@@ -55,5 +56,7 @@ export async function closeWorkspace(workspace: Workspace): Promise<void> {
     return;
   }
   toast(`Deleted ${workspace.path}`);
+  // Straight to the workspace used before it, without waiting for the list.
+  leaveWorktree(workspace.path);
   await refreshWorktrees();
 }

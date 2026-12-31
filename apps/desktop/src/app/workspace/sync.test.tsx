@@ -159,6 +159,61 @@ describe("a worktree made or removed outside the app", () => {
   });
 });
 
+describe("a worktree that is gone", () => {
+  it("closed here or removed outside, gives way to the workspace used before it", async () => {
+    listed = [app(MAIN, LOGIN, CART)];
+    await openWindow();
+    act(() => store().selectWorkspace("/code/app-cart"));
+
+    listed = [app(MAIN, LOGIN)];
+    emit("worktrees", "removed", { repo: "/code/app", repo_id: "r1", path: "/code/app-cart" });
+    await waitFor(() => expect(ids()).toEqual(["/code/app", "/code/app-login"]));
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(store().repo?.id).toBe("r1");
+
+    // With nothing used before it, that is main: still not the welcome screen.
+    listed = [app(MAIN)];
+    emit("worktrees", "removed", { repo: "/code/app", repo_id: "r1", path: "/code/app-login" });
+    await waitFor(() => expect(ids()).toEqual(["/code/app"]));
+    expect(useShell.getState().activeWorktree).toBe("/code/app");
+  });
+
+  it("a list that was on its way when a worktree was selected does not take it away", async () => {
+    await openWindow();
+    // The list is asked for, and answered only after the selection changed.
+    let answer: (() => void) | null = null;
+    const fetched = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(fetch).mockImplementationOnce(async (input, init) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return fetched(input, init);
+    });
+    emit("worktrees", "changed", {});
+    await waitFor(() => expect(answer).not.toBeNull());
+    const before = count("/api/worktrees");
+    // What the Worktrees page does with a worktree it just created.
+    act(() => useShell.getState().setActiveWorktree("/code/app-new"));
+    listed = [app(MAIN, LOGIN, worktree("/code/app-new", "new"))];
+    await act(async () => answer?.());
+
+    // The old list does not say it is gone: the list is asked for again, and that answer counts.
+    expect(useShell.getState().activeWorktree).toBe("/code/app-new");
+    // The answer that was held, and one more request.
+    await waitFor(() => expect(count("/api/worktrees")).toBe(before + 2));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-new"));
+    expect(store().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
+  });
+
+  it("selected at launch and no longer listed, gives way to what is open, else to welcome", async () => {
+    useShell.setState({ activeWorktree: "/code/app-gone" });
+    render(<Window />);
+    await waitFor(() => expect(store().repos).toHaveLength(1));
+    await waitFor(() => expect(useShell.getState().activeWorktree).toBeNull());
+    expect(store().repo).toBeNull();
+  });
+});
+
 describe("an agent creating a worktree", () => {
   it("adds its row with the agent working there, and says so without switching to it", async () => {
     await openWindow();

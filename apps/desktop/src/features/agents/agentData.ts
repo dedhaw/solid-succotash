@@ -184,8 +184,14 @@ function start(): () => void {
     (chats) => useAgentData.setState({ chats: withNoted(chats) }),
     (error) => {
       // A daemon from before chat sessions answers 404: every tab is an empty
-      // chat. No answer at all says nothing: wait for the connection.
-      if (error instanceof DaemonError && useAgentData.getState().chats === null) {
+      // chat. Anything else (no answer, a daemon still starting) says nothing:
+      // a tab restored at launch keeps the chat it is bound to until the list
+      // is really known.
+      if (
+        error instanceof DaemonError &&
+        error.status === 404 &&
+        useAgentData.getState().chats === null
+      ) {
         useAgentData.setState({ chats: withNoted([]) });
       }
     },

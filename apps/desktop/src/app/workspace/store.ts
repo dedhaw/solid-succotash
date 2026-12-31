@@ -15,7 +15,7 @@ import { create } from "zustand";
 import type { ChatSession } from "../../features/agents/chat";
 import type { Session } from "../../features/agents/types";
 import type { RepoWorktrees } from "../../features/worktrees/api";
-import { getDaemon } from "../../lib/daemon";
+import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { daemonKey, useShell, windowRole } from "../store";
 import {
   activateTab,
@@ -84,6 +84,12 @@ export interface WorkspaceState extends PaneState {
   repo: RepoRef | null;
   /** Every repository the daemon knows, for the switcher. */
   repos: RepoRef[];
+  /**
+   * Paths of the repositories that are open in this window, most recently
+   * used first: `repo` is one of them, the others are a switch away with their
+   * tabs and their last workspace. Remembered per daemon (first window only).
+   */
+  openRepos: string[];
   /** The sidebar is a tray (true) or the small pill. It is always the pill without a repository. */
   sidebarOpen: boolean;
   workspaces: Workspace[];
@@ -91,9 +97,15 @@ export interface WorkspaceState extends PaneState {
   workspaceId: string | null;
   trayTab: TrayTab;
 
-  /** Opens a known repository (by id) in its main worktree. */
+  /**
+   * Opens a known repository (by id): in the workspace last selected there
+   * while it was open, else in its main worktree.
+   */
   openRepo: (repoId: string) => void;
-  /** Back to the welcome screen. */
+  /**
+   * Closes the repository on screen and shows the open repository used before
+   * it, in its last workspace. The welcome screen only when none is left open.
+   */
   closeRepo: () => void;
   selectWorkspace: (workspaceId: string) => void;
   toggleSidebar: () => void;
@@ -130,8 +142,16 @@ export interface WorkspaceState extends PaneState {
    * says running or ended; "needs" comes from whoever knows an agent waits.
    */
   setWorkspaceStatus: (workspaceId: string, status: WorkspaceStatus | null) => void;
-  /** Feeds the daemon's worktrees and agent sessions in. Called by `useWorkspaceSync`. */
-  syncDaemon: (entries: RepoWorktrees[] | null, sessions: Session[] | null) => void;
+  /**
+   * Feeds the daemon's worktrees and agent sessions in. Called by
+   * `useWorkspaceSync`. `fresh` is false for a list that was asked for before
+   * the active worktree was selected: such a list cannot say it is gone.
+   */
+  syncDaemon: (
+    entries: RepoWorktrees[] | null,
+    sessions: Session[] | null,
+    fresh?: boolean,
+  ) => void;
   /**
    * Feeds the daemon's chat sessions in (every chat, any repository). Called
    * by the attention feature's sync, the one watcher of chats for status.
@@ -160,21 +180,53 @@ interface SavedRepo extends PaneState {
   trayTab?: TrayTab;
 }
 
+/** A repository that is open in the window. */
+interface OpenRepo {
+  /** Path of its main worktree: what names a repository across launches. */
+  path: string;
+  /** Paths of its workspaces, the last selected first. */
+  recent: string[];
+}
+
+/** How many workspaces of one repository are kept in order of use. */
+const RECENT_MAX = 12;
+
 interface Saved {
   sidebarOpen?: boolean;
   /** By daemon key and repository path. */
   repos: Record<string, SavedRepo>;
+  /** The open repositories by daemon key, most recently used first. */
+  open: Record<string, OpenRepo[]>;
+}
+
+function openReposOf(value: unknown): OpenRepo[] {
+  if (!Array.isArray(value)) return [];
+  const list: OpenRepo[] = [];
+  for (const item of value as Partial<OpenRepo>[]) {
+    if (typeof item?.path !== "string" || !item.path) continue;
+    if (list.some((other) => other.path === item.path)) continue;
+    const recent = Array.isArray(item.recent)
+      ? item.recent.filter((path): path is string => typeof path === "string" && path !== "")
+      : [];
+    list.push({ path: item.path, recent: recent.slice(0, RECENT_MAX) });
+  }
+  return list;
 }
 
 function load(): Saved {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<Saved> | null;
+    const open: Saved["open"] = {};
+    if (parsed?.open && typeof parsed.open === "object") {
+      for (const [key, value] of Object.entries(parsed.open)) open[key] = openReposOf(value);
+    }
     return {
       sidebarOpen: typeof parsed?.sidebarOpen === "boolean" ? parsed.sidebarOpen : undefined,
       repos: parsed?.repos && typeof parsed.repos === "object" ? parsed.repos : {},
+      open,
     };
   } catch {
-    return { repos: {} };
+    return { repos: {}, open: {} };
   }
 }
 
@@ -368,6 +420,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   return {
     repo: null,
     repos: [],
+    openRepos: [],
     sidebarOpen: load().sidebarOpen ?? true,
     workspaces: [],
     workspaceId: null,
@@ -377,15 +430,26 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     openRepo: (repoId) => {
       const entry = entries.find((candidate) => candidate.repo.id === repoId);
       if (!entry) return;
-      const landing = workspacesOf(entry)[0];
+      // Back in the workspace last used there, when it is one of the open ones.
+      const known = openSet().find((candidate) => samePath(candidate.path, entry.repo.path));
+      const landing = (known ? landingOf(known, null) : null) ?? workspacesOf(entry)[0]?.path;
       if (!landing) return;
-      useShell.getState().setActiveWorktree(landing.path);
-      followWorktree(landing.path);
+      useShell.getState().setActiveWorktree(landing);
+      followWorktree(landing);
     },
     closeRepo: () => {
-      // Through `useShell`, so pop-outs follow and it is not restored at the next launch.
-      useShell.getState().showWelcome();
-      followWorktree(null);
+      const { repo, workspaceId } = get();
+      if (repo) {
+        dropOpen(
+          (candidate) =>
+            samePath(candidate.path, repo.path) ||
+            // Not confirmed yet: it is the repository this worktree was last selected in.
+            (repo.provisional === true &&
+              workspaceId !== null &&
+              candidate.recent.some((path) => samePath(path, workspaceId))),
+        );
+      }
+      showNextOpen(repo?.provisional ? workspaceId : null);
     },
     selectWorkspace: (workspaceId) => {
       const workspace = get().workspaces.find((candidate) => candidate.id === workspaceId);
@@ -439,26 +503,51 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       statusOverrides = next;
       refreshWorkspaces();
     },
-    syncDaemon: (nextEntries, nextSessions) => {
+    syncDaemon: (nextEntries, nextSessions, fresh = true) => {
       if (nextEntries) entries = nextEntries;
       if (nextSessions) sessions = nextSessions;
       const repos = entries.map((entry): RepoRef => ({ ...entry.repo }));
       if (!sameRepos(repos, get().repos)) set({ repos });
       if (nextEntries) {
+        listKnown = true;
+        // What the daemon no longer lists is not open, nor a workspace to go back to.
+        pruneOpen();
         const { repo, workspaceId } = get();
-        const entry = repo && entries.find((candidate) => candidate.repo.id === repo.id);
-        if (repo && !repo.provisional && !entry) {
-          // The open repository was removed.
-          get().closeRepo();
-          return;
-        }
-        if (entry && entry.error === null) {
-          const listed = workspacesOf(entry);
-          const fallback = listed[0];
-          if (fallback && !listed.some((workspace) => workspace.id === workspaceId)) {
-            // The selected worktree was removed: fall back to main.
-            useShell.getState().setActiveWorktree(fallback.path);
+        const active = useShell.getState().activeWorktree;
+        if (windowRole() === "pop-out") {
+          // What shows when something is gone is the first window's to say
+          // (the Worktrees pop-out feeds its list in here too).
+        } else if (repo && !repo.provisional) {
+          const entry = entries.find((candidate) => candidate.repo.id === repo.id);
+          if (!entry) {
+            // The open repository was removed: on to another open one, else welcome.
+            showNextOpen();
+          } else if (entry.error === null) {
+            const listed = workspacesOf(entry);
+            const main = listed[0];
+            if (!main) {
+              // Its last workspace is gone: nothing of it is left to show.
+              dropOpen((candidate) => samePath(candidate.path, repo.path));
+              showNextOpen();
+            } else if (fresh && !listed.some((workspace) => workspace.id === workspaceId)) {
+              // The selected worktree was removed: the workspace used before it, else main.
+              const known = openSet().find((candidate) => samePath(candidate.path, repo.path));
+              useShell
+                .getState()
+                .setActiveWorktree((known ? landingOf(known, null) : null) ?? main.path);
+            }
           }
+        } else if (
+          repo &&
+          fresh &&
+          active !== null &&
+          !entryOf(active) &&
+          // A repository that cannot be read just now may be the one that holds it.
+          entries.every((entry) => entry.error === null)
+        ) {
+          // A worktree nobody lists (remembered from the last launch, then
+          // removed): it has no repository to stand in for.
+          showNextOpen(active);
         }
       }
       followWorktree(useShell.getState().activeWorktree);
@@ -477,6 +566,177 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
   };
 });
+
+// ---------- the open repositories ----------
+
+// Which repositories are open, most recently used first, and in what order
+// each one's workspaces were last selected. The store's `openRepos` is the
+// list of their paths.
+let openList: OpenRepo[] = [];
+/** Key of the daemon `openList` belongs to. Null: not read yet. */
+let openKey: string | null = null;
+/** The daemon has listed its repositories since the window last changed daemon. */
+let listKnown = false;
+
+/** The open repositories of the daemon the window talks to now. */
+function openSet(): OpenRepo[] {
+  const key = daemonKey(getDaemon());
+  if (key !== openKey) {
+    openKey = key;
+    // Another window of the app starts with none, as it starts with no worktree.
+    openList = windowRole() === "main" ? (load().open[key] ?? []) : [];
+    publishOpen();
+  }
+  return openList;
+}
+
+function publishOpen(): void {
+  const paths = openList.map((candidate) => candidate.path);
+  const shown = useWorkspace.getState().openRepos;
+  if (paths.length !== shown.length || paths.some((path, index) => path !== shown[index])) {
+    useWorkspace.setState({ openRepos: paths });
+  }
+}
+
+function setOpen(next: OpenRepo[]): void {
+  const key = openKey ?? daemonKey(getDaemon());
+  openKey = key;
+  openList = next;
+  publishOpen();
+  save((saved) => {
+    if (next.length > 0) saved.open[key] = next;
+    else delete saved.open[key];
+  });
+}
+
+/** A repository is on screen in one of its workspaces: both become the most recently used. */
+function touch(repo: RepoRef, workspace: string): void {
+  const set = openSet();
+  const at = set.findIndex((candidate) => samePath(candidate.path, repo.path));
+  const before = at === -1 ? undefined : set[at];
+  const recent = [
+    workspace,
+    ...(before?.recent ?? []).filter((path) => !samePath(path, workspace)),
+  ].slice(0, RECENT_MAX);
+  if (
+    at === 0 &&
+    before &&
+    before.recent.length === recent.length &&
+    before.recent.every((path, index) => path === recent[index])
+  ) {
+    return;
+  }
+  setOpen([{ path: repo.path, recent }, ...set.filter((_, index) => index !== at)]);
+}
+
+function dropOpen(gone: (candidate: OpenRepo) => boolean): void {
+  const set = openSet();
+  const next = set.filter((candidate) => !gone(candidate));
+  if (next.length !== set.length) setOpen(next);
+}
+
+/** Drops what the daemon's list no longer holds: repositories, and workspaces to go back to. */
+function pruneOpen(): void {
+  const set = openSet();
+  const next: OpenRepo[] = [];
+  let changed = false;
+  for (const candidate of set) {
+    const entry = entries.find((other) => samePath(other.repo.path, candidate.path));
+    if (!entry) {
+      changed = true;
+      continue;
+    }
+    // A repository that cannot be read just now keeps what it had.
+    const recent =
+      entry.error === null
+        ? candidate.recent.filter((path) =>
+            entry.worktrees.some(
+              (worktree) => !worktree.bare && !worktree.prunable && samePath(worktree.path, path),
+            ),
+          )
+        : candidate.recent;
+    if (recent.length === candidate.recent.length) next.push(candidate);
+    else {
+      changed = true;
+      next.push({ ...candidate, recent });
+    }
+  }
+  if (changed) setOpen(next);
+}
+
+/**
+ * Where an open repository is shown: the workspace last selected there that
+ * still exists, else its main worktree. Null when nothing of it can be shown.
+ * `except` is a worktree known to be gone, whatever the last list says.
+ */
+function landingOf(candidate: OpenRepo, except: string | null): string | null {
+  const gone = (path: string) => except !== null && samePath(path, except);
+  const entry = entries.find((other) => samePath(other.repo.path, candidate.path));
+  if (!entry && listKnown) return null;
+  if (!entry || entry.error !== null) {
+    // Not listed yet (or unreadable): as remembered, to be confirmed by the list.
+    return [...candidate.recent, candidate.path].find((path) => !gone(path)) ?? null;
+  }
+  const listed = workspacesOf(entry).filter((workspace) => !gone(workspace.path));
+  for (const path of candidate.recent) {
+    const workspace = listed.find((other) => samePath(other.path, path));
+    if (workspace) return workspace.path;
+  }
+  return listed[0]?.path ?? null;
+}
+
+/**
+ * Shows the most recently used open workspace: of each open repository in
+ * turn, the workspace last selected there. The welcome screen when no
+ * repository is open. `except`: a worktree that is gone.
+ */
+function showNextOpen(except: string | null = null): void {
+  // A pop-out follows its window: it has no open repositories of its own to go to.
+  if (windowRole() === "pop-out") return;
+  for (const candidate of openSet()) {
+    const path = landingOf(candidate, except);
+    if (path === null) continue;
+    // Through `useShell`, so pop-outs follow and the next launch starts here.
+    useShell.getState().setActiveWorktree(path);
+    followWorktree(path);
+    return;
+  }
+  // Not restored at the next launch either: nothing is open.
+  useShell.getState().showWelcome();
+  followWorktree(null);
+}
+
+/**
+ * A worktree is gone (removed here, or no longer listed), before the workspace
+ * store has heard: nothing goes back to it, and if it is the one on screen the
+ * workspace used before it shows (else another open repository, else welcome).
+ * A pop-out leaves that to the window it follows.
+ */
+export function leaveWorktree(path: string): void {
+  if (windowRole() === "pop-out") return;
+  const set = openSet();
+  const next = set.map((candidate) =>
+    candidate.recent.some((other) => samePath(other, path))
+      ? { ...candidate, recent: candidate.recent.filter((other) => !samePath(other, path)) }
+      : candidate,
+  );
+  if (next.some((candidate, index) => candidate !== set[index])) setOpen(next);
+  const active = useShell.getState().activeWorktree;
+  if (active !== null && samePath(active, path)) showNextOpen(path);
+}
+
+/**
+ * A repository was removed from the daemon: it is no longer open, and if one
+ * of its worktrees (`worktrees`) is on screen another open repository shows.
+ */
+export function leaveRepo(path: string, worktrees: string[] = []): void {
+  if (windowRole() === "pop-out") return;
+  dropOpen((candidate) => samePath(candidate.path, path));
+  const active = useShell.getState().activeWorktree;
+  if (active !== null && [path, ...worktrees].some((other) => samePath(other, active))) {
+    showNextOpen();
+  }
+}
 
 /** Recomputes the open repository's workspaces from what the daemon last said. */
 function refreshWorkspaces(): void {
@@ -504,6 +764,7 @@ function followWorktree(path: string | null): void {
   if (entry) {
     const workspaces = workspacesOf(entry);
     const workspaceId = workspaces.find((workspace) => samePath(workspace.id, path))?.id ?? path;
+    touch(entry.repo, workspaceId);
     if (state.repo?.id === entry.repo.id && !state.repo.provisional) {
       if (state.workspaceId !== workspaceId) useWorkspace.setState({ workspaceId });
       return;
@@ -636,6 +897,13 @@ useShell.subscribe((shell, previous) => {
   }
 });
 
+// The open repositories are those of the daemon the window talks to.
+onDaemonChange(() => {
+  listKnown = false;
+  openSet();
+});
+openSet();
+
 // A window that starts with a worktree already selected (restored, or set by
 // a test) and whatever `useShell` says about the tab and the sidebar.
 followWorktree(useShell.getState().activeWorktree);
@@ -656,6 +924,8 @@ export function forgetDaemon(): void {
   chats = [];
   chatSince = {};
   statusOverrides = {};
+  listKnown = false;
+  openSet();
   const { repo } = useWorkspace.getState();
   useWorkspace.setState({
     repos: [],
@@ -670,9 +940,13 @@ export function resetWorkspace(): void {
   chats = [];
   chatSince = {};
   statusOverrides = {};
+  listKnown = false;
+  openList = [];
+  openKey = daemonKey(getDaemon());
   useWorkspace.setState({
     repo: null,
     repos: [],
+    openRepos: [],
     sidebarOpen: true,
     workspaces: [],
     workspaceId: null,

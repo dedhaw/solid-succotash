@@ -279,7 +279,10 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   same id: a shell is running again below its old output, anything else shows
   as ended with Restart (see "After a restart"). If the terminal is gone (it
   was removed elsewhere), the tab says "Terminal ended" with Restart; it does
-  not start a shell by itself.
+  not start a shell by itself. That is only said once the daemon has answered
+  with its list of terminals: a tab that mounts while the daemon is still
+  starting (the app was just reopened) keeps trying its terminal and starts
+  nothing.
 - **Terminals without a tab** (started by an agent or another window) are in
   the command palette: "Open terminal: <name> (<folder>)", one per terminal
   the daemon has.

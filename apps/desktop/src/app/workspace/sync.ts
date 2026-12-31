@@ -20,11 +20,16 @@ let latestSessions = 0;
 /** Asks the daemon for its repositories and worktrees again. */
 export async function refreshWorktrees(): Promise<void> {
   const request = ++latestWorktrees;
+  const selected = useShell.getState().activeWorktree;
   try {
     const list = await listWorktrees();
     // Anything that is not a list (an older daemon, a proxy's error page) says nothing.
     if (request !== latestWorktrees || !Array.isArray(list)) return;
-    useWorkspace.getState().syncDaemon(list, null);
+    // A worktree selected while the list was on its way (restored at launch,
+    // or just created) may be missing from it without being gone: ask again.
+    const fresh = useShell.getState().activeWorktree === selected;
+    useWorkspace.getState().syncDaemon(list, null, fresh);
+    if (!fresh) void refreshWorktrees();
   } catch {
     // The status in the top bar already says when the daemon is unreachable.
   }

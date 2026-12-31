@@ -1,7 +1,9 @@
 /**
  * The top bar's centre: "Workspace" with no repository; otherwise the open
  * repository's name with a menu to switch, and "/ branch" beside it while the
- * sidebar is closed.
+ * sidebar is closed. The menu lists every repository the daemon knows: the
+ * one on screen is ticked, the others that are open carry a dot. "Close
+ * repository" goes to the open one used before it, else the welcome screen.
  *
  * Label and switcher are both always in the DOM (the hidden one inert), so
  * they cross-slide when a repository opens or closes; the menu stays mounted
@@ -157,6 +159,7 @@ interface MenuProps {
 function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
   const openRepo = useWorkspace((state) => state.openRepo);
   const closeRepo = useWorkspace((state) => state.closeRepo);
+  const openRepos = useWorkspace((state) => state.openRepos);
   const menu = useRef<HTMLDivElement>(null);
   const picker = canPickFolder();
 
@@ -212,6 +215,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
             role="menuitemradio"
             aria-checked={candidate.id === repo.id}
             className="ws-menu-item tb-repo-item"
+            data-open={openRepos.includes(candidate.path) ? "true" : undefined}
             onClick={() => {
               close(true);
               openRepo(candidate.id);
@@ -222,7 +226,12 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
               <span className="tb-repo-path ws-mono">{candidate.path}</span>
             </span>
             <span className="tb-check">
-              {candidate.id === repo.id ? <CheckIcon size={14} /> : null}
+              {candidate.id === repo.id ? (
+                <CheckIcon size={14} />
+              ) : openRepos.includes(candidate.path) ? (
+                // Open, with its tabs and last workspace, a switch away.
+                <span className="tb-open-dot" title="Open" />
+              ) : null}
             </span>
           </button>
         ))}
