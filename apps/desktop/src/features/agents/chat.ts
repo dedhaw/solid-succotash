@@ -693,7 +693,9 @@ export function applyChatEvent(transcript: ChatTranscript, event: DaemonEvent): 
       };
     }
     default:
-      return transcript;
+      // A kind only a newer daemon has. It was not missed: without counting
+      // it, the next event would look like a gap.
+      return { session: at, items };
   }
 }
 
