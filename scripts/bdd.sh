@@ -225,8 +225,8 @@ if [ "${BDD_UI_MODE:-build}" = dev ]; then
 else
   (cd apps/desktop && "${VITE[@]}" build --outDir "$WORK/ui" --emptyOutDir --logLevel error) >&2 \
     || die "the UI did not build"
-  (cd apps/desktop && exec "${VITE[@]}" preview --host 0.0.0.0 --port "$UI_PORT" --strictPort \
-    --outDir "$WORK/ui") >"$WORK/ui.log" 2>&1 &
+  (cd apps/desktop && exec node "$ROOT/tests/bdd/serve-ui.mjs" "$UI_PORT" "$WORK/ui") \
+    >"$WORK/ui.log" 2>&1 &
 fi
 UI_PID=$!
 wait_for "http://$HOST:$UI_PORT/" "The UI" "$WORK/ui.log"
