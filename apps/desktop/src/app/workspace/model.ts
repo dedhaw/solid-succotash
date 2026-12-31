@@ -31,7 +31,7 @@ export interface Tab {
   kind: TabKind;
   /** Agent tabs: the workspace this tab is pinned to. Null or absent: follows the selected one. */
   ws?: string | null;
-  /** What the tab shows within its feature: a terminal id, a browser tab id, a file path. */
+  /** What the tab shows within its feature: a terminal id, a browser page's URL, a file path. */
   ref?: string;
   /** Unsaved changes: the tab shows a dot in place of its close button. Not remembered. */
   dirty?: boolean;

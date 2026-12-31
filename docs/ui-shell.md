@@ -189,7 +189,7 @@ interface TabKindDef {
 |---|---|---|---|
 | `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the harness menu button on the tab in front. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
-| `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
+| `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its host (`localhost:3000`) and `sub` its document title; all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
 | `editor` | `features/editor/tab.tsx` | editor PR | **Real.** One tab per file; `ref` names the file (see "Editor tabs" below). No tree: that is the Files tab. |
 
@@ -254,6 +254,28 @@ if the strip's class names change, that rule has to follow. Closing such a
 tab asks first (the close guard). Open documents live in `useEditor`
 (`features/editor/store.ts`), keyed `tabId(root, path)`; a file's state
 (saved / edited / conflict) can be read there.
+
+#### Browser tabs (`features/browser/`)
+
+One browser tab is one page (docs/features/browser.md). Open one
+with `openTab("browser", { fresh: true })` (empty) or `openTab("browser", {
+ref: url })` (jumps to the tab already on that URL, else opens one); from
+another feature, dispatch `workspace:open-url` as before. The view keeps the
+tab in step with its page through `updateTab`: `ref` is the URL, `title` the
+host (`localhost:3000`) and `sub` the page's document title, which is what
+the sidebar's Browsers list shows. An empty tab has none of the three (its
+label reads "New tab").
+
+In the desktop app the page is a native webview floating over the view's
+`.tl-frame`, not DOM. The view hides it while something is drawn over that
+rectangle and follows the rectangle through layout animations
+(`features/browser/follow.ts`). It notices menus, dialogs and toasts by
+selector (`.ws-menu`, `.ov-toast`, `.ov-scrim`, `.palette`, `[role=menu]`,
+`[role=dialog]`, `[role=listbox]`, `[role=tooltip]`, `[popover]`) and anything
+else by asking the page what is on top at a grid of points. So: **an overlay
+over the stage must take pointer events or carry one of those roles**, or a
+browser page will cover it; and **a see-through layer over the stage must have
+`pointer-events: none`**, or browser pages under it stay hidden.
 
 To add a kind: add it to `TabKind`, `TAB_KINDS` and `KIND_FEATURE` in
 `model.ts`, write `features/<feature>/tab.tsx`, and list it in
@@ -483,7 +505,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `agent.*` | `ag-` | `features/agents/tab.tsx`, `AgentView.tsx`, `Transcript.tsx`, `HarnessMenu.tsx`, `TerminalAgent.tsx`, `Markdown.tsx`, `agentData.ts`, `agent.css`; pills: `features/statusline` | Rows rise in; verb swap; live dot and ellipsis; thinking dots; approval card collapsing to its summary; chat fading in when the tab moves to another workspace; send ⇄ stop; selector tab folding away with a tab strip; harness menu in and out; foot clearing the sidebar pill | The old chat fading out under the new one (it is replaced at once); an attach button (the chat API takes text only) |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
-| `tools.*` (browser) | `tl-` | `features/browser/tab.tsx` | — | All |
+| `tools.*` (browser) | `tl-` | `features/browser/*` (`BrowserView.tsx`, `browser.css`) | View fades in; loading bar (`tl-load`, as transitions: a real load has no fixed length); page rises in (`tl-page`) and dims while loading (both iframe mode only: a native webview is not DOM); reload icon turns (`tl-rot`); address row focus ring | The "Reloaded" chip (needs a hot-reload signal from a dev server) |
 | `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; tray / pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
 | `diagrams.*` | `dg-` | `features/diagrams/*` (`diagrams.css`) | List rows (rise in, collapse out, rename shake, hover actions); narrow list slides over; save word fades between states; banner slides down; title and canvas fade on switching; menus pop | The stand-in canvas itself (shapes scaling in, `dg-in`'s scale): the canvas is Excalidraw, which only fades in |
 

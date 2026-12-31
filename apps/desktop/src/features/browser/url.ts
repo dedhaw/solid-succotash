@@ -141,3 +141,27 @@ export function shortLabel(url: string): string {
     return url;
   }
 }
+
+/**
+ * What the address row shows while it is not being edited: the host, and the
+ * rest of the address (dimmed) unless that is just "/".
+ */
+export function urlParts(url: string): { host: string; rest: string } {
+  try {
+    const parsed = new URL(url);
+    const rest = `${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}${parsed.hash}`;
+    return { host: parsed.host, rest };
+  } catch {
+    return { host: url, rest: "" };
+  }
+}
+
+/**
+ * The page a remembered tab should come back on: its saved address if that is
+ * still a full http(s) URL the browser may load, else none (an empty tab).
+ */
+export function storedUrl(ref: string | undefined, appHref?: string): string {
+  if (!ref || !/^https?:\/\//i.test(ref)) return "";
+  const checked = normalizeUrl(ref, appHref);
+  return checked.ok ? checked.url : "";
+}

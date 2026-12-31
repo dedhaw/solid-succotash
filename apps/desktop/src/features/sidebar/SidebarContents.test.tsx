@@ -327,8 +327,9 @@ describe("Terminals and Browsers", () => {
     const terminal = within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
       name: "Terminal",
     });
+    // An empty browser tab is called "New tab" (features/browser/tab.tsx).
     const browser = within(screen.getByRole("region", { name: "Browsers" })).getByRole("button", {
-      name: "Browser",
+      name: "New tab",
     });
     expect(browser).toHaveAttribute("aria-current", "true");
     expect(terminal).not.toHaveAttribute("aria-current");
