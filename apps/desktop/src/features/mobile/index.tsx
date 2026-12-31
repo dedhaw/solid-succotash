@@ -1,6 +1,6 @@
 import type { FeatureModule } from "../types";
+import { Background } from "./Background";
 import { ConnectionPanel } from "./ConnectionPanel";
-import { ConnectScreen } from "./ConnectScreen";
 import "./mobile.css";
 
 const feature: FeatureModule = {
@@ -9,7 +9,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 60,
   Panel: ConnectionPanel,
-  Background: ConnectScreen,
+  Background,
 };
 
 export default feature;

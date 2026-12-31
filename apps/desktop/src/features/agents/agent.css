@@ -1256,7 +1256,51 @@
 .ag-approval-block {
   color: var(--text-soft);
   font: 12px / 1.5 var(--font-mono);
-  white-space: pre;
+  /* Nothing to the side, where nobody would look for it. */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval .ag-diff-lines {
+  width: auto;
+}
+
+.ag-approval .ag-diff-line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval .ag-diff-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ag-approval-sight {
+  min-width: 0;
+}
+
+/* What else a call has: that it runs outside the sandbox, a field we do not know. */
+.ag-approval-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval-notes [data-warning] {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.ag-approval-more {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* A plan is read, not skimmed: it has more room. */
@@ -1387,6 +1431,11 @@ label.ag-choice:hover {
   scrollbar-color: var(--border-strong) transparent;
 }
 
+/* Loaded to be read to its end: more room than a glance needs. */
+.ag-approval-text[data-whole] :is(.ag-approval-cmd, .ag-approval-block, .ag-diff-scroll) {
+  max-height: min(440px, 55vh);
+}
+
 .ag-approval-btns {
   display: flex;
   flex: 0 1 auto;
@@ -1405,22 +1454,6 @@ label.ag-choice:hover {
   justify-content: flex-end;
   gap: 2px 6px;
   min-width: 0;
-}
-
-.ag-btn-quiet {
-  height: auto;
-  min-height: 26px;
-  max-width: 100%;
-  padding: 4px 12px;
-  border-radius: 13px;
-  font-size: 12px;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.ag-btn-quiet code {
-  color: var(--accent);
-  font: 11.5px var(--font-mono);
 }
 
 /* An answered plan's line opens to the plan. */
@@ -1544,6 +1577,33 @@ label.ag-choice:hover {
 
 .ag-btn:active {
   transform: scale(0.96);
+}
+
+.ag-approval-load {
+  display: block;
+  margin-top: 4px;
+  background: var(--ag-chip);
+  color: var(--text);
+}
+
+/* After `.ag-btn`, whose fixed height would cut a long label off, and with one
+   class, so that the rules for a phone further down still win. */
+.ag-btn-quiet {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 13px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+  /* A line break in a rule is one: as a space it could pass for a comment. */
+  white-space: pre-wrap;
+}
+
+.ag-btn-quiet code {
+  color: var(--accent);
+  font: 11.5px var(--font-mono);
 }
 
 .ag-btn-primary {
@@ -2823,7 +2883,7 @@ label.ag-choice:hover {
     padding: 0 16px 16px;
   }
 
-  /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
+  /* Nor is there an Environment tray beside it to keep clear of: it is a menu here. */
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }
@@ -2839,6 +2899,11 @@ label.ag-choice:hover {
   .ag-toggle,
   .ag-user-more {
     min-height: 0;
+  }
+
+  .ag-btn-quiet {
+    min-height: 44px;
+    border-radius: 22px;
   }
 
   /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */

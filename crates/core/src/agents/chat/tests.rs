@@ -856,6 +856,13 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
         .iter()
         .find(|item| item.id == summary.item_id)
         .unwrap();
+    let ChatItemBody::Subagent {
+        started_at_ms: Some(started_at_ms),
+        ..
+    } = item.body
+    else {
+        panic!("its task_started line came: {:?}", item.body);
+    };
     assert_eq!(
         item.body,
         ChatItemBody::Subagent {
@@ -871,6 +878,7 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
             // Its report to the agent.
             result: Some("a.txt".into()),
             subagent: None,
+            started_at_ms: Some(started_at_ms),
         }
     );
     // What it said is kept with it, and is no part of the agent's own words.
@@ -4148,6 +4156,11 @@ async fn a_sub_agent_says_what_it_is_doing_what_it_took_and_what_it_found() {
     let [(outer_id, outer), (inner_id, inner)] = subagents(&transcript)[..] else {
         panic!("expected two sub-agents: {:?}", transcript.items);
     };
+    let started_at = |body: &ChatItemBody| match body {
+        ChatItemBody::Subagent { started_at_ms, .. } => *started_at_ms,
+        _ => None,
+    };
+    assert!(started_at(inner).is_some(), "its task_started line came");
     // The one a sub-agent started is listed under it, and so is its call.
     assert_eq!(
         *inner,
@@ -4163,6 +4176,7 @@ async fn a_sub_agent_says_what_it_is_doing_what_it_took_and_what_it_found() {
             duration_ms: Some(982),
             result: None,
             subagent: Some(outer_id.to_string()),
+            started_at_ms: started_at(inner),
         }
     );
     assert!(matches!(
@@ -4261,3 +4275,6 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
 mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
+
+#[path = "seen_tests.rs"]
+mod seen;
