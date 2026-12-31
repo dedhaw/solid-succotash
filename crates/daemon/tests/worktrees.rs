@@ -683,6 +683,33 @@ async fn pull_requests_answer_per_repository_and_never_fail_for_want_of_github()
     assert!(all[0].pulls.is_empty());
     let reason = all[0].unavailable.as_deref().expect("a reason");
     assert!(!reason.is_empty() && !reason.contains('\n'), "{reason:?}");
+
+    // Reading one pull request's checks and comments does fail, with why.
+    for what in ["failures", "comments"] {
+        let route = format!("/api/worktrees/pulls/{what}");
+        let error = fx
+            .fails(
+                Method::GET,
+                &format!("{route}?path={}", dir.display()),
+                None,
+                StatusCode::BAD_GATEWAY,
+            )
+            .await;
+        assert_eq!((&*error.code, &*error.message), ("unavailable", reason));
+        let error = fx
+            .fails(
+                Method::GET,
+                &format!("{route}?path=/nowhere"),
+                None,
+                StatusCode::NOT_FOUND,
+            )
+            .await;
+        assert_eq!(error.code, "not_found");
+        let error = fx
+            .fails(Method::GET, &route, None, StatusCode::BAD_REQUEST)
+            .await;
+        assert_eq!(error.code, "invalid");
+    }
 }
 
 #[tokio::test]

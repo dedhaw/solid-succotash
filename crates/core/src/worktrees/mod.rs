@@ -6,7 +6,7 @@
 //! with what `git worktree list` says. Which agents run in a worktree is not
 //! stored here: clients join on the `worktree` field of agent sessions.
 //! The pull request of each worktree's branch comes from the `gh` CLI: see
-//! `pulls`.
+//! `pulls`, and `feedback` for its failed checks and comments.
 //!
 //! Every mutation publishes `worktrees` / `changed` with `{ repo }`, where
 //! `repo` is the repository's path. A worktree that appears also publishes
@@ -24,6 +24,7 @@
 //! agent's home ([`Service::show_joining`]). Every change to a group
 //! publishes `changed` as well.
 
+mod feedback;
 pub(crate) mod git;
 mod groups;
 mod porcelain;

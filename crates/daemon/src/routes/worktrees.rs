@@ -9,6 +9,8 @@
 //! | `POST` | `/` | create a worktree (`CreateWorktree`) |
 //! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
 //! | `GET` | `/pulls` | the pull request of each worktree's branch, for every repository or `?repo=<id>`; `&fresh=true` asks GitHub again |
+//! | `GET` | `/pulls/failures?path=<worktree>` | the failed checks of its pull request, with the end of their logs (`PullFailures`) |
+//! | `GET` | `/pulls/comments?path=<worktree>` | the open comments on it (`PullComments`) |
 //! | `POST` | `/show` | make a worktree one of the user's workspaces (`ShowWorktree`) |
 //! | `POST` | `/hide` | stop showing it as a workspace (`ShowWorktree`) |
 //!
@@ -25,7 +27,9 @@
 //!
 //! Anything git refuses comes back as `400 invalid` with git's explanation.
 //! `/pulls` does not fail when pull requests cannot be looked up: that
-//! repository's `unavailable` says why.
+//! repository's `unavailable` says why. `/pulls/failures` and
+//! `/pulls/comments` are `404 not_found` without a pull request, and
+//! `502 unavailable` with the reason when GitHub could not be asked.
 
 use axum::{
     extract::{
@@ -39,8 +43,8 @@ use axum::{
 use serde::Deserialize;
 use workspace_core::worktrees::Changes;
 use workspace_protocol::worktrees::{
-    AddRepo, CreateWorktree, MoveWorktree, RemoveWorktree, RenameWorkspace, Repo, RepoPulls,
-    RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
+    AddRepo, CreateWorktree, MoveWorktree, PullComments, PullFailures, RemoveWorktree,
+    RenameWorkspace, Repo, RepoPulls, RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -49,6 +53,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create).delete(remove))
         .route("/pulls", get(pulls))
+        .route("/pulls/failures", get(pull_failures))
+        .route("/pulls/comments", get(pull_comments))
         .route("/show", post(show))
         .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
@@ -153,6 +159,33 @@ async fn pulls(
             .pulls(request.repo.as_deref(), request.fresh)
             .await?,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct PullQuery {
+    /// Absolute path of the worktree.
+    path: String,
+}
+
+/// What GitHub said, or that it could not be asked.
+fn read<T>(answer: Result<T, String>) -> ApiResult<Json<T>> {
+    answer
+        .map(Json)
+        .map_err(|reason| ApiFailure::new(StatusCode::BAD_GATEWAY, "unavailable", reason))
+}
+
+async fn pull_failures(
+    State(core): State<AppState>,
+    request: Result<Query<PullQuery>, QueryRejection>,
+) -> ApiResult<Json<PullFailures>> {
+    read(core.worktrees.pull_failures(&query(request)?.path).await?)
+}
+
+async fn pull_comments(
+    State(core): State<AppState>,
+    request: Result<Query<PullQuery>, QueryRejection>,
+) -> ApiResult<Json<PullComments>> {
+    read(core.worktrees.pull_comments(&query(request)?.path).await?)
 }
 
 async fn show(
