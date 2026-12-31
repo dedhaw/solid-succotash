@@ -8,7 +8,9 @@ import { activeTab, findTab, type Pane, type Tab } from "../../app/workspace/mod
 import {
   agentsOf,
   findTabAnywhere,
+  samePath,
   showTab,
+  tabRoot,
   tabWorkspace,
   useWorkspace,
 } from "../../app/workspace/store";
@@ -98,6 +100,22 @@ export function takeAgentTabsAlong(agentId: string, from: string, to: string): s
 }
 
 /**
+ * The agent's home is another worktree of a workspace now (one it made,
+ * which joined that workspace): every tab of the workspace's stage bound to
+ * it works in that worktree from now on (`tab.wt`), so the trays and the
+ * tab's worktree chip follow the agent. Returns the ids of the tabs changed.
+ */
+export function followAgentHome(agentId: string, workspaceId: string, home: string): string[] {
+  const changed: string[] = [];
+  for (const { tab } of agentTabs(agentId, workspaceId)) {
+    if (tab.wt !== undefined && samePath(tab.wt, home)) continue;
+    useWorkspace.getState().updateTab(tab.id, { wt: home });
+    changed.push(tab.id);
+  }
+  return changed;
+}
+
+/**
  * Brings the tab of a chat or a terminal agent to the front. Both are bound
  * to their tab by `tab.ref`:
  *
@@ -180,7 +198,8 @@ export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
   let hit = findTab(state, (tab) => ofWorkspace(tab) && free(tab));
   if (hit) {
     // Shown an agent: no longer the empty chat that was asked for.
-    if (path !== undefined) data.setFresh(hit.tab.id, path, false);
+    const root = tabRoot(state, hit.tab) ?? path;
+    if (root !== undefined) data.setFresh(hit.tab.id, root, false);
     state.updateTab(hit.tab.id, { ref: agent.id });
     state.activateTab(hit.pane.id, hit.tab.id);
   } else {

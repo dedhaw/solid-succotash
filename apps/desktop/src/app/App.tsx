@@ -12,6 +12,7 @@ import { Sidebar } from "./shell/Sidebar";
 import { Stage } from "./shell/Stage";
 import { TopBar } from "./shell/TopBar";
 import { useTray } from "./shell/useTray";
+import { WorktreeCommands } from "./shell/worktreeCommands";
 import { useShell } from "./store";
 import { Loader } from "./ui/Loader";
 import { selectSidebarShown, useWorkspace } from "./workspace/store";
@@ -167,6 +168,7 @@ function Shell() {
       <DrawerScrim />
       <SettingsView />
       <ShellCommands />
+      <WorktreeCommands />
       <CommandLayer />
       <Overlays />
       {registry.map((feature) =>
