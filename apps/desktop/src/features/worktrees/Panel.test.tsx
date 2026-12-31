@@ -713,6 +713,28 @@ describe("Worktrees panel", () => {
       await screen.findByRole("button", { name: "feature" });
     });
 
+    it("leaves the worktree remembered for the daemon the app switches to", async () => {
+      const other = "http://other-machine.invalid:7433";
+      daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] } });
+      // The shell store only treats a change as a switch once a daemon is known.
+      act(() => setDaemon(original));
+      act(() => useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "online" }));
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+      localStorage.setItem(
+        "workspace.shell",
+        JSON.stringify({ worktrees: { [other]: MAIN.path } }),
+      );
+
+      act(() => setDaemon({ url: other }));
+      expect(useShell.getState().activeWorktree).toBe(MAIN.path);
+      await screen.findByRole("button", { name: "feature" });
+      expect(useShell.getState().activeWorktree).toBe(MAIN.path);
+      expect(JSON.parse(localStorage.getItem("workspace.shell") ?? "{}").worktrees[other]).toBe(
+        MAIN.path,
+      );
+    });
+
     it("survives the daemon being announced at startup, before any list was shown", async () => {
       const waiting: (() => void)[] = [];
       vi.stubGlobal(
@@ -721,6 +743,12 @@ describe("Worktrees panel", () => {
           await new Promise<void>((resolve) => waiting.push(resolve));
           return new Response(JSON.stringify([repo([MAIN, FEATURE])]));
         }),
+      );
+      // The shell store restores the worktree remembered for a daemon when
+      // that daemon is announced.
+      localStorage.setItem(
+        "workspace.shell",
+        JSON.stringify({ worktrees: { "http://127.0.0.1:49152": FEATURE.path } }),
       );
       useShell.setState({ activeWorktree: FEATURE.path, daemonStatus: "connecting" });
       render(<WorktreesPanel />);

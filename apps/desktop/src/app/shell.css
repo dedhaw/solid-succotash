@@ -71,12 +71,28 @@ button {
 .topbar-worktree {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
   white-space: nowrap;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: var(--text-s);
+}
+
+/* The parent folder gives way first, so the worktree's own name stays visible. */
+.topbar-worktree-parent,
+.topbar-worktree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-worktree-parent {
+  flex: 0 1 auto;
+}
+
+.topbar-worktree-name {
+  flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .status {

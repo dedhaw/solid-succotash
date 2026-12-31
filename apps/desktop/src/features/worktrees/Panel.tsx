@@ -521,6 +521,10 @@ export function WorktreesPanel() {
   // The list on screen, and the daemon it came from.
   const shown = useRef<RepoWorktrees[] | null>(null);
   const shownFrom = useRef<string | null>(null);
+  // The active worktree as last rendered. The shell store hears of a daemon
+  // change before this panel does, and the panel has not rendered in between.
+  const activeBefore = useRef(activeWorktree);
+  activeBefore.current = activeWorktree;
 
   const load = useCallback(async () => {
     const request = ++latest.current;
@@ -616,7 +620,13 @@ export function WorktreesPanel() {
       onDaemonChange((target) => {
         // Another machine has other repositories, and the active worktree is
         // a path on the machine whose list was showing.
-        if (shownFrom.current !== null && shownFrom.current !== target.url) {
+        // The shell store may already have put the worktree remembered for
+        // this daemon in its place: that one stays, and so does its memory.
+        if (
+          shownFrom.current !== null &&
+          shownFrom.current !== target.url &&
+          useShell.getState().activeWorktree === activeBefore.current
+        ) {
           useShell.getState().setActiveWorktree(null);
         }
         shown.current = null;

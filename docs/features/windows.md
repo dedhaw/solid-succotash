@@ -5,7 +5,9 @@ open a panel as a small always-on-top **widget** that stays visible while you
 work in another app (for example a compact Agents list).
 
 Native + UI only: there is no daemon or core slot. Every window is a separate
-webview with its own JS state, talking to the same daemon.
+webview with its own JS state, talking to the same daemon. The active worktree
+is the one thing kept the same in the first workspace window, its pop-outs and
+its widgets; another full workspace window keeps its own.
 
 ## For users
 
@@ -24,6 +26,15 @@ webview with its own JS state, talking to the same daemon.
 - A widget has a slim header: drag it by the header, close it with the ×,
   resize it from its edges. It reopens where you left it, at the size you left
   it.
+- A pop-out or widget works on the worktree selected in the first workspace
+  window, and follows it when you select another one there. A window opened
+  with **New window** does not: it has its own worktree.
+- Clicking something that belongs to another panel (a session in the Agents
+  widget, a link in a popped-out terminal) shows it in the first workspace
+  window and brings that window to the front.
+- The first workspace window comes back on the worktree and tab it had when
+  it was last used.
+- A workspace window is dragged by its top bar, anywhere except the buttons.
 - On macOS, closing the main window (red button or Cmd+W) only hides it:
   terminals and agents keep running, notifications keep arriving, and pop-outs
   and widgets stay open. Click the Dock icon to bring it back. **Quit** (Cmd+Q)
@@ -51,8 +62,15 @@ Also exported from `features/windows`: `listWindows()`, `focusWindow(label)`,
 A panel does not need to do anything to be pop-out friendly, but note:
 
 - No window shares JS state with another (each has its own `useShell` store).
-  Anything that must be shared goes through the daemon. `localStorage` is
+  The exception is `activeWorktree`, which `src/app/store.ts` keeps the same
+  in the first workspace window and every pop-out and widget (see "State
+  shared between windows"), so a panel just reads `useShell` as usual.
+  Anything else that must be shared goes through the daemon. `localStorage` is
   shared, but a window only reads it when it asks.
+- A request for another panel (`workspace:focus-terminal`,
+  `workspace:open-url`, `workspace:open-file`) works from a pop-out without
+  the sender doing anything: see "Requests for another panel". A new request
+  event needs a line in `INTENTS` in `features/windows/intents.ts`.
 - `Background` components are not mounted in pop-out windows. They **are**
   mounted in every full workspace window, so with two of those open each
   `Background` runs twice in the same app. A `Background` that does something
@@ -91,6 +109,72 @@ A panel or widget window loads `index.html?view=<featureId>` (plus `&widget=1`).
 that as one panel with no shell. The widget header is not part of `App`:
 `features/windows/WidgetChrome.tsx` mounts it in its own React root when the
 URL says `widget=1`, and `windows.css` pads `.single.widget` to make room.
+
+## State shared between windows
+
+All windows load the same origin (`http://localhost:1420` in dev,
+`tauri://localhost` in a build, one browser origin under `make dev-web`), so
+they share localStorage and a `BroadcastChannel`. `src/app/windowChannel.ts`
+wraps the channel (`post`, `subscribe`), and falls back to localStorage
+`storage` events in a webview that has no `BroadcastChannel`.
+
+Not every window takes part. `windowRole()` in `src/app/store.ts` says what a
+window is, and it does not change while the window lives:
+
+- `main`: the workspace window the app starts with (Tauri label `main`; in a
+  browser, a tab nothing opened).
+- `pop-out`: a `?view=<feature>` panel or widget.
+- `extra`: any other full workspace window (`main:2`, `main:3`; in a browser,
+  a tab opened by `newWorkspaceWindow`). It starts on the welcome screen with
+  no worktree, so two windows can work in two worktrees. It reads and writes
+  nothing below: its worktree and tab last as long as the window.
+
+For `main` and `pop-out` windows, `src/app/store.ts` uses both:
+
+- **Remembered** in localStorage under `workspace.shell`:
+  `{ worktrees: { <daemon key>: path }, activeMain }`. A new window (and the
+  main window after a reload or relaunch) starts from it. The worktree is
+  restored once `initDaemon` has resolved the daemon, not before: until then
+  it is not known which machine a saved path belongs to.
+- **Per daemon**: a path only means something on its own machine, so the
+  worktree is stored by daemon key: the daemon's URL, or `embedded` for the
+  embedded daemon, whose port changes every launch. Pointing the app at
+  another daemon shows that daemon's remembered worktree, or none.
+- **Live**: `setActiveWorktree` posts `{ type: "worktree", daemon, path }`;
+  every other `main` or `pop-out` window on the same daemon adopts it. Going
+  back to the welcome screen (`showWelcome`) is such a change, to no worktree.
+- `activeMain` is remembered for the main window only. A pop-out's store has
+  the field too (features set it when they ask for a panel), but never saves
+  it.
+
+## Requests for another panel
+
+Features ask for a panel with a `window` CustomEvent and `setActiveMain`. In a
+`?view=` window the panel that listens is not mounted, so
+`features/windows/intents.ts` (started in every window when the feature module
+loads) bridges them:
+
+1. In a pop-out or widget, a request event whose panel is not the one this
+   window shows is posted as `{ type: "intent", event, detail }`, and the main
+   window is focused (`windows_cmd` `focus` with label `main`; in a browser,
+   `window.opener.focus()`, which browsers may ignore).
+2. The `main` window leaves the welcome screen if it is on it, switches
+   `activeMain` to the panel and raises the same CustomEvent locally. An
+   `extra` workspace window ignores the request: it may be in another
+   worktree.
+
+`detail` crosses windows by structured clone, so it must be plain data.
+
+## Dragging
+
+A workspace window has no native title bar (`titleBarStyle: "Overlay"`), and
+widgets have no decorations, so both are dragged through
+`data-tauri-drag-region`. The value matters: a bare attribute only counts when
+the click lands on that very element, `"deep"` counts for everything inside
+it. The top bar and the widget header use `"deep"`. Buttons, links and inputs
+inside a drag region still click; Tauri never starts a drag on them. The
+`.single.widget` container keeps the bare attribute on purpose, so clicks
+inside a widget's panel do not drag the window.
 
 ## Native command
 
@@ -202,4 +286,7 @@ from the settings panel there, and nothing is always on top.
 - Remembering panel-window placement, and restoring open windows on launch.
 - Notifications are announced by every full workspace window (see
   `Background` above): the notifications feature needs a one-window rule.
+- A pop-out always belongs to the first workspace window, also when it was
+  opened from another one, and an `extra` window's worktree and tab are not
+  remembered.
 - Mobile: the command reports "not available on this platform".

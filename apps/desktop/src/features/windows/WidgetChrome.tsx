@@ -26,10 +26,11 @@ export function WidgetChrome({ featureId }: { featureId: string }) {
   }, [featureId]);
 
   return (
-    <header className="widget-chrome" data-tauri-drag-region>
-      <span className="widget-chrome-title" data-tauri-drag-region>
-        {title}
-      </span>
+    // "deep": the whole header drags the window, the title included. A bare
+    // attribute only counts for clicks on the header's own background. The
+    // close button still clicks: Tauri never starts a drag on a button.
+    <header className="widget-chrome" data-tauri-drag-region="deep">
+      <span className="widget-chrome-title">{title}</span>
       <button
         type="button"
         className="icon-button widget-chrome-close"

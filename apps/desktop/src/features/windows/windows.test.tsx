@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
+import { useShell } from "../../app/store";
+import { FakeBroadcastChannel } from "../../test/fakeBroadcastChannel";
 import type { WindowInfo } from "./api";
 import { WindowsCommands } from "./Background";
 import feature, { newWorkspaceWindow, popOut } from "./index";
@@ -19,6 +21,13 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ close: tauri.close }),
 }));
+
+// In place before the app's modules load, so the channel between windows that
+// they open is this in-process one.
+await vi.hoisted(async () => {
+  const { FakeBroadcastChannel } = await import("../../test/fakeBroadcastChannel");
+  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+});
 
 const MAIN: WindowInfo = {
   label: "main",
@@ -417,7 +426,15 @@ describe("widget header", () => {
   it("shows the feature title and a drag region", async () => {
     const { container } = render(<WidgetChrome featureId="agents" />);
     expect(await screen.findByText("Agents")).toBeInTheDocument();
-    expect(container.querySelector("header[data-tauri-drag-region]")).not.toBeNull();
+    // "deep", not bare: a bare attribute only drags from the header's own
+    // background, and the title covers nearly all of it.
+    const header = container.querySelector("header");
+    expect(header).toHaveAttribute("data-tauri-drag-region", "deep");
+    expect(header).toContainElement(screen.getByText("Agents"));
+    // Tauri never drags from a button unless it is marked as a drag region.
+    expect(screen.getByRole("button", { name: "Close widget" })).not.toHaveAttribute(
+      "data-tauri-drag-region",
+    );
   });
 
   it("closes its own window in the desktop app", async () => {
@@ -444,5 +461,90 @@ describe("widget header", () => {
     expect(mountWidgetChrome()).toBe(true);
     expect(mountWidgetChrome()).toBe(false);
     expect(await screen.findByRole("button", { name: "Close widget" })).toBeInTheDocument();
+  });
+});
+
+describe("requests for a panel this window does not show", () => {
+  /** Another window of the app, as seen from this one. */
+  let other: FakeBroadcastChannel;
+  let received: unknown[];
+
+  beforeEach(() => {
+    received = [];
+    other = new FakeBroadcastChannel("workspace.windows");
+    other.addEventListener("message", (event) => received.push((event as MessageEvent).data));
+    useShell.setState({ activeMain: "editor", welcomeDismissed: false });
+  });
+
+  afterEach(() => other.close());
+
+  function request(name: string, detail: unknown) {
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+
+  it("go from a widget to the main window, which comes to the front", async () => {
+    inDesktopApp(true);
+    fakeNative([MAIN, AGENTS]);
+    window.history.replaceState(null, "", "/?view=agents&widget=1");
+
+    request("workspace:focus-terminal", { id: "t1" });
+
+    expect(received).toEqual([
+      { type: "intent", event: "workspace:focus-terminal", detail: { id: "t1" } },
+    ]);
+    await waitFor(() => expect(calls("focus")).toEqual([{ label: "main" }]));
+  });
+
+  it("go from a pop-out in a browser too", () => {
+    window.history.replaceState(null, "", "/?view=terminal");
+    request("workspace:open-url", { url: "http://localhost:3000/" });
+    request("workspace:open-file", { path: "/repo/README.md" });
+    expect(received).toEqual([
+      { type: "intent", event: "workspace:open-url", detail: { url: "http://localhost:3000/" } },
+      { type: "intent", event: "workspace:open-file", detail: { path: "/repo/README.md" } },
+    ]);
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  it("stay in a window that shows the wanted panel, and in the main window", () => {
+    window.history.replaceState(null, "", "/?view=terminal");
+    request("workspace:focus-terminal", { id: "t1" });
+    window.history.replaceState(null, "", "/");
+    request("workspace:focus-terminal", { id: "t1" });
+    request("workspace:open-url", { url: "http://localhost:3000/" });
+    expect(received).toEqual([]);
+  });
+
+  it("are shown by the main window when another window sends them", () => {
+    const seen: unknown[] = [];
+    const onFocus = (event: Event) => seen.push((event as CustomEvent).detail);
+    window.addEventListener("workspace:focus-terminal", onFocus);
+
+    other.postMessage({ type: "intent", event: "workspace:focus-terminal", detail: { id: "t1" } });
+
+    window.removeEventListener("workspace:focus-terminal", onFocus);
+    expect(seen).toEqual([{ id: "t1" }]);
+    expect(useShell.getState().activeMain).toBe("terminal");
+    // The panels are behind the welcome screen while no worktree is selected.
+    expect(useShell.getState().welcomeDismissed).toBe(true);
+    // Raised again for the panel here, not sent round to the other windows.
+    expect(received).toEqual([]);
+  });
+
+  it("are left alone by other pop-outs, and unknown ones by everyone", () => {
+    const onEvent = vi.fn();
+    window.addEventListener("workspace:focus-terminal", onEvent);
+    window.addEventListener("workspace:made-up", onEvent);
+
+    other.postMessage({ type: "intent", event: "workspace:made-up", detail: null });
+    other.postMessage({ type: "intent", detail: null });
+    other.postMessage("intent");
+    window.history.replaceState(null, "", "/?view=editor");
+    other.postMessage({ type: "intent", event: "workspace:focus-terminal", detail: { id: "t1" } });
+
+    window.removeEventListener("workspace:focus-terminal", onEvent);
+    window.removeEventListener("workspace:made-up", onEvent);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(useShell.getState().activeMain).toBe("editor");
   });
 });
