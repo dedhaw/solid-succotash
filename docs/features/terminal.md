@@ -23,6 +23,24 @@ through `Spawner`, which this feature implements.
 - The returned id is the terminal id. Wait for the `terminal` / `exited` event
   with that id to learn when the process ended and with what code.
 
+### Continue in a restored terminal (Rust)
+
+    spawner.respawn(&terminal_id, SpawnRequest { cwd, program, args, env, title })?;
+
+After a daemon restart, a command you started is listed as ended (see "After a
+restart"): the terminal feature never runs a command again by itself. If your
+feature knows how to carry on (an agent session does), call `respawn` with the
+terminal's id. The terminal keeps its id, its place in the list and what it
+showed; a dim `[restored: continuing]` line follows, then the new process's
+output. Tabs bound to the id keep working.
+
+- It is not async, so it can be called while services are being built, before
+  the daemon serves anything.
+- `title: None` keeps the terminal's title.
+- `Error::Invalid` if the terminal's process is still running. If no terminal
+  has that id, one is started under it.
+- `terminal` / `created` is published, as for any started process.
+
 ### Show a terminal (UI)
 
     window.dispatchEvent(new CustomEvent("workspace:focus-terminal", { detail: { id } }));
@@ -173,7 +191,8 @@ exactly what a client attaching at that moment would see.
   library's `killpg`, declared in `terminal/signal.rs` because the crate does
   not depend on `libc`.
 - When the daemon stops, or a terminal is removed, its pty is closed and its
-  process is killed. Terminals do not survive a daemon restart.
+  process is killed. Processes do not survive a daemon restart; terminals do
+  (next section).
 - `apps/desktop/src/features/terminal/`: `TerminalView` connects one
   terminal's WebSocket to the screen, and `Xterm` is the only file that uses
   xterm.js (tests mock it). xterm.js is loaded when the first terminal is
@@ -181,6 +200,61 @@ exactly what a client attaching at that moment would see.
   daemon's terminals and what tabs do with them, `Background` the commands.
   `TerminalPanel` (its own row of terminals) is what a pop-out window
   (`?view=terminal`) and widgets show.
+
+## After a restart
+
+Terminals are saved in `<data dir>/terminal/` and come back when the daemon
+starts again, before it answers its first request, so the first
+`GET /api/terminal` already lists them under the ids they had. A tab bound to
+a terminal id attaches as before and gets the scrollback replayed.
+
+| What it was | How it comes back |
+|---|---|
+| The user's shell (`shell: true`), running | A **new shell** under the same id, in the same directory, with the old output above a dim `[restored: new shell]` line. If the directory no longer exists it starts in the home directory and the line says so. If no shell can be started, it comes back ended. |
+| A shell that had ended | Ended, with its output and exit code. |
+| A command (`program` given: an agent, a sign-in, anything else), ended | Ended, with its output and exit code. |
+| A command that was still running | **Ended**, with its output and a null exit code, as if killed. It is never run again by this feature. An agent session continues its own (see `agents.md`). |
+
+The order of the list is kept, and new terminals go after the restored ones.
+A removed terminal is forgotten: `DELETE` deletes its files.
+
+What is on disk, per terminal:
+
+- `<id>.json`: `id`, `title`, `cwd`, `shell`, `seq` (place in the list),
+  `ended`, `exit_code`.
+- `<id>.log`: the scrollback, raw bytes, at most 256 KiB.
+
+The program, its arguments and its environment are **not** saved: nothing
+could run them again, and an environment value may be a secret. A restored
+shell therefore has the daemon's environment, not the `env` it was first
+created with. The scrollback is whatever was on screen, which can include
+something sensitive a program printed, so the directory and its files are
+readable by the owner only (`0700` / `0600`).
+
+When things are written:
+
+- Starting, ending and removing a terminal: at once.
+- Output: 500 ms after it arrives, by a thread of its own (`terminal-save`).
+  The thread reading the pty only sets a flag. So a crash or a force-quit
+  loses at most the last half second of output, and still restores.
+- `Service::shutdown()` (called through `Core::shutdown()` when the app quits
+  or `workspaced` gets Ctrl+C) writes what is pending and then stops saving
+  for good. The daemon going away kills every process; without this those
+  kills would be saved as "ended" and no shell would be restarted. Dropping
+  the service does the same.
+
+A file that cannot be read (damaged, or naming another id than its own file
+name) is reported in the daemon log and skipped; the other terminals still
+come back. If the directory itself cannot be read, the daemon starts with no
+terminals. Neither stops it from starting.
+
+A full-screen program that was cut off may have left the screen in its own
+mode, so the old output is followed by a reset (normal screen, visible cursor,
+no mouse reporting, default colours) before anything new is printed.
+
+`Service::with_options` replaces the 500 ms (with `None`, only
+`Service::flush()` writes output) and the environment of restored shells, so
+tests depend on neither timing nor the developer's shell.
 
 ## In the workspace window
 
@@ -199,12 +273,16 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   "Ended" (or "Exit 2" for a command that failed) with **Restart**, which
   starts a new shell in the same folder in the same tab and removes the old
   terminal.
-- **Reload**: tabs are saved with the layout. A restored tab attaches to its
-  terminal again and the daemon replays the scrollback. If the terminal is
-  gone, the tab says "Terminal ended" with Restart; it does not start a shell
-  by itself. That is only said once the daemon has answered with its list of
-  terminals: a tab that mounts while the daemon is still starting (the app
-  was just reopened) keeps trying its terminal and starts nothing.
+- **Reload, and reopening the app**: tabs are saved with the layout. A
+  restored tab attaches to its terminal again and the daemon replays the
+  scrollback. After the daemon restarted, the terminal is there under the
+  same id: a shell is running again below its old output, anything else shows
+  as ended with Restart (see "After a restart"). If the terminal is gone (it
+  was removed elsewhere), the tab says "Terminal ended" with Restart; it does
+  not start a shell by itself. That is only said once the daemon has answered
+  with its list of terminals: a tab that mounts while the daemon is still
+  starting (the app was just reopened) keeps trying its terminal and starts
+  nothing.
 - **Terminals without a tab** (started by an agent or another window) are in
   the command palette: "Open terminal: <name> (<folder>)", one per terminal
   the daemon has.
@@ -225,7 +303,12 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   middle of an escape sequence; terminal emulators recover within a few bytes.
 - One size per terminal. Two windows of different sizes showing the same
   terminal will fight; the most recently resized one wins.
-- Terminals are not persisted across daemon restarts.
+- A restart keeps a terminal's output, not its process: a restored shell is a
+  new shell (no history of the old one's variables, jobs or directory
+  changes: it starts where the terminal was created), and a command that was
+  running is shown as ended.
+- The saved scrollback is the same raw bytes, so what a full-screen program
+  had drawn may replay as a jumble above the restored prompt.
 - A live view keeps up with any amount of output only while it stays within
   256 KiB of the process. Beyond that it is reset to the scrollback, so the
   oldest part of a very large burst can only be seen by a client that kept up.

@@ -71,6 +71,15 @@ impl Core {
             ctx,
         })
     }
+
+    /// Call once, before the daemon goes away. Writes what is still pending
+    /// and then stops saving: the processes the daemon owns die with it, and
+    /// recording that as their having ended would leave nothing to bring back
+    /// the next time it starts.
+    pub fn shutdown(&self) {
+        self.agents.shutdown();
+        self.terminal.shutdown();
+    }
 }
 
 #[cfg(test)]
@@ -84,5 +93,49 @@ mod tests {
         let core = Core::new(&dir).unwrap();
         assert!(dir.is_dir());
         assert_eq!(core.ctx.data_dir, dir);
+    }
+
+    #[tokio::test]
+    async fn after_shutdown_what_was_running_is_there_at_the_next_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data");
+        let core = Core::new(&dir).unwrap();
+        let mut events = core.ctx.events.subscribe();
+        let created = core
+            .terminal
+            .create(workspace_protocol::terminal::CreateTerminal {
+                cwd: Some(tmp.path().canonicalize().unwrap().to_string_lossy().into()),
+                program: Some("/bin/sh".into()),
+                args: vec!["-c".into(), "read line".into()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        core.shutdown();
+        drop(core);
+        // Its process is killed; that is not what gets remembered.
+        let exited = async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.kind == "exited" && event.payload["id"] == created.id {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), exited)
+            .await
+            .expect("the process ends with the core");
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(format!("terminal/{}.json", created.id))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["ended"], false);
+
+        let core = Core::new(&dir).unwrap();
+        let listed = core.terminal.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, created.id);
+        // A command, so it is shown as ended and not run again.
+        assert!(!listed[0].running);
     }
 }

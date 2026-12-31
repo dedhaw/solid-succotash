@@ -23,15 +23,19 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Context {
-        events: EventBus::new(),
-        data_dir: dir.path().join("data"),
-    };
+    let ctx = context(&dir);
     let events = ctx.events.subscribe();
     Fixture {
         service: Service::new(ctx),
         events,
         dir,
+    }
+}
+
+fn context(dir: &tempfile::TempDir) -> Context {
+    Context {
+        events: EventBus::new(),
+        data_dir: dir.path().join("data"),
     }
 }
 
@@ -554,4 +558,509 @@ async fn rejects_bad_requests_without_starting_anything() {
         Err(Error::NotFound(_))
     ));
     assert!(matches!(fx.service.attach("nope"), Err(Error::NotFound(_))));
+}
+
+// ---------------------------------------------------------------------------
+// Coming back after a restart. "Restart" here is what the daemon does: the
+// service is shut down and dropped, and a new one is built on the same data
+// directory. Output is written with `flush`, never by waiting for the
+// background save, except in the one test that is about that.
+
+/// A fixture whose service can be restarted on the same data directory, and
+/// whose shells are `/bin/sh` with a home inside the fixture.
+struct Restartable {
+    fx: Fixture,
+    ctx: Context,
+}
+
+fn restartable() -> Restartable {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let events = ctx.events.subscribe();
+    let service = Service::with_options(ctx.clone(), options(&dir));
+    Restartable {
+        fx: Fixture {
+            service,
+            events,
+            dir,
+        },
+        ctx,
+    }
+}
+
+fn shell_env(dir: &tempfile::TempDir) -> Vec<(String, String)> {
+    let home = dir.path().canonicalize().unwrap();
+    vec![
+        ("SHELL".into(), "/bin/sh".into()),
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        ("ENV".into(), String::new()),
+    ]
+}
+
+fn options(dir: &tempfile::TempDir) -> Options {
+    Options {
+        save_debounce: None,
+        restored_shell_env: shell_env(dir),
+    }
+}
+
+impl Restartable {
+    /// Ends the service the way the daemon does when it stops (or, with
+    /// `shutdown` false, the way a daemon that is simply dropped does) and
+    /// builds a new one on the same data directory.
+    fn restart(&mut self, shutdown: bool) {
+        let elsewhere = Context {
+            events: EventBus::new(),
+            data_dir: self.fx.dir.path().join("elsewhere"),
+        };
+        let old = std::mem::replace(&mut self.fx.service, Service::new(elsewhere));
+        if shutdown {
+            old.shutdown();
+        }
+        drop(old);
+        self.fx.service = Service::with_options(self.ctx.clone(), options(&self.fx.dir));
+    }
+
+    fn shell(&self) -> CreateTerminal {
+        CreateTerminal {
+            cwd: Some(self.fx.cwd()),
+            env: shell_env(&self.fx.dir).into_iter().collect(),
+            ..Default::default()
+        }
+    }
+
+    fn saved_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = match std::fs::read_dir(self.ctx.data_dir.join("terminal")) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        names.sort();
+        names
+    }
+
+    fn saved_meta(&self, id: &str) -> serde_json::Value {
+        let path = self.ctx.data_dir.join(format!("terminal/{id}.json"));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_running_shell_comes_back_running_under_the_same_id_with_its_scrollback() {
+    let mut rx = restartable();
+    let created = rx.fx.service.create(rx.shell()).unwrap();
+    let mut attachment = rx.fx.service.attach(&created.id).unwrap();
+    rx.fx
+        .service
+        .write(&created.id, b"echo before-$((40+2))\n")
+        .unwrap();
+    output_until(&mut attachment, |text| text.contains("before-42")).await;
+    rx.fx.service.flush();
+
+    rx.restart(true);
+    // The old shell died with the old service.
+    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+
+    let listed = rx.fx.service.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, created.id);
+    assert_eq!(listed[0].title, created.title);
+    assert_eq!(listed[0].cwd, created.cwd);
+    assert!(listed[0].running, "the shell is running again");
+    assert!(listed[0].shell);
+
+    // What it showed before is replayed, then a line saying what happened,
+    // and the new shell works.
+    let mut attachment = rx.fx.service.attach(&created.id).unwrap();
+    assert_eq!(attachment.exit, None);
+    rx.fx
+        .service
+        .write(&created.id, b"echo after-$((1+1)); pwd\n")
+        .unwrap();
+    let cwd = rx.fx.cwd();
+    let text = output_until(&mut attachment, |text| {
+        text.contains("after-2") && text.contains(&format!("{cwd}\r\n"))
+    })
+    .await;
+    let before = text.find("before-42").expect("old output is replayed");
+    let note = text.find("[restored: new shell]").expect("a note says so");
+    let after = text.find("after-2").unwrap();
+    assert!(before < note && note < after, "saw {text:?}");
+
+    rx.fx.service.remove(&created.id).unwrap();
+    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+}
+
+#[tokio::test]
+async fn a_restored_shell_starts_at_home_when_its_directory_is_gone() {
+    let mut rx = restartable();
+    let gone = rx.fx.dir.path().canonicalize().unwrap().join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let mut request = rx.shell();
+    request.cwd = Some(gone.to_string_lossy().into_owned());
+    let created = rx.fx.service.create(request).unwrap();
+    let mut attachment = rx.fx.service.attach(&created.id).unwrap();
+    rx.fx.service.write(&created.id, b"echo here\n").unwrap();
+    output_until(&mut attachment, |text| text.contains("here\r\n")).await;
+    rx.fx.service.flush();
+
+    rx.restart(true);
+    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+    std::fs::remove_dir(&gone).unwrap();
+    rx.restart(true);
+    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+
+    let info = rx.fx.service.get(&created.id).unwrap();
+    assert!(info.running);
+    let home = dirs::home_dir().unwrap();
+    assert_eq!(info.cwd, home.to_string_lossy());
+    let attachment = rx.fx.service.attach(&created.id).unwrap();
+    let text = String::from_utf8_lossy(&attachment.scrollback).into_owned();
+    assert!(text.contains("is gone)]"), "saw {text:?}");
+
+    rx.fx.service.remove(&created.id).unwrap();
+    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+}
+
+#[tokio::test]
+async fn ended_terminals_and_commands_come_back_ended_and_are_never_run_again() {
+    let mut rx = restartable();
+    // A command that ended by itself, a shell that ended, and a command that
+    // is still running when the daemon stops.
+    let ended = rx
+        .fx
+        .service
+        .create(rx.fx.sh("printf done; exit 3"))
+        .unwrap();
+    assert_eq!(rx.fx.exit_code(&ended.id).await, Some(3));
+    let shell = rx.fx.service.create(rx.shell()).unwrap();
+    rx.fx.service.write(&shell.id, b"exit 4\n").unwrap();
+    assert_eq!(rx.fx.exit_code(&shell.id).await, Some(4));
+    let marker = rx.fx.dir.path().join("ran");
+    let busy = rx
+        .fx
+        .service
+        .create(rx.fx.sh(&format!(
+            "echo x >> '{}'; printf busy; exec sleep 600",
+            marker.display()
+        )))
+        .unwrap();
+    let mut attachment = rx.fx.service.attach(&busy.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("busy")).await;
+    rx.fx.service.flush();
+
+    rx.restart(true);
+    assert_eq!(rx.fx.exit_code(&busy.id).await, None);
+
+    let listed = rx.fx.service.list();
+    let ids: Vec<&str> = listed.iter().map(|info| info.id.as_str()).collect();
+    assert_eq!(ids, [&ended.id, &shell.id, &busy.id], "the order is kept");
+    assert!(listed.iter().all(|info| !info.running));
+    assert_eq!(listed[0].exit_code, Some(3));
+    assert_eq!(listed[1].exit_code, Some(4));
+    assert!(listed[1].shell);
+    assert_eq!(listed[2].exit_code, None, "cut off counts as killed");
+    assert_eq!(listed[2].title, busy.title);
+    assert_eq!(listed[2].cwd, busy.cwd);
+
+    let attachment = rx.fx.service.attach(&ended.id).unwrap();
+    assert_eq!(String::from_utf8_lossy(&attachment.scrollback), "done");
+    assert_eq!(attachment.exit, Some(Some(3)));
+    let attachment = rx.fx.service.attach(&busy.id).unwrap();
+    assert!(String::from_utf8_lossy(&attachment.scrollback).starts_with("busy"));
+    assert_eq!(attachment.exit, Some(None));
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "x\n",
+        "the command ran once, before the restart"
+    );
+
+    // An ended terminal takes input, resizing and killing without complaint.
+    rx.fx.service.write(&busy.id, b"ignored\n").unwrap();
+    rx.fx.service.resize(&busy.id, 100, 30).unwrap();
+    rx.fx.service.kill(&busy.id).unwrap();
+
+    // New terminals go after the restored ones.
+    let new = rx.fx.service.create(rx.fx.sh("exit 0")).unwrap();
+    assert_eq!(rx.fx.exit_code(&new.id).await, Some(0));
+    assert_eq!(rx.fx.service.list().last().unwrap().id, new.id);
+
+    // And all of it is the same after another restart.
+    rx.restart(true);
+    let again = rx.fx.service.list();
+    assert_eq!(again.len(), 4);
+    assert_eq!(again[..3], listed[..]);
+    assert_eq!(again[3].id, new.id);
+}
+
+#[tokio::test]
+async fn a_removed_terminal_is_forgotten() {
+    let mut rx = restartable();
+    let ended = rx.fx.service.create(rx.fx.sh("printf bye")).unwrap();
+    assert_eq!(rx.fx.exit_code(&ended.id).await, Some(0));
+    let running = rx.fx.service.create(rx.fx.sh("exec sleep 600")).unwrap();
+    assert_eq!(rx.saved_files().len(), 4, "{:?}", rx.saved_files());
+
+    rx.fx.service.remove(&ended.id).unwrap();
+    rx.fx.service.remove(&running.id).unwrap();
+    assert_eq!(rx.fx.exit_code(&running.id).await, None);
+    // Its exit, which comes after the removal, does not bring it back.
+    rx.fx.service.flush();
+    assert_eq!(rx.saved_files(), Vec::<String>::new());
+
+    rx.restart(true);
+    assert!(rx.fx.service.list().is_empty());
+
+    // The same for a terminal that was itself restored.
+    let ended = rx.fx.service.create(rx.fx.sh("printf bye")).unwrap();
+    assert_eq!(rx.fx.exit_code(&ended.id).await, Some(0));
+    rx.restart(true);
+    assert_eq!(rx.fx.service.list().len(), 1);
+    rx.fx.service.remove(&ended.id).unwrap();
+    rx.restart(true);
+    assert!(rx.fx.service.list().is_empty());
+}
+
+#[tokio::test]
+async fn saved_state_that_cannot_be_read_is_left_out_and_never_stops_the_start() {
+    let mut rx = restartable();
+    let good = rx.fx.service.create(rx.fx.sh("printf kept")).unwrap();
+    assert_eq!(rx.fx.exit_code(&good.id).await, Some(0));
+
+    let dir = rx.ctx.data_dir.join("terminal");
+    std::fs::write(dir.join("broken.json"), b"{ not json").unwrap();
+    std::fs::write(dir.join("empty.json"), b"").unwrap();
+    // Names another terminal's files: an id is only believed from its own file.
+    std::fs::write(
+        dir.join("liar.json"),
+        format!(
+            r#"{{"id":"{}","title":"t","cwd":"/","shell":false,"seq":9}}"#,
+            good.id
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("escape.json"),
+        br#"{"id":"../escape","title":"t","cwd":"/","shell":false,"seq":9}"#,
+    )
+    .unwrap();
+
+    rx.restart(true);
+    let listed = rx.fx.service.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, good.id);
+    let attachment = rx.fx.service.attach(&good.id).unwrap();
+    assert_eq!(String::from_utf8_lossy(&attachment.scrollback), "kept");
+
+    // A data directory that is not a directory at all: start with nothing.
+    let blocked = tempfile::tempdir().unwrap();
+    let data_dir = blocked.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(data_dir.join("terminal"), b"in the way").unwrap();
+    let service = Service::with_options(
+        Context {
+            events: rx.ctx.events.clone(),
+            data_dir,
+        },
+        options(&blocked),
+    );
+    assert!(service.list().is_empty());
+    // It still runs terminals; they just cannot be saved.
+    let created = service.create(rx.fx.sh("exit 0")).unwrap();
+    assert_eq!(rx.fx.exit_code(&created.id).await, Some(0));
+}
+
+#[tokio::test]
+async fn shutdown_does_not_record_the_kills_that_follow_as_exits() {
+    let mut rx = restartable();
+    let command = rx.fx.service.create(rx.fx.sh("exec sleep 600")).unwrap();
+    assert_eq!(rx.saved_meta(&command.id)["ended"], false);
+
+    rx.fx.service.shutdown();
+    rx.fx.service.kill(&command.id).unwrap();
+    assert_eq!(rx.fx.exit_code(&command.id).await, None);
+    assert!(!rx.fx.service.get(&command.id).unwrap().running);
+    assert_eq!(
+        rx.saved_meta(&command.id)["ended"],
+        false,
+        "on disk it was still running when the daemon stopped"
+    );
+
+    // Without a shutdown, a kill is an exit like any other.
+    rx.restart(false);
+    let killed = rx.fx.service.create(rx.fx.sh("exec sleep 600")).unwrap();
+    rx.fx.service.kill(&killed.id).unwrap();
+    assert_eq!(rx.fx.exit_code(&killed.id).await, None);
+    assert_eq!(rx.saved_meta(&killed.id)["ended"], true);
+    assert_eq!(
+        rx.saved_meta(&killed.id)["exit_code"],
+        serde_json::Value::Null
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_service_without_a_shutdown_still_leaves_terminals_to_restore() {
+    let mut rx = restartable();
+    let command = rx.fx.service.create(rx.fx.sh("exec sleep 600")).unwrap();
+    rx.restart(false);
+    assert_eq!(rx.fx.exit_code(&command.id).await, None);
+    assert_eq!(rx.saved_meta(&command.id)["ended"], false);
+}
+
+#[tokio::test]
+async fn what_is_saved_names_no_program_arguments_or_environment() {
+    let rx = restartable();
+    let mut request = rx.fx.sh("printf shown; exec sleep 600");
+    request
+        .env
+        .insert("API_TOKEN".into(), "s3cret-value".into());
+    let created = rx.fx.service.create(request).unwrap();
+    let mut attachment = rx.fx.service.attach(&created.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("shown")).await;
+    rx.fx.service.flush();
+
+    let meta = rx.saved_meta(&created.id);
+    let mut keys: Vec<&str> = meta
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["cwd", "ended", "exit_code", "id", "seq", "shell", "title"]
+    );
+    let dir = rx.ctx.data_dir.join("terminal");
+    for name in rx.saved_files() {
+        let text = String::from_utf8_lossy(&std::fs::read(dir.join(&name)).unwrap()).into_owned();
+        assert!(!text.contains("s3cret-value"), "{name} holds the secret");
+        assert!(!text.contains("sleep 600"), "{name} holds the command");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(&name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "{name} is readable by others");
+        }
+    }
+
+    let mut rx = rx;
+    rx.fx.service.remove(&created.id).unwrap();
+    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+}
+
+#[tokio::test]
+async fn respawn_starts_a_process_in_a_restored_terminal_under_the_same_id() {
+    let mut rx = restartable();
+    let agent = rx
+        .fx
+        .service
+        .create(rx.fx.sh("printf first-run; exec sleep 600"))
+        .unwrap();
+    let mut attachment = rx.fx.service.attach(&agent.id).unwrap();
+    output_until(&mut attachment, |text| text.contains("first-run")).await;
+    let other = rx.fx.service.create(rx.fx.sh("exit 0")).unwrap();
+    assert_eq!(rx.fx.exit_code(&other.id).await, Some(0));
+    rx.fx.service.flush();
+
+    rx.restart(true);
+    assert_eq!(rx.fx.exit_code(&agent.id).await, None);
+    assert!(!rx.fx.service.get(&agent.id).unwrap().running);
+
+    let cwd = rx.fx.dir.path().canonicalize().unwrap();
+    let request = move |script: &str| SpawnRequest {
+        cwd: cwd.clone(),
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        env: Vec::new(),
+        title: None,
+    };
+    Spawner::respawn(
+        &rx.fx.service,
+        &agent.id,
+        request("printf second-run; read line; exit 6"),
+    )
+    .unwrap();
+
+    let listed = rx.fx.service.list();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, agent.id, "it keeps its place in the list");
+    assert!(listed[0].running);
+    assert_eq!(listed[0].title, agent.title, "and its title");
+    assert_eq!(rx.saved_meta(&agent.id)["ended"], false);
+
+    // A terminal that is running cannot be started again.
+    let refused = Spawner::respawn(&rx.fx.service, &agent.id, request("exit 0"));
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+
+    let mut attachment = rx.fx.service.attach(&agent.id).unwrap();
+    let text = output_until(&mut attachment, |text| text.contains("second-run")).await;
+    let first = text.find("first-run").expect("old output is kept");
+    let note = text.find("[restored: continuing]").expect("a note says so");
+    assert!(first < note && note < text.find("second-run").unwrap());
+    rx.fx.service.write(&agent.id, b"go\n").unwrap();
+    assert_eq!(rx.fx.exit_code(&agent.id).await, Some(6));
+    assert_eq!(rx.saved_meta(&agent.id)["exit_code"], 6);
+
+    // An id no terminal has is started as a new terminal under that id.
+    Spawner::respawn(&rx.fx.service, "lost-terminal", request("exit 2")).unwrap();
+    assert_eq!(rx.fx.exit_code("lost-terminal").await, Some(2));
+    assert_eq!(rx.fx.service.list().last().unwrap().id, "lost-terminal");
+    // And an id that could not name a file is refused.
+    let refused = Spawner::respawn(&rx.fx.service, "../outside", request("exit 0"));
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+}
+
+#[tokio::test]
+async fn output_is_saved_shortly_after_it_arrives_without_anyone_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let mut fx = Fixture {
+        events: ctx.events.subscribe(),
+        service: Service::with_options(
+            ctx.clone(),
+            Options {
+                save_debounce: Some(Duration::from_millis(5)),
+                ..Options::default()
+            },
+        ),
+        dir,
+    };
+    let created = fx
+        .service
+        .create(fx.sh("printf written-by-itself; exec sleep 600"))
+        .unwrap();
+    let log = ctx.data_dir.join(format!("terminal/{}.log", created.id));
+    let saved = async {
+        loop {
+            if std::fs::read(&log).is_ok_and(|bytes| bytes == b"written-by-itself") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(PATIENCE, saved)
+        .await
+        .expect("the output reaches the disk by itself");
+
+    fx.service.remove(&created.id).unwrap();
+    assert_eq!(fx.exit_code(&created.id).await, None);
+}
+
+#[test]
+fn the_restored_note_follows_old_output_once() {
+    assert!(with_note(Vec::new(), "restored: new shell").is_empty());
+    let once = with_note(b"old".to_vec(), "restored: new shell");
+    let text = String::from_utf8_lossy(&once).into_owned();
+    assert!(text.starts_with("old"), "{text:?}");
+    assert!(
+        text.ends_with("\r\n\x1b[2m[restored: new shell]\x1b[0m\r\n"),
+        "{text:?}"
+    );
+    // Restarted again before the new process printed anything.
+    assert_eq!(with_note(once.clone(), "restored: new shell"), once);
 }

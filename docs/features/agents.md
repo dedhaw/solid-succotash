@@ -87,7 +87,42 @@ Details worth knowing:
   answers `400` for a running one.
 - A session can outlive its terminal: the user may close the terminal's tab.
   The session stays listed until it is removed.
-- Sessions are kept in memory. They are gone after the daemon restarts.
+- Sessions are saved in `<data dir>/agents/sessions.json` after every change
+  and come back when the daemon starts again (next section).
+
+### After a restart
+
+When the daemon starts, before it answers its first request:
+
+- A session that was **running** is started again **in the same terminal**
+  (same `terminal_id`, so its tab reattaches and shows the old output above
+  the new), with the provider's *resume arguments*: `args` followed by
+  `resume_args` (see the provider table). Its `id`, `title`, `started_at_ms`
+  and `spawned` are unchanged and it is `running`.
+- **The original prompt is never passed again**: that would make the agent do
+  the work a second time. A provider without `resume_args` is simply started
+  afresh in the worktree, idle.
+- A session that had **ended** comes back as it was (`finished` or `failed`,
+  with its exit code).
+- A running session that cannot be started again (its provider is no longer
+  installed or defined, its worktree is no longer a directory, or the terminal
+  will not start) comes back `failed` with a null exit code. The reason is in
+  the daemon log. Its terminal is still listed, ended, with the old output.
+- If `sessions.json` cannot be read, that is logged and the daemon starts with
+  no sessions.
+
+What is saved is the `Session` object as the API returns it. There is no
+prompt in it and no environment; the `title` is saved, and by default that is
+the first line of the prompt.
+
+Resume arguments continue "the most recent conversation in this directory",
+which is what each CLI offers without knowing its own conversation id. Two
+sessions of the same provider in the same worktree therefore both continue the
+same, most recent conversation after a restart.
+
+`agents::Service::shutdown()` (called through `Core::shutdown()`) stops saving.
+The daemon going away kills the agents' terminals; without this they would be
+saved as failed and not started again.
 
 ## Events
 
@@ -351,13 +386,13 @@ handling are shared and need no change.
 
 ## Built-in providers
 
-| id | Session | With a prompt | Sign in | Sign out | Status check | Chat |
-|---|---|---|---|---|---|---|
-| `claude` | `claude` | `claude -- <prompt>` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
-| `codex` | `codex` | `codex -- <prompt>` | `codex login` | `codex logout` | `codex login status` | no |
-| `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (it asks on start) | none | none | no |
-| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
-| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy login` | `agy logout` | `agy login --status` | no |
+| id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
+|---|---|---|---|---|---|---|---|
+| `claude` | `claude` | `claude -- <prompt>` | `claude --continue` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
+| `codex` | `codex` | `codex -- <prompt>` | `codex resume --last` | `codex login` | `codex logout` | `codex login status` | no |
+| `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
+| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
+| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy --continue` | `agy login` | `agy logout` | `agy login --status` | no |
 
 The prompt is always passed as one argument, never through a shell.
 
@@ -373,7 +408,20 @@ What was checked, and what was not:
 - The sign-out commands were read from each CLI's `--help`. None was run, so
   as not to sign this machine out.
 - `gemini` was not installed, so its row is from its documentation only. No
-  sign-out command is known for it, so it has none here.
+  sign-out command is known for it, so it has none here, and no resume
+  arguments either: after a restart it is started afresh.
+- The "After a restart" arguments were read from each CLI's `--help`:
+  `claude --continue` ("Continue the most recent conversation in the current
+  directory"), `codex resume --last` ("Continue the most recent session
+  without showing the picker"; sessions of other directories are left out
+  unless `--all`), `opencode --continue` ("Continue the last session") and
+  `agy --continue` ("Continue the most recent conversation").
+  `opencode --continue` was run in a directory with no session and started a
+  new one. What `claude`, `codex` and `agy` do when there is no conversation
+  to continue (the agent was started and never used) was not seen: if one of
+  them exits instead, that session shows as failed after the restart. That
+  `agy --continue` only looks at the current directory is not stated by its
+  help.
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
 - A one-word prompt that is also a subcommand name (for example `update`) may
@@ -396,6 +444,8 @@ edits apply without a restart.
     id = "aider"                # optional; derived from the name
     args = ["--no-auto-commits"]  # optional; always passed
     prompt_flag = "--message"   # optional; default: the prompt is the last argument
+    resume_args = ["--restore-chat-history"]  # optional; added after args to carry on
+                                # with the last conversation after a daemon restart
     login_args = ["--login"]    # optional; enables "Sign in"
     logout_args = ["--logout"]  # optional; enables "Sign out"
     status_args = ["whoami"]    # optional; must exit 0 only when signed in
@@ -517,7 +567,9 @@ Installed, sign-in unknown, Not installed) and offers:
 
 `workspace_core::agents::testing` has `FakeSpawner` and `FakeRunner`. Build the
 service with `agents::Service::with_runner(ctx, spawner, runner)` so a test
-never runs a real CLI. `crates/daemon/tests/agents.rs` shows how to assemble a
+never runs a real CLI. `FakeSpawner::respawns()` lists the terminals started
+again after a restart; building a second service on the same data directory is
+the restart. `crates/daemon/tests/agents.rs` shows how to assemble a
 `Core` around it.
 
 For chats there is `ScriptedClaude`: `sh` running a script
