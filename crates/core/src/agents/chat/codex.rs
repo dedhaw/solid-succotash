@@ -273,6 +273,8 @@ struct CodexCodec {
     /// The last turn was cut short and nothing new was started: a sub-agent
     /// that starts now is a late one of that turn.
     cut_short: bool,
+    /// The turns that Codex was asked to interrupt.
+    interrupted: HashSet<String>,
     /// The turns that were cut short, with what sub-agents do for them.
     cut_turns: HashSet<String>,
 }
@@ -306,6 +308,7 @@ impl CodexCodec {
             defaults: None,
             subagents: HashMap::new(),
             cut_short: false,
+            interrupted: HashSet::new(),
             cut_turns: HashSet::new(),
         }
     }
@@ -467,6 +470,7 @@ impl CodexCodec {
     }
 
     fn interrupt_in(&mut self, thread: &str, turn: &str) -> String {
+        self.interrupted.insert(turn.into());
         let params = json!({ "threadId": thread, "turnId": turn });
         self.request(Asked::Interrupt(turn.into()), "turn/interrupt", params)
     }
@@ -751,7 +755,10 @@ impl CodexCodec {
         let item = &params["item"];
         match method {
             "item/started" if item["type"].as_str() == Some("fileChange") => {
-                self.note_changes(&params["threadId"], &item["id"], &item["changes"]);
+                let (thread, changes) = (&params["threadId"], &item["changes"]);
+                let mut updates = self.changed_meanwhile(thread, &item["id"], changes);
+                updates.extend(self.passed_on(method, params));
+                return updates;
             }
             "item/started" if item["type"] == "mcpToolCall" => {
                 let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
@@ -766,7 +773,8 @@ impl CodexCodec {
                 }
             }
             "item/fileChange/patchUpdated" => {
-                return self.changed_meanwhile(params);
+                let (thread, item) = (&params["threadId"], &params["itemId"]);
+                return self.changed_meanwhile(thread, item, &params["changes"]);
             }
             "item/completed" => {
                 if let Some(of) = item_of(&params["threadId"], &item["id"]) {
@@ -777,6 +785,11 @@ impl CodexCodec {
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
             _ => {}
         }
+        self.passed_on(method, params)
+    }
+
+    /// To the chat, or to the sub-agent whose conversation it is about.
+    fn passed_on(&mut self, method: &str, params: &Value) -> Vec<Update> {
         if params["threadId"].as_str() != self.thread.as_deref() {
             return self.subagent_told(method, params);
         }
@@ -1050,8 +1063,7 @@ impl CodexCodec {
 
     /// A change is not what it was. A request for the old one is refused: the
     /// person saw something else than what would be done.
-    fn changed_meanwhile(&mut self, params: &Value) -> Vec<Update> {
-        let (thread, item, changes) = (&params["threadId"], &params["itemId"], &params["changes"]);
+    fn changed_meanwhile(&mut self, thread: &Value, item: &Value, changes: &Value) -> Vec<Update> {
         self.note_changes(thread, item, changes);
         let stale: Vec<String> = self
             .requests
@@ -1063,8 +1075,33 @@ impl CodexCodec {
             })
             .map(|(request, _)| request.clone())
             .collect();
+        self.withdraw(stale)
+    }
+
+    /// A change became one that cannot be read, so it cannot be shown either:
+    /// what was known of it is forgotten, and a request for it refused. An id
+    /// that is not known could be any.
+    fn change_lost(&mut self, thread: &Value, item: &Value) -> Vec<Update> {
+        let (thread, item) = (thread.as_str(), item.as_str());
+        let is = |wanted: Option<&str>, it: Option<&str>| wanted.is_none() || wanted == it;
+        self.changes
+            .retain(|(of, id), _| !(is(thread, Some(of)) && is(item, Some(id))));
+        let lost: Vec<String> = self
+            .requests
+            .iter()
+            .filter(|(_, waiting)| {
+                is(thread, waiting.from.thread.as_deref())
+                    && matches!(&waiting.ask, Ask::Files { item: of, .. } if is(item, Some(of)))
+            })
+            .map(|(request, _)| request.clone())
+            .collect();
+        self.withdraw(lost)
+    }
+
+    /// Refuses requests that wait, and takes them back from the person.
+    fn withdraw(&mut self, requests: Vec<String>) -> Vec<Update> {
         let mut updates = Vec::new();
-        for request_id in stale {
+        for request_id in requests {
             if let Some(line) = self.answer(&request_id, PermissionDecision::Deny, None, None) {
                 updates.push(Update::Send(line));
             }
@@ -1476,6 +1513,86 @@ impl ChatCodec for CodexCodec {
         }
     }
 
+    /// Codex 0.179.0 writes what a line is about before anything long, but how
+    /// a turn or an item ended after it.
+    fn decode_cut(&mut self, start: &str) -> Vec<Update> {
+        let Some(mut message) = closed(start) else {
+            return self.change_lost(&Value::Null, &Value::Null);
+        };
+        let about = match message["method"].as_str() {
+            Some("turn/completed") => Some("turn"),
+            Some("item/completed") => Some("item"),
+            _ => None,
+        };
+        // Something is written into it below, which panics for a text or a list.
+        if about.is_some_and(|about| !message["params"][about].is_object()) {
+            return self.change_lost(&Value::Null, &Value::Null);
+        }
+        let opens = |asked: &Asked| matches!(asked, Asked::Open);
+        match (message["method"].as_str(), message.get("id")) {
+            // It would wait for ever, and nobody can see what it is about.
+            (Some(method), Some(id)) => vec![Update::Send(refusal(id, method))],
+            (Some("turn/completed"), None) => {
+                let turn = &mut message["params"]["turn"];
+                let Some(id) = turn["id"].as_str() else {
+                    return Vec::new();
+                };
+                if turn["status"].is_null() {
+                    let interrupted = self.interrupted.contains(id);
+                    turn["status"] = if interrupted {
+                        "interrupted"
+                    } else {
+                        "completed"
+                    }
+                    .into();
+                }
+                self.decode(&message.to_string())
+            }
+            (Some("item/fileChange/patchUpdated"), None) => {
+                let params = &message["params"];
+                self.change_lost(&params["threadId"], &params["itemId"])
+            }
+            // The conversation an item belongs to comes last.
+            (Some("item/started"), None) => {
+                let (params, item) = (&message["params"], &message["params"]["item"]);
+                if matches!(item["type"].as_str(), Some("fileChange") | None) {
+                    self.change_lost(&params["threadId"], &item["id"])
+                } else {
+                    Vec::new()
+                }
+            }
+            (Some("item/completed"), None) => {
+                let item = &mut message["params"]["item"];
+                // Not all of them, and maybe none was made: that comes later.
+                item["changes"] = Value::Null;
+                if let Some(id) = item["id"].as_str() {
+                    self.changes.retain(|(_, of), _| of != id);
+                    self.tools.retain(|(_, of), _| of != id);
+                }
+                let known = item["id"]
+                    .as_str()
+                    .is_some_and(|id| self.items.contains_key(id));
+                if known {
+                    self.item_ended(item)
+                } else {
+                    Vec::new()
+                }
+            }
+            // A long conversation that is opened again.
+            (None, Some(id))
+                if !message["result"].is_null()
+                    && id
+                        .as_u64()
+                        .and_then(|id| self.asked.get(&id))
+                        .is_some_and(opens) =>
+            {
+                self.decode(&message.to_string())
+            }
+            (None, None) => self.change_lost(&Value::Null, &Value::Null),
+            _ => Vec::new(),
+        }
+    }
+
     fn user_message(&mut self, text: &str) -> String {
         self.message_with_images(text, &[])
     }
@@ -1584,6 +1701,31 @@ impl ChatCodec for CodexCodec {
             .map(|(thread, turn)| self.interrupt_in(thread, turn))
             .collect()
     }
+}
+
+/// What a JSON object that is cut off says up to there: without the value it
+/// is cut in, and with an end to all that was begun.
+fn closed(start: &str) -> Option<Value> {
+    let (mut ends, mut whole) = (Vec::new(), None);
+    let (mut quoted, mut escaped) = (false, false);
+    for (at, byte) in start.bytes().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'{' => ends.push('}'),
+            b'[' => ends.push(']'),
+            b'}' | b']' => {
+                ends.pop();
+            }
+            b',' => whole = Some((at, ends.clone())),
+            _ => {}
+        }
+    }
+    let (at, ends) = whole?;
+    let ends: String = ends.iter().rev().collect();
+    serde_json::from_str(&format!("{}{ends}", &start[..at])).ok()
 }
 
 /// The answer that allows nothing, to anything Codex can ask.
