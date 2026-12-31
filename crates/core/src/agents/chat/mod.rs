@@ -71,6 +71,12 @@ const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 /// Items kept per session. Older ones are dropped from the daemon's copy.
 const MAX_ITEMS: usize = 5000;
+/// Longest line read from an agent. A real one can be long: it can hold the
+/// pictures or the document a tool returned, tens of megabytes in base64.
+const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// Room kept for the next line after a longer one, and how much is kept of one
+/// that is too long.
+const KEPT_LINE_BYTES: usize = 64 * 1024;
 /// How long a stopped agent gets to leave by itself before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long the daemon waits at its end for the agents to leave: their grace,
@@ -374,6 +380,11 @@ pub trait ChatCodec: Send {
     /// Lines written to the agent as soon as it has started, before any
     /// message: what the provider needs to be asked once per process.
     fn hello(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// What can be told of a line that was too long to be read, from how it
+    /// starts: at least that it ended the turn, or the chat works for ever.
+    fn decode_cut(&mut self, _start: &str) -> Vec<Update> {
         Vec::new()
     }
     /// What one line of the agent's output means.
@@ -2119,6 +2130,32 @@ impl Entry {
         self.ended.send_modify(|count| *count += 1);
     }
 
+    /// The agent printed a line too long to be read, which starts like this.
+    /// What it said is lost, and it may be waiting for an answer to it, so the
+    /// person is told, once for each place in the transcript.
+    fn on_long_line(&self, start: &str) {
+        let mut state = self.state.lock().unwrap();
+        let text = format!(
+            "{} printed a message of more than {} MB, which was skipped. If it does not go on, \
+             interrupt it.",
+            state.provider_name,
+            MAX_LINE_BYTES / 1024 / 1024
+        );
+        // One long answer is several lines in a row: said once.
+        let last = state.items.last().map(|item| &item.body);
+        if !matches!(last, Some(ChatItemBody::Notice { text: said, .. }) if *said == text) {
+            state.apply(Update::Notice {
+                text,
+                level: NoticeLevel::Warning,
+                once: false,
+            });
+        }
+        for update in state.codec.decode_cut(start) {
+            state.apply(update);
+        }
+        state.publish_session();
+    }
+
     fn on_line(&self, line: &str) {
         let mut state = self.state.lock().unwrap();
         for update in state.codec.decode(line) {
@@ -3843,14 +3880,73 @@ async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<S
 }
 
 async fn read_lines(stdout: impl AsyncRead + Unpin, entry: Arc<Entry>) {
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
+    let mut lines = Lines::new(stdout, MAX_LINE_BYTES);
+    while let Some(line) = lines.next().await {
+        match line {
             // Bytes that are not UTF-8 become a line that does not parse.
-            Ok(_) => entry.on_line(&String::from_utf8_lossy(&line)),
+            Line::Whole(line) => entry.on_line(&String::from_utf8_lossy(line)),
+            Line::TooLong(start) => entry.on_long_line(&String::from_utf8_lossy(start)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Line<'a> {
+    /// With its end, except for the last one.
+    Whole(&'a [u8]),
+    /// Longer than the limit: how it starts. Said as soon as it is; the rest
+    /// is skipped.
+    TooLong(&'a [u8]),
+}
+
+/// Lines of at most `limit` bytes, in memory for not much more than that,
+/// whatever is printed.
+struct Lines<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+    limit: usize,
+    /// In a line that was too long, whose end has not come yet.
+    skipping: bool,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    fn new(from: R, limit: usize) -> Self {
+        Self {
+            reader: BufReader::new(from),
+            line: Vec::new(),
+            limit,
+            skipping: false,
+        }
+    }
+
+    /// `None` at the end, also at one that comes as an error.
+    async fn next(&mut self) -> Option<Line<'_>> {
+        self.line.clear();
+        // One long line does not take its memory for as long as the agent lives.
+        self.line.shrink_to(KEPT_LINE_BYTES);
+        loop {
+            let read = self.reader.fill_buf().await.unwrap_or_default();
+            if read.is_empty() {
+                let last = !self.line.is_empty();
+                return last.then_some(Line::Whole(&self.line));
+            }
+            let end = read.iter().position(|byte| *byte == b'\n');
+            let part = &read[..end.map_or(read.len(), |at| at + 1)];
+            let used = part.len();
+            let too_long = !self.skipping && self.line.len() + used > self.limit;
+            if !self.skipping && !too_long {
+                self.line.extend_from_slice(part);
+            }
+            self.reader.consume(used);
+            if too_long {
+                self.skipping = end.is_none();
+                self.line.truncate(KEPT_LINE_BYTES);
+                self.line.shrink_to_fit();
+                return Some(Line::TooLong(&self.line));
+            }
+            if end.is_some() && !std::mem::take(&mut self.skipping) {
+                return Some(Line::Whole(&self.line));
+            }
         }
     }
 }
