@@ -31,7 +31,6 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
 #[cfg(all(test, unix))]
 mod tests {
     use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -42,13 +41,11 @@ mod tests {
         let (mut reached, reach) = std::io::pipe().unwrap();
         let (hold, mut release) = std::io::pipe().unwrap();
         let mut slow = Command::new("true");
-        // SAFETY: only `write` and `read`, on descriptors that are open.
+        // SAFETY: only one write and one read, on descriptors of its own.
         unsafe {
             slow.pre_exec(move || {
-                let mut byte = [0u8];
-                libc::write(reach.as_raw_fd(), byte.as_ptr().cast(), 1);
-                libc::read(hold.as_raw_fd(), byte.as_mut_ptr().cast(), 1);
-                Ok(())
+                (&reach).write_all(b"x")?;
+                (&hold).read_exact(&mut [0])
             });
         }
         let runtime = tokio::runtime::Handle::current();
