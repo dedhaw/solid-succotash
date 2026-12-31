@@ -144,6 +144,18 @@ fn a_call_without_an_answer_runs_only_while_the_agent_does() {
 }
 
 #[test]
+fn a_task_is_shown_without_the_clis_note_to_the_model() {
+    let files = Files::new();
+    let note = "[Workflow harness — computed task] It was not typed by a person.";
+    let task = format!("{note} The computed task text follows:\n  Read:\n    a.txt\n");
+    let other = format!("{note} In another way:\n  Read");
+    files.write(&(line("user", json!(task)) + &line("user", json!(other))));
+    let shown = texts(&files.read(false));
+    assert_eq!(shown[0], "user: Read:\n  a.txt");
+    assert_eq!(shown[1], format!("user: {other}"));
+}
+
+#[test]
 fn an_interruption_is_not_shown_as_something_said_to_it() {
     let files = Files::new();
     files.write(&line("user", json!("[Request interrupted by user]")));
