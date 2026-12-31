@@ -1,18 +1,30 @@
 /**
- * The "draw" tab kind. For now the view is the whole Diagrams panel as it was
- * in the old shell: one shared panel, so open one tab of this kind at a time.
- * Its owner replaces this file. See docs/ui-shell.md.
+ * The "draw" tab kind: one Diagrams tab browses every diagram of the selected
+ * workspace, as in the design (its tab is labelled "Diagrams", with the list
+ * inside). The diagram it shows is the tab's `ref`, so it survives a reload
+ * and a move to another pane. See docs/ui-shell.md.
  */
 import { Shapes } from "lucide-react";
-import type { TabKindDef } from "../tabs";
-import { DiagramsPanel } from "./DiagramsPanel";
+import { useCallback } from "react";
+import type { TabKindDef, TabViewProps } from "../tabs";
+import { DiagramsView } from "./DiagramsPanel";
+import { fileToRef, refToFile, setTabRef } from "./ref";
+
+function DiagramsTab({ tab, visible }: TabViewProps) {
+  const tabId = tab.id;
+  const onFile = useCallback(
+    (file: string | null) => setTabRef(tabId, file ? fileToRef(file) : undefined),
+    [tabId],
+  );
+  return <DiagramsView visible={visible} file={refToFile(tab.ref)} onFile={onFile} />;
+}
 
 const tab: TabKindDef = {
   kind: "draw",
   feature: "diagrams",
   label: "Diagrams",
   Icon: Shapes,
-  View: () => <DiagramsPanel />,
+  View: DiagramsTab,
 };
 
 export default tab;

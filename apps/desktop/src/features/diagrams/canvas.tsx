@@ -22,7 +22,7 @@ class CanvasBoundary extends Component<{ children: ReactNode }, { message: strin
   render() {
     if (this.state.message === null) return this.props.children;
     return (
-      <p className="diagrams-message" role="alert">
+      <p className="dg-message" role="alert">
         <strong>The diagram editor could not start.</strong>
         {this.state.message}
       </p>
@@ -33,7 +33,7 @@ class CanvasBoundary extends Component<{ children: ReactNode }, { message: strin
 export function Canvas(props: DiagramCanvasProps) {
   return (
     <CanvasBoundary>
-      <Suspense fallback={<p className="diagrams-message">Loading the diagram editor…</p>}>
+      <Suspense fallback={<p className="dg-message dg-loading">Loading…</p>}>
         <LazyCanvas {...props} />
       </Suspense>
     </CanvasBoundary>
@@ -54,22 +54,4 @@ export function useTheme(): "dark" | "light" {
     return () => query.removeEventListener("change", update);
   }, [query]);
   return light ? "light" : "dark";
-}
-
-export type SaveState = "saved" | "unsaved" | "saving" | "error" | "conflict";
-
-const LABELS: Record<SaveState, string> = {
-  saved: "Saved",
-  unsaved: "Edited",
-  saving: "Saving…",
-  error: "Not saved",
-  conflict: "Changed on disk",
-};
-
-export function SaveStatus({ state, savedLabel }: { state: SaveState; savedLabel?: string }) {
-  return (
-    <span className={`diagrams-status diagrams-status-${state}`} role="status">
-      {state === "saved" && savedLabel ? savedLabel : LABELS[state]}
-    </span>
-  );
 }
