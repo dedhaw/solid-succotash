@@ -175,6 +175,30 @@ describe("Welcome screen", () => {
     expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "hidden");
     expect(screen.getByRole("tabpanel", { name: "Terminal" })).toBeInTheDocument();
   });
+
+  it("says Settings in the top bar with no repository open too", () => {
+    const { container } = render(<App />);
+    act(() => useShell.getState().openSettings());
+    expect(container.querySelector(".tb-settings-title")).toHaveAttribute("aria-hidden", "false");
+    expect(screen.getByText("Workspace", { selector: ".tb-label" })).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(runCommand("shell.sidebar")).toBe(false);
+    act(() => useShell.getState().closeSettings());
+    expect(screen.getByText("Workspace", { selector: ".tb-label" })).toHaveAttribute(
+      "aria-hidden",
+      "false",
+    );
+  });
+
+  it("leaves Settings to ask for a repository's path, which is typed behind it", async () => {
+    render(<App />);
+    act(() => useShell.getState().openSettings());
+    expect(runCommand("repo.open")).toBe(true);
+    expect(await screen.findByLabelText("Path of the repository to open")).toBeInTheDocument();
+    expect(useShell.getState().settings).toBeNull();
+  });
 });
 
 describe("App shell", () => {
@@ -419,6 +443,43 @@ describe("App shell", () => {
     expect(within(dialog).getByRole("button", { name: "Worktrees" })).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Close settings" }));
     expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("gives the top bar to Settings, and gives it back as it was", async () => {
+    windowWidth(true);
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    act(() => useWorkspace.getState().setLayout("cols2"));
+    await userEvent.click(await screen.findByRole("button", { name: "Environment" }));
+    const shell = container.querySelector(".shell");
+    expect(shell).toHaveAttribute("data-tray", "menu");
+    const title = container.querySelector(".tb-settings-title") as HTMLElement;
+    const switcher = container.querySelector(".tb-switch-wrap") as HTMLElement;
+    const toggle = container.querySelector(".tb-side") as HTMLElement;
+    expect(title).toHaveAttribute("aria-hidden", "true");
+
+    act(() => useShell.getState().openSettings());
+    expect(title).toHaveTextContent("Settings");
+    expect(title).toHaveAttribute("aria-hidden", "false");
+    expect(switcher).toHaveAttribute("inert");
+    expect(toggle).toHaveAttribute("inert");
+    expect(container.querySelector(".tb-env")).toBeNull();
+    // Neither by key nor by command: the change would only be found on the way out.
+    await userEvent.keyboard("{Control>}b{/Control}{Control>}{Alt>}b{/Alt}{/Control}");
+    for (const id of ["shell.sidebar", "shell.tray", "shell.tray.files", "shell.tray.changes"])
+      expect(runCommand(id)).toBe(false);
+    // Escape and presses are Settings' own: the menu behind it stays down.
+    await userEvent.click(screen.getByRole("button", { name: "Keyboard shortcuts" }));
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+    expect(title).toHaveAttribute("aria-hidden", "true");
+    expect(switcher).not.toHaveAttribute("inert");
+    expect(toggle).not.toHaveAttribute("inert");
+    expect(shell).toHaveAttribute("data-sidebar", "open");
+    expect(shell).toHaveAttribute("data-tray", "menu");
+    expect(screen.getByRole("button", { name: "Environment" })).toBeInTheDocument();
+    expect(runCommand("shell.sidebar")).toBe(true);
   });
 
   it("closes settings on Escape, but not while the palette is open over it", async () => {
