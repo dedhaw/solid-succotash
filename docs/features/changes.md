@@ -225,17 +225,21 @@ what is uncommitted:
   turned off; kept in localStorage as `workspace.review.wrap`), **Collapse
   all** / **Expand all** and **Refresh**. A count of nothing ("+0") is left out,
   here and below. "N+" and a line under the header when the list is `truncated`.
-- **Changed files** (a `nav` on the left, hidden when the tab is narrower
-  than 620px): one button per file with a status letter (`A M D R U !`, the
+- **Changed files** (a `nav` on the left; in a tab narrower than 620px a menu,
+  opened from a button in the header and closed by a choice, Escape or a press
+  on the page): one button per file with a status letter (`A M D R U !`, the
   word for screen readers), name, folder and counts. A click scrolls to the
-  file's section and moves focus to its heading.
+  file's section and moves focus to its heading. The file at the top of the
+  page is marked (`aria-current`) and its row kept in view
+  (`useCurrentFile`, `reviewNav.ts`); after a jump that is the file jumped to,
+  until the person scrolls, because the last files cannot reach the top.
 - **One section per file**, in the list's order: a heading that is a button
   (`aria-expanded`) and folds the section, the path (`old → new` for a
   rename; one too long for its room loses folders, never the name), the status
   in words (only a screen reader hears "Modified"), the counts (or `binary`), and **Open file**,
   which opens the file in an editor tab (`openFile`); a deleted file and a
   nested repository have none. The heading stays at the top of the page while
-  its diff scrolls.
+  its diff scrolls, and folding the file from there keeps it there.
 - **The diff** (`DiffTable.tsx`) is a table: old line number, new line number, the sign
   (`+`, `-`, or `\` for git's "No newline at end of file") and the text, in a
   monospace font. In place of git's `@@` line, a band says how many unchanged

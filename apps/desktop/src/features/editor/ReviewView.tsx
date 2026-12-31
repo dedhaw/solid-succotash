@@ -5,8 +5,17 @@
  * whose `ref` is `review:<worktree>` (`open.ts`); the Environment tray's
  * "Review changes" opens it. See docs/features/changes.md.
  */
-import { ChevronRight, WrapText } from "lucide-react";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ChevronRight, List, WrapText } from "lucide-react";
+import {
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { CodeIcon } from "../../app/icons/ws";
 import { Loader } from "../../app/ui/Loader";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
@@ -15,6 +24,7 @@ import type { TabViewProps } from "../tabs";
 import { DiffTable } from "./DiffTable";
 import { openFile } from "./open";
 import { type DiffEntry, useDiffs, useReviewFeed } from "./reviewData";
+import { useCurrentFile } from "./reviewNav";
 import { rootName, sameRoot } from "./store";
 import "./editor.css";
 import "./review.css";
@@ -375,8 +385,16 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
 
   const actions = useMemo<Actions>(
     () => ({
-      toggle: (path) =>
-        setCollapsed((flags) => (flags[path] ? withoutFlag(flags, path) : withFlag(flags, path))),
+      toggle: (path) => {
+        // Folded from its stuck header, a file stays under the pointer.
+        const section = sections.current.get(path);
+        const page = scroller.current;
+        if (section && page) {
+          const above = section.getBoundingClientRect().top - page.getBoundingClientRect().top;
+          if (above < 0) page.scrollTop += above;
+        }
+        setCollapsed((flags) => (flags[path] ? withoutFlag(flags, path) : withFlag(flags, path)));
+      },
       load: (path) => setForced((flags) => withFlag(flags, path)),
       showAll: (path) => setWhole((flags) => withFlag(flags, path)),
       retry,
@@ -386,9 +404,35 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     [retry, register, worktree],
   );
 
+  const { current, hold } = useCurrentFile(scroller, sections, files);
+  const list = useRef<HTMLElement>(null);
+  // The list keeps the current file's row in view. (`scrollIntoView` could move the page too.)
+  useEffect(() => {
+    const nav = list.current;
+    const row = current === null ? null : nav?.querySelector('[aria-current="true"]');
+    if (!nav || !row) return;
+    const box = nav.getBoundingClientRect();
+    const at = row.getBoundingClientRect();
+    if (at.top < box.top) nav.scrollTop -= box.top - at.top + 8;
+    else if (at.bottom > box.bottom) nav.scrollTop += at.bottom - box.bottom + 8;
+  }, [current]);
+
+  /** In a narrow tab the list is a menu, opened from the header. */
+  const [listOpen, setListOpen] = useState(false);
+  const listButton = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const closeOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !listOpen) return;
+    event.stopPropagation();
+    setListOpen(false);
+    listButton.current?.focus();
+  };
+
   const jump = (path: string) => {
     const section = sections.current.get(path);
     if (!section) return;
+    setListOpen(false);
+    hold(path);
     setNear((flags) => withFlag(flags, path));
     section.scrollIntoView?.({ block: "start" });
     section.querySelector<HTMLElement>(".rv-toggle")?.focus({ preventScroll: true });
@@ -441,6 +485,19 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
   return (
     <div className="ed-root rv-root">
       <div className="ed-head rv-head">
+        <button
+          ref={listButton}
+          type="button"
+          className="ws-iconbtn rv-list-btn"
+          aria-label="Show changed files"
+          aria-expanded={listOpen}
+          aria-controls={listId}
+          disabled={count === 0}
+          onClick={() => setListOpen(!listOpen)}
+          onKeyDown={closeOnEscape}
+        >
+          <List size={15} aria-hidden="true" />
+        </button>
         <h2 className="rv-title">
           {changes
             ? `${count}${changes.truncated ? "+" : ""} ${plural(count, "file changed", "files changed")}`
@@ -477,7 +534,14 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
       ) : null}
       <div className="rv-main">
         {count > 0 ? (
-          <nav className="rv-nav" aria-label="Changed files">
+          <nav
+            ref={list}
+            id={listId}
+            className="rv-nav"
+            data-open={listOpen || undefined}
+            aria-label="Changed files"
+            onKeyDown={closeOnEscape}
+          >
             <ul>
               {files.map((file) => {
                 const { name, dir } = splitPath(file.path);
@@ -487,6 +551,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
                     <button
                       type="button"
                       className="rv-nav-row"
+                      aria-current={file.path === current || undefined}
                       title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
                       onClick={() => jump(file.path)}
                     >
@@ -510,7 +575,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
             </ul>
           </nav>
         ) : null}
-        <div className="rv-scroll" ref={scroller}>
+        <div className="rv-scroll" ref={scroller} onPointerDown={() => setListOpen(false)}>
           {page}
         </div>
       </div>

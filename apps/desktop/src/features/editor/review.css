@@ -59,6 +59,12 @@
   flex: none;
 }
 
+/* Only where the list of files has no column of its own. */
+.rv-list-btn {
+  display: none;
+  flex: none;
+}
+
 .rv-wrap[aria-pressed="true"] {
   background: var(--bg-hover);
   color: var(--text);
@@ -81,6 +87,7 @@
 
 /* ---------- the list of files, and the page ---------- */
 .rv-main {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -122,6 +129,11 @@
 
 .rv-nav-row:hover {
   background: var(--bg-hover);
+  color: var(--text);
+}
+
+.rv-nav-row[aria-current="true"] {
+  background: var(--bg-active);
   color: var(--text);
 }
 
@@ -175,14 +187,46 @@
   scrollbar-color: var(--bg-active) transparent;
 }
 
-/* Too narrow for two columns: the page alone. */
+/* Too narrow for two columns: the page alone, and the list as a menu over it. */
 @container rv (max-width: 620px) {
+  .rv-list-btn {
+    display: inline-grid;
+  }
+
   .rv-nav {
     display: none;
   }
 
+  .rv-nav[data-open] {
+    position: absolute;
+    z-index: 3;
+    top: 0;
+    right: 14px;
+    left: 12px;
+    display: block;
+    width: auto;
+    max-height: min(420px, 80%);
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--bg-raised);
+    box-shadow: 0 18px 40px rgba(5, 4, 3, 0.35);
+  }
+
   .rv-scroll {
     padding-left: 12px;
+  }
+}
+
+/* A phone: the header keeps the file count and its buttons. */
+@container rv (max-width: 460px) {
+  .rv-title {
+    flex: 1;
+  }
+
+  .rv-head > .rv-counts,
+  .rv-where {
+    display: none;
   }
 }
 
