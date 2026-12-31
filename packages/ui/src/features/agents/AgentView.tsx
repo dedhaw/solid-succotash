@@ -1188,6 +1188,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * Enter. With the agent idle the message goes at once. While it works the
    * message waits in the queue for the turn to end; `now` (Control+Enter)
    * puts it first and stops the turn, so it goes as soon as the agent lets go.
+   * With nothing typed, Control+Enter does that to the message queued last.
    */
   const submit = async (now = false, typed?: string) => {
     const value = (typed ?? draftOf(key).text).trim();
@@ -1207,6 +1208,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       return;
     }
     const withImages = draftOf(key).images ?? NO_IMAGES;
+    // Control+Enter on an empty bar, after Enter put the message in the queue:
+    // the message queued last goes now, as if it had been sent with it.
+    if (now && typed === undefined && value === "" && withImages.length === 0) {
+      const last = draftOf(key).queue.at(-1);
+      if (last) sendQueuedNow(last);
+      return;
+    }
     if (!worktree || (value === "" && withImages.length === 0)) return;
     const raw = typed ?? draftOf(key).text;
     if (holdsQuote(raw) && isCommand(raw)) {
