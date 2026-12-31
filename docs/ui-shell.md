@@ -102,8 +102,8 @@ stylesheet with its component, `mobile.css` last.
 | `selectWorkspace(id)` | Selects a workspace; sets `useShell().activeWorktree` to its path. The stage on screen is parked and that workspace's shows: as it was left, else one agent tab. |
 | `newDraft()` | Adds a workspace with no name and no worktree to the open repository, selects it and shows the agent tab that follows the selection. Nothing is created on disk. Returns its id (`draft:<n>`), or null without a confirmed repository. |
 | `noteDraftChat(draftId, chatId)` | A chat was started in a draft: it is that draft's. The agent tab calls it. |
-| `discardDraft(draftId)` | Drops a draft. If it was selected, the workspace used before it shows. A chat started in it stays in the main worktree, where its agent ran. |
-| `resolveDraft(draftId, path)` | The draft got its worktree: its row becomes that workspace, the tabs pinned to it go along, and it stays selected if it was. False while the daemon's list does not hold `path` (`worktreeListed(path)` in `sync.ts` waits for it). |
+| `discardDraft(draftId)` | Drops a draft. If it was selected, the workspace used before it shows. What was open in it moves to the main workspace's stage (every tab but an agent tab with no chat): a draft stands on the main worktree, so its terminals already run there. A chat started in it stays in the main worktree, where its agent ran. |
+| `resolveDraft(draftId, path)` | The draft got its worktree: its row becomes that workspace, its stage and the tabs pinned to it go along (a stage that workspace already had is joined with it: no tab is dropped but an untouched agent tab), and it stays selected if it was. False while the daemon's list does not hold `path` (`worktreeListed(path)` in `sync.ts` waits for it). |
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
 | `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. Works on a tab of a parked stage too. |
@@ -206,9 +206,25 @@ other workspaces' stages wait in `parked`.
 - `updateTab`, `renameTab`, `setTabDirty` and `closeTab` work on a tab of any
   stage. The other pane actions act on the shown stage.
 - **A draft** has a stage like any workspace (not saved). When it gets its
-  worktree the stage becomes that workspace's; discarded, its stage goes.
-  **A workspace the daemon stops listing** loses its stage: its tabs are
-  then closed, as `everyTab` says.
+  worktree the stage becomes that workspace's; discarded, its tabs move to
+  the main workspace (see "Workspaces without a worktree").
+  **A workspace the daemon's fresh list no longer holds** loses its stage:
+  its tabs are then closed, as `everyTab` says. A worktree git calls
+  prunable is still held, and nothing is judged while the repository cannot
+  be read. A saved stage of a worktree that was removed while the repository
+  was not on screen is not brought back.
+- **A worktree selected before the daemon lists it** (just created; another
+  window's selection) shows as one more workspace of the open repository,
+  with a stage of its own; the repository and every stage stay. When the
+  list holds it, it is a workspace like any other, and if it turns out to be
+  another repository's that repository opens with the stage it had. Only a
+  path known as another repository, or selected with no confirmed repository
+  open, stands in as a *provisional* repository.
+- **A tab's folder** is `tabRoot(state, tab)` / the hook `useTabRoot(tab)`
+  (`app/workspace/useTabRoot.ts`): its workspace's worktree; the active
+  worktree only for a tab on screen or with no repository; for a parked tab
+  whose workspace is no longer listed, null (the hook: the folder it last
+  had), never the selected workspace's.
 - Switching **repository** still replaces everything: the other repository's
   stages come back from storage and its views are mounted again.
 
@@ -329,7 +345,20 @@ draft is this window's own and is not saved: it is gone after a reload.
   the new workspace, and the agent is told with its next message to work
   there. A name git refuses is said under the field and the draft stays.
 - **Close** on the row discards the draft without asking: there is nothing to
-  delete. Escape in the field clears the name.
+  delete, and nothing open is lost. Its terminals, pages, files and chats
+  move to the main workspace (`discardDraft`); only an agent tab nobody asked
+  anything in goes. Escape in the field clears the name.
+- **While another repository is on screen** a draft and what is open in it
+  wait (in memory, by this window): they are back when its repository shows
+  again. If the draft's repository leaves the daemon's list meanwhile, the
+  draft goes and `onTabsDropped(handler)` (`store.ts`) says which tabs went
+  with it: the terminal feature ends their shells. After the window changes
+  daemon (`forgetDaemon`) nothing is said: the shells are the other daemon's.
+- **To leave a draft for the main worktree by path** call
+  `selectWorktree(path)` (`store.ts`): `setActiveWorktree(mainPath)` changes
+  nothing while a draft is selected, since the draft has that path. The
+  Worktrees panel uses it. (A pop-out window still goes through
+  `setActiveWorktree`, so from there the draft stays selected.)
 - The main workspace still lists a draft's chat, because that is where its
   agent runs until it has a worktree.
 
@@ -342,7 +371,10 @@ in step, in both directions:
 - `activeWorktree` ⇄ the selected workspace's path. Setting it from anywhere
   (another window, the Worktrees settings page) selects that workspace, and
   opens its repository if another one was open. A path the daemon has not
-  listed yet opens a *provisional* repository holding just that worktree.
+  listed yet is one more workspace of the open repository until the list
+  says where it belongs; with no confirmed repository open (or for a path
+  known as another repository) it opens a *provisional* repository holding
+  just that worktree.
 - `activeMain` ⇄ the feature of the focused pane's visible tab
   (`KIND_FEATURE`: agent → `agents`, term → `terminal`, browser → `browser`,
   draw → `diagrams`, editor → `editor`). So `useIsFront("terminal")` still
@@ -641,7 +673,10 @@ Panes are absolutely positioned by `paneRects(tree)` in %, keyed by pane id
 200ms as `.st-leaving` (inert, holding no views) while it fades.
 
 There is one `.st-panes` layer per workspace that has a stage, keyed by
-workspace id and kept in the order they first appeared. The selected one is
+`stageKey(workspaceId)` (`store.ts`: the workspace's id, except that a stage
+keeps the key it had when its draft gets a worktree or a repository adopts
+the stage shown before it was known, so the layer is never remounted) and
+kept in the order they first appeared. The selected one is
 on screen, with the `.st-handles` of its splits; the others are
 `.st-panes.st-parked` (hidden, inert, `aria-hidden`): the same panes at the
 same rects, each with an empty `.st-strip` in place of its tab strip, so the

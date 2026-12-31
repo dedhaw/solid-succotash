@@ -966,6 +966,35 @@ describe("a stage per workspace", () => {
     expect(container.querySelectorAll(".st-panes")).toHaveLength(1);
   });
 
+  it("keeps a draft's layer and views in place when the draft gets its worktree", () => {
+    const { container } = render(<Stage shown />);
+    act(() => {
+      state().newDraft();
+    });
+    act(() => state().openTab("term", { fresh: true }));
+    const term = state().panes[0]?.tabs[1]?.id ?? "";
+    const layer = container.querySelector(".st-panes:not(.st-parked)");
+    const host = container.querySelector<HTMLElement>(`.st-view[data-tab="${term}"]`);
+    const body = host?.parentElement;
+    const CART = { ...APP, worktrees: [...APP.worktrees, tree("/code/app-cart", "fix/cart")] };
+    act(() => state().syncDaemon([CART], []));
+    act(() => {
+      state().resolveDraft("draft:1", "/code/app-cart");
+    });
+    expect(state().workspaceId).toBe("/code/app-cart");
+    expect(container.querySelector(".st-panes:not(.st-parked)")).toBe(layer);
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBe(host);
+    expect(host?.parentElement).toBe(body);
+    expect(body?.isConnected).toBe(true);
+    expect(mounts[term]).toBe(1);
+
+    // Parked and back: still the same layer.
+    act(() => state().selectWorkspace("/code/app"));
+    act(() => state().selectWorkspace("/code/app-cart"));
+    expect(container.querySelector(".st-panes:not(.st-parked)")).toBe(layer);
+    expect(host?.parentElement).toBe(body);
+  });
+
   it("drags tabs within the shown stage only", () => {
     render(<Stage shown />);
     act(() => state().openTab("term", { fresh: true }));

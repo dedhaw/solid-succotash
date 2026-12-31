@@ -1132,7 +1132,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               !selectedDraft() &&
               !listed.some((workspace) => workspace.id === workspaceId) &&
               // A worktree not listed yet may be in a repository that cannot be read just now.
-              (workspaceId !== phantom || entries.every((other) => other.error === null))
+              (workspaceId !== phantom || entries.every((other) => other.error === null)) &&
+              // Listed after all, in another repository: that one shows (below).
+              (workspaceId === null || !entryOf(workspaceId))
             ) {
               // The selected worktree was removed: the workspace used before it, else main.
               const known = openSet().find((candidate) => samePath(candidate.path, repo.path));

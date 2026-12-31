@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { settleConfirm, useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import type { Tab } from "../../app/workspace/model";
+import { initialPanes, type Tab } from "../../app/workspace/model";
 import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { resetDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
@@ -14,6 +14,7 @@ import { EditorTabLabel, EditorTabView, saveDoc } from "./EditorTab";
 import { marksFromDiff } from "./marks";
 import { fileRef, openFile, parseFileRef } from "./open";
 import { flushDrafts, isDirty, tabId, useEditor } from "./store";
+import { saveUntitled } from "./UntitledView";
 import { editUntitled, flushUntitled, untitledText, useUntitled } from "./untitled";
 // Registers the editor kind's close guard, as the app does.
 import "./tab";
@@ -543,6 +544,32 @@ describe("an editor tab with no file", () => {
     expect(untitledText(blank.id)).toBe("");
     // It is a file's tab now.
     expect(await screen.findByLabelText("Contents of tools/list.py")).toBeInTheDocument();
+  });
+
+  it("still becomes the file's tab when another workspace was selected while it was written", async () => {
+    repo(created);
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    const blank = editorTabs().find((tab) => !tab.ref);
+    if (!blank) throw new Error("no editor tab");
+    act(() => editUntitled(blank.id, PYTHON));
+    const saving = saveUntitled(blank.id, "/repo", "tools/list.py");
+    // The tab's stage is parked before the daemon has answered.
+    act(() => {
+      const { layout, tree: split, panes, focusedPane } = useWorkspace.getState();
+      useWorkspace.setState({
+        parked: { "/repo": { layout, tree: split, panes, focusedPane } },
+        workspaceId: "/repo-other",
+        ...initialPanes(),
+      });
+    });
+    await act(async () => {
+      expect(await saving).toBeNull();
+    });
+    const parked = useWorkspace.getState().parked["/repo"]?.panes.flatMap((pane) => pane.tabs);
+    expect(parked?.find((tab) => tab.id === blank.id)).toMatchObject({
+      ref: fileRef("/repo", "tools/list.py"),
+    });
+    expect(untitledText(blank.id)).toBe("");
   });
 
   it("saves the same way with plain Save, and Escape calls it off", async () => {
