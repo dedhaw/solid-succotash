@@ -1601,9 +1601,13 @@ What a Claude Code chat does and does not do:
   `tool_use_id` of its call: `system`/`task_started` (`is_backgrounded`),
   `task_progress` (`description`: what it is doing; `usage` with
   `total_tokens`, `tool_uses`, `duration_ms`) and `task_notification`
-  (`status`, `summary`: its final report, `usage`). `task_updated` says
+  (`status`, `summary`: its final report, `usage`). A sub-agent hands its
+  report back with a tool of its own (`SubagentHandback`): then the report is
+  in `handback_report.text` and `summary` is a note about it, not read. That
+  call is no row: its `message` is the sub-agent's last text. The `summary` of
+  one that was stopped is its description, not a report. `task_updated` says
   nothing that is shown. The report also comes with the call's result, in
-  `tool_use_result.content` with `totalTokens`, `totalToolUseCount` and
+  `tool_use_result.handbackReport.text`, or `tool_use_result.content`, with `totalTokens`, `totalToolUseCount` and
   `totalDurationMs`; the `tool_result` block has it wrapped in a note to
   the agent, which is only read when there is no other. A sub-agent started
   by a sub-agent is told by the `parent_tool_use_id` of the `assistant` line
@@ -1615,8 +1619,8 @@ What a Claude Code chat does and does not do:
   whose `summary` is one line ("Background command "…" completed (exit code
   0)"). The `tool` item stays `running` from the first to the last. A
   notification `status` of `completed` is `done`; `killed`, `stopped` or
-  `cancelled` is `stopped`; anything else `failed` (only `completed` was
-  recorded).
+  `cancelled` is `stopped`; anything else `failed` (`completed`, `stopped`
+  and `failed` were recorded).
   A sub-agent sent to the background stays `running` until the CLI reports
   its end (`system`/`task_notification`), and so do its own calls. Recorded
   with Claude Code 2.1.352: the turn's `result` comes first; when the
