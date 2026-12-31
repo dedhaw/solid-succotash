@@ -134,7 +134,7 @@ use super::super::models::is_effort_level;
 use super::{mcp, ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
-const MAX_TARGET_CHARS: usize = 2000;
+pub(super) const MAX_TARGET_CHARS: usize = 2000;
 /// How much of a sub-agent's task, and of one thing it says, is kept.
 const MAX_SUBAGENT_TEXT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 2000;
@@ -158,14 +158,14 @@ const MAX_DIFF_LINE_CHARS: usize = 400;
 /// edit replaces.
 const DIFF_CONTEXT_LINES: usize = 3;
 /// How much of what a permission request asks for is kept, in bytes.
-const MAX_WRITE_BYTES: usize = 8 * 1024;
+pub(super) const MAX_WRITE_BYTES: usize = 8 * 1024;
 const MAX_PLAN_BYTES: usize = 24 * 1024;
-const MAX_COMMAND_BYTES: usize = 16 * 1024;
-const MAX_JSON_BYTES: usize = 4 * 1024;
+pub(super) const MAX_COMMAND_BYTES: usize = 16 * 1024;
+pub(super) const MAX_JSON_BYTES: usize = 4 * 1024;
 /// How much of it is sent when a person asks for the whole of it. More than
 /// this is not something one reads: it can only be denied.
-const MAX_WHOLE_BYTES: usize = 1024 * 1024;
-const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
+pub(super) const MAX_WHOLE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
 /// Ways to "always allow" kept from one request, and how big one may be.
 const MAX_SUGGESTIONS: usize = 8;
 const MAX_SUGGESTION_BYTES: usize = 4 * 1024;
@@ -2186,11 +2186,16 @@ fn result_text(block: &Value, result: &Value) -> Option<String> {
 }
 
 /// The hunks of a change, each with where it starts before and after, cut to
-/// fit, and whether anything was cut.
+/// fit (with `whole` only at [`MAX_WHOLE_BYTES`]), and whether anything was
+/// cut.
 pub(super) fn bounded_hunks<'a>(
     hunks: impl IntoIterator<Item = (u32, u32, Vec<&'a str>)>,
+    whole: bool,
 ) -> (Vec<DiffHunk>, bool) {
-    let mut diff = Diff::default();
+    let mut diff = Diff {
+        whole,
+        ..Diff::default()
+    };
     for (old_start, new_start, lines) in hunks {
         diff.hunk(old_start, new_start, lines.into_iter());
     }
@@ -2239,7 +2244,7 @@ pub(super) fn bounded_output(text: &str) -> Option<String> {
 }
 
 /// The start of `text`, at most `limit` bytes, and whether anything was cut.
-fn head(text: &str, limit: usize) -> (String, bool) {
+pub(super) fn head(text: &str, limit: usize) -> (String, bool) {
     if text.len() <= limit {
         return (text.to_string(), false);
     }

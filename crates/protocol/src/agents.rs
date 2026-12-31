@@ -705,7 +705,8 @@ pub enum PermissionDetail {
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
     },
-    /// Anything else: the call's input as indented JSON. At most 4 KiB.
+    /// Anything else as text: the call's input as indented JSON, or a change
+    /// to several files as one patch. At most 4 KiB.
     Json {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]
