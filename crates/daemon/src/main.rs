@@ -86,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
             core.shutdown();
+            core.gone().await;
         }
     }
     Ok(())

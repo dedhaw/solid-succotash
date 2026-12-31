@@ -920,7 +920,8 @@ command runs on. The code is
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
-  `Core::shutdown()` kills it. `POST /stop` ends the agent only. A daemon
+  `Core::shutdown()` kills it, and `Core::gone()` waits until it is over, also
+  when it was only just being started. `POST /stop` ends the agent only. A daemon
   that is itself killed (`kill -9`) cannot do either.
 - **The agent is told** with the next message: every
   command that has ended since the last one (the latest 10), with its folder,
@@ -1103,7 +1104,15 @@ chat was last saved:
 - When the daemon is told to stop, `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
-  ending. Without that call (a crash, `kill -9`) the last write decides, which
+  ending. From then on it announces nothing and starts no agent, or a client
+  would take the end of a turn for the time to send its next message.
+  `Core::gone()` then waits until the agents have left and the commands started
+  from chats are over, 3 seconds at most. An agent that is asked to leave ends
+  its own commands, but it needs a moment for that: Claude Code 2.1.352 took
+  0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
+  that has not left after 2 s is killed, and what it was running with it.
+  Gone at once, the daemon left the command running, and after the restart the
+  agent, told to continue, ran it a second time beside the first. Without that call (a crash, `kill -9`) the last write decides, which
   says the same thing unless the daemon saw the
   agent die in its own last moment.
 
