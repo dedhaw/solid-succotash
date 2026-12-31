@@ -454,6 +454,10 @@ export interface ChatSession {
    * show this instead. Missing while the agent is in a mode the app knows.
    */
   other_mode?: string;
+  /** The effort level that was asked for. Missing: the CLI's own default. */
+  effort?: string;
+  /** The effort level the agent says it works at. Missing until it has said so. */
+  effort_in_use?: string;
 }
 
 export interface ChatTranscript {
@@ -480,6 +484,8 @@ export interface StartChat {
   model?: string;
   /** Pictures of the first message; with none of its words, they are the message. */
   images?: ChatImageRef[];
+  /** One of the model's `effort_levels`. Omit for the CLI's own default. */
+  effort?: string;
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -606,6 +612,16 @@ export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
  */
 export function setChatModel(id: string, model: string | null): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/model`, { method: "POST", body: { model } });
+}
+
+/**
+ * Changes how hard the agent of a chat thinks, from its next step on; null
+ * goes back to the CLI's own default. Works in the middle of a turn, and in
+ * an ended chat as `setChatModel` does. Rejects (`invalid`) for a level the
+ * chat's model does not have.
+ */
+export function setChatEffort(id: string, effort: string | null): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/effort`, { method: "POST", body: { effort } });
 }
 
 /** Gives the chat another title: one line, at most 120 characters, not empty. */

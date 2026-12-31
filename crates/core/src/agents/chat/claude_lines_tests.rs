@@ -207,13 +207,16 @@ fn a_refused_mode_with_none_known_before_it_claims_nothing() {
 #[test]
 fn a_context_window_of_no_size_is_not_divided_by() {
     let usage = |numbers: Value| {
-        decode(
+        let mut updates = decode(
             &mut codec(),
             json!({
                 "type": "control_response",
                 "response": { "subtype": "success", "request_id": "context-1", "response": numbers },
             }),
-        )
+        );
+        // The first answer also brings the question of the effort level.
+        assert!(matches!(updates.pop(), Some(Update::Send(_))));
+        updates
     };
     let context = |used_tokens, max_tokens, percent| {
         vec![Update::Context(ContextUsage {
@@ -222,8 +225,6 @@ fn a_context_window_of_no_size_is_not_divided_by() {
             percent,
         })]
     };
-    // The first answer also brings the question of the effort level.
-    assert!(matches!(usage(json!({}))[..], [Update::Send(_)]));
     assert_eq!(
         usage(json!({ "totalTokens": 10, "maxTokens": 0 })),
         context(10, 0, 0)

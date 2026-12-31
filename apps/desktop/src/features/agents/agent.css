@@ -2455,6 +2455,21 @@ label.ag-choice:hover {
   background: var(--dim);
 }
 
+/* The effort switch beside it: the same pill, with a menu over it. */
+.ag-effort {
+  position: relative;
+  flex: none;
+}
+
+.ag-effort .ag-mode {
+  padding: 0 11px;
+}
+
+.ag-effort-menu {
+  min-width: 160px;
+  padding-top: 4px;
+}
+
 /* One of the account's usage limits is close, or reached. */
 .ag-limit {
   flex: 0 1 auto;
