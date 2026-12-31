@@ -125,8 +125,9 @@ show something more about its machine, make that up too.
 **An agent you can talk to.** The daemons have a stand-in for the `claude` CLI
 on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the head of that file
 lists what it answers. It asks no model, runs no command and touches no
-account. `drivers/web/chat.ts` talks to it in the agent tab, and
-`approvals.ts`, `questions.ts` and `plans.ts` beside it answer what it asks. The bell lists the requests of
+account; the files it is allowed to change it does change. `drivers/web/chat.ts` talks to it in the agent tab, and
+`approvals.ts`, `questions.ts`, `plans.ts` and `edits.ts` beside it answer what
+it asks. The bell lists the requests of
 every scenario on the same daemon: look for the one of your own repository.
 
 **No real agent CLI.** The daemons run on your computer, not in a microVM. On a
@@ -156,6 +157,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 59 | attention |
 | 60-61 | message-queue |
 | 62-66 | questions |
+| 67-70 | edits |
 
 ## A worked example
 

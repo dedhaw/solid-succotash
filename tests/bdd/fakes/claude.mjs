@@ -2,7 +2,7 @@
 // A stand-in for the `claude` CLI, for scenarios about an agent chat. It is
 // put on the PATH of the suite's daemons (scripts/bdd.sh), speaks the few
 // messages of the stream-json protocol a chat needs, asks no model, runs no
-// command and touches no account.
+// command and touches no account. The files it says it changes it does change.
 //
 // What it answers depends on the conversation, which it keeps by id under its
 // home, as the CLI does. So an answer shows whether a chat was resumed:
@@ -22,11 +22,19 @@
 //   order"                    "You chose: <the first>; <the second>, <...>"
 //   "please plan the move"    asks to carry out a plan, then says "Carrying out
 //                             the plan" or "Planning again: <the reason>"
+//   "please change the        asks to edit the file `greeting` ("greetings"
+//   greeting"                 becomes "good morning"), edits it, then says
+//                             "Changed greeting" or "Left it: <the reason>"
+//   "please change the        the same the other way round
+//   greeting back"
+//   "please write a list"     asks to write the new file `shopping.txt`, writes
+//                             it, then says "Wrote shopping.txt" or "Left it: ..."
 //   anything else             "Noted: <the message>"
 //
 // It keeps the rules it is given (the app's settings, "always allow") as the
 // CLI does: a command they allow is run unasked ("Ran without asking:
-// <command>"), unless another rule says to ask.
+// <command>"), unless another rule says to ask. Once edits are allowed for the
+// chat it makes them unasked ("Changed greeting without asking").
 //
 // Every message it is sent is kept word for word, by the folder it works in:
 // ~/.fake-claude/heard-<the folder's name>.json.
@@ -72,6 +80,22 @@ function takeSettings(settings) {
       const [, toolName, ruleContent] = /^(\w+)\((.*)\)$/s.exec(rule) ?? [];
       if (toolName) rules.push({ toolName, ruleContent, behavior });
     }
+  }
+}
+
+/** What the agent may do unasked: "acceptEdits" lets it change files. */
+let mode = args.includes("--permission-mode")
+  ? args[args.indexOf("--permission-mode") + 1]
+  : "default";
+
+/** Takes what an answer allows from now on, for this conversation only. */
+function takeUpdates(updates) {
+  for (const update of updates ?? []) {
+    // Anything else would be written to the person's settings.
+    if (update.destination !== "session") continue;
+    if (update.type === "setMode") mode = update.mode;
+    if (update.type !== "addRules") continue;
+    for (const rule of update.rules) rules.push({ ...rule, behavior: update.behavior });
   }
 }
 
@@ -193,16 +217,47 @@ async function run(input) {
         },
       ]);
   const allowed = answer?.behavior === "allow";
-  for (const update of answer?.updatedPermissions ?? []) {
-    // For this conversation only, or it would be written to the person's settings.
-    if (update.type !== "addRules" || update.destination !== "session") continue;
-    for (const rule of update.rules) rules.push({ ...rule, behavior: update.behavior });
-  }
+  takeUpdates(answer?.updatedPermissions);
   result(id, allowed ? "ok" : (answer?.message ?? "Stopped."), !allowed);
   if (answer === null) return null;
   if (!allowed) return `Did not run it: ${answer.message}`;
   const what = answer.updatedInput.command.split("\n").at(-1);
   return `${unasked ? "Ran without asking" : "Ran"}: ${what}`;
+}
+
+/** Changes a file with one of the CLI's tools. Returns what to say of it; null when stopped. */
+async function change(tool, input, made, write) {
+  const id = `toolu_${randomUUID()}`;
+  assistant({ type: "tool_use", id, name: tool, input });
+  const unasked = mode === "acceptEdits";
+  const answer = unasked
+    ? { behavior: "allow", updatedInput: input }
+    : await ask(tool, input, id, [
+        { type: "setMode", mode: "acceptEdits", destination: "session" },
+      ]);
+  const allowed = answer?.behavior === "allow";
+  takeUpdates(answer?.updatedPermissions);
+  if (allowed) write(answer.updatedInput);
+  result(id, allowed ? "ok" : (answer?.message ?? "Stopped."), !allowed);
+  if (answer === null) return null;
+  if (!allowed) return `Left it: ${answer.message}`;
+  return unasked ? `${made} without asking` : made;
+}
+
+function changeGreeting(from, to) {
+  const path = join(process.cwd(), "greeting");
+  const input = { file_path: path, old_string: from, new_string: to };
+  return change("Edit", input, "Changed greeting", ({ old_string, new_string }) =>
+    writeFileSync(path, readFileSync(path, "utf8").replace(old_string, new_string)),
+  );
+}
+
+function writeList() {
+  const path = join(process.cwd(), "shopping.txt");
+  const input = { file_path: path, content: "a kettle and two cups\n" };
+  return change("Write", input, "Wrote shopping.txt", ({ content }) =>
+    writeFileSync(path, content),
+  );
 }
 
 async function answerTo(text) {
@@ -219,6 +274,11 @@ async function answerTo(text) {
   if (text === "please ask which kettle") return question([KETTLE]);
   if (text === "please ask what to order") return question([KETTLE, WITH_IT]);
   if (text === "please plan the move") return plan();
+  if (text === "please change the greeting") return changeGreeting("greetings", "good morning");
+  if (text === "please change the greeting back") {
+    return changeGreeting("good morning", "greetings");
+  }
+  if (text === "please write a list") return writeList();
   const input = commandIn(text);
   return input ? run(input) : `Noted: ${text}`;
 }
@@ -260,7 +320,7 @@ async function turn(text) {
     model,
     cwd: process.cwd(),
     tools: [],
-    permissionMode: "default",
+    permissionMode: mode,
   });
   const answer = await answerTo(text.trim());
   const stopped = answer === null;
@@ -289,6 +349,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       response: { subtype: "success", request_id: message.request_id, response: {} },
     });
     if (message.request?.subtype === "apply_flag_settings") takeSettings(message.request.settings);
+    if (message.request?.subtype === "set_permission_mode") mode = message.request.mode;
     if (message.request?.subtype === "interrupt") {
       for (const end of waiting.values()) end(null);
       waiting.clear();
