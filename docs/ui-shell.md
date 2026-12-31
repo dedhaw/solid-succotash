@@ -125,7 +125,7 @@ stylesheet with its component, `mobile.css` last.
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared, or until its worktree goes away. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
 | `agentMoved(kind, id, home)` | Called by `useWorkspaceSync` when the daemon says an agent's home is another worktree now (`agents`/`moved`, or `worktree_spawned` with `moved`): the rows say so at once, before the lists are answered. Features do not call it. |
-| `pinTab(tabId, workspaceId)` | Pins an agent tab to a workspace (`ws`). The agent tab calls it to go with its agent: see "When an agent creates a worktree". |
+| `moveTabToWorkspace(tabId, workspaceId)` | Moves an open tab, same id (its view is not remounted), from whichever stage holds it into that workspace's stage: last in its focused pane, or in place of the one untouched agent tab a stage starts with; a workspace with no stage yet gets one of this tab alone. The stage it leaves loses an emptied pane, and gets an empty agent tab pinned to its workspace if no tab is left. An agent tab pinned to a workspace is pinned to the new one. The selection does not change. False when the tab is not open or already there. `useWorkspaceSync` calls it to take an agent's tabs along: see "When an agent creates a worktree". |
 | `syncOpeners(spawned)` | Called by `useWorkspaceSync` with `GET /api/agents/spawned`: which agent created which worktree, as the daemon remembers it. Features do not call it. |
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it (a feature that read the list itself hands it over with `offerWorktrees(list)` from `sync.ts`). `fresh: false` marks a list that may be older than what the window knows (asked for before the active worktree was selected, or read elsewhere): it cannot say a worktree is gone. A fresh list also lets go of what pointed at a worktree that is gone: tabs pinned to it (`ws` and `ref` cleared: they follow the selection, empty) and its status override. |
 
@@ -207,6 +207,11 @@ other workspaces' stages wait in `parked`.
   `tabHome(state, tab.id)` for the id), not the selected workspace: a parked
   view keeps rendering while another workspace is selected, and must not
   follow the selection.
+- **To move a tab to another workspace** call `moveTabToWorkspace(tabId,
+  workspaceId)`: it keeps its id, so its view, its agent and what was typed
+  in it (`moveDraft`, features/agents/drafts.ts, for the text keyed by
+  workspace) stay. An agent's tabs go with it this way when it moves into a
+  worktree it made.
 - **To show a tab that may be parked** call `showTab(tabId)`;
   `findTabAnywhere` finds one by what it shows. `openTab`'s "jump to the
   open tab" looks at the selected workspace's stage only.
@@ -253,8 +258,10 @@ through these, all in `store.ts`, so the rule has one place:
 **An agent that makes a worktree for itself moves there.** The daemon says so
 in the agent's `home` (docs/features/agents.md): from then on the agent is
 listed in the new workspace and nowhere else: not in the one it left, in the
-sidebar, the Agents tab, the bell, the Worktrees page's count or an agent
-tab. An agent that is fanning out (a worktree for a sub-agent, several in a
+sidebar, the Agents tab, the bell, the Worktrees page's count, the agent
+tab's `/resume` history (`ChatHistory`, which lists `chatsOf`) or an agent
+tab. Its tabs move with it to the new workspace's stage (see "When an agent
+creates a worktree"). An agent that is fanning out (a worktree for a sub-agent, several in a
 burst) stays where it was, and the worktrees only say who opened them. If the
 worktree it moved into is removed, its home is where it was before, and the
 lists follow.
@@ -359,52 +366,50 @@ sends neither: nothing moved.
   on both stores; `agents`/`moved` does the same for a terminal agent, whose
   list of sessions comes later than the event, and an answer that was asked
   for before the move is dropped).
-- **The window follows only if the person is focused on that agent**: the
-  selected workspace is `from` *and* a tab bound to the agent is the visible
-  tab of some pane (`agentInFront`, features/agents/show.ts). It waits
-  `SPAWN_SETTLE_MS` (1.2 s), then selects the new workspace with the agent's
-  tab in front, and the toast "<Harness> opened <branch>" has no button. If
-  the same agent creates another worktree within that time (a swarm, which
-  the daemon answers by taking the agent back home), the agent's home is no
-  longer the new worktree, the person selects another workspace or brings
-  another tab to the front meanwhile, nothing moves and each worktree gets its
-  toast with Show.
-- **Otherwise** (another workspace selected, another tab in front, or the
-  agent did not move): the selection stays, as the person may be typing
-  there. The toast has a **Show** button, which selects the new workspace
-  (opening its repository if another one is on screen). If the agent lives
-  there, its tab comes to the front (`showAgentTab`); if it only created the
-  worktree, the workspace is shown and no tab is bound to an agent that is
-  not there.
+- **Its tabs go with it**, whether or not the window follows: after
+  `SPAWN_SETTLE_MS` (1.2 s, longer than the daemon's 1 s burst window), once
+  the list holds the new workspace, every tab of `from`'s stage bound to the
+  agent (`tab.ref`) moves into the new workspace's stage
+  (`takeAgentTabsAlong`, features/agents/show.ts, through
+  `moveTabToWorkspace`). The tab keeps its id, so its chat or terminal, what
+  was typed in it and its queue stay; a tab pinned to `from` is pinned to the
+  new workspace. `from`'s stage no longer shows the agent: if nothing is left
+  in it, it gets an empty agent tab. So the agent and its tab are only ever in
+  one workspace, and after a reload the saved stages put the tab there again.
+- **The window follows only if the person is focused on that agent**: when
+  the event came, the selected workspace was `from` *and* a tab bound to the
+  agent was the visible tab of some pane (`agentInFront`,
+  features/agents/show.ts), and at the end of the wait both still hold (the
+  same workspace selected, no other tab brought to the front). Then it
+  selects the new workspace with the agent's tab in front, and the toast
+  "<Harness> opened <branch>" has no button.
+- **Otherwise** (another workspace selected, another tab in front, the person
+  switched during the wait): the selection stays, as the person may be typing
+  there. The tab still moves, and the toast has a **Show** button, which
+  selects the new workspace (opening its repository if another one is on
+  screen) and brings the agent's tab to the front there (`showAgentTab`).
+- **Several worktrees within the wait** (a swarm, which the daemon answers by
+  taking the agent back home), or the agent's home is no longer the new
+  worktree by then: nothing moves, and each worktree gets its toast with Show.
+- **The agent did not move** (`moved` false, or an older daemon): nothing
+  moves, the toast has Show at once, and Show selects the workspace only: no
+  tab there is bound to an agent that is not there.
 
-A pop-out never picks a workspace: it follows the first window.
+A pop-out never picks a workspace nor moves a tab: it follows the first
+window.
 
 The toast names the harness as the sidebar does: a provider of the user's own
 by its name from `GET /api/agents/providers`, not by its id.
 
-**The tabs keep their agent through the move.** A tab is bound to its agent
-by `tab.ref`, and an agent tab lets go of an agent that is not its
-workspace's, so three things keep the two together (`useTabAgent`,
-AgentView.tsx; `agentData.ts`):
-
-- *The hold.* When an agent's home changes, whichever of the list and the
-  event says so first, the agent stays on show in the workspace it left
-  (`staying` in `useAgentData`, read with `staysIn`) for the tab that is
-  bound to it there. So the tab in front keeps its chat or terminal while
-  the window waits to follow, and the follow finds the tab still in front. The
-  hold ends when the selected workspace changes (the window followed, or the
-  person left), when the window decides not to follow (`release`), and after
-  `STAY_MS` (4 s) at the latest. Then a tab that follows the selection shows
-  what the workspace it is in has.
-- *A tab opened for one workspace* (`ws`) goes with its agent: once the new
-  workspace is listed the tab is pinned to it (`pinTab`), keeps its agent, and
-  shows it whatever is selected. The same takes it back when the agent's home
-  returns. This is beside the store's own rules for pins (a pin to a
-  workspace that is gone is dropped, a pin to a draft follows the draft).
-- *What was typed* for the agent goes along (`moveDraft`, drafts.ts): with a
-  pinned tab when it is re-pinned, and with a tab that follows the selection
-  when the window follows (`takeTypedAlong`). A tab the window did not follow
-  keeps its text where it was typed.
+**The tab keeps its agent until it has moved.** An agent tab lets go of an
+agent that is not its workspace's, and the lists say the agent moved before
+the wait is over. So when an agent's home changes, whichever of the list and
+the event says so first, the agent stays on show in the workspace it left
+(`staying` in `useAgentData`, read with `staysIn`) for the tab bound to it
+there, also while that stage is parked because the person switched away. The
+hold ends when the tabs have moved or the window decided they do not
+(`release`), and after `STAY_MS` (6 s) at the latest. A moved tab is bound to
+the agent again in any case.
 
 ### Workspaces without a worktree (drafts)
 
