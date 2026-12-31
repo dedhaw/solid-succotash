@@ -34,7 +34,9 @@ export function AppMark({ size = 64, tile = false, title, className }: AppMarkPr
       height={size}
       data-tile={tile || undefined}
       focusable="false"
-      {...(title ? { role: "img", "aria-label": title } : { "aria-hidden": true })}
+      role={title ? "img" : undefined}
+      aria-label={title}
+      aria-hidden={title ? undefined : true}
     >
       {tile ? <rect className="ws-mark-tile" width="100" height="100" rx="22.5" /> : null}
       <g className="ws-mark-box">
