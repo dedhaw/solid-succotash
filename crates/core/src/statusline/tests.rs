@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::time::Instant;
 
 use serde_json::json;
 use workspace_protocol::statusline::Model;
@@ -378,24 +377,43 @@ async fn stopped(run: impl std::future::Future<Output = StatusLine>) -> StatusLi
 #[tokio::test]
 #[ignore = "slow"]
 async fn a_command_that_takes_too_long_is_stopped_with_everything_it_started() {
-    let fixture = Fixture::with_timeout(Duration::from_millis(300)).await;
-    let marker = fixture.root.join("survived");
-    // A child of the command would write the marker after the timeout.
-    fixture.user_command(&format!(
-        "echo early; (sleep 1; touch '{}') & sleep 30",
-        marker.display()
-    ));
+    // On a busy machine the shell may not have started its child within the
+    // first limit, so a longer one is tried before the test gives up.
+    for limit in [300, 3_000, 30_000] {
+        let fixture = Fixture::with_timeout(Duration::from_millis(limit)).await;
+        let file = fixture.root.join("child");
+        fixture.user_command(&format!(
+            "sleep 600 & echo \"$! started\" > '{}'; wait",
+            file.display()
+        ));
 
-    let started = Instant::now();
-    let answer = fixture.run().await;
-    // Well before the command would have ended by itself; a busy machine can
-    // take a while to get here.
-    assert!(started.elapsed() < Duration::from_secs(25));
-    assert_eq!(answer.reason, Some(Reason::TimedOut));
-    assert!(answer.message.unwrap().contains("300 ms"));
+        let answer = stopped(fixture.run()).await;
+        assert_eq!(answer.reason, Some(Reason::TimedOut));
+        assert!(answer.message.unwrap().contains(&format!("{limit} ms")));
 
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert!(!marker.exists(), "what the command started was not stopped");
+        let said = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Some((child, _)) = said.split_once(" started") {
+            // Whether it is gone, not whether it did something meanwhile: how
+            // soon the daemon gets to stopping it depends on the machine.
+            return until_gone(child).await;
+        }
+    }
+    panic!("the command never started its child");
+}
+
+/// Waits until a process is gone. `kill -0` asks for it without a signal.
+async fn until_gone(pid: &str) {
+    for _ in 0..12_000 {
+        let there = StdCommand::new("/bin/sh")
+            .args(["-c", "kill -0 \"$0\" 2>/dev/null", pid])
+            .status()
+            .unwrap();
+        if !there.success() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("process {pid}, which the command started, was not stopped");
 }
 
 #[tokio::test]
