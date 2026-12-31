@@ -145,6 +145,20 @@ async fn an_agent_the_user_stopped_is_listed_but_not_announced() {
 }
 
 #[tokio::test]
+async fn an_agent_that_crashes_is_announced_as_an_error() {
+    let mut f = fixture();
+    f.ctx.events.publish(
+        "agents",
+        "finished",
+        json!({ "id": "a1", "provider": "codex", "worktree": "/w/x", "exit_code": null, "crashed": true }),
+    );
+    let event = f.next().await;
+    assert_eq!(event.title, "codex ended unexpectedly in x");
+    assert!(event.body.ends_with("\n/w/x"), "{}", event.body);
+    assert_eq!(event.level, Level::Error);
+}
+
+#[tokio::test]
 async fn a_stopped_agent_tells_clients_the_history_changed() {
     let mut f = fixture();
     f.ctx.events.publish(
