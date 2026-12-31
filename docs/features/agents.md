@@ -2109,7 +2109,14 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   the thinking level (`gemini-3.8-flash-low`), so there is no separate choice.
 - agy gives a file before and after a change; `line_diff.rs` finds the lines.
 - After a restart `session/resume` goes on with the conversation.
-- Pictures and the context meter work. Not there: usage limits, cost,
+- **Usage limits** come from `agy usage --json`, since `agy acp` does not tell
+  them. The daemon runs it after a turn, at most every five minutes for all
+  chats together, and shows the limits of the group the chat's model is in
+  (Gemini, or Claude and GPT). A warning starts at 80%, which is the app's own
+  choice. What the command prints is not stored or logged. Checked once with a
+  Google sign-in: it used no turn and no tokens. That a limit refused a turn is
+  not told apart, so a chat does not go on by itself at the reset.
+- Pictures and the context meter work. Not there: cost,
   slash commands, agy's list of steps as a plan, forking and rewinding.
 
 ### Adding a provider

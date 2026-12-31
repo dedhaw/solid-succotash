@@ -25,11 +25,12 @@ use serde_json::{json, Value};
 use super::super::antigravity;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
 use workspace_protocol::agents::{
-    ChatMode, ContextUsage, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
+    ChatMode, ContextUsage, PermissionDecision, PermissionDetail, RateLimit, ToolKind, ToolStatus,
 };
 
 mod requests;
 mod rows;
+mod usage;
 
 use requests::Waiting;
 
@@ -80,6 +81,15 @@ impl ChatAdapter for AntigravityAdapter {
         let mut codec = AcpCodec::new("Antigravity", worktree);
         codec.never_asks = self.never_asks();
         Box::new(codec)
+    }
+
+    /// `agy acp` does not say them.
+    fn limits_args(&self) -> Option<Vec<String>> {
+        Some(vec!["usage".into(), "--json".into()])
+    }
+
+    fn limits(&self, output: &[u8], model: Option<&str>) -> Vec<RateLimit> {
+        usage::limits(output, model)
     }
 
     fn never_asks(&self) -> bool {

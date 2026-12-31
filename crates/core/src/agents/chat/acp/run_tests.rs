@@ -11,7 +11,7 @@ use crate::agents::testing::FakeRunner;
 use crate::{Context, EventBus};
 use workspace_protocol::agents::{
     AnswerPermission, ChatItem, ChatItemBody, ChatMode, ChatStatus, ChatTranscript,
-    PermissionDecision, StartChat, ToolStatus,
+    PermissionDecision, RateLimit, StartChat, ToolStatus,
 };
 
 struct Scripted;
@@ -29,7 +29,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) answer '{"protocolVersion":1}' "$id" ;;
     *'"method":"session/new"'* | *'"method":"session/resume"'*)
-      answer "{\"sessionId\":\"$S\",\"modes\":{\"currentModeId\":\"default\"}}" "$id" ;;
+      answer "{\"sessionId\":\"$S\",\"modes\":{\"currentModeId\":\"default\"},\"models\":{\"currentModelId\":\"gemini-low\"}}" "$id" ;;
     *'"method":"session/prompt"'*)
       turn=$id
       case "$line" in
@@ -74,6 +74,14 @@ impl ChatAdapter for Scripted {
         AntigravityAdapter.modes()
     }
 
+    fn limits_args(&self) -> Option<Vec<String>> {
+        AntigravityAdapter.limits_args()
+    }
+
+    fn limits(&self, output: &[u8], model: Option<&str>) -> Vec<RateLimit> {
+        AntigravityAdapter.limits(output, model)
+    }
+
     fn told_in_conversation(&self) -> bool {
         AntigravityAdapter.told_in_conversation()
     }
@@ -97,7 +105,11 @@ impl Bench {
         };
         let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
         adapters.insert("agy".into(), Arc::new(Scripted));
-        let runner = Arc::new(FakeRunner::default().at("agy", "/bin/sh"));
+        let runner = Arc::new(
+            FakeRunner::default()
+                .at("agy", "/bin/sh")
+                .printing("agy", super::usage::USAGE),
+        );
         Self {
             chat: Service::new(ctx, runner, adapters),
             tmp,
@@ -232,4 +244,16 @@ async fn an_interrupt_ends_the_turn_and_the_chat_goes_on() {
 async fn a_crash_ends_the_chat_as_failed() {
     let (bench, id) = Bench::start("crash").await;
     bench.until(&id, is(ChatStatus::Failed)).await;
+}
+
+#[tokio::test]
+async fn the_accounts_limits_are_there_after_a_turn() {
+    let (bench, id) = Bench::start("Go").await;
+    let chat = bench
+        .until(&id, |chat| !chat.session.limits.is_empty())
+        .await;
+    let limits = &chat.session.limits;
+    let windows: Vec<_> = limits.iter().map(|limit| limit.window.as_str()).collect();
+    assert_eq!(windows, ["seven_day", "five_hour"]);
+    assert_eq!(limits[1].status, "allowed_warning");
 }
