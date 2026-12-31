@@ -286,10 +286,13 @@ what is uncommitted or for the whole branch:
   several, Enter writes. ⌘/Ctrl+Enter saves, Escape drops the change. A bar
   under the page counts the comments and names the agent tab that gets them:
   one that works in the worktree and has a text bar (the one in front first), or
-  a new one. **Add to message** puts them all in that tab's text bar
+  a new one, with a harness that can chat. An agent that runs in a terminal has
+  no text bar and is not offered (`hasTextBar`). **Add to message** puts them all in that tab's text bar
   (`drafts.ts`), after what is there, as one message with each comment's file,
   lines and up to 12 quoted lines of the diff, and shows the tab. Nothing is sent: the person
-  does that. The comments then leave the review.
+  does that. The comments then leave the review, and only then: with no such
+  agent, or while a queued message is being changed in the text bar, they stay
+  and the bar says why.
   - A comment keeps the lines it was written on. While the diff still has the
     last of them, at the same number and with the same text, it is under it;
     otherwise it is over the file's diff, or at the top of the page when the

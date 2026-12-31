@@ -735,6 +735,7 @@
 }
 
 .rv-notes-none {
+  min-width: 0;
   color: var(--text-muted);
   font-size: 12px;
 }

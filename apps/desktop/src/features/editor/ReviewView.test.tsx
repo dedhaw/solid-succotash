@@ -6,13 +6,20 @@ import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/stor
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import { resetAgentData, useAgentData } from "../agents/agentData";
-import { draftKey, draftOf, editDraft, queuedMessage, resetDrafts } from "../agents/drafts";
+import {
+  draftKey,
+  draftOf,
+  dropEdit,
+  editDraft,
+  queuedMessage,
+  resetDrafts,
+} from "../agents/drafts";
 import type { Changes, FileChange } from "../environment/changes";
 import { QUIET_POLL_MS, resetEnv } from "../environment/data";
 import { parseDiff } from "../environment/diff";
 import type { CodeEditorProps } from "./CodeEditor";
 import { EditorTabLabel, EditorTabView } from "./EditorTab";
-import { useNotes } from "./notes";
+import { handOver, useNotes } from "./notes";
 import {
   fileRef,
   isUntitled,
@@ -58,6 +65,16 @@ let files: FileChange[] = [];
 let listTruncated = false;
 /** What the list answers for a whole branch. */
 let branch: Partial<Changes> | null = null;
+/** The agents the daemon has, and the ones that run in a terminal. */
+let providers: unknown[] = [];
+let sessions: unknown[] = [];
+const harness = (id: string, name: string, chat: boolean) => ({
+  id,
+  name,
+  chat,
+  installed: true,
+  auth: "signed_in",
+});
 /** What `/api/changes` answers with instead of the list, when set. */
 let listFails: { status: number; message: string } | null = null;
 /** What `/api/changes/diff` answers for a path; anything else gets a one-line diff. */
@@ -164,6 +181,9 @@ beforeEach(() => {
   useReviewAgainst.setState({}, true);
   useBranchChanges.setState({ changes: {} });
   branch = null;
+  providers = [harness("claude", "Claude Code", true), harness("codex", "Codex", false)];
+  sessions = [];
+  localStorage.removeItem("agents.harness");
   setDaemon({ url: "http://host:1", token: "secret" });
   vi.stubGlobal(
     "fetch",
@@ -184,6 +204,9 @@ beforeEach(() => {
         if (json instanceof Error) return reply({ code: "invalid", message: json.message }, 400);
         return reply(json ?? answer(path, `@@ -1 +1 @@\n-was ${path}\n+is ${path}\n`));
       }
+      if (call.path === "/api/agents/providers") return reply(providers);
+      if (call.path === "/api/agents/sessions") return reply(sessions);
+      if (call.path === "/api/agents/chats") return reply([]);
       if (call.path === "/api/fs/file") {
         return reply({ path: call.query.path, content: "", size: 0, modified_ms: 1 });
       }
@@ -643,7 +666,9 @@ describe("the review tab", () => {
       await userEvent.type(screen.getByRole("textbox"), "Why?");
       expect(bar().getByText("2 comments")).toBeInTheDocument();
       expect(bar().getAllByRole("option")[0]).toHaveTextContent("Claude Code");
-      await userEvent.click(bar().getByRole("button", { name: "Add to message" }));
+      const button = bar().getByRole("button", { name: "Add to message" });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
 
       expect(draftOf(key).text).toBe(
         [
@@ -670,54 +695,140 @@ describe("the review tab", () => {
       expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
     });
 
-    it("leaves a queued message that is being changed alone", async () => {
-      await review();
-      await section("src/a.ts").findByRole("table");
-      const key = draftKey(agentTab().id, WT);
-      const entry = queuedMessage("queued");
+    /** As the daemon lists it: the workspace holds the worktree. */
+    const holdWorktree = () =>
       act(() =>
-        editDraft(key, () => ({
-          text: "queued, changed",
-          queue: [entry],
-          held: false,
-          editing: { id: entry.id, typed: "" },
-        })),
-      );
-      press("src/a.ts", "2");
-      await userEvent.type(screen.getByRole("textbox"), "Why?");
-      await userEvent.click(bar().getByRole("button", { name: "Add to message" }));
-      expect(draftOf(key).text).toBe("queued, changed");
-      expect(draftOf(key).editing?.typed).toContain("Why?");
-    });
-
-    it("offers a new agent tab when the only one has a terminal agent", async () => {
-      await review();
-      await section("src/a.ts").findByRole("table");
-      const tab = agentTab();
-      act(() => {
-        // As the daemon lists it: the workspace holds the worktree.
         useWorkspace.setState((state) => ({
           workspaces: state.workspaces.map((each) =>
             each.id === WT ? { ...each, worktrees: [{ path: WT, branch: "main" }] as never } : each,
           ),
-        }));
-        useWorkspace.getState().updateTab(tab.id, { ref: "s1" });
-        useAgentData.setState({
-          chats: [],
-          sessions: [{ id: "s1", status: "running" }] as never,
-        });
-      });
+        })),
+      );
+    const write = async (text: string) => {
+      await section("src/a.ts").findByRole("table");
       press("src/a.ts", "2");
-      await userEvent.type(screen.getByRole("textbox"), "Why?");
+      await userEvent.type(screen.getByRole("textbox"), text);
+    };
+    const add = async () => {
+      const button = bar().getByRole("button", { name: "Add to message" });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+    };
+    const texts = () => (useNotes.getState()[WT] ?? []).map((note) => note.typed ?? note.text);
+
+    it("keeps the comments while a queued message is being changed in the text bar", async () => {
+      await review();
+      const key = draftKey(agentTab().id, WT);
+      const entry = queuedMessage("queued");
+      const editing = {
+        text: "queued, changed",
+        queue: [entry],
+        held: false,
+        editing: { id: entry.id, typed: "" },
+      };
+      act(() => editDraft(key, () => editing));
+      await write("Why?");
+      await add();
+      expect(bar().getByRole("alert")).toHaveTextContent("A queued message is being changed");
+      expect(draftOf(key)).toEqual(editing);
+      expect(texts()).toEqual(["Why?"]);
+
+      act(() => editDraft(key, dropEdit));
+      await add();
+      expect(draftOf(key).text).toContain("Why?");
+      expect(texts()).toEqual([]);
+    });
+
+    it("opens a new tab with an agent that can chat, though a terminal one was picked last", async () => {
+      localStorage.setItem("agents.harness", "codex");
+      sessions = [{ id: "s1", provider: "codex", status: "running", worktree: WT }];
+      holdWorktree();
+      await review();
+      const tab = agentTab();
+      act(() => useWorkspace.getState().updateTab(tab.id, { ref: "s1" }));
+      await write("Why?");
+      await bar().findByRole("option");
       const options = bar().getAllByRole("option");
       expect(options.map((option) => option.textContent)).toEqual(["New agent tab"]);
-      await userEvent.click(bar().getByRole("button", { name: "Add to message" }));
+      await add();
       const made = everyTab(useWorkspace.getState()).filter(
         (each) => each.kind === "agent" && each.id !== tab.id,
       );
       expect(made).toHaveLength(1);
-      expect(draftOf(draftKey(made[0]?.id ?? "", WT)).text).toContain("Why?");
+      const id = made[0]?.id ?? "";
+      expect(useAgentData.getState().picked[id]).toBe("claude");
+      expect(draftOf(draftKey(id, WT)).text).toContain("Why?");
       expect(draftOf(draftKey(tab.id, WT)).text).toBe("");
+      // Not the person's pick: that stays.
+      expect(localStorage.getItem("agents.harness")).toBe("codex");
+    });
+
+    it("does not offer an empty tab whose agent runs in a terminal", async () => {
+      localStorage.setItem("agents.harness", "codex");
+      await review();
+      await write("Why?");
+      expect(await bar().findByText(/Open this worktree as a workspace/)).toBeInTheDocument();
+      expect(bar().queryByRole("option")).toBeNull();
+      expect(bar().getByRole("button", { name: "Add to message" })).toBeDisabled();
+      // Asked for all the same: they stay.
+      expect(handOver(WT, agentTab().id)).toBe("no text bar");
+      expect(texts()).toEqual(["Why?"]);
+      expect(draftOf(draftKey(agentTab().id, WT)).text).toBe("");
+    });
+
+    it("keeps the comments when no agent can chat, and opens no tab", async () => {
+      providers = [harness("codex", "Codex", false)];
+      holdWorktree();
+      await review();
+      await write("Why?");
+      expect(await bar().findByText(/No agent here has a text bar/)).toBeInTheDocument();
+      expect(bar().getByRole("button", { name: "Add to message" })).toBeDisabled();
+      const before = everyTab(useWorkspace.getState()).length;
+      expect(handOver(WT, null)).toBe("no text bar");
+      expect(everyTab(useWorkspace.getState())).toHaveLength(before);
+      expect(texts()).toEqual(["Why?"]);
+    });
+
+    it("does not offer an empty tab that would take up a running terminal agent", async () => {
+      sessions = [{ id: "s1", provider: "codex", status: "running", worktree: WT }];
+      act(() => {
+        const [pane] = useWorkspace.getState().panes;
+        const tab = pane?.tabs.find((each) => each.kind === "agent");
+        if (tab)
+          useWorkspace.setState((state) => ({
+            panes: state.panes.map((each) => ({
+              ...each,
+              tabs: each.tabs.map((one) => (one.id === tab.id ? { ...one, ws: null } : one)),
+            })),
+          }));
+      });
+      await review();
+      await write("Why?");
+      expect(await bar().findByText(/Open this worktree as a workspace/)).toBeInTheDocument();
+      expect(texts()).toEqual(["Why?"]);
+    });
+
+    it("takes the focus only when the person opened it, or was typing in it", async () => {
+      await review();
+      await write("Why");
+      const other = document.createElement("input");
+      document.body.append(other);
+      act(() => other.focus());
+      diffs["src/a.ts"] = answer("src/a.ts", DIFF.replace("+2", "+II"));
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await section("src/a.ts").findByText(/not in the diff shown now/);
+      expect(other).toHaveFocus();
+      other.remove();
+
+      // Typing in it when its line changes back: the box moves, and typing goes on.
+      const field = () => screen.getByRole("textbox", { name: /^Comment on line 2/ });
+      act(() => field().focus());
+      diffs["src/a.ts"] = answer("src/a.ts", DIFF);
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() => expect(screen.queryByText(/not in the diff shown now/)).toBeNull());
+      expect(field()).toHaveFocus();
+      await userEvent.keyboard("?");
+      expect(texts()).toEqual(["Why?"]);
     });
 
     it("picks lines by keyboard", async () => {
