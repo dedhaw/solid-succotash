@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer } from "../../app/commands";
 import { TopBar } from "../../app/shell/TopBar";
 import { useShell } from "../../app/store";
 import { forgetDaemon, resetWorkspace, useWorkspace } from "../../app/workspace/store";
@@ -163,7 +164,12 @@ describe("sidebar toggle", () => {
 
 describe("repository menu", () => {
   it("lists the repositories, marks the open one, and switches", async () => {
-    render(<TopBar />);
+    render(
+      <>
+        <TopBar />
+        <CommandLayer />
+      </>,
+    );
     openBoth();
     await userEvent.click(switcher());
     expect(switcher()).toHaveAttribute("aria-expanded", "true");
@@ -196,7 +202,12 @@ describe("repository menu", () => {
   });
 
   it("is driven from the keyboard", async () => {
-    render(<TopBar />);
+    render(
+      <>
+        <TopBar />
+        <CommandLayer />
+      </>,
+    );
     openBoth();
     switcher().focus();
     await userEvent.keyboard("{ArrowDown}");

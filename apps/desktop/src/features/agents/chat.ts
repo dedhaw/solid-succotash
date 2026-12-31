@@ -453,8 +453,9 @@ export interface SubagentSummary {
 /**
  * How much the agent does without asking first. `auto`: it acts by itself and
  * the provider's own safety check stops what looks risky. `ask`: edits and
- * commands are asked about. `accept_edits`: file edits are made, the rest is
- * asked about. `plan`: it reads and plans, and changes nothing.
+ * commands are asked about. `accept_edits`: file edits are made, also with
+ * commands such as `mv` and `mkdir`, and the rest is asked about. `plan`: it
+ * reads and plans, and changes nothing.
  */
 export type ChatMode = "auto" | "ask" | "accept_edits" | "plan";
 
@@ -467,7 +468,10 @@ export const DEFAULT_CHAT_MODE: ChatMode = "auto";
 const MODE_LABELS: Record<ChatMode, { name: string; does: string }> = {
   auto: { name: "Auto", does: "Works by itself; only risky actions are stopped" },
   ask: { name: "Ask", does: "Asks before edits and commands" },
-  accept_edits: { name: "Accept edits", does: "Edits files by itself; asks before commands" },
+  accept_edits: {
+    name: "Accept edits",
+    does: "Edits and moves files by itself; asks before most commands",
+  },
   plan: { name: "Plan", does: "Reads and plans; changes nothing" },
 };
 

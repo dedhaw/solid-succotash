@@ -745,8 +745,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `mode` says how much the agent does without asking: `"auto"` (the default:
   it acts by itself, and the provider's own safety check stops what looks
   risky, so routine commands are not asked about), `"ask"` (edits and commands
-  are asked about), `"accept_edits"` (file edits are made, the rest is asked
-  about) or `"plan"` (it reads and plans and changes nothing). There is no
+  are asked about), `"accept_edits"` (file edits are made, also with commands
+  such as `mv` and `mkdir` in the folder, and the rest is asked about) or
+  `"plan"` (it reads and plans and changes nothing). There is no
   mode that skips every check. A provider can have fewer (`chat_modes`): a new
   chat that asks for another starts in the provider's own default, and
   `POST /mode` answers `400 invalid`. `POST /mode` works in the middle of a turn and
@@ -987,12 +988,20 @@ command runs on. The code is
   (`nohup x >log 2>&1 &`) is let go, as when a terminal closes. There is no
   time limit.
 - **One at a time** in a chat: another is `400 invalid` until it is over.
-  `400 invalid` too for an empty command, one over 16 KiB, a folder that is
-  gone, and an ended chat that cannot be continued (nobody could be told).
+  `400 invalid` too for an empty command, one over 16 KiB, and an ended chat
+  that cannot be continued (nobody could be told).
+- **Its start** may take long, or for ever in a folder on a network drive that
+  is gone. The answer and the `running` item do not wait for it, and neither
+  does anybody who reads the chat or writes to it. One that cannot start (its
+  folder is gone, say) ends as `failed`, with the reason as its `output` and no
+  `exit_code`. Stopped before it has started, it is `stopped` at once, the next
+  command may run, and it is not started any more. If the system was already
+  starting it by then, it is killed as soon as it has. The agent is not told of
+  a command that never ran.
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
-  `Core::shutdown()` kills it, and `Core::gone()` waits until it is over, also
+  `Core::shutdown()` kills it, and `Core::quit()` waits until it is over, also
   when it was only just being started. `POST /stop` ends the agent only. A daemon
   that is itself killed (`kill -9`) cannot do either.
 - **The agent is told** with the next message: every
@@ -1081,6 +1090,29 @@ an agent with a `sleep 25` in the background, one with a `Monitor` and one
 with a `CronCreate` each kept its process; the first slept once its command
 had ended. After a restart of the daemon no `claude` process ran, `GET
 /commands` had its list, and the next message was answered from memory.
+
+### Keeping the Mac awake
+
+`ChatSettings.keep_awake` (Settings, Chats: "Keep the Mac awake while agents
+work"; off unless it is set) stops the daemon's Mac from going to sleep for
+want of use while an agent works: a chat is in a turn, or a sub-agent of its
+runs on after it. A turn that waits for a permission or an answer still runs,
+so a phone can reach the agent to give it. A shell command left in the
+background does not count, nor does an agent that runs in a terminal: the
+daemon cannot tell when that one is in a turn.
+
+The daemon runs `/usr/bin/caffeinate -i -w <its own process id>` for as long
+(`chat/awake.rs`). It ends it when the last turn ends, the last agent is
+stopped, the setting is turned off or the daemon shuts down; `-w` makes it end
+by itself if the daemon crashes or is killed. It works on battery too.
+
+- The display still turns off, and closing the lid, "Sleep" in the Apple menu
+  and an empty battery still put the Mac to sleep.
+- `awake_now` says whether the Mac is being kept awake at this moment. A change
+  is published as `agent_chat`/`settings`. `pmset -g assertions` shows the same
+  from outside.
+- Only macOS. On any other system both fields are absent, the page does not show
+  the setting, and `PATCH` with `keep_awake` is refused with `400`.
 
 ### Finished and not looked at
 
@@ -1187,16 +1219,23 @@ chat was last saved:
 - A saved file that cannot be read (damaged, another version, not named after
   its chat) is logged and skipped; the other chats still come back. A chat
   saved before there was a `requested_model` has none.
-- When the daemon is told to stop, `Core::shutdown()` calls
+- When the daemon is told to stop, `Core::quit()` does all of what follows in
+  3 seconds at most. A chat whose lock is held by a start that hangs, or a disk
+  that hangs, delays neither the other chats' leaving nor the terminals, and
+  when the time is up the process ends without them. A chat that was just being
+  carried on, and whose agent is not started any more, stays cut off: the next
+  daemon continues it. First `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
   ending. From then on it announces nothing and starts no agent, or a client
   would take the end of a turn for the time to send its next message.
-  `Core::gone()` then waits until the agents have left and the commands started
-  from chats are over, 3 seconds at most. An agent that is asked to leave ends
+  `Core::quit()` then waits until the agents have left and the commands started
+  from chats are over. An agent that is asked to leave ends
   its own commands, but it needs a moment for that: Claude Code 2.1.352 took
   0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
-  that has not left after 2 s is killed, and what it was running with it.
+  that has not left after 2 s is killed, and what it was running with it: the
+  agent is held still (SIGSTOP) and looked at just before, so that its newest
+  command is known too.
   Gone at once, the daemon left the command running, and after the restart the
   agent, told to continue, ran it a second time beside the first. Without that call (a crash, `kill -9`) the last write decides, which
   says the same thing unless the daemon saw the
@@ -1717,16 +1756,25 @@ What a Claude Code chat does and does not do:
   "acceptEdits"` (the session's `mode` follows) and an `Edit` and a `Write`
   ran without a request. A rule that allows also covers a command with
   `dangerouslyDisableSandbox: true`, without a request (documented, and seen
-  with 2.1.352). So with any suggestion chosen, but for
-  auto mode, the daemon sends a second rule
-  for the session, to ask about `Bash(dangerouslyDisableSandbox:true)`; it wins
-  over those that allow (checked: the same command then asked). For a request
-  that is itself outside the sandbox, or has a field the daemon does not know,
-  no suggestion is offered. `addDirectories` was not sent back in any run. A
+  with 2.1.352); see "Leaving the sandbox" below. For a request that is itself
+  outside the sandbox, or has a field the daemon does not know, no suggestion
+  is offered. `addDirectories` was not sent back in any run. A
   `setMode` to a mode the app does not have (`bypassPermissions`, `dontAsk`),
   to `default` or to `plan`, a rule that denies, and any kind not named here
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
   suggestions.
+- **Leaving the sandbox is always asked about.** The CLI lets a command with
+  `dangerouslyDisableSandbox: true` run without a request when a rule allows
+  the command, in accept-edits mode when it only touches files in the folder,
+  and in auto mode. So the daemon gives every process it starts a rule to ask
+  about `Bash(dangerouslyDisableSandbox:true)`, right after `initialize`, with
+  an `apply_flag_settings` request. It wins over all of these. It is not
+  written anywhere, ends with the process and leaves the person's own settings
+  and `--settings` flag as they are. Checked with 2.1.352 and a stand-in API:
+  in all four modes, at the start, after a resume and a fork, and after a
+  change of mode or effort. If the CLI refuses the rule, or its
+  first message comes before an answer about it, the chat says so.
+  Agents in a terminal are not given it.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a
@@ -2001,6 +2049,9 @@ Register the adapter under the provider's id in `chat::builtin_adapters()`;
 handling are shared and need no change.
 
 ## Built-in providers
+
+What was seen to work with each CLI, and what not:
+[agent-cli-matrix.md](agent-cli-matrix.md).
 
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
@@ -2579,14 +2630,32 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the reader was. The text bar stays the agent's: sending a message goes
   back to the chat. `mainItems(items)` is the chat without what sub-agents
   said. A sub-agent whose item the daemon no longer keeps shows the chat.
+- **The swarm panel** (`SwarmPanel.tsx`, its rules in `swarm.ts`) is above the
+  composer, in the chat and in a sub-agent's view. It has a line for each
+  sub-agent and workflow that runs, and for those that ended since the last
+  message of the person. A lone sub-agent the agent waits for has no panel: its
+  row says it all. The head counts every agent, those inside a workflow too
+  ("6 agents, 5 running, 1 done"). A line has the state, the description, what
+  it does now, and the tools, tokens and time.
+  - Only what the provider reported is shown. Of a running one the time counts
+    on from `started_at_ms`; one that is over shows its `duration_ms`, or no
+    time. A sub-agent with no `started_at_ms` and no sign of life is "Waiting".
+  - A sub-agent started by another is indented under it. Of a long list those
+    that are done fold into one line. When all is over the panel folds to its
+    head, and the next message takes it away.
+  - A click on a line shows that sub-agent or workflow; a second click goes back.
+  - A narrow pane leaves out the tokens, then the tools.
 - **A workflow's view** (`Workflow.tsx`) opens like a sub-agent's. It has the
   phases in order, also those not started or not reached, each with its agents.
   A click on an agent shows its task, its model, and its answer or error, as
   far as the CLI reports them. What such an agent says and does is not in the
   CLI's stream, so there is no transcript of it.
+- Agents that run in a terminal have no panel: their own screen shows what they
+  start.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
-  pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
+  pane (one agent pane, `data-tray="shown"`) the transcript, and a
+  workflow's view, wraps around it:
   what is level with the tray ends 24px to its left, what is under its
   bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval** (`Approval.tsx`): a `permission` item that is `pending` is a
