@@ -112,6 +112,11 @@ export interface ToolItem extends ItemBase {
   diff?: DiffHunk[] | null;
   /** True when `diff` is not the whole change. */
   diff_truncated?: boolean;
+  /**
+   * True for a command left running in the background: it stays `running`
+   * after the turn, until the command ends. Missing: false.
+   */
+  background?: boolean;
 }
 
 /**
@@ -165,6 +170,21 @@ export interface SubagentItem extends ItemBase {
   /** The task as the agent wrote it. Missing in a transcript saved by an older daemon. */
   prompt?: string | null;
   status: ToolStatus;
+  /** True when it runs in the background: the agent does not wait for it. Missing: false. */
+  background?: boolean;
+  /**
+   * What it is doing now, in the provider's words ("Running List directory
+   * contents"). The latest only, at most 200 characters; gone once it ended.
+   */
+  activity?: string;
+  /** Tool calls made, tokens used and time run so far; final once it ended. */
+  tool_uses?: number;
+  tokens?: number;
+  duration_ms?: number;
+  /** Its final report to the agent, once it is done. At most 20,000 characters. */
+  result?: string;
+  /** Id of the `subagent` item that started this one. Missing: the agent itself did. */
+  subagent?: string;
 }
 
 export interface PermissionItem extends ItemBase {
@@ -190,6 +210,47 @@ export interface ResultItem extends ItemBase {
   interrupted: boolean;
   error: string | null;
   duration_ms: number | null;
+  /** What this turn alone cost, in US dollars. The session's `cost_usd` is the total. */
+  cost_usd?: number;
+  /** Tokens the agent wrote in this turn. */
+  output_tokens?: number;
+  /** Steps the agent took in this turn: about one per answer or round of tool calls. */
+  num_turns?: number;
+}
+
+/** One choice of a question. */
+export interface QuestionOption {
+  label: string;
+  description: string | null;
+}
+
+/** One question the agent asks the person. */
+export interface ChatQuestion {
+  /** The question in full. Also the key its answer is sent under. */
+  question: string;
+  /** A word or two for a tab or a chip. */
+  header: string | null;
+  /** The choices offered. A person may also answer in their own words. */
+  options: QuestionOption[];
+  /** True when more than one option may be chosen. */
+  multi_select: boolean;
+}
+
+/** Cancelled: dismissed, or the turn or the agent ended before an answer. */
+export type QuestionStatus = "pending" | "answered" | "cancelled";
+
+/**
+ * The agent asks the person to choose. Answer with `answerQuestion` while
+ * `pending`. Only a daemon whose question tool is switched on sends these.
+ */
+export interface QuestionItem extends ItemBase {
+  type: "question";
+  /** Pass to `answerQuestion` while `status` is `pending`. */
+  request_id: string;
+  questions: ChatQuestion[];
+  /** What was answered, by question text. Empty until `answered`. */
+  answers: Record<string, string[]>;
+  status: QuestionStatus;
 }
 
 /** The agent's process failed or died. */
@@ -217,7 +278,44 @@ export type ChatItem =
   | PermissionItem
   | ResultItem
   | ErrorItem
-  | NoticeItem;
+  | NoticeItem
+  | QuestionItem;
+
+/** An unanswered question, as listed in `ChatSession.questions`. */
+export interface PendingQuestion {
+  request_id: string;
+  /** The `question` item this is shown as. */
+  item_id: string;
+  questions: ChatQuestion[];
+  at_ms: number;
+}
+
+/** What the agent is doing right now, beyond working. */
+export interface ChatActivity {
+  kind: "thinking" | "compacting";
+  /** For `thinking`: about how many tokens of thought so far. Null until known. */
+  tokens: number | null;
+}
+
+/** How full the agent's context window is, as the provider counts it. */
+export interface ContextUsage {
+  used_tokens: number;
+  max_tokens: number;
+  /** 0 to 100. */
+  percent: number;
+}
+
+/** One of the account's usage limits, as the provider last reported it. */
+export interface RateLimit {
+  /** The provider's name for the window, e.g. `five_hour`, `seven_day`. */
+  window: string;
+  /** How much of it is used, 0 to 1. */
+  utilization: number | null;
+  /** When it starts over, in milliseconds since the Unix epoch. */
+  resets_at_ms: number | null;
+  /** The provider's word, e.g. `allowed`, `allowed_warning`, `rejected`. */
+  status: string;
+}
 
 export interface PendingPermission {
   request_id: string;
@@ -318,6 +416,27 @@ export interface ChatSession {
    * goes on. False while it runs. Missing on an older daemon: read as false.
    */
   resumable?: boolean;
+  /**
+   * Questions the agent asked the person that are not answered yet, oldest
+   * first. Like `pending`, one makes the status `needs`. Missing: none.
+   */
+  questions?: PendingQuestion[];
+  /**
+   * What the agent is doing right now, when it says more than "working".
+   * Missing otherwise, and whenever no turn runs. A change of the token count
+   * alone arrives about once a second.
+   */
+  activity?: ChatActivity;
+  /** How full the context window was when the last turn ended. Missing until then. */
+  context?: ContextUsage;
+  /** The account's usage limits, one entry a window. Missing until the agent reports them. */
+  limits?: RateLimit[];
+  /**
+   * The mode the agent says it is in, in the provider's word, when it is one
+   * this app does not offer (`bypassPermissions`). `mode` is then out of date:
+   * show this instead. Missing while the agent is in a mode the app knows.
+   */
+  other_mode?: string;
 }
 
 export interface ChatTranscript {
@@ -499,6 +618,31 @@ export function answerPermission(
       ...(message ? { message } : {}),
       ...(suggestion ? { suggestion } : {}),
     },
+  });
+}
+
+/**
+ * Answers a pending question of the agent. `answers`: for every question of
+ * the request, by its text, the label chosen (or the person's own words), or
+ * a list of them where `multi_select` allows several. Rejects with `invalid`
+ * if a question has no answer or too many, with `not_found` once answered.
+ */
+export function answerQuestion(
+  id: string,
+  requestId: string,
+  answers: Record<string, string | string[]>,
+): Promise<void> {
+  return api<void>(`${chatPath(id)}/questions/${encodeURIComponent(requestId)}`, {
+    method: "POST",
+    body: { answers },
+  });
+}
+
+/** Leaves a pending question unanswered: the agent is told so and goes on without it. */
+export function dismissQuestion(id: string, requestId: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/questions/${encodeURIComponent(requestId)}`, {
+    method: "POST",
+    body: { dismiss: true },
   });
 }
 

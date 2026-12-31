@@ -53,6 +53,28 @@
 //!   `updatedPermissions` is applied; with `destination: "session"` it holds
 //!   for the conversation and nothing is written to a settings file (checked
 //!   for `addRules` and `setMode`).
+//! - A question to the person is a `can_use_tool` request for
+//!   `AskUserQuestion` with `input.questions`. It is answered by allowing it
+//!   with `updatedInput`: the input plus `answers`, from each question's text
+//!   to a label, or to a list of labels where several may be chosen (checked
+//!   for both). The tool is off unless [`ASK_USER_QUESTION_ENABLED`].
+//! - What runs beside the agent is a task, told in `system` lines by the
+//!   `tool_use_id` of the call that started it: `task_started`,
+//!   `task_progress` (a sub-agent's `description` and `usage`) and
+//!   `task_notification` (`status`, `summary`). A command left in the
+//!   background has `task_type: "local_bash"` and answers its call at once
+//!   with `tool_use_result.backgroundTaskId`.
+//! - While a `thinking` block is streamed, `system`/`thinking_tokens` lines
+//!   count its tokens (`estimated_tokens`); the thinking itself comes empty.
+//!   `system`/`status` with `status: "compacting"` lasts until the next
+//!   status line, and `compact_boundary` has `compact_metadata` (`trigger`,
+//!   `pre_tokens`, `post_tokens`).
+//! - A `result` line has `total_cost_usd`, `num_turns`, `usage.output_tokens`
+//!   and `model_usage_since_last_result` (by model, with `costUSD`). A
+//!   `control_request` we send with subtype `get_context_usage` is answered
+//!   with `totalTokens`, `maxTokens` and `percentage`. A `rate_limit_event`
+//!   line has `rate_limit_info.unifiedWindows`, by window, with
+//!   `utilization`, `resetsAt` (seconds) and `status`.
 //!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
@@ -62,11 +84,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use workspace_protocol::agents::{
-    ChatCommand, ChatMode, DiffHunk, NoticeLevel, PermissionDecision, PermissionDetail,
-    PermissionSuggestion, ToolKind, ToolStatus,
+    ActivityKind, ChatActivity, ChatCommand, ChatMode, ChatQuestion, ContextUsage, DiffHunk,
+    NoticeLevel, PermissionDecision, PermissionDetail, PermissionSuggestion, QuestionOption,
+    RateLimit, ToolKind, ToolStatus,
 };
 
-use super::{ChatAdapter, ChatCodec, ToolCall, Update};
+use super::{ChatAdapter, ChatCodec, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
@@ -106,6 +129,32 @@ const MAX_SUGGESTION_LABEL_CHARS: usize = 200;
 const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
 const MAX_ORIGIN_CHARS: usize = 64;
+/// How much of a question to the person is kept.
+const MAX_QUESTIONS: usize = 8;
+const MAX_QUESTION_OPTIONS: usize = 20;
+const MAX_QUESTION_CHARS: usize = 1000;
+const MAX_QUESTION_HEADER_CHARS: usize = 100;
+const MAX_OPTION_LABEL_CHARS: usize = 200;
+const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
+/// Commands left running in the background that are remembered until they end.
+const MAX_BACKGROUND_SHELLS: usize = 200;
+/// Usage windows kept from one rate-limit line, and how long a name may be.
+const MAX_LIMITS: usize = 8;
+const MAX_LIMIT_NAME_CHARS: usize = 40;
+/// Longest name kept of a mode or a request the app does not know.
+const MAX_FOREIGN_NAME_CHARS: usize = 60;
+
+/// Whether the agent may ask the person a question with choices to pick from
+/// (Claude Code's `AskUserQuestion` tool).
+///
+/// The daemon can carry such a question and its answer: a `question` item,
+/// `ChatSession::questions`, `POST /chats/{id}/questions/{request_id}`. The
+/// chat view cannot show one yet, and a question nobody can answer would
+/// hang the chat, so until it can the tool stays switched off
+/// (`--disallowed-tools AskUserQuestion`) and the agent asks in plain text.
+/// Set this to `true` together with the interface that answers.
+pub const ASK_USER_QUESTION_ENABLED: bool = false;
+
 /// Id of the request [`ChatCodec::hello`] sends.
 const HELLO_REQUEST: &str = "hello-1";
 
@@ -134,24 +183,7 @@ fn mode_named(name: &str) -> Option<ChatMode> {
 
 impl ChatAdapter for ClaudeAdapter {
     fn args(&self) -> Vec<String> {
-        [
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--permission-prompt-tool",
-            "stdio",
-            // Its questions need an answer form this API does not have; without
-            // the tool the agent asks in plain text instead.
-            "--disallowed-tools",
-            "AskUserQuestion",
-        ]
-        .iter()
-        .map(|arg| arg.to_string())
-        .collect()
+        chat_args(ASK_USER_QUESTION_ENABLED)
     }
 
     fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
@@ -169,6 +201,27 @@ impl ChatAdapter for ClaudeAdapter {
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         Box::new(ClaudeCodec::new(worktree))
     }
+}
+
+/// The arguments that start the CLI as a chat. `questions`: the agent may ask
+/// the person a question with choices (see [`ASK_USER_QUESTION_ENABLED`]).
+fn chat_args(questions: bool) -> Vec<String> {
+    let mut args = vec![
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ];
+    if !questions {
+        // Without the tool the agent asks in plain text instead.
+        args.extend(["--disallowed-tools", "AskUserQuestion"]);
+    }
+    args.iter().map(|arg| arg.to_string()).collect()
 }
 
 pub struct ClaudeCodec {
@@ -199,6 +252,22 @@ pub struct ClaudeCodec {
     model_requests: u64,
     /// The model of each change of model not yet answered, by request id.
     model_changes: HashMap<String, Option<String>>,
+    /// The questions of each unanswered question request, as the CLI worded
+    /// them and in the order they were reported: an answer is keyed by them.
+    question_texts: HashMap<String, Vec<(String, bool)>>,
+    /// Tool-use ids of commands left running in the background.
+    background_shells: HashSet<String>,
+    /// Sub-agents whose final report came with their notification.
+    reported: HashSet<String>,
+    /// A thinking block of the agent's own answer is being streamed.
+    thinking: bool,
+    /// The CLI said it is compacting, and has not said anything else since.
+    compacting: bool,
+    /// The mode the CLI last named, when it is one the app does not offer.
+    other_mode: Option<String>,
+    context_requests: u64,
+    /// The session's total cost as of the last `result` line.
+    last_total_cost: Option<f64>,
 }
 
 impl ClaudeCodec {
@@ -225,6 +294,14 @@ impl ClaudeCodec {
             hook_messages: Vec::new(),
             model_requests: 0,
             model_changes: HashMap::new(),
+            question_texts: HashMap::new(),
+            background_shells: HashSet::new(),
+            reported: HashSet::new(),
+            thinking: false,
+            compacting: false,
+            other_mode: None,
+            context_requests: 0,
+            last_total_cost: None,
         }
     }
 
@@ -241,11 +318,50 @@ impl ClaudeCodec {
 
     /// Reports the mode a `system` line says the CLI is in.
     fn note_mode(&mut self, message: &Value, updates: &mut Vec<Update>) {
-        let Some(mode) = message["permissionMode"].as_str().and_then(mode_named) else {
+        let Some(name) = message["permissionMode"].as_str() else {
             return;
         };
-        self.mode = Some(mode);
-        updates.push(Update::Mode(mode));
+        if let Some(mode) = mode_named(name) {
+            self.mode = Some(mode);
+            self.other_mode = None;
+            updates.push(Update::Mode(mode));
+            return;
+        }
+        // A mode the app does not offer (`bypassPermissions`, `dontAsk`):
+        // said once, so that the session does not go on naming the old one.
+        let name = plain_name(name);
+        if !name.is_empty() && self.other_mode.as_deref() != Some(name.as_str()) {
+            self.other_mode = Some(name.clone());
+            updates.push(Update::OtherMode(name));
+        }
+    }
+
+    /// The command of call `id` was left running in the background. Said
+    /// once for each, and not for more than can be remembered: such a call
+    /// then ends with its result, like any other.
+    fn shell_in_background(&mut self, id: &str, updates: &mut Vec<Update>) {
+        if self.background_shells.len() < MAX_BACKGROUND_SHELLS
+            && self.background_shells.insert(id.to_string())
+        {
+            updates.push(Update::ToolBackground {
+                key: id.to_string(),
+            });
+        }
+    }
+
+    /// What the agent is doing right now, from what was last said.
+    fn activity(&self, tokens: Option<u32>) -> Option<ChatActivity> {
+        let kind = if self.compacting {
+            ActivityKind::Compacting
+        } else if self.thinking {
+            ActivityKind::Thinking
+        } else {
+            return None;
+        };
+        Some(ChatActivity {
+            kind,
+            tokens: tokens.filter(|_| kind == ActivityKind::Thinking),
+        })
     }
 
     /// An answer to one of our requests. To the first one: the slash
@@ -265,9 +381,32 @@ impl ClaudeCodec {
             return;
         };
         let refused = response["subtype"] == "error";
+        if request_id.starts_with("context-") {
+            // Only the three numbers are read.
+            let usage = &response["response"];
+            if let (false, Some(used), Some(max)) = (
+                refused,
+                usage["totalTokens"].as_u64(),
+                usage["maxTokens"].as_u64(),
+            ) {
+                let percent = match usage["percentage"].as_f64() {
+                    Some(percent) if percent.is_finite() => percent.clamp(0.0, 100.0).round(),
+                    _ if max > 0 => (used as f64 * 100.0 / max as f64).min(100.0).round(),
+                    _ => 0.0,
+                };
+                updates.push(Update::Context(ContextUsage {
+                    used_tokens: used,
+                    max_tokens: max,
+                    percent: percent as u32,
+                }));
+            }
+            return;
+        }
         if request_id.starts_with("mode-") && refused {
-            if let Some(mode) = self.mode {
-                updates.push(Update::Mode(mode));
+            match (&self.other_mode, self.mode) {
+                (Some(other), _) => updates.push(Update::OtherMode(other.clone())),
+                (None, Some(mode)) => updates.push(Update::Mode(mode)),
+                (None, None) => {}
             }
         }
         if let Some(model) = self.model_changes.remove(request_id) {
@@ -486,6 +625,17 @@ impl ClaudeCodec {
             return;
         }
         let event = &message["event"];
+        // Thinking lasts as long as its block: any other start or stop ends it.
+        let thinks =
+            event["type"] == "content_block_start" && event["content_block"]["type"] == "thinking";
+        let ends = matches!(
+            event["type"].as_str(),
+            Some("content_block_start" | "content_block_stop" | "message_start" | "message_stop")
+        );
+        if thinks != self.thinking && (thinks || ends) {
+            self.thinking = thinks;
+            updates.push(Update::Activity(self.activity(None)));
+        }
         match event["type"].as_str() {
             Some("message_start") => self.closed_text = None,
             Some("content_block_start") => {
@@ -581,7 +731,14 @@ impl ClaudeCodec {
                                 .as_str()
                                 .filter(|prompt| !prompt.trim().is_empty())
                                 .map(bounded_text),
+                            parent: parent.clone(),
+                            background: input["run_in_background"] == true,
                         });
+                    } else if name == "AskUserQuestion"
+                        && !questions(&input["questions"]).0.is_empty()
+                    {
+                        // Shown as the question itself, once the CLI asks
+                        // us to put it to the person: no row of its own.
                     } else {
                         let call = self.tool_call(name, input);
                         if self.open_tools.len() < MAX_OPEN_TOOLS {
@@ -632,18 +789,58 @@ impl ClaudeCodec {
                             || (meta["non_execution_kind"].is_string()
                                 && meta["call_ended"].is_null()))
                 });
-            if self.subagents.contains(id) && !failed {
+            let is_subagent = self.subagents.contains(id);
+            if is_subagent && !failed {
                 // A sub-agent sent to the background answers at once with a
                 // status other than "completed"; its end comes later as a
                 // `task_notification`.
                 if let Some(status) = result["status"].as_str() {
                     if status != "completed" {
+                        updates.push(Update::SubagentProgress {
+                            key: id.to_string(),
+                            progress: SubagentProgress {
+                                background: Some(true),
+                                ..SubagentProgress::default()
+                            },
+                        });
                         continue;
                     }
                 }
             }
+            if is_subagent {
+                // Its final report and what it took, with the end itself.
+                // The result block wraps the report in a note to the agent,
+                // so it is only read when the report came no other way.
+                let report = match result["content"].as_array() {
+                    Some(parts) => Some(text_blocks(parts)),
+                    None if self.reported.contains(id) => None,
+                    None => block_text(&block["content"]),
+                };
+                updates.push(Update::SubagentProgress {
+                    key: id.to_string(),
+                    progress: SubagentProgress {
+                        result: report
+                            .filter(|report| !report.trim().is_empty())
+                            .map(|report| bounded_text(report.trim())),
+                        tool_uses: count(&result["totalToolUseCount"]),
+                        tokens: result["totalTokens"].as_u64(),
+                        duration_ms: result["totalDurationMs"].as_u64(),
+                        ..SubagentProgress::default()
+                    },
+                });
+            }
             let open = self.open_tools.remove(id);
-            let is_subagent = self.subagents.contains(id);
+            if !failed && !is_subagent {
+                // A command left running in the background: the agent has
+                // its answer, the command goes on. Its end comes later as a
+                // `task_notification`.
+                if result["backgroundTaskId"].is_string() {
+                    self.shell_in_background(id, updates);
+                }
+                if self.background_shells.contains(id) {
+                    continue;
+                }
+            }
             let mut end = Update::ToolEnd {
                 key: id.to_string(),
                 status: if failed && did_not_run {
@@ -710,6 +907,26 @@ impl ClaudeCodec {
                 if message["status"] == "requesting" {
                     updates.push(Update::TurnStart);
                 }
+                // "compacting", until the next status line says otherwise.
+                // A line that only names the mode has no `status` at all.
+                if let Some(status) = message.get("status") {
+                    let compacting = status == "compacting";
+                    if compacting != self.compacting {
+                        self.compacting = compacting;
+                        updates.push(Update::Activity(self.activity(None)));
+                    }
+                }
+            }
+            Some("thinking_tokens") => {
+                // Also said for a sub-agent's thinking, which is not the
+                // chat's: only while a block of the agent's own is open.
+                if let (true, false, Some(tokens)) = (
+                    self.thinking,
+                    self.compacting,
+                    count(&message["estimated_tokens"]),
+                ) {
+                    updates.push(Update::Activity(self.activity(Some(tokens))));
+                }
             }
             Some("informational") => {
                 let level = match message["level"].as_str() {
@@ -748,7 +965,7 @@ impl ClaudeCodec {
                 }
             }
             Some("compact_boundary") => updates.push(Update::Notice {
-                text: "The conversation was compacted to make room.".to_string(),
+                text: compacted_text(&message["compact_metadata"]),
                 level: NoticeLevel::Info,
                 once: false,
             }),
@@ -757,25 +974,84 @@ impl ClaudeCodec {
                     updates.push(Update::Commands(commands));
                 }
             }
-            Some("task_notification") => {
+            Some("task_started") => {
+                let Some(id) = message["tool_use_id"].as_str() else {
+                    return;
+                };
+                let background = message["is_backgrounded"].as_bool();
+                if self.subagents.contains(id) {
+                    if background.is_some() {
+                        updates.push(Update::SubagentProgress {
+                            key: id.to_string(),
+                            progress: SubagentProgress {
+                                background,
+                                ..SubagentProgress::default()
+                            },
+                        });
+                    }
+                } else if message["task_type"] == "local_bash" && background == Some(true) {
+                    self.shell_in_background(id, updates);
+                }
+            }
+            Some("task_progress") => {
                 let Some(id) = message["tool_use_id"].as_str() else {
                     return;
                 };
                 if self.subagents.contains(id) {
-                    updates.push(Update::ToolEnd {
+                    updates.push(Update::SubagentProgress {
                         key: id.to_string(),
-                        status: if message["status"] == "completed" {
-                            ToolStatus::Done
-                        } else {
-                            ToolStatus::Failed
+                        progress: SubagentProgress {
+                            activity: message["description"]
+                                .as_str()
+                                .map(|text| one_line(text, MAX_SUMMARY_CHARS))
+                                .filter(|text| !text.is_empty()),
+                            ..task_usage(&message["usage"])
                         },
-                        added: None,
-                        removed: None,
-                        output: None,
-                        diff: None,
-                        diff_truncated: false,
                     });
                 }
+            }
+            Some("task_notification") => {
+                let Some(id) = message["tool_use_id"].as_str() else {
+                    return;
+                };
+                let status = match message["status"].as_str() {
+                    Some("completed") => ToolStatus::Done,
+                    Some("killed" | "stopped" | "cancelled") => ToolStatus::Stopped,
+                    _ => ToolStatus::Failed,
+                };
+                let summary = message["summary"]
+                    .as_str()
+                    .filter(|summary| !summary.trim().is_empty());
+                let mut output = None;
+                if self.subagents.contains(id) {
+                    if summary.is_some() {
+                        self.reported.insert(id.to_string());
+                    }
+                    // For a sub-agent in the background this is the only
+                    // place its report is; for the others it comes again
+                    // with the call's result.
+                    updates.push(Update::SubagentProgress {
+                        key: id.to_string(),
+                        progress: SubagentProgress {
+                            result: summary.map(|summary| bounded_text(summary.trim())),
+                            ..task_usage(&message["usage"])
+                        },
+                    });
+                } else if self.background_shells.remove(id) {
+                    // "Background command "…" completed (exit code 0)".
+                    output = summary.and_then(bounded_output);
+                } else {
+                    return;
+                }
+                updates.push(Update::ToolEnd {
+                    key: id.to_string(),
+                    status,
+                    added: None,
+                    removed: None,
+                    output,
+                    diff: None,
+                    diff_truncated: false,
+                });
             }
             _ => {}
         }
@@ -791,6 +1067,20 @@ impl ClaudeCodec {
         match (request["subtype"].as_str(), tool) {
             (Some("can_use_tool"), Some(tool)) => {
                 let input = request["input"].clone();
+                // A question to the person is answered, not allowed. One
+                // that cannot be read as such is a request like any other.
+                let asked = (tool == "AskUserQuestion")
+                    .then(|| questions(&input["questions"]))
+                    .filter(|(asked, _)| !asked.is_empty());
+                if let Some((questions, texts)) = asked {
+                    self.permission_inputs.insert(request_id.to_string(), input);
+                    self.question_texts.insert(request_id.to_string(), texts);
+                    updates.push(Update::Question {
+                        request_id: request_id.to_string(),
+                        questions,
+                    });
+                    return;
+                }
                 let call = self.tool_call(tool, &input);
                 let detail = self.permission_detail(tool, &input);
                 let (suggestions, entries): (Vec<_>, Vec<_>) = self
@@ -813,18 +1103,35 @@ impl ClaudeCodec {
                 });
             }
             // Anything else the CLI asks of its host is refused, so that it
-            // does not wait for an answer that will never come.
-            _ => updates.push(Update::Send(
-                json!({
-                    "type": "control_response",
-                    "response": {
-                        "subtype": "error",
-                        "request_id": request_id,
-                        "error": "not supported by this host",
+            // does not wait for an answer that will never come. The person
+            // is told, once for each kind of request.
+            (subtype, _) => {
+                updates.push(Update::Send(
+                    json!({
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "error",
+                            "request_id": request_id,
+                            "error": "not supported by this host",
+                        },
+                    })
+                    .to_string(),
+                ));
+                let what = subtype.map(plain_name).filter(|name| !name.is_empty());
+                updates.push(Update::Notice {
+                    text: match what {
+                        Some(what) => format!(
+                            "The agent asked the app for something it cannot do here \
+                             (`{what}`). The request was refused."
+                        ),
+                        None => "The agent asked the app for something it cannot do here. \
+                                 The request was refused."
+                            .to_string(),
                     },
-                })
-                .to_string(),
-            )),
+                    level: NoticeLevel::Warning,
+                    once: true,
+                });
+            }
         }
     }
 
@@ -842,14 +1149,225 @@ impl ClaudeCodec {
                 .unwrap_or("the turn failed");
             text.chars().take(MAX_ERROR_CHARS).collect()
         });
+        // Whatever it was doing, the turn is over.
+        if self.thinking || self.compacting {
+            (self.thinking, self.compacting) = (false, false);
+            updates.push(Update::Activity(None));
+        }
+        let total = message["total_cost_usd"].as_f64();
+        // This turn's own cost: the line's figure for it, else what the
+        // total grew by since the line before.
+        let turn_cost = match message["model_usage_since_last_result"].as_object() {
+            Some(models) => Some(
+                models
+                    .values()
+                    .filter_map(|model| model["costUSD"].as_f64())
+                    .sum::<f64>(),
+            ),
+            None => match (total, self.last_total_cost) {
+                (Some(total), Some(before)) => Some(total - before),
+                _ => None,
+            },
+        }
+        .filter(|cost| cost.is_finite() && *cost >= 0.0);
+        if total.is_some() {
+            self.last_total_cost = total;
+        }
         updates.push(Update::TurnEnd {
             ok,
             error,
             duration_ms: message["duration_ms"].as_u64(),
-            cost_usd: message["total_cost_usd"].as_f64(),
+            cost_usd: total,
             origin: turn_origin(&message["origin"]),
+            turn_cost_usd: turn_cost,
+            output_tokens: message["usage"]["output_tokens"].as_u64(),
+            num_turns: count(&message["num_turns"]),
         });
+        // How full the context is now. The CLI's own count: the window a
+        // `result` line names for a model is not always the one in use.
+        self.context_requests += 1;
+        updates.push(Update::Send(
+            json!({
+                "type": "control_request",
+                "request_id": format!("context-{}", self.context_requests),
+                "request": { "subtype": "get_context_usage" },
+            })
+            .to_string(),
+        ));
     }
+
+    /// The account's usage limits from a `rate_limit_event` line. Only the
+    /// windows are read, and of each only how full it is, when it starts
+    /// over and its status.
+    fn on_rate_limit(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let info = &message["rate_limit_info"];
+        let limit = |window: &str, from: &Value| RateLimit {
+            window: cut(window, MAX_LIMIT_NAME_CHARS),
+            utilization: from["utilization"]
+                .as_f64()
+                .filter(|used| used.is_finite())
+                .map(|used| used.clamp(0.0, 1.0)),
+            resets_at_ms: from["resetsAt"]
+                .as_u64()
+                .map(|seconds| seconds.saturating_mul(1000)),
+            status: cut(
+                from["status"]
+                    .as_str()
+                    .or(info["status"].as_str())
+                    .unwrap_or("unknown"),
+                MAX_LIMIT_NAME_CHARS,
+            ),
+        };
+        let mut limits: Vec<RateLimit> = info["unifiedWindows"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(window, _)| !window.is_empty())
+            .take(MAX_LIMITS)
+            .map(|(window, from)| limit(window, from))
+            .collect();
+        if limits.is_empty() {
+            // An older shape: one window, named beside its numbers.
+            if let Some(window) = info["rateLimitType"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+            {
+                limits.push(limit(window, info));
+            }
+        }
+        if !limits.is_empty() {
+            updates.push(Update::Limits(limits));
+        }
+    }
+}
+
+/// What a sub-agent's task says it has used so far.
+fn task_usage(usage: &Value) -> SubagentProgress {
+    SubagentProgress {
+        tool_uses: count(&usage["tool_uses"]),
+        tokens: usage["total_tokens"].as_u64(),
+        duration_ms: usage["duration_ms"].as_u64(),
+        ..SubagentProgress::default()
+    }
+}
+
+/// A count as a `u32`. `None` for what is not a whole number that fits.
+fn count(value: &Value) -> Option<u32> {
+    value.as_u64().and_then(|count| u32::try_from(count).ok())
+}
+
+/// The text blocks of a message's content, one after the other.
+fn text_blocks(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The text of a result block's content: a string, or text blocks.
+fn block_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(parts) => Some(text_blocks(parts)),
+        _ => None,
+    }
+}
+
+/// A name from the CLI as it may be shown in a sentence: letters, digits,
+/// `_` and `-` only, and not long.
+fn plain_name(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        .take(MAX_FOREIGN_NAME_CHARS)
+        .collect()
+}
+
+/// A number with its thousands apart: `182,000`.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What the notice of a compacted conversation says: why it was compacted
+/// (`trigger`: `manual` for `/compact`, else by itself) and how long it was
+/// before (`pre_tokens`) and is now (`post_tokens`).
+fn compacted_text(metadata: &Value) -> String {
+    let mut text = if metadata["trigger"] == "manual" {
+        "The conversation was compacted, as asked".to_string()
+    } else {
+        "The conversation was compacted to make room".to_string()
+    };
+    match (
+        metadata["pre_tokens"].as_u64(),
+        metadata["post_tokens"].as_u64(),
+    ) {
+        (Some(before), Some(after)) => text.push_str(&format!(
+            ": from {} tokens to {}",
+            grouped(before),
+            grouped(after)
+        )),
+        (Some(before), None) => text.push_str(&format!(": it was {} tokens long", grouped(before))),
+        _ => {}
+    }
+    text.push('.');
+    text
+}
+
+/// The questions of an `AskUserQuestion` call, cut to fit, and beside them
+/// each one's text as the CLI worded it (answers are keyed by that) and
+/// whether it takes several answers. A question without text, and one asked
+/// twice, is left out.
+fn questions(list: &Value) -> (Vec<ChatQuestion>, Vec<(String, bool)>) {
+    let (mut asked, mut texts): (Vec<ChatQuestion>, Vec<(String, bool)>) = (vec![], vec![]);
+    for entry in list.as_array().into_iter().flatten() {
+        if asked.len() >= MAX_QUESTIONS {
+            break;
+        }
+        let Some(text) = entry["question"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+        else {
+            continue;
+        };
+        let question = cut(text.trim(), MAX_QUESTION_CHARS);
+        if asked.iter().any(|known| known.question == question) {
+            continue;
+        }
+        let said = |value: &Value, limit: usize| {
+            value
+                .as_str()
+                .map(|text| cut(text.trim(), limit))
+                .filter(|text| !text.is_empty())
+        };
+        let multi_select = entry["multiSelect"] == true;
+        asked.push(ChatQuestion {
+            question,
+            header: said(&entry["header"], MAX_QUESTION_HEADER_CHARS),
+            options: entry["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| {
+                    Some(QuestionOption {
+                        label: said(&option["label"], MAX_OPTION_LABEL_CHARS)?,
+                        description: said(&option["description"], MAX_OPTION_DESCRIPTION_CHARS),
+                    })
+                })
+                .take(MAX_QUESTION_OPTIONS)
+                .collect(),
+            multi_select,
+        });
+        texts.push((text.to_string(), multi_select));
+    }
+    (asked, texts)
 }
 
 /// What a `result` line says started its turn. Absent or null: a user
@@ -882,10 +1400,12 @@ impl ChatCodec for ClaudeCodec {
             "system" => self.on_system(&message, &mut updates),
             "control_request" => self.on_control_request(&message, &mut updates),
             "control_response" => self.on_control_response(&message, &mut updates),
+            "rate_limit_event" => self.on_rate_limit(&message, &mut updates),
             "control_cancel_request" => {
                 if let Some(request_id) = message["request_id"].as_str() {
                     self.permission_inputs.remove(request_id);
                     self.permission_suggestions.remove(request_id);
+                    self.question_texts.remove(request_id);
                     updates.push(Update::PermissionCancelled {
                         request_id: request_id.to_string(),
                     });
@@ -967,6 +1487,10 @@ impl ChatCodec for ClaudeCodec {
         message: Option<&str>,
         suggestion: Option<&str>,
     ) -> Option<String> {
+        // A question is answered with [`ChatCodec::answer_question`].
+        if self.question_texts.contains_key(request_id) {
+            return None;
+        }
         let input = self.permission_inputs.remove(request_id)?;
         let suggestions = self
             .permission_suggestions
@@ -988,6 +1512,52 @@ impl ChatCodec for ClaudeCodec {
             (PermissionDecision::Deny, _) => json!({
                 "behavior": "deny",
                 "message": message.unwrap_or("The user denied this request."),
+            }),
+        };
+        Some(
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": request_id,
+                    "response": response,
+                },
+            })
+            .to_string(),
+        )
+    }
+
+    /// An answer goes back as the call's own input with `answers` added: by
+    /// question text, one label as a string, several as a list. Dismissing
+    /// denies the call, and the agent goes on without an answer.
+    fn answer_question(
+        &mut self,
+        request_id: &str,
+        answers: Option<&[Vec<String>]>,
+    ) -> Option<String> {
+        let texts = self.question_texts.remove(request_id)?;
+        let mut input = self.permission_inputs.remove(request_id)?;
+        let response = match answers {
+            Some(answers) => {
+                let given: serde_json::Map<String, Value> = texts
+                    .into_iter()
+                    .zip(answers)
+                    .map(|((question, multi_select), said)| {
+                        let value = match (multi_select, said.as_slice()) {
+                            (false, [one]) => json!(one),
+                            _ => json!(said),
+                        };
+                        (question, value)
+                    })
+                    .collect();
+                if let Some(input) = input.as_object_mut() {
+                    input.insert("answers".to_string(), Value::Object(given));
+                }
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+            None => json!({
+                "behavior": "deny",
+                "message": "The user dismissed the question without answering it.",
             }),
         };
         Some(
@@ -1530,20 +2100,39 @@ mod tests {
             decode(&mut codec, init),
             vec![Update::Mode(ChatMode::AcceptEdits)]
         );
-        // A mode this app does not offer, and a status line about something else.
-        let other = json!({ "type": "system", "subtype": "status",
-            "permissionMode": "bypassPermissions" });
-        assert_eq!(decode(&mut codec, other), vec![]);
-        let compacting = json!({ "type": "system", "subtype": "status", "status": "compacting" });
-        assert_eq!(decode(&mut codec, compacting), vec![]);
+        // A status line about something else.
+        let requesting = json!({ "type": "system", "subtype": "status", "status": "requesting" });
+        assert_eq!(decode(&mut codec, requesting), vec![Update::TurnStart]);
 
         // Refused: the mode is still the one the CLI last named.
         let refused = json!({ "type": "control_response", "response": {
             "subtype": "error", "request_id": "mode-1", "error": "not available" } });
         assert_eq!(
-            decode(&mut codec, refused),
+            decode(&mut codec, refused.clone()),
             vec![Update::Mode(ChatMode::AcceptEdits)]
         );
+
+        // A mode this app does not offer is named as the CLI names it, once,
+        // and is what a refused change leaves the chat in.
+        let other = json!({ "type": "system", "subtype": "status",
+            "permissionMode": "bypassPermissions" });
+        assert_eq!(
+            decode(&mut codec, other.clone()),
+            vec![Update::OtherMode("bypassPermissions".into())]
+        );
+        assert_eq!(decode(&mut codec, other), vec![]);
+        assert_eq!(
+            decode(&mut codec, refused),
+            vec![Update::OtherMode("bypassPermissions".into())]
+        );
+        let odd = json!({ "type": "system", "subtype": "status",
+            "permissionMode": "new mode <b>!" });
+        assert_eq!(
+            decode(&mut codec, odd),
+            vec![Update::OtherMode("newmodeb".into())]
+        );
+        let back = json!({ "type": "system", "subtype": "status", "permissionMode": "default" });
+        assert_eq!(decode(&mut codec, back), vec![Update::Mode(ChatMode::Ask)]);
         let fine = json!({ "type": "control_response", "response": {
             "subtype": "success", "request_id": "mode-1", "response": { "mode": "default" } } });
         assert_eq!(decode(&mut codec, fine), vec![]);
@@ -2627,12 +3216,33 @@ mod tests {
             json!({ "type": "control_request", "request_id": "r9",
                     "request": { "subtype": "something_new" } }),
         );
-        let [Update::Send(line)] = updates.as_slice() else {
-            panic!("expected one reply, got {updates:?}");
+        let [Update::Send(line), told] = updates.as_slice() else {
+            panic!("expected a reply and a notice, got {updates:?}");
         };
         let reply: Value = serde_json::from_str(line).unwrap();
         assert_eq!(reply["response"]["subtype"], "error");
         assert_eq!(reply["response"]["request_id"], "r9");
+        // The person is told, once for each kind of request (`once`).
+        assert_eq!(
+            *told,
+            notice(
+                "The agent asked the app for something it cannot do here \
+                 (`something_new`). The request was refused.",
+                NoticeLevel::Warning,
+                true
+            )
+        );
+        // Whatever the request calls itself, only a plain name is repeated.
+        let updates = decode(
+            &mut codec,
+            json!({ "type": "control_request", "request_id": "r10",
+                    "request": { "subtype": "<script>\nalert(1)" } }),
+        );
+        assert!(
+            matches!(&updates[..], [Update::Send(_), Update::Notice { text, .. }]
+                if text.contains("(`scriptalert1`)")),
+            "{updates:?}"
+        );
     }
 
     #[test]
@@ -2693,11 +3303,28 @@ mod tests {
         assert_eq!(decode(&mut codec, refused), vec![]);
     }
 
+    /// What a `result` line decodes to, without the question about the
+    /// context that follows every one.
+    fn turn_ended(codec: &mut ClaudeCodec, value: Value) -> Vec<Update> {
+        let mut updates = decode(codec, value);
+        let Some(Update::Send(asked)) = updates.pop() else {
+            panic!("expected a request after the turn's end, got {updates:?}");
+        };
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        assert_eq!(asked["type"], "control_request");
+        assert_eq!(asked["request"], json!({ "subtype": "get_context_usage" }));
+        assert!(asked["request_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("context-"));
+        updates
+    }
+
     #[test]
     fn a_result_ends_the_turn_with_cost_and_any_error() {
         let mut codec = codec();
         assert_eq!(
-            decode(
+            turn_ended(
                 &mut codec,
                 json!({ "type": "result", "subtype": "success", "is_error": false,
                         "result": "Done", "duration_ms": 1200, "total_cost_usd": 0.25,
@@ -2709,10 +3336,13 @@ mod tests {
                 duration_ms: Some(1200),
                 cost_usd: Some(0.25),
                 origin: None,
+                num_turns: None,
+                output_tokens: None,
+                turn_cost_usd: None,
             }]
         );
         assert_eq!(
-            decode(
+            turn_ended(
                 &mut codec,
                 json!({ "type": "result", "subtype": "error_during_execution",
                         "is_error": true }),
@@ -2723,10 +3353,13 @@ mod tests {
                 duration_ms: None,
                 cost_usd: None,
                 origin: None,
+                num_turns: None,
+                output_tokens: None,
+                turn_cost_usd: None,
             }]
         );
         // A turn the CLI started by itself says what woke it.
-        let woken = decode(
+        let woken = turn_ended(
             &mut codec,
             json!({ "type": "result", "subtype": "success", "is_error": false,
                     "origin": { "kind": "task-notification", "producer": "session-task",
@@ -2737,7 +3370,7 @@ mod tests {
                 if origin == "task-notification"),
             "{woken:?}"
         );
-        let user = decode(
+        let user = turn_ended(
             &mut codec,
             json!({ "type": "result", "subtype": "success", "is_error": false, "origin": null }),
         );
@@ -2846,6 +3479,8 @@ mod tests {
                 name: "Explore".into(),
                 description: Some("List files".into()),
                 prompt: Some("List every file under src".into()),
+                background: false,
+                parent: None,
             }]
         );
         let inner = decode(
@@ -2874,19 +3509,34 @@ mod tests {
                 "message": { "content": [{ "type": "tool_result", "tool_use_id": "a1" }] },
                 "tool_use_result": { "status": "async_launched" } }),
         );
-        assert_eq!(launched, vec![]);
+        assert_eq!(
+            launched,
+            vec![Update::SubagentProgress {
+                key: "a1".into(),
+                progress: SubagentProgress {
+                    background: Some(true),
+                    ..SubagentProgress::default()
+                },
+            }]
+        );
         let finished = decode(
             &mut codec,
             json!({ "type": "system", "subtype": "task_notification",
                     "tool_use_id": "a1", "status": "completed" }),
         );
-        assert!(matches!(
-            finished[0],
-            Update::ToolEnd {
-                status: ToolStatus::Done,
-                ..
-            }
-        ));
+        assert!(
+            matches!(
+                &finished[..],
+                [
+                    Update::SubagentProgress { .. },
+                    Update::ToolEnd {
+                        status: ToolStatus::Done,
+                        ..
+                    }
+                ]
+            ),
+            "{finished:?}"
+        );
     }
 
     fn notice(text: &str, level: NoticeLevel, once: bool) -> Update {
@@ -3001,6 +3651,574 @@ mod tests {
         assert_eq!(
             codec.decode("{\"type\":\"stream_event\",\"event\":7}"),
             vec![]
+        );
+    }
+
+    // The lines below are as Claude Code 2.1.352 printed them, cut short.
+
+    #[test]
+    fn the_question_tool_is_off_until_the_app_can_show_a_question() {
+        let off = chat_args(false);
+        let at = off.iter().position(|arg| arg == "--disallowed-tools");
+        assert_eq!(off[at.unwrap() + 1], "AskUserQuestion");
+        assert!(!chat_args(true).iter().any(|arg| arg.contains("AskUser")));
+        assert_eq!(ClaudeAdapter.args(), chat_args(ASK_USER_QUESTION_ENABLED));
+    }
+
+    #[test]
+    fn a_question_is_read_and_answered_by_its_text() {
+        let mut codec = codec();
+        let asked = json!({ "type": "control_request",
+            "request_id": "556d9b10", "request": { "subtype": "can_use_tool",
+            "tool_name": "AskUserQuestion", "display_name": "AskUserQuestion",
+            "input": { "questions": [
+                { "question": "Which colour should I use when replacing 'foo' in a.txt?",
+                  "header": "Colour", "options": [
+                    { "label": "red", "description": "Replace foo with red" },
+                    { "label": "blue", "description": "Replace foo with blue" }],
+                  "multiSelect": false },
+                { "question": "Which toppings?", "header": "", "options": [
+                    { "label": "ham" }, { "description": "no label" }, { "label": "cheese" }],
+                  "multiSelect": true },
+                { "question": "Which toppings?", "options": [] },
+                { "header": "no text" }] },
+            "tool_use_id": "toolu_01", "requires_user_interaction": true } });
+        let updates = decode(&mut codec, asked);
+        let [Update::Question {
+            request_id,
+            questions,
+        }] = &updates[..]
+        else {
+            panic!("expected a question, got {updates:?}");
+        };
+        assert_eq!(request_id, "556d9b10");
+        assert_eq!(
+            *questions,
+            vec![
+                ChatQuestion {
+                    question: "Which colour should I use when replacing 'foo' in a.txt?".into(),
+                    header: Some("Colour".into()),
+                    options: vec![
+                        QuestionOption {
+                            label: "red".into(),
+                            description: Some("Replace foo with red".into()),
+                        },
+                        QuestionOption {
+                            label: "blue".into(),
+                            description: Some("Replace foo with blue".into()),
+                        },
+                    ],
+                    multi_select: false,
+                },
+                ChatQuestion {
+                    question: "Which toppings?".into(),
+                    header: None,
+                    options: vec![
+                        QuestionOption {
+                            label: "ham".into(),
+                            description: None,
+                        },
+                        QuestionOption {
+                            label: "cheese".into(),
+                            description: None,
+                        },
+                    ],
+                    multi_select: true,
+                },
+            ]
+        );
+
+        // It is no permission request.
+        assert_eq!(
+            codec.answer("556d9b10", PermissionDecision::Allow, None, None),
+            None
+        );
+        // Nor a tool row: the question is what is shown.
+        let call = json!({ "type": "assistant", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "tool_use", "id": "toolu_01",
+                "name": "AskUserQuestion", "input": { "questions": [
+                    { "question": "Which toppings?", "options": [] }] } }] } });
+        assert_eq!(decode(&mut codec, call), vec![]);
+        let given = [vec!["blue".to_string()], vec!["ham".to_string()]];
+        let line = codec.answer_question("556d9b10", Some(&given)).unwrap();
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["response"]["request_id"], "556d9b10");
+        let response = &line["response"]["response"];
+        assert_eq!(response["behavior"], "allow");
+        // The call's own input goes back whole, with the answers added: one
+        // label as a string, and a list where several may be chosen.
+        assert_eq!(
+            response["updatedInput"]["questions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            response["updatedInput"]["answers"],
+            json!({ "Which colour should I use when replacing 'foo' in a.txt?": "blue",
+                    "Which toppings?": ["ham"] })
+        );
+        // Answered once.
+        assert_eq!(codec.answer_question("556d9b10", Some(&given)), None);
+    }
+
+    #[test]
+    fn a_dismissed_or_withdrawn_question_is_not_answered() {
+        let mut codec = codec();
+        let ask = |id: &str| {
+            json!({ "type": "control_request", "request_id": id,
+            "request": { "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                "input": { "questions": [{ "question": "Go on?", "options": [] }] } } })
+        };
+        decode(&mut codec, ask("q1"));
+        let line: Value =
+            serde_json::from_str(&codec.answer_question("q1", None).unwrap()).unwrap();
+        assert_eq!(line["response"]["response"]["behavior"], "deny");
+        assert!(line["response"]["response"]["message"].is_string());
+
+        decode(&mut codec, ask("q2"));
+        let withdrawn = json!({ "type": "control_cancel_request", "request_id": "q2" });
+        assert_eq!(
+            decode(&mut codec, withdrawn),
+            vec![Update::PermissionCancelled {
+                request_id: "q2".into()
+            }]
+        );
+        assert_eq!(codec.answer_question("q2", None), None);
+
+        // A call of that name with nothing to ask is a request like any other.
+        let empty = json!({ "type": "control_request", "request_id": "q3",
+            "request": { "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                "input": { "questions": [] } } });
+        assert!(matches!(
+            &decode(&mut codec, empty)[..],
+            [Update::Permission { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_sub_agents_progress_and_report_are_read_from_its_task_lines() {
+        let mut codec = codec();
+        decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [
+                { "type": "tool_use", "id": "toolu_0169", "name": "Agent", "input": {
+                    "subagent_type": "Explore", "description": "List files",
+                    "prompt": "List the files" } }] } }),
+        );
+        let started = json!({ "type": "system", "subtype": "task_started",
+            "task_id": "a52f", "run_id": "0myb", "tool_use_id": "toolu_0169",
+            "description": "List files in working directory", "subagent_type": "Explore",
+            "is_backgrounded": false, "spawn_depth": 1, "task_type": "local_agent",
+            "prompt": "List the files", "accepts_messages": true });
+        assert_eq!(
+            decode(&mut codec, started),
+            vec![Update::SubagentProgress {
+                key: "toolu_0169".into(),
+                progress: SubagentProgress {
+                    background: Some(false),
+                    ..SubagentProgress::default()
+                },
+            }]
+        );
+        let progress = json!({ "type": "system", "subtype": "task_progress",
+            "task_id": "a52f", "tool_use_id": "toolu_0169",
+            "description": "Running List directory contents non-recursively",
+            "subagent_type": "Explore",
+            "usage": { "total_tokens": 10250, "tool_uses": 1, "duration_ms": 982 },
+            "last_tool_name": "Bash" });
+        assert_eq!(
+            decode(&mut codec, progress),
+            vec![Update::SubagentProgress {
+                key: "toolu_0169".into(),
+                progress: SubagentProgress {
+                    activity: Some("Running List directory contents non-recursively".into()),
+                    tool_uses: Some(1),
+                    tokens: Some(10250),
+                    duration_ms: Some(982),
+                    ..SubagentProgress::default()
+                },
+            }]
+        );
+        // Says nothing we show.
+        let updated = json!({ "type": "system", "subtype": "task_updated", "task_id": "a52f",
+            "patch": { "status": "completed", "end_time": 1798699945004u64 } });
+        assert_eq!(decode(&mut codec, updated), vec![]);
+
+        let notified = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "task_notification", "task_id": "a52f",
+                "tool_use_id": "toolu_0169", "status": "completed",
+                "output_file": "/never/read",
+                "summary": "The directory contains one entry:\n\n- `a.txt` (file)",
+                "usage": { "total_tokens": 10593, "tool_uses": 1, "duration_ms": 2169 } }),
+        );
+        assert!(
+            matches!(&notified[..], [
+                Update::SubagentProgress { progress, .. },
+                Update::ToolEnd { status: ToolStatus::Done, .. },
+            ] if progress.result.as_deref()
+                    == Some("The directory contains one entry:\n\n- `a.txt` (file)")
+                && progress.tokens == Some(10593)),
+            "{notified:?}"
+        );
+        // The call's result has the report again, and wrapped in a note to
+        // the agent in its text block: the plain one is taken.
+        let result = decode(
+            &mut codec,
+            json!({ "type": "user", "parent_tool_use_id": null, "message": { "content": [
+                { "tool_use_id": "toolu_0169", "type": "tool_result", "content": [
+                    { "type": "text", "text": "[Subagent hand-back] The text below is…" }] }] },
+                "tool_use_result": { "status": "completed", "agentId": "a52f",
+                    "agentType": "Explore", "content": [{ "type": "text",
+                        "text": "The directory contains one entry:\n\n- `a.txt` (file)" }],
+                    "totalDurationMs": 2170, "totalTokens": 10593, "totalToolUseCount": 1 } }),
+        );
+        assert!(
+            matches!(&result[..], [
+                Update::SubagentProgress { progress, .. },
+                Update::ToolEnd { status: ToolStatus::Done, output: None, .. },
+            ] if progress.result.as_deref()
+                    == Some("The directory contains one entry:\n\n- `a.txt` (file)")
+                && progress.duration_ms == Some(2170)
+                && progress.tool_uses == Some(1)),
+            "{result:?}"
+        );
+        // A task that is neither a sub-agent nor a command we know.
+        let stray = json!({ "type": "system", "subtype": "task_notification",
+            "tool_use_id": "toolu_other", "status": "completed", "summary": "x" });
+        assert_eq!(decode(&mut codec, stray), vec![]);
+    }
+
+    #[test]
+    fn a_command_left_in_the_background_ends_with_its_notification() {
+        let mut codec = codec();
+        decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [
+                { "type": "tool_use", "id": "toolu_01EY", "name": "Bash", "input": {
+                    "command": "sleep 3; echo later", "run_in_background": true } }] } }),
+        );
+        let started = json!({ "type": "system", "subtype": "task_started", "task_id": "btpj",
+            "tool_use_id": "toolu_01EY", "description": "Run delayed echo in background",
+            "is_backgrounded": true, "task_type": "local_bash" });
+        let background = vec![Update::ToolBackground {
+            key: "toolu_01EY".into(),
+        }];
+        assert_eq!(decode(&mut codec, started), background);
+        // The agent's answer says no more than that it runs: the call goes on.
+        let launched = json!({ "type": "user", "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "tool_use_id": "toolu_01EY",
+                "type": "tool_result", "is_error": false,
+                "content": "Command running in background with ID: btpj." }] },
+            "tool_use_result": { "stdout": "", "stderr": "", "interrupted": false,
+                "backgroundTaskId": "btpj", "backgroundOutputPath": "/never/read" } });
+        assert_eq!(decode(&mut codec, launched.clone()), vec![]);
+        let ended = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "task_notification", "task_id": "btpj",
+                "tool_use_id": "toolu_01EY", "status": "completed",
+                "output_file": "/never/read", "duration_ms": 3021,
+                "summary": "Background command \"Run delayed echo in background\" completed (exit code 0)" }),
+        );
+        assert!(
+            matches!(&ended[..], [Update::ToolEnd {
+                key, status: ToolStatus::Done, output: Some(output), ..
+            }] if key == "toolu_01EY" && output
+                == "Background command \"Run delayed echo in background\" completed (exit code 0)"),
+            "{ended:?}"
+        );
+        // Told once.
+        let again = json!({ "type": "system", "subtype": "task_notification",
+            "tool_use_id": "toolu_01EY", "status": "completed" });
+        assert_eq!(decode(&mut codec, again), vec![]);
+
+        // Without the line that says it started, the answer alone tells.
+        let mut codec = self::codec();
+        assert_eq!(decode(&mut codec, launched), background);
+        let failed = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "task_notification",
+                "tool_use_id": "toolu_01EY", "status": "failed" }),
+        );
+        assert!(matches!(
+            &failed[..],
+            [Update::ToolEnd {
+                status: ToolStatus::Failed,
+                output: None,
+                ..
+            }]
+        ));
+        // A command a sub-agent runs in the foreground is a task too.
+        let foreground = json!({ "type": "system", "subtype": "task_started",
+            "owned_by_subagent": true, "tool_use_id": "toolu_01La", "is_backgrounded": false,
+            "parent_task_id": "a4ff", "task_type": "local_bash" });
+        assert_eq!(decode(&mut codec, foreground), vec![]);
+    }
+
+    fn stream(event: Value) -> Value {
+        json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event })
+    }
+
+    #[test]
+    fn thinking_and_compacting_are_told_while_they_last() {
+        let mut codec = codec();
+        let activity = |kind, tokens| Update::Activity(Some(ChatActivity { kind, tokens }));
+        let count = |tokens: u64| {
+            json!({ "type": "system", "subtype": "thinking_tokens",
+            "estimated_tokens": tokens, "estimated_tokens_delta": 50 })
+        };
+        // A count outside a thinking block of the agent's own is not its.
+        assert_eq!(decode(&mut codec, count(7)), vec![]);
+
+        let block = stream(json!({ "type": "content_block_start", "index": 0,
+            "content_block": { "type": "thinking", "thinking": "", "signature": "" } }));
+        assert_eq!(
+            decode(&mut codec, block),
+            vec![activity(ActivityKind::Thinking, None)]
+        );
+        assert_eq!(
+            decode(&mut codec, count(50)),
+            vec![activity(ActivityKind::Thinking, Some(50))]
+        );
+        let delta = stream(json!({ "type": "content_block_delta", "index": 0,
+            "delta": { "type": "thinking_delta", "thinking": "" } }));
+        assert_eq!(decode(&mut codec, delta), vec![]);
+        assert_eq!(
+            decode(&mut codec, count(269)),
+            vec![activity(ActivityKind::Thinking, Some(269))]
+        );
+        let stop = stream(json!({ "type": "content_block_stop", "index": 0 }));
+        assert_eq!(decode(&mut codec, stop), vec![Update::Activity(None)]);
+        assert_eq!(decode(&mut codec, count(300)), vec![]);
+
+        // A sub-agent's thinking is not the chat's.
+        let theirs = json!({ "type": "stream_event", "parent_tool_use_id": "a1", "event": {
+            "type": "content_block_start", "content_block": { "type": "thinking" } } });
+        assert_eq!(decode(&mut codec, theirs), vec![]);
+
+        let compacting = json!({ "type": "system", "subtype": "status", "status": "compacting" });
+        assert_eq!(
+            decode(&mut codec, compacting.clone()),
+            vec![activity(ActivityKind::Compacting, None)]
+        );
+        assert_eq!(decode(&mut codec, compacting), vec![]);
+        // A line that only names the mode says nothing about it.
+        let mode = json!({ "type": "system", "subtype": "status", "permissionMode": "plan" });
+        assert_eq!(decode(&mut codec, mode), vec![Update::Mode(ChatMode::Plan)]);
+        let done = json!({ "type": "system", "subtype": "status", "status": null,
+            "compact_result": "success" });
+        assert_eq!(decode(&mut codec, done), vec![Update::Activity(None)]);
+
+        let boundary = |metadata: Value| {
+            json!({ "type": "system",
+            "subtype": "compact_boundary", "compact_metadata": metadata })
+        };
+        let said =
+            |codec: &mut ClaudeCodec, metadata: Value| match &decode(codec, boundary(metadata))[..]
+            {
+                [Update::Notice {
+                    text,
+                    level: NoticeLevel::Info,
+                    once: false,
+                }] => text.clone(),
+                other => panic!("expected a notice, got {other:?}"),
+            };
+        assert_eq!(
+            said(
+                &mut codec,
+                json!({ "trigger": "manual", "pre_tokens": 22229,
+                "post_tokens": 4139, "cumulative_dropped_tokens": 18090, "duration_ms": 3668 })
+            ),
+            "The conversation was compacted, as asked: from 22,229 tokens to 4,139."
+        );
+        assert_eq!(
+            said(
+                &mut codec,
+                json!({ "trigger": "auto", "pre_tokens": 1234567 })
+            ),
+            "The conversation was compacted to make room: it was 1,234,567 tokens long."
+        );
+        assert_eq!(
+            said(&mut codec, Value::Null),
+            "The conversation was compacted to make room."
+        );
+
+        // A turn that ends while something was going on ends that too.
+        let block = stream(json!({ "type": "content_block_start", "index": 0,
+            "content_block": { "type": "thinking" } }));
+        decode(&mut codec, block);
+        let end = decode(
+            &mut codec,
+            json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }),
+        );
+        assert_eq!(end[0], Update::Activity(None));
+    }
+
+    #[test]
+    fn a_turn_says_what_it_alone_cost() {
+        let mut codec = codec();
+        let turn = |codec: &mut ClaudeCodec, line: Value| match &turn_ended(codec, line)[..] {
+            [Update::TurnEnd {
+                cost_usd,
+                turn_cost_usd,
+                output_tokens,
+                num_turns,
+                ..
+            }] => (*cost_usd, *turn_cost_usd, *output_tokens, *num_turns),
+            other => panic!("expected the turn's end, got {other:?}"),
+        };
+        // The line's own figure for the turn, over all its models.
+        let first = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "duration_ms": 4383, "num_turns": 2, "total_cost_usd": 0.00738605,
+            "usage": { "input_tokens": 8, "output_tokens": 364, "service_tier": "standard" },
+            "modelUsage": { "claude-haiku-5-5": { "costUSD": 0.00738605,
+                "contextWindow": 1000000 } },
+            "model_usage_since_last_result": {
+                "claude-haiku-5-5": { "outputTokens": 364, "costUSD": 0.00243925 },
+                "claude-other": { "costUSD": 0.001 } } });
+        let (total, own, written, steps) = turn(&mut codec, first);
+        assert_eq!(total, Some(0.00738605));
+        assert!((own.unwrap() - 0.00343925).abs() < 1e-12);
+        assert_eq!((written, steps), (Some(364), Some(2)));
+        // Without it, what the total grew by.
+        let second = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.01038605 });
+        let (_, own, written, steps) = turn(&mut codec, second);
+        assert!((own.unwrap() - 0.003).abs() < 1e-12);
+        assert_eq!((written, steps), (None, None));
+        // A total that went down says nothing about this turn.
+        let odd = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.001 });
+        assert_eq!(turn(&mut codec, odd).1, None);
+        // And a first line without a figure of its own has nothing to compare.
+        let mut fresh = self::codec();
+        let only = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.5 });
+        assert_eq!(turn(&mut fresh, only).1, None);
+    }
+
+    #[test]
+    fn the_context_and_the_limits_are_read_and_nothing_else_of_those_lines() {
+        let mut codec = codec();
+        let asked = decode(
+            &mut codec,
+            json!({ "type": "result", "subtype": "success", "is_error": false }),
+        );
+        let Some(Update::Send(request)) = asked.last() else {
+            panic!("expected a request, got {asked:?}");
+        };
+        let request: Value = serde_json::from_str(request).unwrap();
+        let answer = |id: &Value, response: Value| {
+            json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": response } })
+        };
+        assert_eq!(
+            decode(
+                &mut codec,
+                answer(
+                    &request["request_id"],
+                    json!({ "totalTokens": 21778,
+                    "maxTokens": 400000, "rawMaxTokens": 400000, "percentage": 5,
+                    "categories": [{ "name": "Messages", "tokens": 5 }],
+                    "apiUsage": { "anything": "else" } })
+                )
+            ),
+            vec![Update::Context(ContextUsage {
+                used_tokens: 21778,
+                max_tokens: 400000,
+                percent: 5,
+            })]
+        );
+        // Without a percentage it is worked out; without the numbers, nothing.
+        assert_eq!(
+            decode(
+                &mut codec,
+                answer(
+                    &json!("context-7"),
+                    json!({ "totalTokens": 50, "maxTokens": 200 })
+                )
+            ),
+            vec![Update::Context(ContextUsage {
+                used_tokens: 50,
+                max_tokens: 200,
+                percent: 25,
+            })]
+        );
+        assert_eq!(
+            decode(
+                &mut codec,
+                answer(&json!("context-8"), json!({ "percentage": 5 }))
+            ),
+            vec![]
+        );
+        let refused = json!({ "type": "control_response", "response": {
+            "subtype": "error", "request_id": "context-9", "error": "no" } });
+        assert_eq!(decode(&mut codec, refused), vec![]);
+
+        let limits = json!({ "type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "resetsAt": 1798740000, "rateLimitType": "seven_day",
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+            "isUsingOverage": false,
+            "unifiedWindows": { "seven_day": { "utilization": 0.39, "resetsAt": 1798740000,
+                "status": "allowed" } },
+            "usageScopes": { "others": { "264d05e766ec": { "utilization": 0.77 } } } },
+            "written_at": "2026-12-31T06:52:11.754Z" });
+        let seven_day = RateLimit {
+            window: "seven_day".into(),
+            utilization: Some(0.39),
+            resets_at_ms: Some(1_798_740_000_000),
+            status: "allowed".into(),
+        };
+        assert_eq!(
+            decode(&mut codec, limits),
+            vec![Update::Limits(vec![seven_day])]
+        );
+        // One window named beside its numbers, as older versions say it.
+        let older = json!({ "type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed_warning", "resetsAt": 1798710000, "rateLimitType": "five_hour",
+            "utilization": 0.92 } });
+        assert_eq!(
+            decode(&mut codec, older),
+            vec![Update::Limits(vec![RateLimit {
+                window: "five_hour".into(),
+                utilization: Some(0.92),
+                resets_at_ms: Some(1_798_710_000_000),
+                status: "allowed_warning".into(),
+            }])]
+        );
+        let nothing = json!({ "type": "rate_limit_event", "rate_limit_info": {} });
+        assert_eq!(decode(&mut codec, nothing), vec![]);
+    }
+
+    #[test]
+    fn a_sub_agent_started_by_a_sub_agent_names_it() {
+        let mut codec = codec();
+        let agent = |id: &str, parent: Value, background: bool| {
+            json!({ "type": "assistant",
+            "parent_tool_use_id": parent, "message": { "content": [{ "type": "tool_use",
+                "id": id, "name": "Agent", "input": { "subagent_type": "Explore",
+                    "description": "Look", "prompt": "Look around",
+                    "run_in_background": background } }] } })
+        };
+        let started = decode(&mut codec, agent("a1", Value::Null, true));
+        assert!(
+            matches!(
+                &started[..],
+                [Update::Subagent {
+                    parent: None,
+                    background: true,
+                    ..
+                }]
+            ),
+            "{started:?}"
+        );
+        let nested = decode(&mut codec, agent("a2", json!("a1"), false));
+        assert!(
+            matches!(&nested[..], [Update::Subagent { key, parent: Some(parent), background: false, .. }]
+                if key == "a2" && parent == "a1"),
+            "{nested:?}"
         );
     }
 }

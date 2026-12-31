@@ -362,6 +362,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
+| `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
@@ -478,6 +479,20 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   process ends: nothing is written to a settings file (see
   [Providers](#providers) for how). `400 invalid` for an id the request does
   not list, and for a `suggestion` with `deny`; the request stays pending.
+- `POST /questions/{request_id}` answers a question the agent put to the
+  person (a `question` item, listed in the session's `questions`). `answers`
+  has one entry for every question of the request, under the question's
+  text: a string (the label chosen, or the person's own words) or, where the
+  question has `multi_select`, a list of them:
+  `{ "answers": { "Which colour?": "blue", "Which toppings?": ["ham", "cheese"] } }`.
+  An answer is trimmed and cut at 2000 characters; a question takes at most
+  20. `{ "dismiss": true }` leaves the question unanswered: the agent is
+  told the person dismissed it and goes on (the item becomes `cancelled`).
+  `400 invalid` when a question has no answer, when one that takes a single
+  answer gets several, and for a key that is not one of the questions; the
+  question stays pending. `404 not_found` when it is not pending any more.
+  The agent only asks such questions when the daemon lets it: see
+  `ASK_USER_QUESTION_ENABLED` under [Providers](#providers).
 - `mode` says how much the agent does without asking: `"auto"` (the default:
   it acts by itself, and the provider's own safety check stops what looks
   risky, so routine commands are not asked about), `"ask"` (edits and commands
@@ -630,10 +645,24 @@ chat was last saved:
       spawned,         // string[]: paths of the worktrees this agent created or was handed
       started_at_ms, updated_at_ms,
       seq,             // number of this session's last event (see Events)
-      resumable        // an ended chat that the next message starts again
+      resumable,       // an ended chat that the next message starts again
+      questions?,      // PendingQuestion[]: unanswered questions, oldest first
+      activity?,       // ChatActivity: thinking or compacting, right now
+      context?,        // ContextUsage: how full the context window is
+      limits?,         // RateLimit[]: the account's usage limits
+      other_mode?      // the agent's mode when it is none of the four, e.g. "bypassPermissions"
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms,
                         description?, detail?, suggestions? }  // as on the permission item
+    PendingQuestion   { request_id, item_id, questions, at_ms }  // as on the question item
+    ChatQuestion      { question, header, options, multi_select }
+      header: a word or two, or null; options: { label, description }[], description may be null
+    ChatActivity      { kind, tokens }
+      kind: "thinking" | "compacting"; tokens: thinking tokens so far, or null
+    ContextUsage      { used_tokens, max_tokens, percent }  // percent: 0 to 100
+    RateLimit         { window, utilization, resets_at_ms, status }
+      window: the provider's name, e.g. "five_hour", "seven_day"; utilization: 0 to 1, or null;
+      status: the provider's word, e.g. "allowed", "allowed_warning", "rejected"
     SubagentSummary   { item_id, name, description, status }
     ChatCommand       { name, description, argument_hint, aliases }
       name, aliases: without the slash; argument_hint: e.g. "<model>", or null
@@ -646,7 +675,7 @@ Status, derived by the daemon:
 |---|---|
 | `idle` | Nothing asked yet, or the last turn was interrupted or stopped |
 | `working` | A turn is running: one a message started, or one the agent started by itself |
-| `needs` | A turn is running and waits for a person: `pending` is not empty |
+| `needs` | A turn is running and waits for a person: `pending` or `questions` is not empty |
 | `done` | The last turn finished; its answer is in the transcript |
 | `failed` | The last turn ended in an error, or the process died |
 
@@ -671,6 +700,29 @@ works it out when the agent ends, when it starts, and each time
 gives the last answer. A daemon older than this field never sends it: read a
 missing `resumable` as false.
 
+The five fields marked `?` on the session are left out of the JSON when they
+have nothing to say, and a daemon from before them never sends them:
+
+- `questions`: see the `question` item below. A question is not in
+  `pending`, so a client that only knows permission requests shows a chat
+  that `needs` someone and no request to answer.
+- `activity` is there only while a turn runs and the agent says it is
+  thinking (`tokens` counts up as it thinks) or compacting the conversation.
+  It is not kept over a restart. A change of `kind`, and its going away, is
+  published at once; a change of `tokens` alone at most about once a second,
+  so the last count seen may be a little behind.
+- `context` is the provider's own count of how full the context window is,
+  asked for after every turn: it is as of the end of the last turn, and
+  arrives a moment after that turn's `result` item.
+- `limits` has one entry for each usage window the provider has reported,
+  each as last reported (at most 8). They are the account's, not the
+  chat's: every chat of the same account says the same.
+- `other_mode`: the agent can be in a mode this app does not offer, because
+  of the user's own settings or a slash command. `mode` then keeps the last
+  of the four it was in, which is no longer true, and `other_mode` names
+  the real one in the provider's word. It goes away when the agent is in
+  one of the four again (`POST /mode` gets it there).
+
 Every item has `id` (unique within the session, never changes; an item is
 updated in place), `at_ms`, and `type` with these fields. A field marked `?`
 is left out of the JSON when it has nothing to say (read a missing one as
@@ -680,12 +732,13 @@ null, an empty list or false); a daemon from before the field never sends it:
 |---|---|---|
 | `user` | `text` | A message a person sent |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
-| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`? | One tool call |
-| `subagent` | `name`, `description`, `prompt`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
+| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
+| `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status`, `description`?, `detail`?, `suggestions`? | The agent asks to be allowed a tool call |
-| `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
+| `result` | `ok`, `interrupted`, `error`, `duration_ms`, `cost_usd`?, `output_tokens`?, `num_turns`? | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
 | `notice` | `text`, `level` | Something the harness or one of its hooks says to the person |
+| `question` | `request_id`, `questions`, `answers`, `status` | The agent asks the person to choose |
 
 - `tool` is the provider's own name for the tool (`Bash`, `Edit`,
   `mcp__server__tool`). `kind` says what it does, so the UI chooses the words:
@@ -762,6 +815,24 @@ null, an empty list or false); a daemon from before the field never sends it:
   whole, a block at a time (`streaming` is false, no `delta` events), and
   only while the `subagent` item is still kept. `prompt` and each such text
   are cut at 20000 characters.
+- `background` on a `tool` item is true for a command the agent left running
+  in the background. The agent gets its answer at once and goes on; the item
+  stays `running`, also after the turn has ended, until the command ends,
+  and then takes `done`, `failed` or `stopped` and, as `output`, the
+  provider's one line on how it went ("Background command "…" completed
+  (exit code 0)"). What the command printed is not there: the agent reads it
+  from a file. Stopping the chat, or a restart, ends it as `stopped`.
+- On a `subagent` item: `background` is true when the agent does not wait
+  for it. While it runs, `activity` is what it is doing now in the
+  provider's words ("Running List directory contents"; the latest only, at
+  most 200 characters, gone once it has ended), and `tool_uses`, `tokens`
+  and `duration_ms` are what it has made, used and taken so far; they are
+  final once it has ended. `result` is its final report to the agent, set
+  when it is `done` (at most 20000 characters; it counts towards the chat's
+  4 MiB of detail and can be dropped like a tool's `output`). `subagent` is
+  the id of the `subagent` item that started it, for a sub-agent started by
+  a sub-agent; absent when the agent itself did. The session's `subagents`
+  list has every one of them, flat.
 - Permission `status`: `pending`, `allowed`, `denied`, or `cancelled` (the
   agent withdrew the request: the turn was interrupted or the agent ended).
   A permission item follows the `tool` item it is about, with the same
@@ -792,6 +863,24 @@ null, an empty list or false); a daemon from before the field never sends it:
 - `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
   null); `ok` false otherwise carries the reason in `error`, for example that
   the CLI is not signed in. `duration_ms` is the provider's own figure.
+  `cost_usd` is what this turn alone cost (the session's `cost_usd` is the
+  total): the provider's figure for the turn where it gives one, else what
+  the total grew by; absent when neither is known, as for the first turn
+  after the agent was started again. `output_tokens` is what the agent wrote
+  in the turn and `num_turns` how many steps it took, roughly one for each
+  answer or round of tool calls (0 for a turn that asked nothing of the
+  model, such as `/compact`).
+- `question`: one to a few questions asked together (at most 8, each with at
+  most 20 options; a question is cut at 1000 characters, a `header` at 100,
+  a label at 200, an option's `description` at 1000). `status` is `pending`,
+  `answered`, or `cancelled` (dismissed, or the turn was interrupted or the
+  agent ended first). `answers` is empty until it is `answered`, then has
+  for each question's text the list of what was chosen or said:
+  `{ "Which colour?": ["blue"], "Which toppings?": ["ham", "cheese"] }`. The
+  call itself has no `tool` item. A person may answer in their own words
+  instead of a label. A daemon sends this item only when its question tool
+  is on (see [Providers](#providers)); a client that does not know the type
+  should skip it.
 - `error` items are written by the daemon: "Claude Code stopped unexpectedly
   (exit code 3). It said: …" with the end of the CLI's error output.
 - `notice`: plain text, cut at 2000 characters. `level` is `info` or
@@ -807,7 +896,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 
 | kind | payload | Means |
 |---|---|---|
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `cost_usd` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -826,6 +915,15 @@ exact:
 A permission request reaches every window as a `session` event with status
 `needs` and the request in `pending`, plus the `permission` item. Listing
 "what needs me" across worktrees needs only `GET /chats` and `session` events.
+A question does the same with `questions` and a `question` item.
+
+While the agent thinks, its token count changes many times a second. A
+`session` event for a change of `activity.tokens` alone is published at most
+about once a second, so these do not flood the stream; every other change,
+the start and the end of the activity included, is published at once. A
+sub-agent's progress (`activity`, `tool_uses`, `tokens`) comes as `item`
+events for its `subagent` item, as often as the provider reports it: a few
+times while it works.
 
 Chats do not publish on topic `agents`, and do not use a terminal.
 
@@ -840,6 +938,8 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
+| `answerQuestion(id, requestId, answers)` | Answers a question: `answers` is `{ [question text]: label \| label[] }`, one entry for every question |
+| `dismissQuestion(id, requestId)` | Leaves a question unanswered; the agent goes on without it |
 | `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. A fetch that fails with anything but `not_found` is tried again after 0.5s, 1s, 2s … up to every 15s, and at most 2000 events are kept while it waits. Returns a stop function |
 | `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. A request that fails leaves the list as it was, with events still applied, and is made again after 1 s, 2 s, 4 s… (at most 30 s; not after a `404`). Returns a stop function |
@@ -874,10 +974,26 @@ What a Claude Code chat does and does not do:
 - **Slash commands work**, typed as a message (see
   [Slash commands](#slash-commands)). The ones that open a screen in the
   terminal print text instead, or say they are not available here.
-- **No terminal UI features**: the `AskUserQuestion` form is not available
-  (that tool is switched off, so the agent asks in plain text instead). The
-  model is picked through the API instead of the CLI's own picker
-  (`/model <name>` works too).
+- **No terminal UI features**: the model is picked through the API instead
+  of the CLI's own picker (`/model <name>` works too).
+- **Questions to the person** (`AskUserQuestion`): the daemon can carry them,
+  and the tool is switched off until the chat view can show one. The switch
+  is the constant `ASK_USER_QUESTION_ENABLED` in
+  `crates/core/src/agents/chat/claude.rs`: while it is `false` the CLI is
+  started with `--disallowed-tools AskUserQuestion` and the agent asks in
+  plain text; set to `true`, the flag is left out. A question nobody can
+  answer would hang the turn, so turn it on together with the interface
+  that answers. Checked with Claude Code 2.1.352, from recorded runs: the
+  question arrives as a `can_use_tool` request for `AskUserQuestion` with
+  `input.questions` (`question`, `header`, `options` of `label` and
+  `description`, `multiSelect`) and `requires_user_interaction: true`. The
+  answer is `allow` with `updatedInput`: the same input plus `answers`, an
+  object from each question's text to the label, as a string, or to a list
+  of labels for a `multiSelect` question (the CLI then told the agent
+  `"Which toppings?"="ham,cheese"`). Dismissing answers `deny`. The daemon
+  shows the question as a `question` item and makes no `tool` item for the
+  call. Not tried with the real CLI: an answer in the person's own words,
+  and dismissing.
 - **Changing the model** was checked against Claude Code 2.1.352, without a
   turn (so nothing was asked of a model): after `initialize`, a `set_model`
   request with `"model": "sonnet"` was answered `success` with
@@ -902,7 +1018,10 @@ What a Claude Code chat does and does not do:
     shown. A start hook runs again each time the chat is carried on in a new
     process, so its message is shown once per chat;
   - a `system`/`compact_boundary` line: "The conversation was compacted to
-    make room."
+    make room: from 182,000 tokens to 9,400." (or "… compacted, as asked: …"
+    after `/compact`), from its `compact_metadata`: `trigger` (`manual` or
+    not), `pre_tokens` and `post_tokens`. Seen for `/compact`; the line of a
+    compaction the CLI starts by itself was not recorded.
 
   A tool call a hook refused is a `denied` tool item, as before. What a hook
   adds for the agent (`additionalContext`, plain output) is never shown.
@@ -935,15 +1054,66 @@ What a Claude Code chat does and does not do:
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
   suggestions.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
-- **Thinking is not in the transcript**: the CLI sent it empty.
-- **Usage**: `cost_usd` (dollars, cumulative) and `model` are all that is
-  exposed. Context-window percentage and plan-usage percentage are not: the
-  CLI prints token counts and rate-limit notices, but nothing here turns them
-  into those two numbers yet.
+- **Thinking is not in the transcript**: the CLI sent it empty. That it is
+  thinking is the session's `activity`: from the `content_block_start` of a
+  `thinking` block in the agent's own stream to the next block or stop, with
+  the count from the `system`/`thinking_tokens` lines (`estimated_tokens`)
+  the CLI prints meanwhile. Those lines do not say whose thinking they
+  count, so one outside such a block (a sub-agent's) is not read.
+- **Compacting** is `activity` too: from a `system`/`status` line with
+  `status: "compacting"` to the next `status` line that says otherwise
+  (recorded: `status: null, compact_result: "success"`). A `status` line
+  that only names the mode has no `status` field and changes nothing.
+- **Usage** (checked with Claude Code 2.1.352, from recorded runs):
+  - A `result` line has `total_cost_usd` (the session's total, also across
+    a resume), `num_turns`, `usage.output_tokens` and
+    `model_usage_since_last_result`, an object by model with `costUSD`: the
+    turn's cost is the sum of those. Without that object it is the
+    difference of two totals.
+  - After every `result` the daemon sends a `get_context_usage` control
+    request and reads `totalTokens`, `maxTokens` and `percentage` from the
+    answer (recorded: 21778, 400000, 5) into `context`. The window a
+    `result` line names for a model (`modelUsage.*.contextWindow`, 1000000
+    in the same run) is not the one in use, so it is not read.
+  - A `rate_limit_event` line has `rate_limit_info.unifiedWindows`, an
+    object by window (`seven_day`) with `utilization` (0 to 1), `resetsAt`
+    (seconds) and `status`. Those become `limits`. Nothing else of that
+    line, of the context answer or of a `get_usage` answer is read or kept:
+    they describe the account.
+- **A mode the app does not have**: a `permissionMode` that is none of
+  `auto`, `default`, `acceptEdits` and `plan` (`bypassPermissions`,
+  `dontAsk`) becomes the session's `other_mode`, cut to letters, digits, `_`
+  and `-`. Not seen from the real CLI in a recorded run: the app never asks
+  for such a mode.
+- **A request the app does not know**: any `control_request` other than
+  `can_use_tool` is answered with an error, so that the CLI does not wait,
+  and the person is told once per kind in a `warning` notice: "The agent
+  asked the app for something it cannot do here (`<subtype>`). The request
+  was refused."
 - **Sub-agents** are known by their type (`Explore`), the task description
   the agent gave them and the task itself (the `prompt` of the `Agent` call).
   What a sub-agent says is the `text` blocks of the `assistant` lines whose
   `parent_tool_use_id` is its call; its `stream_event` lines are not read.
+  Its task lines (recorded with Claude Code 2.1.352) are read by the
+  `tool_use_id` of its call: `system`/`task_started` (`is_backgrounded`),
+  `task_progress` (`description`: what it is doing; `usage` with
+  `total_tokens`, `tool_uses`, `duration_ms`) and `task_notification`
+  (`status`, `summary`: its final report, `usage`). `task_updated` says
+  nothing that is shown. The report also comes with the call's result, in
+  `tool_use_result.content` with `totalTokens`, `totalToolUseCount` and
+  `totalDurationMs`; the `tool_result` block has it wrapped in a note to
+  the agent, which is only read when there is no other. A sub-agent started
+  by a sub-agent is told by the `parent_tool_use_id` of the `assistant` line
+  that starts it: that was not recorded with the real CLI.
+  A command left in the background (`Bash` with `run_in_background`) is a
+  task too: `task_started` with `task_type: "local_bash"` and
+  `is_backgrounded: true`, a result at once with
+  `tool_use_result.backgroundTaskId`, and when it ends a `task_notification`
+  whose `summary` is one line ("Background command "…" completed (exit code
+  0)"). The `tool` item stays `running` from the first to the last. A
+  notification `status` of `completed` is `done`; `killed`, `stopped` or
+  `cancelled` is `stopped`; anything else `failed` (only `completed` was
+  recorded).
   A sub-agent sent to the background stays `running` until the CLI reports
   its end (`system`/`task_notification`), and so do its own calls. Recorded
   with Claude Code 2.1.352: the turn's `result` comes first; when the
