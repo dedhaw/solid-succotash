@@ -389,6 +389,19 @@ describe("Changes", () => {
     await waitFor(() => expect(changes.queryByText("logo.png")).not.toBeInTheDocument());
   });
 
+  it("asks again for a chat whose home is this worktree, however the path is spelled", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await changes.findByText("2 files changed");
+    routes["GET /api/changes"] = () => changesOf([file("app/page.tsx")]);
+    // Started elsewhere, working here; the daemon ends the path with a slash.
+    emit("agent_chat", "session", {
+      ...chat({ worktree: "/code/other", seq: 9 }),
+      home: "/code/app/",
+    });
+    expect(await changes.findByText("1 file changed")).toBeInTheDocument();
+  });
+
   it("says so when nothing changed", async () => {
     routes["GET /api/changes"] = () => changesOf([]);
     render(<EnvTray shown />);

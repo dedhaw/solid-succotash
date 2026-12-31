@@ -134,7 +134,9 @@ export function useStatusLine(worktree: string, context: StatusLineContext): Pil
       if (event.topic !== "agents") return;
       if (event.kind !== "started" && event.kind !== "finished") return;
       const payload = event.payload as { worktree?: unknown } | null;
-      if (payload?.worktree === worktree) request(true);
+      if (typeof payload?.worktree === "string" && samePath(payload.worktree, worktree)) {
+        request(true);
+      }
     });
 
     return () => {
@@ -164,3 +166,8 @@ export function useStatusLine(worktree: string, context: StatusLineContext): Pil
 }
 
 const EMPTY: Pill[] = [];
+
+/** A path without the slashes at its end; the root stays the root. */
+const trimSlash = (path: string) => (path.length > 1 ? path.replace(/[\\/]+$/, "") : path);
+/** The daemon and the window may spell one folder with and without a slash at the end. */
+const samePath = (a: string, b: string) => trimSlash(a) === trimSlash(b);

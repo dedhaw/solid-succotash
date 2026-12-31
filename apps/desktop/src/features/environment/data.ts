@@ -43,7 +43,21 @@ export function resetEnv(): void {
   useEnv.setState(EMPTY, true);
 }
 
-const samePath = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+/** A path without the slashes at its end; the root stays the root. */
+const trimSlash = (path: string) => (path.length > 1 ? path.replace(/[\\/]+$/, "") : path);
+const samePath = (a: string, b: string) => trimSlash(a) === trimSlash(b);
+
+/**
+ * True when an event's payload names the worktree: where an agent runs
+ * (`worktree`), a chat's home (`home`), or a worktree an agent just made
+ * (`path`).
+ */
+function names(payload: unknown, worktree: string): boolean {
+  const said = payload as { worktree?: unknown; home?: unknown; path?: unknown } | null;
+  return [said?.worktree, said?.home, said?.path].some(
+    (path) => typeof path === "string" && samePath(path, worktree),
+  );
+}
 
 let latestChanges = 0;
 
@@ -64,9 +78,16 @@ export async function refreshChanges(worktree: string): Promise<void> {
   }
 }
 
+let latestAgents = 0;
+
+/** Asks for the terminal agents again. Only the newest request's answer counts. */
 async function refreshAgents(): Promise<void> {
+  latestAgents += 1;
+  const mine = latestAgents;
   try {
-    useEnv.setState({ sessions: await fetchSessions() });
+    const sessions = await fetchSessions();
+    // An answer from before an agent started may arrive after the one that has it.
+    if (mine === latestAgents) useEnv.setState({ sessions });
   } catch {
     // No agents service.
   }
@@ -215,8 +236,7 @@ export function useEnvFeed(shown: boolean): void {
     schedule();
 
     const stopEvents = subscribe((event) => {
-      const payload = event.payload as { worktree?: unknown } | null;
-      const here = typeof payload?.worktree === "string" && samePath(payload.worktree, worktree);
+      const here = names(event.payload, worktree);
       if (
         (event.topic === "connection" && event.kind === "open") ||
         (event.topic === "worktrees" && event.kind === "changed") ||
