@@ -34,7 +34,8 @@ All paths are under `packages/ui/src/`.
 │       └─ .st-handles             split handles
 ├─ aside.sb-box#sidebar            ONE element: pill <-> tray        app/shell/Sidebar.tsx
 │   ├─ .sb-content                 <SidebarContents/>                features/sidebar
-│   └─ .sb-foot ×2                 Account, Settings (travel by transform)
+│   ├─ .sb-foot ×2                 Account, Settings (travel by transform)
+│   └─ button.up-pill              <VersionPill/>: the app's version, between the two; tray only   features/updates
 ├─ .env-region#tray > aside.env-tray   <EnvTray/>                    app/shell/EnvTray.tsx
 │       ├─ .env-tabs               tab row
 │       └─ .env-panel > .env-page  one per tab, each tab's Body       features/environment
@@ -842,6 +843,11 @@ staggered rise.
 The sidebar owner also owns `app/shell/Sidebar.tsx` + `app/shell/sidebar.css`
 (the morphing box and the two footer buttons) if the box itself must change.
 
+Between the two footer buttons the open tray shows the **version pill**
+(`features/updates/VersionPill.tsx`, `v0.0b`): the Mac app only, and never in
+the small pill, where it is `inert` and faded out. It opens Settings > Updates.
+See docs/features/updates-ui.md.
+
 ### Welcome: `features/welcome/` (owner: sidebar / welcome PR)
 
 `Welcome.tsx` (no props) + `welcome.css`. Always mounted in `.shell-welcome`;
@@ -1265,7 +1271,10 @@ the focus alone while someone is typing elsewhere.
 
 The shell also makes an "Open <title> settings" command for every settings
 section (`settings.open.<feature id>`); a section's `keywords` in its
-`FeatureDef` are added to that command's. Settings → Keyboard shortcuts
+`FeatureDef` are added to that command's. A section whose `FeatureDef` has
+`available` (Updates: the Mac app only) is listed, and has its command, only
+where that says so: Settings and the shell read the sections with
+`useFeaturesIn("settings")`, not `featuresIn`. Settings → Keyboard shortcuts
 (`features/shortcuts`, `area: "settings"`) lists every registered command
 with its keys, read live from the command registry: see
 docs/features/commands.md.

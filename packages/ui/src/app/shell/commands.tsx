@@ -1,6 +1,6 @@
 /** Commands that belong to the shell itself: the palette, the repository, workspaces, tabs, layouts, settings. */
 import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
-import { featuresIn } from "../../features/registry";
+import { useFeaturesIn } from "../../features/registry";
 import { tabKinds } from "../../features/tabKinds";
 import { canPickFolder } from "../../lib/native";
 import { COMMANDS_PREFIX, type Command, isMac, useCommandStore, useCommands } from "../commands";
@@ -39,7 +39,7 @@ function releaseFocus(): void {
 
 export function ShellCommands() {
   const tray = useTray();
-  const settings = featuresIn("settings");
+  const settings = useFeaturesIn("settings");
   const repo = useWorkspace((state) => state.repo);
   const repos = useWorkspace((state) => state.repos);
   const workspaces = useWorkspace((state) => state.workspaces);
