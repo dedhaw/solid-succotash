@@ -2,7 +2,7 @@
 // A stand-in for the `codex` CLI: what `codex app-server` says to a chat (as
 // crates/core/src/agents/chat/codex.rs recorded it from 0.179.0), and a program
 // that waits when it is started in a terminal. It asks no model, runs nothing
-// and touches no account. What it answers: conversation.mjs.
+// and touches no account; the file it is allowed to change it does change. What it answers: conversation.mjs.
 import { conversation, messages, out, waitInTerminal } from "./conversation.mjs";
 
 const args = process.argv.slice(2);
@@ -34,10 +34,9 @@ async function serve() {
     tell("item/completed", { item });
   }
 
-  /** Asks to run a command. Null when it is allowed, else the reason why not. */
-  async function run(line) {
-    const command = `/bin/zsh -lc '${line}'`;
-    const item = { type: "commandExecution", id: `exec-${++last}`, command, status: "inProgress" };
+  /** Asks to be allowed `what`. Null when it is, else the reason why not. */
+  async function ask(what, method, params) {
+    const item = { ...what, id: `exec-${++last}`, status: "inProgress" };
     tell("item/started", { item });
     const id = ++last;
     const mine = turn;
@@ -48,19 +47,14 @@ async function serve() {
     const none = () => new Promise((given) => setTimeout(given, 3_000, "it was denied"));
     const answered = new Promise((answer) => asked.set(id, answer));
     out({
-      method: "item/commandExecution/requestApproval",
+      method,
       id,
       params: {
-        kind: "command",
         threadId: chat.id,
         turnId: mine.id,
         itemId: item.id,
         startedAtMs: Date.now(),
-        environmentId: "local",
-        command,
-        cwd: process.cwd(),
-        commandActions: [{ type: "unknown", command: line }],
-        availableDecisions: ["accept", "cancel"],
+        ...params,
       },
     });
     const { result } = await answered;
@@ -68,6 +62,28 @@ async function serve() {
     const allowed = result?.decision === "accept";
     tell("item/completed", { item: { ...item, status: allowed ? "completed" : "declined" } });
     return allowed ? null : Promise.race([reason, none()]);
+  }
+
+  function run(line) {
+    const command = `/bin/zsh -lc '${line}'`;
+    return ask({ type: "commandExecution", command }, "item/commandExecution/requestApproval", {
+      kind: "command",
+      environmentId: "local",
+      command,
+      cwd: process.cwd(),
+      commandActions: [{ type: "unknown", command: line }],
+      availableDecisions: ["accept", "cancel"],
+    });
+  }
+
+  /** For files of one line. */
+  function change(path, old, now) {
+    const diff = `@@ -1 +1 @@\n-${old}+${now}`;
+    const changes = [{ path, kind: { type: "update", move_path: null }, diff }];
+    return ask({ type: "fileChange", changes }, "item/fileChange/requestApproval", {
+      reason: null,
+      grantRoot: null,
+    });
   }
 
   async function take(params) {
@@ -78,7 +94,7 @@ async function serve() {
     turn = mine;
     tell("turn/started", { turn: { id: mine.id, status: "inProgress" } });
     const text = params.input.map((part) => part.text ?? "").join("");
-    const answer = await chat.answer(text.trim(), { run, say, stopped });
+    const answer = await chat.answer(text.trim(), { run, change, say, stopped });
     // One that was stopped has had its end.
     if (turn !== mine) return;
     if (answer !== null) say(answer);

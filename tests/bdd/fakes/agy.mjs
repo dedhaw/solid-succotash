@@ -2,8 +2,8 @@
 // A stand-in for the `agy` CLI (Antigravity): what `agy acp` says to a chat,
 // which is the Agent Client Protocol (as crates/core/src/agents/chat/acp
 // recorded it from 1.6.7), and a program that waits when it is started in a
-// terminal. It asks no model, runs nothing and touches no account. What it
-// answers: conversation.mjs.
+// terminal. It asks no model, runs nothing and touches no account; the file it
+// is allowed to change it does change. What it answers: conversation.mjs.
 import { conversation, messages, out, waitInTerminal } from "./conversation.mjs";
 
 const args = process.argv.slice(2);
@@ -36,15 +36,9 @@ async function serve() {
     tell({ sessionUpdate: "agent_message_chunk", messageId: `msg-${++last}`, content });
   }
 
-  /** Asks to run a command. Null when it is allowed. */
-  async function run(command) {
-    const call = {
-      toolCallId: `call-${++last}`,
-      name: "run_command",
-      kind: "execute",
-      title: command,
-      rawInput: { CommandLine: command },
-    };
+  /** Asks to be allowed a call. Null when it is. */
+  async function ask(what) {
+    const call = { toolCallId: `call-${++last}`, ...what };
     tell({ sessionUpdate: "tool_call", status: "in_progress", ...call });
     const id = `ask-${++last}`;
     const answered = new Promise((answer) => asked.set(id, answer));
@@ -67,6 +61,23 @@ async function serve() {
     return allowed ? null : "it was denied";
   }
 
+  function run(command) {
+    const rawInput = { CommandLine: command };
+    return ask({ name: "run_command", kind: "execute", title: command, rawInput });
+  }
+
+  function change(path, old, now) {
+    const [Target, Replacement] = [old.trimEnd(), now.trimEnd()];
+    return ask({
+      name: "edit_file",
+      kind: "edit",
+      title: path,
+      locations: [{ path }],
+      rawInput: { Path: path, Target, Replacement },
+      content: [{ type: "diff", path, oldText: Target, newText: Replacement }],
+    });
+  }
+
   /** Answers a message. The answer to the request is the end of the turn. */
   async function take(id, { prompt }) {
     let cancelled = false;
@@ -77,7 +88,7 @@ async function serve() {
       };
     });
     const text = prompt.map((part) => part.text ?? "").join("");
-    const answer = await chat.answer(text.trim(), { run, say, stopped });
+    const answer = await chat.answer(text.trim(), { run, change, say, stopped });
     if (answer !== null && !cancelled) say(answer);
     stop = null;
     out({ jsonrpc, result: { stopReason: cancelled ? "cancelled" : "end_turn" }, id });

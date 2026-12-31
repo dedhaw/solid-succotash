@@ -161,7 +161,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 60-61, 71-73 | message-queue |
 | 62-66 | questions |
 | 67-70 | edits |
-| 49-50, 78-84 | harnesses |
+| 49-50, 78-89 | harnesses |
 
 ## A worked example
 

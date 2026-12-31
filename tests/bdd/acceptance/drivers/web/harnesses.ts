@@ -3,6 +3,7 @@ import { verbs as agentTabs } from "./agent-tabs.js";
 import { showTrayAgents } from "./agent-worktrees.js";
 import { verbs as approvals } from "./approvals.js";
 import { verbs as chat } from "./chat.js";
+import { verbs as edits } from "./edits.js";
 import { click, clickText, q, read, see } from "./page.js";
 import { SHELL, showTab, tabsOf, tabView } from "./shell.js";
 
@@ -132,6 +133,15 @@ export const verbs = {
     return { shown: true, knows: asked.answered, mine, agent: asked.agent };
   },
 
+  /** Has a CLI ask to change a file, and reads the change it shows. */
+  async askChange(
+    ctx: VerbContext,
+    body: { harness: string; message: string; file: string; old: string; new: string },
+  ): ReturnType<typeof edits.askChange> {
+    await pick(ctx, body.harness);
+    return edits.askChange(ctx, body);
+  },
+
   /** Gives a CLI work that ends only when it is stopped, and sees it begin. */
   async setToWork(
     ctx: VerbContext,
@@ -173,6 +183,7 @@ export const verbsMeta = {
   switchTo: { title: "Pick another agent CLI in the tab of a chat" },
   goBack: { title: "Go back to a chat from the Agents list" },
   goesOn: { title: "Go on with a conversation" },
+  askChange: { title: "Have an agent CLI ask to change a file" },
   setToWork: { title: "Set an agent CLI to work" },
   tell: { title: "Pick an agent CLI and send it a message" },
   tellToRun: { title: "Pick an agent CLI and tell it to run a command" },
