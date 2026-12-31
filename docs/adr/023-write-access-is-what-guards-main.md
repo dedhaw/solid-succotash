@@ -31,8 +31,8 @@ merges someone else's pull request, the merge is the approval.
 ## Consequences
 
 ### Positive
-- A finished pull request from the owner or their AI coworkers merges with
-  plain `gh pr merge <n> --merge` once CI is green.
+- A finished pull request from the owner or their AI coworkers merges by
+  itself when CI turns green, after `gh pr merge <n> --merge --auto`.
 - Nobody needs `--admin`, so nothing skips a rule.
 - One set of rules instead of two.
 
@@ -47,7 +47,8 @@ merges someone else's pull request, the merge is the approval.
   their own. Before it is, a review rule MUST come back, in a new ADR.
 - Changes to the rules MUST be made in `.github/` and applied with
   `make protect-main`, not by hand on GitHub.
-- `gh pr merge --admin` MUST NOT be used.
+- `gh pr merge --admin` MUST NOT be used. While the check is still running,
+  `gh pr merge` refuses and suggests it; the answer is `--auto`.
 
 ## Enforced by
 

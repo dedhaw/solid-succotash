@@ -279,8 +279,12 @@ with `make protect-main`. They hold for everyone, admins included:
   passes only when the Rust and UI jobs in `.github/workflows/ci.yml` pass.
 - Force pushes and deleting `main` are blocked.
 
-No review is needed: once the check is green, `gh pr merge <n> --merge` merges
-it. Only someone with write access can merge, and that is @dedhaw alone
-([ADR-023](adr/023-write-access-is-what-guards-main.md)).
+No review is needed. Only someone with write access can merge, and that is
+@dedhaw alone ([ADR-023](adr/023-write-access-is-what-guards-main.md)).
+
+Merge with `gh pr merge <n> --merge --auto`, right after opening the pull
+request. GitHub then merges it by itself when the check turns green. Without
+`--auto`, `gh` refuses while the check is still running and suggests `--admin`.
+Don't use `--admin`: nothing needs skipping, the pull request is only early.
 
 Run `make check` before opening a pull request; it is what CI runs.
