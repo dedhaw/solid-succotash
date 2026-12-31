@@ -998,9 +998,11 @@ on screen, with the `.st-handles` of its splits; the others are
 same rects, each with an empty `.st-strip` in place of its tab strip, so the
 views keep their size. Tab drags and split handles see the shown layer only.
 
-The strip (`.st-strip > .st-tabs[role=tablist]`) holds one `.st-hl` (the
-highlight that slides under the active tab and joins it to the body), the
-tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
+The strip (`.st-strip`) holds the row of tabs (`.st-tabs[role=tablist]`) and,
+right after it, the `+` (`.st-add`). With more tabs than fit the row scrolls;
+the `+` stays at the strip's end and never lies on a tab. The row holds one
+`.st-hl` (the highlight that slides under the active tab and joins it to the
+body), the tabs and the insertion marker (`.st-mark`):
 
 ```
 .st-tab[data-tab][data-kind]  (+ .st-active .st-first .st-dirty; data-leaving while it closes up)
