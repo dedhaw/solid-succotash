@@ -13,6 +13,7 @@ import { PlusIcon, XIcon } from "../../app/icons/ws";
 import { toast } from "../../app/overlays";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { AgentLogo } from "../agents/AgentLogo";
 import { stopTerminal } from "../agents/api";
 import { answerPermission, type PermissionDecision, stopChat } from "../agents/chat";
 import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
@@ -286,11 +287,12 @@ function AgentList() {
                       ? `${called}, ${STATUS_WORD[row.status].toLowerCase()}`
                       : called
                   }
-                  title={row.title ?? undefined}
+                  title={row.title ? `${row.title}, ${row.name}` : undefined}
                   aria-current={selected ? "true" : undefined}
                   onClick={() => workspace && showAgentTab(workspace.id, row)}
                 >
                   <span className="env-sdot" aria-hidden="true" />
+                  <AgentLogo name={row.name} />
                   {row.title ? (
                     <>
                       <span className="env-aname env-atitle">{row.title}</span>
