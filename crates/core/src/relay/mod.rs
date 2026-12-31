@@ -376,8 +376,8 @@ pub(crate) fn http_client(url: &str, http1_only: bool) -> Result<reqwest::Client
 }
 
 /// Makes sure the local daemon is reachable and rejects a request that has no
-/// token. Without that check, connecting a token-less daemon (the default for
-/// `workspaced` on loopback) would hand it to anyone who learned the URL.
+/// token. `workspaced` always has one, but an older version on loopback may not,
+/// and connecting that would hand it to anyone who learned the URL.
 async fn probe_local_daemon(local_url: &str) -> Result<()> {
     let client = http_client(local_url, false)?;
     let response = client

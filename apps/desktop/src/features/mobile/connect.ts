@@ -108,8 +108,8 @@ export async function checkDaemon(address: string, token?: string): Promise<Chec
       ok: false,
       reason: "unauthorized",
       message: token
-        ? "The daemon rejected that token. Use the one it was started with (--token or WORKSPACE_TOKEN)."
-        : "This daemon needs a token. Use the one it was started with (--token or WORKSPACE_TOKEN).",
+        ? "The daemon rejected that token. Use the one it shows when it starts, or the one set with --token or WORKSPACE_TOKEN."
+        : "This daemon needs a token. Use the one it shows when it starts, or the one set with --token or WORKSPACE_TOKEN.",
     };
   }
   return { ok: true, url, version: typeof body.version === "string" ? body.version : "" };

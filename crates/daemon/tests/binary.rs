@@ -249,6 +249,57 @@ fn a_port_in_use_and_an_unusable_data_directory_are_reported() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// Any web page can send requests to loopback, so the default there is not "no
+/// token" but one the program makes itself and keeps.
+#[test]
+fn without_a_token_on_loopback_it_makes_one_and_keeps_it() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    // An empty token is no token.
+    let start = |empty: bool| {
+        Daemon::start(home.path(), |command| {
+            command.arg("--data-dir").arg(&data);
+            if empty {
+                command.env("WORKSPACE_TOKEN", "");
+            }
+        })
+    };
+
+    let daemon = start(false);
+    let token = std::fs::read_to_string(data.join("daemon-token")).unwrap();
+    let token = token.trim();
+    assert_eq!(daemon.call("GET", "/api/terminal", "", "").0, 401);
+    assert_eq!(daemon.call("GET", "/api/terminal", token, "").0, 200);
+    let run = json!({
+        "cwd": home.path(), "program": "/bin/sh", "args": ["-c", "touch ran"],
+    });
+    let (status, _) = daemon.call("POST", "/api/terminal", "", &run.to_string());
+    assert_eq!(status, 401);
+    drop(daemon);
+
+    let daemon = start(true);
+    assert_eq!(daemon.call("GET", "/api/terminal", "", "").0, 401);
+    assert_eq!(daemon.call("GET", "/api/terminal", token, "").0, 200);
+    assert!(!home.path().join("ran").exists());
+}
+
+#[test]
+fn the_token_it_makes_is_not_written_to_a_log() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let log = std::fs::File::create(home.path().join("log")).unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.arg("--data-dir").arg(&data);
+        command.stdout(log.try_clone().unwrap());
+        command.stderr(log.try_clone().unwrap());
+    });
+    drop(daemon);
+    let token = std::fs::read_to_string(data.join("daemon-token")).unwrap();
+    let log = std::fs::read_to_string(home.path().join("log")).unwrap();
+    assert!(log.contains("daemon-token"), "{log}");
+    assert!(!log.contains(token.trim()), "{log}");
+}
+
 /// Every directory called `workspace` under `dir`.
 fn data_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
