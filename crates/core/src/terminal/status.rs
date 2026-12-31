@@ -7,8 +7,12 @@
 //! attached. Nothing here is worked out from silence or from the screen: an
 //! agent that reports nothing has no status.
 
+use std::time::{Duration, Instant};
+
 use base64::Engine;
 use workspace_protocol::agents::AgentState;
+
+use crate::unseen;
 
 /// Said to an agent that asks whether its reports are understood.
 pub(super) const ANSWER: &[u8] = b"\x1b]7501;?\x1b\\";
@@ -16,6 +20,57 @@ pub(super) const ANSWER: &[u8] = b"\x1b]7501;?\x1b\\";
 const SEQUENCE_MAX: usize = 8 * 1024;
 /// How much of an agent's own words is kept, in characters.
 const MESSAGE_MAX: usize = 300;
+
+/// Changes of one terminal are announced at most this often. Each one makes
+/// every client ask what changed.
+const TELL_EVERY: Duration = Duration::from_millis(250);
+/// The question is answered at most this often.
+const ANSWER_EVERY: Duration = Duration::from_secs(1);
+
+/// Keeps what a program sends from becoming a flood. Whatever writes to the
+/// terminal can report and ask, as fast as it prints: a file shown with `cat`
+/// is enough. The caller says what time it is.
+#[derive(Debug, Default)]
+pub(super) struct Pace {
+    told: Option<Instant>,
+    /// A change was held back: it is announced as soon as it may be.
+    owed: bool,
+    answered: Option<Instant>,
+}
+
+impl Pace {
+    /// The report changed. True: announce it now. Otherwise [`Pace::due`]
+    /// says when, so the last change is always announced.
+    pub(super) fn changed(&mut self, now: Instant) -> bool {
+        self.owed = true;
+        self.due(now)
+    }
+
+    /// Whether a change that was held back is to be announced now.
+    pub(super) fn due(&mut self, now: Instant) -> bool {
+        let tell = self.owed && over(self.told, TELL_EVERY, now);
+        if tell {
+            self.owed = false;
+            self.told = Some(now);
+        }
+        tell
+    }
+
+    /// The program asks whether it is understood. False: leave it. An answer
+    /// not read yet (`waits`) is answer enough, and the answer is the same
+    /// text as the question, so a program that prints what it reads asks again.
+    pub(super) fn answers(&mut self, now: Instant, waits: bool) -> bool {
+        let answer = !waits && over(self.answered, ANSWER_EVERY, now);
+        if answer {
+            self.answered = Some(now);
+        }
+        answer
+    }
+}
+
+fn over(last: Option<Instant>, every: Duration, now: Instant) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= every)
+}
 
 /// One thing an agent said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,23 +184,64 @@ fn parse(body: &str) -> Option<Said> {
     })
 }
 
-/// Base64 to one line of plain text.
+/// Base64 to one line of plain text, with nothing in it that does not show or
+/// that changes how the rest is read.
 fn words(encoded: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    let line: Vec<&str> = text
+    let line: Vec<String> = text
         .split(|c: char| c.is_whitespace() || c.is_control())
+        .map(seen)
         .filter(|word| !word.is_empty())
         .collect();
     let line: String = line.join(" ").chars().take(MESSAGE_MAX).collect();
     (!line.is_empty()).then_some(line)
 }
 
+/// `word` without the characters that hide something.
+fn seen(word: &str) -> String {
+    let mut word = word.to_string();
+    while let Some((at, _)) = unseen::find(&word) {
+        word.remove(at);
+    }
+    word
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_flood_of_changes_is_told_four_times_a_second_and_the_last_one_always() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        assert!(pace.changed(start), "the first one at once");
+        // One each millisecond, for a second.
+        let told = (1..1000)
+            .filter(|&at| pace.changed(start + MS * at) || pace.due(start + MS * at))
+            .count();
+        assert_eq!(told, 3);
+        // The last change was held back. It is told once, and only once.
+        assert!(!pace.due(start + MS * 999));
+        assert!(pace.due(start + MS * 1000));
+        assert!(!pace.due(start + MS * 5000));
+        // After a quiet time a change is told at once again.
+        assert!(pace.changed(start + MS * 5000));
+    }
+
+    #[test]
+    fn it_is_answered_once_a_second_and_not_while_an_answer_waits() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        assert!(pace.answers(start, false));
+        assert!(!pace.answers(start + MS * 999, false));
+        assert!(!pace.answers(start + MS * 1500, true));
+        assert!(pace.answers(start + MS * 1500, false));
+    }
 
     fn is(state: AgentState) -> Said {
         Said::Is {
@@ -281,5 +377,11 @@ mod tests {
         );
         assert_eq!(words(&encode(" \n")), None);
         assert_eq!(words("not base64!"), None);
+        // Turned around, invisible, a blank that is a letter, a space that is none.
+        assert_eq!(
+            words(&encode("run \u{202e}cod\u{200b}.exe \u{3164} rm\u{a0}x")).as_deref(),
+            Some("run cod.exe rm x")
+        );
+        assert_eq!(words(&encode("\u{202e}\u{2066}")), None);
     }
 }

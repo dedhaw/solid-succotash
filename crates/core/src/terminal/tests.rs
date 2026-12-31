@@ -1588,6 +1588,74 @@ async fn an_agent_is_answered_and_what_it_says_is_kept_until_it_ends() {
     assert_eq!(fx.service.report(&id), None, "nothing waits any more");
 }
 
+/// A script run as an agent.
+fn agent_script(cwd: PathBuf, script: &str) -> SpawnRequest {
+    SpawnRequest {
+        args: vec!["-c".into(), script.into()],
+        ..reporting_agent(cwd, true)
+    }
+}
+
+#[tokio::test]
+async fn a_flood_of_reports_makes_few_events_and_the_last_report_is_told() {
+    let mut fx = fixture();
+    let script = r#"
+        flood=$(i=0; while [ $i -lt 2000 ]; do
+            printf '\033]7501;state=blocked\033\\\033]7501;state=working\033\\'; i=$((i+1)); done)
+        printf '%s' "$flood"
+        printf '\033]7501;state=blocked:kind=question\033\\'
+        read -r line"#;
+    let cwd = PathBuf::from(fx.cwd());
+    let started = std::time::Instant::now();
+    let id = Spawner::spawn(&fx.service, agent_script(cwd, script))
+        .await
+        .unwrap();
+    let mut events = 0;
+    // Whoever reads the report at the last event has the last report.
+    loop {
+        fx.event("status", &id).await;
+        events += 1;
+        if fx.service.report(&id).is_some_and(|report| report.question) {
+            break;
+        }
+    }
+    let most = started.elapsed().as_millis() / 250 + 1;
+    assert!(events <= most, "{events} events, at most {most}");
+    fx.service.write(&id, b"\n").unwrap();
+    fx.event("exited", &id).await;
+}
+
+#[tokio::test]
+async fn an_agent_that_asks_all_the_time_is_answered_seldom() {
+    let fx = fixture();
+    // Asks 500 times, and only then reads what came back.
+    let script = r#"
+        stty raw -echo
+        i=0; while [ $i -lt 500 ]; do printf '\033]7501;?\033\\'; i=$((i+1)); done
+        printf 'asked '; sleep 0.3
+        stty min 0 time 5
+        printf 'got:%s:' "$(dd bs=8192 count=1 2>/dev/null | wc -c | tr -d ' ')"
+        sleep 30"#;
+    let started = std::time::Instant::now();
+    let id = Spawner::spawn(&fx.service, agent_script(PathBuf::from(fx.cwd()), script))
+        .await
+        .unwrap();
+    let mut attachment = fx.service.attach(&id).unwrap();
+    let seen = output_until(&mut attachment, |seen| {
+        seen.split("got:")
+            .nth(1)
+            .is_some_and(|got| got.contains(':'))
+    })
+    .await;
+    let got = seen.split("got:").nth(1).unwrap().split(':').next();
+    let bytes: u64 = got.unwrap().parse().unwrap();
+    let answers = bytes / super::status::ANSWER.len() as u64;
+    assert!(
+        (1..=started.elapsed().as_secs() + 1).contains(&answers),
+        "{answers} answers"
+    );
+}
+
 #[tokio::test]
 async fn a_program_that_is_no_agent_is_not_answered() {
     let fx = fixture();

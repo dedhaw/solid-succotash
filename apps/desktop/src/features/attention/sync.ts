@@ -15,6 +15,7 @@ import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { fetchProviders, fetchSessions } from "../agents/api";
 import { type ChatSession, reloadChats, watchChats } from "../agents/chat";
+import type { Session } from "../agents/types";
 import { getSettings } from "../notifications/api";
 import { announcesNatively, showNative } from "../notifications/native";
 import {
@@ -50,15 +51,25 @@ export function notificationFor(
   item: AttentionItem,
   names: Record<string, string>,
 ): { id: string; title: string; body: string } {
-  // An agent in a terminal says what it waits for in its own words.
+  // An agent in a terminal says what it waits for in its own words, and any
+  // program in there can say it. So it is shown as something said.
   const own = item.terminal && !item.question ? item.target : null;
-  const what = own ?? (item.target ? `${wants(item)} ${item.target}` : wants(item));
+  const what =
+    own !== null ? `says: ${own}` : item.target ? `${wants(item)} ${item.target}` : wants(item);
   const sentence = what.charAt(0).toUpperCase() + what.slice(1);
   return {
     id: `attention-${item.key}`,
     title: `${harnessName(item.provider, names)} needs you`,
     body: item.title ? `${item.title}\n${sentence}` : sentence,
   };
+}
+
+/** False when this window is not the one that speaks, or the person is looking at the agent. */
+function worthTelling(item: AttentionItem): boolean {
+  // The chat as the daemon last gave it; the item has what is needed if it is gone already.
+  const chat = useAttention.getState().chats.find((each) => each.id === item.sessionId);
+  const watched: Watched = chat ?? { id: item.sessionId, worktree: item.worktree, home: item.home };
+  return announcesNatively() && !isLookingAt(watched);
 }
 
 /**
@@ -69,10 +80,7 @@ export function notificationFor(
  * settings apply: "agents" off silences it, "sound" decides the sound.
  */
 async function announce(item: AttentionItem): Promise<void> {
-  // The chat as the daemon last gave it; the item has what is needed if it is gone already.
-  const chat = useAttention.getState().chats.find((each) => each.id === item.sessionId);
-  const watched: Watched = chat ?? { id: item.sessionId, worktree: item.worktree, home: item.home };
-  if (!announcesNatively() || isLookingAt(watched)) return;
+  if (!worthTelling(item)) return;
   let sound = true;
   try {
     const settings = await getSettings();
@@ -124,10 +132,66 @@ function newsOf(): { tell: (items: AttentionItem[]) => void; reset: () => void }
   };
 }
 
+/** A terminal agent is announced once it has waited this long. */
+export const WAIT_MS = 1000;
+/** After a notification about a terminal agent, the next one about it comes this much later. */
+export const QUIET_MS = 30_000;
+
+/**
+ * The same for agents in a terminal, but slower: what they say comes from
+ * whatever prints there, as often as it likes. One that still waits after
+ * `WAIT_MS` is announced, and at most once in `QUIET_MS`. Nothing is left out:
+ * what it waits for when that time is over is announced then.
+ */
+function terminalNewsOf(): { tell: (sessions: Session[]) => void; reset: () => void } {
+  let waiting: Map<string, AttentionItem> | null = null;
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** By session: the last request it was announced for (or looked at), and when a notification was shown. */
+  const told = new Map<string, string>();
+  const shown = new Map<string, number>();
+
+  const cancel = (id: string) => {
+    clearTimeout(timers.get(id));
+    timers.delete(id);
+  };
+  const speak = (id: string) => {
+    timers.delete(id);
+    const item = waiting?.get(id);
+    if (!item) return;
+    told.set(id, item.key);
+    if (!worthTelling(item)) return;
+    shown.set(id, Date.now());
+    void announce(item);
+  };
+  return {
+    tell: (sessions) => {
+      const first = waiting === null;
+      waiting = new Map(attentionItems([], sessions).map((item) => [item.sessionId, item]));
+      const there = new Set(sessions.map((session) => session.id));
+      for (const known of [told, shown]) {
+        for (const id of [...known.keys()]) if (!there.has(id)) known.delete(id);
+      }
+      for (const id of [...timers.keys()]) if (!waiting.has(id)) cancel(id);
+      for (const [id, { key }] of waiting) {
+        if (first) told.set(id, key);
+        if (told.get(id) === key || timers.has(id)) continue;
+        const quiet = (shown.get(id) ?? Number.NEGATIVE_INFINITY) + QUIET_MS - Date.now();
+        timers.set(id, setTimeout(speak, Math.max(WAIT_MS, quiet), id));
+      }
+    },
+    reset: () => {
+      for (const id of [...timers.keys()]) cancel(id);
+      waiting = null;
+      told.clear();
+      shown.clear();
+    },
+  };
+}
+
 /** Starts the watcher. Returns a function that stops it. */
 export function startAttentionSync(): () => void {
   const chatNews = newsOf();
-  const terminalNews = newsOf();
+  const terminalNews = terminalNewsOf();
 
   const onChange = (chats: ChatSession[]) => {
     useAttention.setState({ chats, loaded: true });
@@ -146,7 +210,7 @@ export function startAttentionSync(): () => void {
       if (mine !== asked || !Array.isArray(sessions)) return;
       useAttention.setState({ sessions });
       learnNames(sessions);
-      terminalNews.tell(attentionItems([], sessions));
+      terminalNews.tell(sessions);
     } catch {
       // No answer: what is known stands until the next event.
     }
@@ -172,6 +236,7 @@ export function startAttentionSync(): () => void {
   return () => {
     unwatch();
     stopSessions();
+    terminalNews.reset();
     asked += 1;
     stop();
   };
