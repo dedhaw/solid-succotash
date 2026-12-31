@@ -75,7 +75,8 @@ through a shell, to:
 macOS uses `-R` (reveal) rather than a plain `open` on purpose: an
 application bundle is a directory, and `open Some.app` would launch it.
 
-On phones and tablets both actions answer `not available on this platform`.
+The iPhone app has no such command: the UI only offers these on the computer the
+daemon runs in.
 
 ## Permissions, and why
 

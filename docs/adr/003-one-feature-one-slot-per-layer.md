@@ -65,3 +65,9 @@ None are recorded.
 - [Architecture](../architecture.md), "A feature is one slot in each layer"
 - [#1](https://github.com/dedhaw/solid-succotash/pull/1) the slots,
   [#32](https://github.com/dedhaw/solid-succotash/pull/32) tests picked by slot
+
+## Amendment (2026-12-31)
+
+The iPhone app has a project of its own
+([ADR-022](022-the-iphone-app-has-its-own-project.md)). A native slot that only a
+phone has is `apps/mobile/src-tauri/src/features/<feature>.rs`.

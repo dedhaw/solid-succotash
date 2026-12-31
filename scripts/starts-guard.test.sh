@@ -6,7 +6,8 @@ script=$(cd "$(dirname "$0")" && pwd)/starts-guard.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 src=$tmp/crates/core/src
-mkdir -p "$tmp/scripts" "$src/agents" "$tmp/crates/daemon/tests" "$tmp/apps/desktop/src-tauri/src"
+mkdir -p "$tmp/scripts" "$src/agents" "$tmp/crates/daemon/tests" "$tmp/apps/desktop/src-tauri/src" \
+  "$tmp/apps/mobile/src-tauri/src"
 cp "$script" "$tmp/scripts/"
 
 failures=0
@@ -34,6 +35,7 @@ expect fail "nor for its status" $new 'Command::new("git")' '    .status()'
 expect fail "nor a pipe of its own" $new 'let (reader, writer) = std::io::pipe()?;'
 expect fail "nor a terminal" $new 'pair.slave.spawn_command(command)?;'
 expect fail "nor in the desktop app" apps/desktop/src-tauri/src/new.rs 'command.spawn()?;'
+expect fail "nor in the iPhone app" apps/mobile/src-tauri/src/new.rs 'command.spawn()?;'
 expect pass "another status is no program's" $new 'let status = response.status();'
 expect pass "inside process::start it says so" $new 'command.spawn()?; // inside process::start'
 expect pass "a comment starts nothing" $new '// not command.spawn()'

@@ -1,0 +1,29 @@
+[package]
+name = "workspace-mobile"
+description = "The Workspace iPhone app's shell (Tauri)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "workspace_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+# No workspace-core and no workspace-daemon: a phone runs no daemon (ADR-005).
+# `the_phone_app_has_no_daemon` in src/lib.rs keeps it so.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+
+# Daemon tokens in the Keychain (features/secrets.rs).
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"
+# The camera, for features/scan.rs. Its commands are not given to the UI.
+tauri-plugin-barcode-scanner = "2"

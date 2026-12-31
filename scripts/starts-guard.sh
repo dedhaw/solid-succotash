@@ -37,7 +37,7 @@ known='
 
 # One line for each function, and for each start: `<fn|start> <file> <function>
 # <line>: <text>`.
-found=$(find crates apps/desktop/src-tauri -name target -prune -o -name '*.rs' -print |
+found=$(find crates apps/*/src-tauri -name target -prune -o -name '*.rs' -print |
   { grep -vE '/tests/|/tests\.rs$|_tests\.rs$|^crates/core/src/process\.rs$' || true; } | sort |
   while IFS= read -r file; do
     awk '

@@ -106,6 +106,12 @@ expect "config wins over a source file" \
 expect "the Mac shell only needs the Mac job" \
   "none||none|true" apps/desktop/src-tauri/src/lib.rs
 
+expect "and so does the iPhone app's" \
+  "none||none|true" apps/mobile/src-tauri/src/lib.rs
+
+expect "the iPhone app's own UI files run the UI job" \
+  "none||all|false" apps/mobile/src/main.tsx
+
 expect "a feature across Rust and UI runs both sides" \
   "features|search|related|false" \
   crates/core/src/search/mod.rs apps/desktop/src/features/search/Panel.tsx
