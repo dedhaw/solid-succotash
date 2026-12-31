@@ -1,18 +1,14 @@
 import { Plus, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Command, isMac, useCommands } from "../../app/commands";
 import { useIsFront, useShell } from "../../app/store";
 import { DaemonError, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { createTerminal, listTerminals, removeTerminal } from "./api";
+import { TerminalEmbed } from "./TerminalEmbed";
 import type { FocusTerminalDetail, TerminalInfo } from "./types";
 import "./terminal.css";
 import { Loader } from "../../app/ui/Loader";
-
-// Loaded on first use: xterm.js is large, and only needed once a terminal exists.
-const TerminalView = lazy(() =>
-  import("./TerminalView").then((module) => ({ default: module.TerminalView })),
-);
 
 function describe(error: unknown): string {
   if (error instanceof DaemonError) return error.message;
@@ -363,15 +359,13 @@ export function TerminalPanel() {
             aria-labelledby={`terminal-tab-${terminal.id}`}
             hidden={terminal.id !== current?.id}
           >
-            <Suspense fallback={null}>
-              <TerminalView
-                id={terminal.id}
-                title={terminal.title}
-                active={terminal.id === current?.id}
-                shell={terminal.shell === true}
-                onDisconnect={refresh}
-              />
-            </Suspense>
+            <TerminalEmbed
+              id={terminal.id}
+              title={terminal.title}
+              active={terminal.id === current?.id}
+              shell={terminal.shell === true}
+              onDisconnect={refresh}
+            />
           </div>
         ))}
       </div>
