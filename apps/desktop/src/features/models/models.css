@@ -226,6 +226,34 @@
   gap: var(--space-2);
 }
 
+/* In a text bar, beside its other icon buttons. */
+.models-voice-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+}
+
+.models-voice-icon:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.models-voice-icon:disabled {
+  color: var(--text-faint);
+}
+
+.models-voice-icon.models-voice-recording {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  animation: ws-pulse 1.6s ease-in-out infinite;
+}
+
 .models-voice-recording {
   border-color: var(--danger);
   color: var(--danger);

@@ -16,7 +16,18 @@ export interface VoiceInputProps {
   /** Button text while idle. */
   label?: string;
   className?: string;
+  /** Pointing at the idle button says this. */
+  title?: string;
+  /** Only an icon, for a text bar. Problems are then said by `onError` alone. */
+  compact?: boolean;
+  /** Asked at each press, before the microphone is touched. False: nothing is recorded. */
+  before?: () => Promise<boolean>;
+  /** False: the button is off the screen. A recording that runs is ended and transcribed. */
+  shown?: boolean;
 }
+
+/** A recording ends by itself after this long: the daemon takes 25 MiB, about 13 minutes. */
+export const MAX_RECORDING_MS = 10 * 60_000;
 
 type Phase = "idle" | "starting" | "recording" | "transcribing";
 
@@ -55,6 +66,10 @@ export function VoiceInput({
   disabled,
   label = "Dictate",
   className,
+  title,
+  compact = false,
+  before,
+  shown = true,
 }: VoiceInputProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [problem, setProblem] = useState<string | null>(null);
@@ -63,10 +78,12 @@ export function VoiceInput({
   const mounted = useRef(true);
   // The latest callbacks, so a recording started before a re-render still
   // reports to the current ones.
-  const callbacks = useRef({ onText, onError, language });
-  callbacks.current = { onText, onError, language };
+  const callbacks = useRef({ onText, onError, language, shown });
+  callbacks.current = { onText, onError, language, shown };
+  const limit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const releaseMicrophone = useCallback(() => {
+    clearTimeout(limit.current);
     for (const track of stream.current?.getTracks() ?? []) track.stop();
     stream.current = null;
     recorder.current = null;
@@ -110,9 +127,19 @@ export function VoiceInput({
     }
     setPhase("starting");
     try {
+      if (before && !(await before())) {
+        if (mounted.current) setPhase("idle");
+        return;
+      }
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    try {
       const media = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!mounted.current) {
+      if (!mounted.current || !callbacks.current.shown) {
         for (const track of media.getTracks()) track.stop();
+        if (mounted.current) setPhase("idle");
         return;
       }
       stream.current = media;
@@ -147,17 +174,25 @@ export function VoiceInput({
         }
       };
       active.start();
+      limit.current = setTimeout(() => {
+        if (active.state !== "inactive") active.stop();
+      }, MAX_RECORDING_MS);
       setPhase("recording");
     } catch (error) {
       releaseMicrophone();
       fail(error);
     }
-  }, [fail, report, releaseMicrophone]);
+  }, [before, fail, report, releaseMicrophone]);
 
   const stop = useCallback(() => {
     const active = recorder.current;
     if (active && active.state !== "inactive") active.stop();
   }, []);
+
+  // Nobody records from a button that cannot be seen.
+  useEffect(() => {
+    if (!shown) stop();
+  }, [shown, stop]);
 
   const recording = phase === "recording";
   const busy = phase === "starting" || phase === "transcribing";
@@ -172,8 +207,10 @@ export function VoiceInput({
     <span className={`models-voice${className ? ` ${className}` : ""}`}>
       <button
         type="button"
-        className={`models-button${recording ? " models-voice-recording" : ""}`}
+        className={`${compact ? "models-voice-icon" : "models-button"}${recording ? " models-voice-recording" : ""}`}
         aria-pressed={recording}
+        aria-label={compact ? text : undefined}
+        title={recording ? "Stop and turn it into text" : title}
         disabled={disabled || busy}
         onClick={recording ? stop : start}
       >
@@ -184,9 +221,9 @@ export function VoiceInput({
         ) : (
           <Mic size={13} aria-hidden="true" />
         )}
-        {text}
+        {compact ? null : text}
       </button>
-      {problem ? (
+      {problem && !compact ? (
         <span role="alert" className="models-error">
           {problem}
         </span>

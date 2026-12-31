@@ -39,6 +39,7 @@ import {
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { rankPaths } from "../editor/quickOpen";
+import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import { AgentLogo } from "./AgentLogo";
@@ -102,7 +103,14 @@ import {
   slashCommands,
   slashQuery,
 } from "./commands";
-import { asTyped, inputHistory, menuRoom, shellCommand, showsThinking } from "./composer";
+import {
+  asTyped,
+  inputHistory,
+  menuRoom,
+  shellCommand,
+  showsThinking,
+  withSpoken,
+} from "./composer";
 import {
   draftKey,
   draftOf,
@@ -1947,6 +1955,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
+  /** Dictated words go in where the caret is. They are not sent. */
+  const onSpoken = (spoken: string) => {
+    const current = draftOf(key).text;
+    const { selectionStart, selectionEnd } = input.current ?? {};
+    const start = selectionStart ?? current.length;
+    const next = withSpoken(current, start, selectionEnd ?? start, spoken);
+    caret.current = next.caret;
+    setText(next.text);
+    setRecall(null);
+    focusInput();
+  };
+
   const removePicture = (index: number) => {
     editDraft(key, (draft) => ({
       ...draft,
@@ -2446,6 +2466,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             >
               <Paperclip size={15} aria-hidden="true" />
             </button>
+            <Dictation
+              onText={onSpoken}
+              onError={setError}
+              disabled={worktree === null}
+              shown={visible}
+            />
             {turn && shell === null ? (
               <button
                 type="button"
