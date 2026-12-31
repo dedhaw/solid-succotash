@@ -21,7 +21,7 @@ All paths are under `apps/desktop/src/`.
 .shell  [data-repo=open|none] [data-welcome=shown|hidden]
         [data-sidebar=open|pill] [data-tray=shown|hidden] [data-drawer=open|closed]
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
-│   ├─ .tb-left                    drawer button (narrow screens)
+│   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
 │   └─ .tb-right                   daemon status, <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
@@ -240,11 +240,24 @@ under it.
 
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
-keeps the daemon status dot; the bar gets `.tb-has-repo` while a repository is
-open. Now: the switcher lists `repos`, has "Open a repository…" (or a path
-field where there is no folder dialog) and "Close repository", and shows
-`/ branch` while the sidebar is closed; the bell shows the `attention` count
-only. There is no layout menu (the design dropped it).
+holds the sidebar toggle (left, after the window buttons; not on narrow
+screens, which have the drawer button) and the daemon status dot. The bar gets
+`.tb-has-repo` while a repository is open; anything with `.tb-repo-only` (the
+toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
+`inert` without a repository.
+
+The centre always holds both the "Workspace" label and the switcher (the
+hidden one `aria-hidden`, the switcher also `inert`), so they cross-slide. The
+switcher keeps the last repository's name while it fades out. Its menu
+(`role="menu"`, "Repositories") lists `repos` with the open one checked, then
+"Open a repository…" (the system folder dialog; where there is none, a path
+field, which Mod+O focuses) and "Close repository". Arrow keys, Home and End
+move through it, Escape and Tab close it and hand focus back to the switcher;
+it stays mounted for `MENU_LEAVE_MS` after closing (`.tb-closing`) to animate
+out. `/ branch` (`.tb-branch`, `.tb-on` while the sidebar is closed) is always
+in the DOM; a branch change while it shows fades the old name out and the new
+one in (`.tb-swap`). The bell shows the `attention` count only. There is no
+layout menu (the design dropped it).
 
 ### Environment tray: `features/environment/` (owner: environment PR; one file per tab)
 
@@ -276,13 +289,22 @@ presets.
 
 ```ts
 import { toast, confirm } from "../../app/overlays";
-toast("Opened ~/code/app in Finder");
+const id = toast("Opened ~/code/app in Finder", { duration? });   // ms, default TOAST_MS
 const ok = await confirm({ title, body?, confirmLabel?, cancelLabel?, danger? }); // Promise<boolean>
 ```
 
-`<Overlays />` is mounted by the shell (`.ov-*` in `overlays.css`). One
-confirm at a time; Escape, Cancel, a click on the scrim or a second
-`confirm()` resolve the first as `false`.
+`<Overlays />` is mounted by the shell (`.ov-*` in `overlays.css`).
+
+Toasts stack at the bottom, oldest on top, at most `MAX_TOASTS` (a newer one
+pushes the oldest out). A toast goes after its duration or when clicked
+(`dismissToast(id)`): it is marked `leaving`, collapses for `TOAST_LEAVE_MS`,
+then leaves the store.
+
+One confirm at a time; Escape, Cancel, a press on the scrim or a second
+`confirm()` resolve the first as `false`. The dialog stays in the DOM (`inert`
+and `aria-hidden` while closed, `.ov-open` while open) so it animates both
+ways. Focus starts on the confirm button, or on Cancel when `danger`; Tab
+stays inside; focus returns to where it was on close.
 
 ### Menus
 
@@ -295,8 +317,8 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 |---|---|---|---|---|
 | `core.js`, `base.css` | `ws-` | `app/workspace/*`, `app/tokens.css`, `app/shell.css`, `app/App.tsx` | Reduced-motion rule; `ws-*` keyframes | — (no agent simulation: real data) |
 | `sidebar.*` | `sb-` | `app/shell/Sidebar.tsx`, `app/shell/sidebar.css`, `features/sidebar/*`, `features/welcome/*` (`wl-`) | Pill ⇄ tray grow; footer buttons travel; rows rise in staggered; welcome fades/scales out; status dot pulse | Sliding selection highlight (`.sb-hl`); row enter/leave collapse; hover actions (Reveal, Close) |
-| `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label/switcher and `/ branch` fade in; menus pop | Label ⇄ switcher cross-slide; menus kept in the DOM to animate out; branch name swap; bell shake, badge pop; attention popover |
-| toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast and modal enter | Toast/modal leave |
+| `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label ⇄ switcher cross-slide; repo-only controls fade/slide in; `/ branch` slides in and out; branch name swap; repository menu opens and closes | Bell shake, badge pop; attention popover |
+| toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast enter and collapse out; modal and scrim in and out | — |
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
