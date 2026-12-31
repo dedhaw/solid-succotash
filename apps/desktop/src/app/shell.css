@@ -312,6 +312,18 @@ input:focus-visible {
   overflow: auto;
 }
 
+/* A settings page has no margin of its own: `.settings-body` gives it one in
+   Settings, this in a window of its own. The agents list is such a page too. */
+.single-page,
+.single > .agents {
+  padding: var(--space-5);
+}
+
+.single.widget > .single-page,
+.single.widget > .agents {
+  padding: var(--space-3);
+}
+
 .single.widget {
   background: var(--bg-raised);
 }
