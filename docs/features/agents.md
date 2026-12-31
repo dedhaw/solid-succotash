@@ -1682,6 +1682,9 @@ handling are shared and need no change.
 
 ## Built-in providers
 
+What was seen to work with each CLI, and what not:
+[agent-cli-matrix.md](agent-cli-matrix.md).
+
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
 | `claude` | `claude` | `claude -- <prompt>` | `claude --continue` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
