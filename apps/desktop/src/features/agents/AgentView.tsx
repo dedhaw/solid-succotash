@@ -49,6 +49,7 @@ import {
   freshKey,
   harnessFor,
   lastMode,
+  lastModeIsFor,
   lastShownIn,
   modelFor,
   noteShown,
@@ -670,24 +671,29 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const sessionMode = session?.mode ?? undefined;
   /**
    * An agent without the app's usual mode takes none that was picked for
-   * another: each chat starts in its first mode, the one that asks.
+   * another chat: each starts in the mode that asks. So does one of which
+   * nothing is known yet, unless the mode was picked for it.
    */
-  const startsAsking = !modes.includes(DEFAULT_CHAT_MODE);
-  const modeOf = `${providerId} ${chatId ?? ""}`;
+  const startsAsking = provider ? !modes.includes(DEFAULT_CHAT_MODE) : !lastModeIsFor(providerId);
+  // A chat that has ended for good: what is sent now starts another one.
+  const modeOf = `${providerId} ${chatId ?? ""} ${session && !live ? "next" : ""}`;
   const [ownMode, setOwnMode] = useState<{ of: string; mode: ChatMode } | null>(null);
-  const setMode = (next: ChatMode) =>
-    startsAsking ? setOwnMode({ of: modeOf, mode: next }) : setSharedMode(next);
+  const setMode = (next: ChatMode) => {
+    if (startsAsking || !provider) setOwnMode({ of: modeOf, mode: next });
+    if (!startsAsking || !provider) setSharedMode(next);
+  };
+  const chatsMode = live ? sessionMode : undefined;
   const mode = !startsAsking
     ? sharedMode
-    : modeAmong((ownMode?.of === modeOf ? ownMode.mode : sessionMode) ?? "ask", modes);
+    : modeAmong((ownMode?.of === modeOf ? ownMode.mode : chatsMode) ?? "ask", modes);
   /** Mode changes of this tab the daemon has not answered yet. */
   const modeChanges = useRef(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another chat in the same mode says it again
   useEffect(() => {
     // Not while a change of this tab is on its way: the daemon still says the
     // mode before it, and a second press would start from that one.
-    if (sessionMode && modeChanges.current === 0) setMode(sessionMode);
-  }, [sessionMode, chatId]);
+    if (sessionMode && modeChanges.current === 0 && (live || !startsAsking)) setMode(sessionMode);
+  }, [sessionMode, chatId, startsAsking]);
   /** Said before the first message too: the provider knows it then. */
   const neverAsks = chatMode && (session ? session.never_asks : provider?.never_asks) === true;
   // A running chat without a mode: its provider has none, or the daemon is older.
@@ -707,7 +713,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const pickMode = (next: ChatMode) => {
     if (!hasModes) return;
     setMode(next);
-    if (!startsAsking) rememberMode(next);
+    if (provider && !startsAsking) rememberMode(next, providerId);
     if (!session || !live) return;
     setError(null);
     setLeftMode(reportedMode);

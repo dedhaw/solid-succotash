@@ -2428,7 +2428,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`POST /mode`); while that request is on its way the daemon's older word
   does not take a second press back. The mode picked last
   (`localStorage["agents.mode"]`) is the mode of the next empty chat, but for an agent
-  without Auto, whose chats all start in Ask. While
+  without Auto, whose chats all start in Ask. Before the list of agents has
+  come, it counts only for the agent it was picked for
+  (`localStorage["agents.modeOf"]`), and any other starts in Ask. While
   the agent is in a mode the app does not have (`other_mode`), the pill says
   the agent's own word for it, and a press goes back to the last of the
   app's modes.

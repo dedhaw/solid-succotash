@@ -1340,6 +1340,43 @@ describe("the mode", () => {
     expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { mode: "ask" } });
   });
 
+  it.each([
+    ["codex", "claude", "ask"],
+    ["codex", null, "ask"],
+    ["claude", "claude", "accept_edits"],
+  ])("before %s is known, picked for %s: starts in %s", async (harness, pickedFor, expected) => {
+    const user = userEvent.setup();
+    localStorage.setItem("agents.harness", harness);
+    localStorage.setItem("agents.mode", "accept_edits");
+    if (pickedFor) localStorage.setItem("agents.modeOf", pickedFor);
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
+      path === "/api/agents/providers" || path.startsWith("/api/agents/models")
+        ? new Promise(() => {})
+        : route(path, options),
+    );
+    await show();
+    await user.type(box(), "Fix it{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: harness, mode: expected },
+    });
+  });
+
+  it("starts at Ask again after a chat without Auto that has ended for good", async () => {
+    const user = userEvent.setup();
+    const chat_modes = ["ask", "accept_edits", "plan"];
+    const usable = { ...codex, auth: "signed_in", chat: true, modes: true, chat_modes } as Provider;
+    daemon.providers = [claude, usable];
+    const ended = { status: "failed", running: false, mode: "accept_edits" } as const;
+    hold({ session: chat({ provider: "codex", ...ended, seq: 8 }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: Ask"));
+    await user.type(box(), "Try again{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { mode: "ask" } });
+  });
+
   it("gives way to a note before the first message when the harness never asks", async () => {
     const user = userEvent.setup();
     const usable = { ...codex, auth: "signed_in", chat: true, never_asks: true } as Provider;
