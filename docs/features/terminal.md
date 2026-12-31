@@ -72,7 +72,8 @@ and `newTerminalTab(paneId?)` for a new shell in a new tab.
     <div style={{ height: 300 }}><TerminalEmbed id={terminalId} title="codex" active={focused} /></div>
 
 `TerminalEmbed` is one daemon terminal by id (`TerminalView` behind a lazy
-import, so xterm.js loads only when one is drawn). It fills its parent.
+import, so xterm.js loads only when one is drawn; if that fails it offers to try
+again, see `docs/ui-shell.md`). It fills its parent.
 
 | Prop | Meaning |
 |---|---|
