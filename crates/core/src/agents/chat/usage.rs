@@ -65,7 +65,8 @@ impl Housekeeper {
             let mut ended = self.entries();
             ended.retain(|entry| {
                 let mut state = entry.state.lock().unwrap();
-                state.session.provider == *id && std::mem::take(&mut state.turn_ended)
+                state.session.provider == *id
+                    && (state.turn_ended.take()).is_some_and(|error| adapter.limits_after(&error))
             });
             if ended.is_empty() {
                 continue;
