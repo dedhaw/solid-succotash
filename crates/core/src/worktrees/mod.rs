@@ -331,7 +331,7 @@ impl Service {
 
     /// Adds a worktree and returns it.
     pub async fn create(&self, request: CreateWorktree) -> Result<Worktree> {
-        let repo = self.repo(&request.repo)?;
+        let repo = self.up_to_date(self.repo(&request.repo)?).await?;
         let root = Path::new(&repo.path);
 
         let branch = request.branch.trim();
@@ -493,6 +493,24 @@ impl Service {
             .find(|entry| same_path(&entry.path, &wanted))
             .map(|entry| PathBuf::from(entry.path))
             .ok_or_else(not_ours)
+    }
+
+    /// The entry that stands for `repo` once its path is brought up to date:
+    /// the other one when it turns out to be a second entry for a repository.
+    /// One git cannot list is returned as it is.
+    async fn up_to_date(&self, repo: Repo) -> Result<Repo> {
+        let Ok(entries) = list_entries(Path::new(&repo.path)).await else {
+            return Ok(repo);
+        };
+        self.inner
+            .resolved(&repo, &entries)
+            .or_else(|| {
+                let main = entries.first()?;
+                self.repos()
+                    .into_iter()
+                    .find(|known| known.path == main.path)
+            })
+            .ok_or_else(|| unknown_repo(&repo.id))
     }
 
     fn repo(&self, id: &str) -> Result<Repo> {

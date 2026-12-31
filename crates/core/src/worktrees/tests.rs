@@ -2410,6 +2410,28 @@ async fn asking_for_a_dropped_entry_by_id_says_it_is_unknown() {
     assert_eq!(fx.service.worktrees(&new.id).await.unwrap().len(), 1);
 }
 
+/// The entry is only found to be the other repository once git is asked. That
+/// must happen before the worktree is made, or it is made and then reported
+/// as a failure.
+#[tokio::test]
+async fn a_worktree_made_through_an_entry_that_is_dropped_belongs_to_the_one_that_stays() {
+    let fx = manual();
+    let (old, new) = registered_twice(&fx).await;
+    let mut events = fx.ctx.events.subscribe();
+
+    let made = fx.service.create(create(&old, "feature")).await.unwrap();
+
+    assert_eq!(made.repo, new.id);
+    assert_eq!(made.branch.as_deref(), Some("feature"));
+    assert!(made.shown);
+    let created = next_of(&mut events, "created").await;
+    assert_eq!(created.payload["repo_id"], json!(new.id));
+    assert_eq!(created.payload["path"], json!(made.path));
+    assert_eq!(created.payload["origin"], "app");
+    assert_eq!(fx.service.repos(), vec![new.clone()]);
+    assert_eq!(fx.service.worktrees(&new.id).await.unwrap()[1], made);
+}
+
 #[tokio::test]
 async fn adding_a_repository_that_has_two_entries_returns_the_one_that_stays() {
     let fx = manual();
