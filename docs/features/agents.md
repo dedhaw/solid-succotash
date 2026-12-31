@@ -1721,8 +1721,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   what it knows of Claude Code's status line input (`statusExtra`,
   `usage.ts`): `cost`, `context_window` (from the session's `context`: how
   full it was when the last turn ended) and `rate_limits` (from `limits`).
-  The pills are what the user's own status line command prints, so the
-  context shows only when there is such a command and it prints it.
+  The pills are what the user's own status line command prints.
+- **Context** (`ContextNote.tsx`): needs no status line command. Once the
+  context window is 60% full, a quiet "Context 72% full" stands beside the
+  mode switch, with the token counts in its tooltip.
 - **Limits** (`LimitNote.tsx`): when an entry of the session's `limits` has a
   `status` other than `allowed`, a quiet line beside the mode switch says
   which and when it starts over: "5-hour limit 92% used, resets 3:40 PM", or
