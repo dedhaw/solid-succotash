@@ -1,5 +1,17 @@
-/* A workflow's view (Workflow.tsx), and the lines of agents (sw-) in it.
+/* What the agent has at work (SwarmPanel.tsx) and a workflow's view (Workflow.tsx).
    Prefixes sw- and wf-. Motion is cut by the rule in app/shell.css. */
+.sw {
+  margin: 0 0 8px;
+  overflow: hidden;
+  container-type: inline-size;
+  border-radius: 12px;
+  background: var(--ag-bar);
+  color: var(--text-muted);
+  font: 12px var(--font-ui);
+  animation: ws-rise var(--med) var(--ease);
+}
+
+.sw-head,
 .sw-row {
   display: flex;
   align-items: center;
@@ -13,6 +25,34 @@
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.sw-head {
+  height: 32px;
+  padding: 0 12px;
+}
+
+.sw-title {
+  flex: none;
+  color: var(--text);
+}
+
+.sw-counts {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sw-chev {
+  flex: none;
+  opacity: 0.7;
+  transform: rotate(-90deg);
+  transition: transform var(--fast) ease;
+}
+
+.sw-head[aria-expanded="true"] .sw-chev {
+  transform: none;
 }
 
 .sw-dot {
@@ -45,12 +85,39 @@
   background: var(--danger);
 }
 
+.sw-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--med) var(--ease);
+}
+
+.sw-fold[data-open] {
+  grid-template-rows: 1fr;
+}
+
+/* However many there are, the chat keeps most of the pane. */
+.sw-list {
+  min-height: 0;
+  max-height: min(232px, 30vh);
+  margin: 0;
+  padding: 0 6px;
+  overflow: hidden auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.sw-list > li:last-child {
+  padding-bottom: 6px;
+}
+
 .sw-row {
   height: 26px;
   padding: 0 6px;
   border-radius: 6px;
 }
 
+.sw-head:focus-visible,
 .sw-row:focus-visible {
   outline: 1px solid var(--border-strong);
   outline-offset: -1px;

@@ -33,6 +33,7 @@ Pass a fresh array every render, so `run` sees current props and state.
 | `shortcut` | Optional. `Mod+Shift+N`, or a list when several keys run it (the palette shows the first). `Mod` is Command on a Mac, Control elsewhere; `Ctrl` is the Control key itself on every platform. Must include `Mod` or `Ctrl`. |
 | `keywords` | Optional extra words for the palette search. |
 | `enabled` | `false` hides the command and turns its shortcut off. |
+| `over` | Optional. Covers its shortcut still works over: `"settings"`, `"palette"`. See "Shortcuts". |
 
 ## Palette modes
 
@@ -78,17 +79,35 @@ text search (search, [search.md](search.md)), `:` go to line (editor).
 ## Shortcuts
 
 Shortcuts are matched in a capture-phase `keydown` listener, so they work while
-a terminal or editor has the focus. The exception is a shortcut written with
-`Ctrl` and no `Mod` (`Ctrl+N`, `Ctrl+Tab`): a terminal that has the focus keeps
-it, because Control keys there belong to the shell and the agent CLIs. The other exception is text that lists
-shortcuts in a `data-own-keys` attribute (`leftToText`): rendered markdown
-keeps `Mod+B`, `Mod+I`, `Mod+E` and `Mod+Shift+X` for its formatting while it
-has the focus. Two commands may share a shortcut only if
-at most one is enabled at a time: "close the active tab" is registered by
+a terminal or editor has the focus. Two things keep keys for themselves.
+
+**A terminal** that has the focus keeps Control keys, because they belong to
+the shell and the agent CLIs (`leftToTerminal`):
+
+- everywhere, a shortcut written with `Ctrl` and no `Mod` (`Ctrl+N`, `Ctrl+Tab`);
+- outside a Mac, where `Mod` is Control, also every `Mod` shortcut without
+  Shift or Alt: `Mod+K`, `Mod+B`, `Mod+T`, `Mod+1`. A shortcut with Shift or Alt
+  still works from there (`Mod+Shift+P` for the palette), and so does `Mod+,`,
+  which a shell has no use for. So a new command that should work from a
+  terminal needs a key with Shift or Alt.
+
+**Text** may list shortcuts in a `data-own-keys` attribute (`leftToText`):
+rendered markdown keeps `Mod+B`, `Mod+I`, `Mod+E` and `Mod+Shift+X` for its
+formatting while it has the focus.
+
+Two commands may share a shortcut only if at most one is enabled at a time: "close the active tab" is registered by
 Terminal, Editor and Browser, each enabled only while its own tab is showing.
 The shell's "Close this tab" holds the same key for every other kind of tab
 (an agent, a diagram): it gives the key up while one of those three is in
 front.
+
+While Settings, the palette or a dialog is open, keys that act on what is
+hidden behind it do nothing: `Mod+W` must not close a tab nobody can see. A
+command whose keys make sense there says so with `over: ["settings"]` or
+`over: ["palette"]`: `Mod+K`, `Mod+O`, `Mod+,` and `Mod+Shift+N` work over
+Settings, and `Mod+P`, `Mod+Shift+F` and `Ctrl+G` change what an open palette
+lists. Over a confirmation or the connect screen no shortcut runs. A command
+picked in the palette always runs. See "Covers" in docs/ui-shell.md.
 
 A field that acts on Return, Escape or the arrows itself first asks
 `isComposing(event)` (from `app/commands`): while someone writes Japanese or
@@ -100,7 +119,8 @@ The keymap is assigned here, so features do not collide:
 
 | Keys | Command | Owner |
 |---|---|---|
-| `Mod+Shift+P`, `Mod+K` | Show all commands | shell |
+| `Mod+Shift+P`, `Mod+K` | Show all commands (`Mod+K` not from a terminal on a Mac: next row) | shell |
+| `Mod+K` on a Mac, while a terminal has the focus | Clear the terminal. Not a command: xterm's key handler has it, and `data-own-keys` keeps it from the palette | terminal |
 | `Mod+,` | Open settings | shell |
 | `Mod+B` | Show or hide the sidebar (not while Settings is open) | shell |
 | `Mod+Alt+B` | Show or hide the environment (not while Settings is open) | shell |
@@ -116,9 +136,9 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
 | `Mod+Shift+A` | New agent (a terminal agent, from Settings → Terminal agents) | agents |
-| `Mod+Shift+J` | Go to the next agent that needs you: approvals and questions first, then what finished and nobody has looked at, round and round, in every open repository | attention |
+| `Mod+Shift+J` | Go to the next agent that needs you: approvals and questions first, those of agents in a terminal too, then what finished and nobody has looked at, round and round, in every open repository | attention |
 | `Mod+Shift+M` | Change agent mode (while an agent chat is focused; `Shift+Tab` in its text bar does the same) | agents |
-| `Mod+T`, ``Ctrl+Shift+` `` | New terminal | terminal |
+| `Mod+T`, ``Ctrl+Shift+` `` (outside a Mac it works from a terminal too) | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |
 | `Mod+Shift+]` / `Mod+Shift+[` | Next / previous tab | terminal, editor, browser |
 | `Mod+S` | Save file (on an untitled editor tab: Save as…) | editor |
@@ -177,6 +197,7 @@ Two limits to know:
 - `Mod+W` closes a terminal only on a Mac: elsewhere Control+W belongs to the
   shell. For the same reason the shell's "Close this tab" is written `Ctrl+W`
   outside a Mac: a terminal that has the focus in another pane keeps the key.
-- The `Ctrl` keys (``Ctrl+` ``, ``Ctrl+Shift+` ``, `Ctrl+Tab`) do nothing
-  while a terminal has the focus. From there use `Mod+J`, `Mod+T` and
-  `Mod+Alt+ArrowRight` / `ArrowLeft`.
+- On a Mac the `Ctrl` keys (``Ctrl+` ``, ``Ctrl+Shift+` ``, `Ctrl+Tab`) do
+  nothing while a terminal has the focus. From there use `Mod+J`, `Mod+T` and
+  `Mod+Alt+ArrowRight` / `ArrowLeft`. Elsewhere use ``Ctrl+Shift+` `` for a new
+  terminal and `Mod+Alt+ArrowRight` / `ArrowLeft` for the tabs.

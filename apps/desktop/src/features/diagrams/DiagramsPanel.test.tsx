@@ -180,6 +180,12 @@ const CONFLICT = "This diagram changed on disk while you were editing.";
 const toasts = () => useOverlays.getState().toasts.map((toast) => toast.text);
 const status = () => screen.getByRole("status");
 const drawing = (name: string) => screen.findByRole("textbox", { name: `Drawing ${name}` });
+/** Off until the canvas has handed over its controls, a moment after it is drawn. */
+const exportButton = async () => {
+  const button = screen.getByRole("button", { name: "Export" });
+  await waitFor(() => expect(button).toBeEnabled());
+  return button;
+};
 
 beforeEach(async () => {
   await resetDaemon();
@@ -271,7 +277,7 @@ describe("DiagramsPanel with a worktree", () => {
     const written = daemon.files.get("untitled-2.excalidraw")?.content ?? "";
     expect(JSON.parse(written)).toMatchObject({ type: "excalidraw", version: 2, elements: [] });
     expect(await drawing("untitled-2")).toBeInTheDocument();
-    expect(input).toHaveFocus();
+    await waitFor(() => expect(input).toHaveFocus());
 
     // A name that would leave the folder is refused: the field shakes and stays.
     await user.clear(input);
@@ -579,7 +585,7 @@ describe("DiagramsPanel with a worktree", () => {
 
     // The percentage is the canvas's own zoom, not a number kept here.
     const fit = await screen.findByRole("button", { name: "Fit to view" });
-    expect(fit).toHaveTextContent("80%");
+    await waitFor(() => expect(fit).toHaveTextContent("80%"));
 
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(handle.zoomBy).toHaveBeenLastCalledWith(1.25);
@@ -605,7 +611,7 @@ describe("DiagramsPanel with a worktree", () => {
 
     const blob = new Blob(["png"], { type: "image/png" });
     handle.exportAs.mockResolvedValueOnce(blob);
-    await user.click(screen.getByRole("button", { name: "Export" }));
+    await user.click(await exportButton());
     expect(screen.getByRole("menuitem", { name: "Export as PNG" })).toHaveFocus();
     await user.click(screen.getByRole("menuitem", { name: "Export as PNG" }));
 
@@ -883,7 +889,7 @@ describe("DiagramsPanel when something goes wrong", () => {
     render(<DiagramsPanel />);
     await drawing("auth");
     handle.exportAs.mockRejectedValueOnce(new Error("the canvas is too large"));
-    await userEvent.click(screen.getByRole("button", { name: "Export" }));
+    await userEvent.click(await exportButton());
     await userEvent.click(screen.getByRole("menuitem", { name: "Export as PNG" }));
     await waitFor(() => expect(toasts()).toEqual(["Not exported: the canvas is too large"]));
   });

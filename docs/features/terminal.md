@@ -72,7 +72,8 @@ and `newTerminalTab(paneId?)` for a new shell in a new tab.
     <div style={{ height: 300 }}><TerminalEmbed id={terminalId} title="codex" active={focused} /></div>
 
 `TerminalEmbed` is one daemon terminal by id (`TerminalView` behind a lazy
-import, so xterm.js loads only when one is drawn). It fills its parent.
+import, so xterm.js loads only when one is drawn; if that fails it offers to try
+again, see `docs/ui-shell.md`). It fills its parent.
 
 | Prop | Meaning |
 |---|---|
@@ -129,6 +130,7 @@ All under `/api/terminal`, with the daemon token like every `/api` route.
 | `POST /` | `CreateTerminal`, see below | `201` `{ id, title, cwd, running, exit_code, shell, command?, live_cwd? }` |
 | `DELETE /{id}` | | `204`. Kills the process if running, then forgets the terminal |
 | `POST /{id}/kill` | | `204`. Ends the process; the terminal stays listed with its scrollback. Fine to repeat |
+| `POST /{id}/clear` | | `204`. Forgets the output, but for the line being written; every attached client gets a `reset`. Does nothing while a full-screen program is shown |
 | `POST /{id}/resize` | `{ cols, rows }` | `204` |
 | `GET /{id}/ws` | | WebSocket, see below |
 
@@ -163,7 +165,8 @@ So that a tab can name itself after what it is doing, each terminal says:
   shell waiting at its prompt, or the command a terminal was started for (its
   `title` already names that). It is also left out once the process has ended
   and when the daemon cannot read the process (another user's, as under
-  `sudo`). A pipeline is named after its first program and keeps that name
+  `sudo`), or while the job is still a copy of the shell that has not become
+  its program. A pipeline is named after its first program and keeps that name
   while the rest of it runs, even after the first program has ended.
 - `live_cwd`: the folder the foreground process is in now. It follows `cd`,
   unlike `cwd`, which stays where the terminal started. After the process has
@@ -215,7 +218,7 @@ Daemon to client:
    previous one, so a burst arrives as a few large frames. Nothing is lost or
    repeated between the scrollback and the live stream.
 3. A text frame `{ "type": "reset" }` when this client has fallen more than
-   the scrollback behind, followed by one binary frame with the whole current
+   the scrollback behind, or when the terminal was cleared, followed by one binary frame with the whole current
    scrollback. The client clears its screen and carries on from that frame.
    A client is never sent output with a silent gap in it.
 4. One text frame `{ "type": "exit", "exit_code": 3 }` when the process ends
@@ -230,7 +233,9 @@ Client to daemon:
 
 The socket stays open after the process ends, and is closed by the daemon when
 the terminal is removed. A client that reconnects gets the scrollback again, so
-it should clear its screen first.
+it should clear its screen first. The app also dials again when the event
+stream was found dead, for example after sleep (`docs/architecture.md`, Event
+contract): a terminal's own connection says nothing when it is quiet.
 
 Several clients may be attached at once. They all see the same output; input
 from each is delivered in the order it arrives. There is one size per terminal:
@@ -385,7 +390,7 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   the daemon has. A terminal that has a tab in another workspace is shown
   there (`showTab`: that workspace is selected); it never gets a second tab.
   `workspace:focus-terminal` does the same.
-- Commands: `terminal.new` (`Mod+T`), `terminal.close` (`Mod+W` on a Mac),
+- Commands: `terminal.new` (`Mod+T`), `terminal.clear`, `terminal.close` (`Mod+W` on a Mac),
   `terminal.next` / `terminal.previous` (`Mod+Shift+]` / `[`, across the
   selected workspace's panes),
   `terminal.show.<id>`. The last three need a terminal tab in front.
@@ -402,11 +407,30 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - Rows are the font's own line height (`lineHeight: 1`). xterm multiplies
   that height, not the font size, so a larger value pulls the rows apart and
   breaks the boxes programs draw.
+- **Command+K clears the terminal** that has the keyboard, on a Mac, as in
+  Terminal.app, iTerm2 and Ghostty: screen and scrollback go, the line at the
+  cursor stays. The daemon does it (`Service::clear`), so it holds for every
+  window and phone showing the terminal, after a reload and after a restart. A
+  prompt of two lines keeps its last one until the next Return. In a
+  full-screen program (`vim`) nothing happens. The palette is on
+  Command+Shift+P there. "Clear terminal" is also a command, on every
+  platform; off the Mac it has no key, because Control+K is the shell's and
+  Control+L already clears the screen there.
+- On a touch screen a row under the terminal has the keys the on-screen
+  keyboard lacks: Esc, Tab, Ctrl and the arrows (`KeyRow.tsx`). Ctrl goes with
+  the next key only, typed or from the row: Ctrl then `c` interrupts. Tapping
+  the row leaves the keyboard open.
 - Shift+Enter sends Escape then Return, which command-line agents read as a
   new line. A plain Return would send the prompt.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
   clears it, and Option+Left and Right move by a word. Off the Mac,
   Ctrl+Shift+C copies the selection (Ctrl+C interrupts).
+- **Option on a Mac types characters** (`#` on a UK layout, `@ [ ] { } | ~` on
+  a German one, accents on any), as in Terminal.app, iTerm2 and VS Code. It
+  used to be Meta always, which made those characters impossible to type.
+  Settings → Terminal → "Use Option as Meta" brings that back for shells and
+  agents that use Option+letter; the choice is kept per Mac
+  (`optionKey.ts`, localStorage) and open terminals follow it at once.
 - A file dropped on a terminal, or a picture pasted into it, is sent to the
   daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
   prompt, quoted for the shell. Pasted text is pasted as text.

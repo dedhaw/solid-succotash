@@ -3,6 +3,7 @@ import type { ChatSession } from "../../features/agents/chat";
 import type { AgentReport, Session } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { useShell } from "../store";
+import { focusedTab } from "./model";
 import {
   attention,
   describeWorktree,
@@ -1186,6 +1187,37 @@ describe("a stage per workspace", () => {
     expect(workspace().workspaceId).toBe("/code/app");
     expect(workspace().parked).toEqual({});
     expect(everyTab(workspace()).map((tab) => tab.kind)).toEqual(["agent"]);
+  });
+
+  it("a workspace that is removed leaves its unsaved tabs to the one on screen", () => {
+    const gone = { ...APP, worktrees: APP.worktrees.filter((item) => item.main) };
+    const openTwo = () => {
+      workspace().selectWorkspace("/code/app-login");
+      workspace().openTab("term", { ref: "t-login" });
+      workspace().openTab("editor", { ref: "/code/app-login/notes.txt" });
+      const id = focusedTab(workspace())?.id ?? "";
+      workspace().setTabDirty(id, true);
+      return id;
+    };
+
+    // Selected, with the unsaved file in front: it stays in front.
+    const first = openTwo();
+    workspace().syncDaemon([gone, SITE], null);
+    expect(workspace().workspaceId).toBe("/code/app");
+    expect(workspace().parked).toEqual({});
+    expect(everyTab(workspace()).map((tab) => tab.kind)).toEqual(["agent", "editor"]);
+    expect(focusedTab(workspace())).toMatchObject({ id: first, dirty: true });
+    expect(focusedTab(workspace())).not.toHaveProperty("wt");
+    workspace().closeTab(workspace().focusedPane, first, true);
+
+    // Out of sight: it is kept, and what is in front stays there.
+    workspace().syncDaemon([APP, SITE], null);
+    const second = openTwo();
+    workspace().selectWorkspace("/code/app");
+    const front = focusedTab(workspace())?.id;
+    workspace().syncDaemon([gone, SITE], null);
+    expect(everyTab(workspace()).map((tab) => tab.id)).toContain(second);
+    expect(focusedTab(workspace())?.id).toBe(front);
   });
 
   it("is remembered for each workspace, and comes back with the repository", () => {

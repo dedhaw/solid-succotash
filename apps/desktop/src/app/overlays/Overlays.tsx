@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { useCover } from "../covers";
 import { type ConfirmOptions, dismissToast, settleConfirm, type Toast, useOverlays } from "./index";
 import "./overlays.css";
 
@@ -19,17 +20,13 @@ function ConfirmDialog() {
   const danger = useRef(false);
   if (pending) danger.current = pending.danger === true;
 
-  // Focus moves in on open and back to where it was on close. A destructive
-  // question starts on Cancel, so a stray Enter does no harm.
+  const modal = useRef<HTMLDivElement>(null);
+  useCover("dialog", open, modal);
+
+  // A destructive question starts on Cancel, so a stray Enter does no harm.
   useEffect(() => {
     if (!open) return;
-    const before = document.activeElement;
     (danger.current ? cancelButton : confirmButton).current?.focus({ preventScroll: true });
-    return () => {
-      if (before instanceof HTMLElement && before.isConnected && before !== document.body) {
-        before.focus({ preventScroll: true });
-      }
-    };
   }, [open]);
 
   useEffect(() => {
@@ -68,6 +65,7 @@ function ConfirmDialog() {
     >
       <div
         className="ov-modal"
+        ref={modal}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="ov-confirm-title"

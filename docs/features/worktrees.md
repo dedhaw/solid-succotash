@@ -7,7 +7,8 @@ and remove worktrees, and pick the one you are working in.
 
 The **Worktrees** page of Settings (it was a sidebar section before the
 workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
-its worktrees underneath.
+its worktrees underneath. In a narrow window a worktree's branch has a line of
+its own, with its workspace and the rest below it.
 
 - Type a path into the box at the bottom and press **Add** to register a
   repository. The path is absolute, or starts with `~/` for the home directory
@@ -123,7 +124,8 @@ is not shown has none (the field is absent).
 - A worktree that is removed or hidden leaves its workspace, and a workspace
   left empty is deleted. As with `shown`, membership is about the worktree,
   not the path: another worktree made later at the same path joins nothing by
-  inheritance.
+  inheritance. Listing takes a moment, so a worktree that joined after a
+  listing began is not taken out for being missing from it.
 - A shown worktree in no workspace (shown before there were workspaces, or by
   an older daemon) gets one of its own the next time it is listed.
 - Every change publishes `worktrees`/`changed` `{ repo }`.
@@ -247,8 +249,11 @@ wait for it.
 
 **What the user sees.** While it runs or after it failed, a notice at the top
 of the workspace says so, with **Show output** (its terminal) and, after a
-failure, **Run again**. A workspace that is not on screen gets a toast when
-its setup fails or waits. One that went well says nothing. **Run worktree
+failure, **Run again**. It stays beside the sidebar and within the stage: a
+long command scrolls in its box, and a long name is cut before the exit code is.
+Where the sidebar ends comes from `--stage-left` in `app/shell/stage.css`,
+which `app/mobile.css` sets to 0 where the sidebar is a drawer. A workspace
+that is not on screen gets a toast when its setup fails or waits. One that went well says nothing. **Run worktree
 setup** in the command palette, and the play button on a worktree's row in
 Settings, run it at any time, in the same terminal unless something else runs
 there by now.
@@ -305,6 +310,8 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `POST` | `/show` | `{ path }` | `Worktree`, with `shown: true` |
 | `POST` | `/hide` | `{ path }` | `Worktree`, with `shown: false` |
 | `GET` | `/pulls` | optional `?repo=<id>`, `&fresh=true` | `RepoPulls[]` |
+| `GET` | `/pulls/failures` | `?path=<worktree>` | `PullFailures` |
+| `GET` | `/pulls/comments` | `?path=<worktree>` | `PullComments` |
 
 And under `/api/workspaces`:
 
@@ -419,6 +426,11 @@ Notes for callers:
   the window does each time something changed: with 160 worktrees the list
   takes tens of milliseconds instead of a second. Only the Worktrees page
   asks for `dirty`.
+- As many `git status` run at once as the machine has cores, whoever asks
+  (`worktrees/uncommitted.rs`). One that takes over a second no longer counts.
+  Requests that come together share the ones that have not begun, so five
+  clients cost little more than one, and `dirty` is never older than the
+  request.
 - `POST /` fails with git's explanation when git reports a failure, also
   when git made the worktree first (a `post-checkout` hook that exits
   non-zero, a checkout that ran out of time). The worktree is then there all
@@ -535,8 +547,68 @@ be listed (`git worktree list` gets 5 seconds here, not git's usual two
 minutes), or the first line of whatever else `gh` printed. A repository with
 no worktree on a branch answers with empty `pulls` without running `gh`.
 
+### Failed checks and comments
+
+`GET /pulls/failures?path=<worktree>` and `GET /pulls/comments?path=<worktree>`
+read one worktree's pull request in full, when a person asks for it. Nothing
+is kept, and nothing on GitHub changes. Which pull request it is comes from the
+answer kept for `/pulls`.
+
+```ts
+type PullFailures = {
+  number: number; url: string;
+  commit: string;         // the checks ran on this one, maybe not the worktree's
+  checks: {
+    name: string; workflow: string | null;
+    result: string;       // failure, timed_out, cancelled, action_required, error…
+    url: string;          // set by the service that ran the check: any address, or empty
+    log: { step: string | null; text: string; cut: boolean } | null;
+    log_unavailable: string | null;
+  }[];                    // at most 10
+  more: number;           // failed checks left out
+  running: number;        // checks that have not finished
+};
+
+type PullComments = {
+  number: number; url: string;
+  threads: {              // not resolved, oldest first
+    path: string | null;  // null: about the pull request
+    line: number | null; outdated: boolean;
+    comments: {
+      author: string; bot: boolean;
+      member: boolean;    // owner, member of the organization, or collaborator
+      body: string; cut: number; url: string; at: string;
+    }[];
+    more: number;         // replies left out
+  }[];
+  more: number;           // older ones left out
+};
+```
+
+- **All of this text was written by somebody else.** On a public repository
+  anybody can comment, and a log holds whatever a build printed. Clients show
+  it as such, say who wrote it, and never pass it on as the user's own words.
+  The daemon does not judge it and does not log it. It leaves characters that
+  do not show where they are, for the client to mark.
+- A failed check is what counts as failing for `checks` above, re-runs left
+  out. Only a GitHub Actions job of the pull request's own repository has a
+  log; the check's link is not followed anywhere else.
+- `log.text` is the end of what the failed step printed: from the last
+  `##[group]Run` before the last `##[error]`, without times and colour codes.
+  At most 12,000 characters of one log and 30,000 of all; `cut` says when there
+  was more. A log is read as it downloads and only its last megabyte kept, so
+  its size does not matter. A log that cannot be read (expired, too slow)
+  leaves the check there with `log_unavailable`.
+- Comments are the conversation, the text of reviews, and threads on lines.
+  Resolved, hidden and unsent ones are left out. One is cut at 4,000
+  characters and all of them at 40,000, the newest kept.
+- `404 not_found`: no such worktree, or its branch has no pull request.
+  `502 unavailable`: GitHub could not be asked, with the reason as below.
+
 ### Limits
 
+- At most the last 50 comments, 50 reviews and 100 threads (20 comments of
+  each) are read.
 - Only the 100 newest open pull requests of a repository are seen, and the
   100 newest in any state. A branch whose pull request is older than those
   shows no badge. Nothing pages further.
@@ -680,14 +752,17 @@ read at the moment.
   input cannot hold a request open. The reads a panel waits on get less:
   5 seconds for each worktree's `git status`, and for the git calls of
   `/pulls`.
-- `gh` is run the same way: a fixed argument array with nothing from a client
+- `gh` is run the same way: an argument array with nothing from a client
   in it, in the directory of a registered repository, with prompts and the
   update notice off and a 20-second limit. `GH_REPO` and the `GIT_DIR` family
   are removed from its environment, so it always asks about the repository it
   is run in. So are `CLICOLOR_FORCE`, `GH_FORCE_TTY`, `GH_PAGER`, `PAGER`,
   `GH_DEBUG` and `DEBUG`, which would make it print something other than
-  plain JSON (colour codes even on a pipe, for one). It only reads (`gh pr list`); the daemon never changes a pull
-  request.
+  plain JSON (colour codes even on a pipe, for one). It only reads (`gh pr list`,
+  `gh pr view`, one GraphQL query, `gh api --method GET`); the daemon never
+  changes a pull request. For a pull request's checks and comments its number
+  and repository are arguments too: they come from the address `gh` gave, and
+  only plain names are used.
 
 ## Tests
 
@@ -698,7 +773,8 @@ read at the moment.
   path changed form, submodules, every rule of `shown`, and a worktree git
   made before failing). `pulls.rs` tests reading `gh`'s JSON, summing up checks
   (re-runs, skipped ones), the matching rules, reading a branch's config,
-  what is kept for how long and `gh`'s environment; `tests.rs` drives `pulls`
+  what is kept for how long and `gh`'s environment; `feedback.rs` tests failed
+  checks, logs and comments with a script in place of `gh`; `tests.rs` drives `pulls`
   with a script standing in for `gh` (matching, keeping answers, `fresh`,
   shared lookups, the lookup in the background, failures with and without an
   earlier answer, a repository removed meanwhile, a missing or stuck `gh`).

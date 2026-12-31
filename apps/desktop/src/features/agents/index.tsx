@@ -47,7 +47,7 @@ const features: FeatureModule = [
     title: "Chats",
     area: "settings",
     order: 17,
-    keywords: ["idle", "sleep", "memory"],
+    keywords: ["idle", "sleep", "memory", "awake", "caffeinate"],
     Panel: ChatsPanel,
   },
 ];

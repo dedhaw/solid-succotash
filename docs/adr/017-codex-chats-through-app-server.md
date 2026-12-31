@@ -1,8 +1,8 @@
 # ADR-017: Codex chats run on `codex app-server`
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-31
-**Decision makers:** dedhaw (to accept)
+**Decision makers:** dedhaw
 **Related:** [ADR-004](004-agent-chats-are-child-processes.md),
 [ADR-001](001-daemon-owns-everything-with-a-lifetime.md),
 [ADR-007](007-logs-never-hold-what-people-or-agents-wrote.md)

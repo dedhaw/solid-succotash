@@ -1,6 +1,6 @@
 /**
  * "Go to the next agent that needs you": first the chats that wait for an
- * answer, then the ones that finished and nobody has looked at, round and
+ * answer and the terminal agents that say they do, then the ones that finished and nobody has looked at, round and
  * round, in every repository that is open in this window.
  */
 import { toast } from "../../app/overlays";
@@ -14,16 +14,17 @@ import {
   useWorkspace,
 } from "../../app/workspace/store";
 import type { ChatSession } from "../agents/chat";
+import type { Session } from "../agents/types";
 import { goToAgent } from "./AttentionList";
 import { type AttentionItem, attentionItems, finishedItems, useAttention } from "./store";
 
 /** What was gone to in this round, by `AttentionItem.key`: a new request of the same chat is new. */
 const visited = new Set<string>();
 
-/** One item a chat, the most pressing first. */
-function inOrder(chats: ChatSession[]): AttentionItem[] {
+/** One item an agent, the most pressing first. */
+function inOrder(chats: ChatSession[], sessions: Session[]): AttentionItem[] {
   const seen = new Set<string>();
-  return [...attentionItems(chats), ...finishedItems(chats)].filter(
+  return [...attentionItems(chats, sessions), ...finishedItems(chats)].filter(
     (item) => !seen.has(item.sessionId) && seen.add(item.sessionId),
   );
 }
@@ -38,7 +39,8 @@ function reachable(item: AttentionItem): boolean {
 
 /** Shows the next agent that needs the person. Says so when there is none. */
 export function goToNextAgent(): void {
-  const items = inOrder(useAttention.getState().chats).filter(reachable);
+  const { chats, sessions } = useAttention.getState();
+  const items = inOrder(chats, sessions).filter(reachable);
   const covered = useShell.getState().settings !== null;
   const front = covered ? undefined : focusedTab(useWorkspace.getState());
   const here = front?.kind === "agent" ? front.ref : undefined;
