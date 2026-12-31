@@ -14,6 +14,9 @@ if (args.includes("--version")) {
   console.log("Signed in to a stand-in");
 } else if (args[0] === "models") {
   console.log("agy-test-1\tStand-in model");
+} else if (args[0] === "usage") {
+  // No limits: the chat shows none.
+  console.log(JSON.stringify({ command: { data: { groups: [] } } }));
 } else if (args[0] === "acp") {
   await serve();
 } else {
