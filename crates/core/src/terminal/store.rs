@@ -231,7 +231,7 @@ impl Store {
             // terminal has shown is in the copy. Output that arrives after
             // this sets it again.
             tracked.dirty.store(false, Ordering::Release);
-            (state.scrollback.to_vec(), state.exit)
+            (state.scrollback.replay(), state.exit)
         };
         let meta = Meta {
             ended: exit.is_some(),

@@ -4,7 +4,7 @@ import { type Command, isMac, useCommands } from "../../app/commands";
 import { useIsFront, useShell } from "../../app/store";
 import { DaemonError, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
-import { createTerminal, listTerminals, removeTerminal } from "./api";
+import { clearTerminal, createTerminal, listTerminals, removeTerminal } from "./api";
 import type { FocusTerminalDetail, TerminalInfo } from "./types";
 import "./terminal.css";
 import { Loader } from "../../app/ui/Loader";
@@ -218,6 +218,14 @@ export function TerminalPanel() {
       run: () => {
         if (current) return close(current);
       },
+    },
+    {
+      id: "terminal.clear",
+      title: "Clear terminal",
+      group: "Terminal",
+      keywords: ["scrollback", "screen", "output", "erase"],
+      enabled: front && current !== undefined,
+      run: () => (current ? clearTerminal(current.id) : undefined),
     },
     {
       id: "terminal.next",
