@@ -5,7 +5,7 @@
  *
  *     pullStepText(step); // "Monitoring #532 · 3 of 7 checks left · 1 failed"
  *     pullStepSaid(step); // "Monitoring #532 · 1 failed", for screen readers
- *     pullWait(step);     // "checks", for the sidebar's line
+ *     pullWait(step);     // "monitoring", for the sidebar's line
  *
  * A newer daemon may send a kind this app does not know: it is then only said
  * to work on the pull request.
@@ -74,13 +74,17 @@ export function pullStepTitle(step: PullStep): string {
   }
 }
 
-/** What the sidebar's line can say an agent waits for. */
-export type PullWait = "checks" | "merging";
+/** What the sidebar's line can say in place of "working". */
+export type PullWait = "checks" | "merging" | "monitoring";
 
-/** That, for a step; undefined when it waits for neither, and just works. */
+/** That, for a step; undefined for a kind this app does not know: it just works. */
 export function pullWait(step: PullStep): PullWait | undefined {
-  if (step.kind === "merging") return "merging";
-  if (step.kind === "checks") return "checks";
-  const checks = counted(step);
-  return step.kind === "monitoring" && (!checks || checks.pending > 0) ? "checks" : undefined;
+  switch (step.kind) {
+    case "checks":
+    case "merging":
+    case "monitoring":
+      return step.kind;
+    default:
+      return undefined;
+  }
 }

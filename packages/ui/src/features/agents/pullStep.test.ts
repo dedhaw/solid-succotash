@@ -61,10 +61,10 @@ describe("a monitored pull request", () => {
     expect(pullStepSaid(monitoring(7, 0, 1))).toBe("Monitoring #532 · 1 of 7 checks failed");
   });
 
-  it("is one whose checks are waited for, until none is left", () => {
-    expect(pullWait({ kind: "monitoring" })).toBe("checks");
-    expect(pullWait(monitoring(7, 3))).toBe("checks");
-    expect(pullWait(monitoring(7, 0))).toBeUndefined();
+  it("is said to be monitored in the sidebar, whatever its checks say", () => {
+    expect(pullWait({ kind: "monitoring" })).toBe("monitoring");
+    expect(pullWait(monitoring(7, 3))).toBe("monitoring");
+    expect(pullWait(monitoring(7, 0))).toBe("monitoring");
     expect(pullWait({ kind: "checks" })).toBe("checks");
     expect(pullWait({ kind: "merging" })).toBe("merging");
   });
