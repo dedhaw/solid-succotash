@@ -459,12 +459,14 @@
 .rv-row.is-add {
   --rv-row: color-mix(in srgb, var(--ok) 12%, var(--bg));
   --rv-gutter: color-mix(in srgb, var(--ok) 22%, var(--bg));
+  --rv-mark: color-mix(in srgb, var(--ok) 34%, var(--bg));
   color: var(--text);
 }
 
 .rv-row.is-del {
   --rv-row: color-mix(in srgb, var(--danger) 12%, var(--bg));
   --rv-gutter: color-mix(in srgb, var(--danger) 22%, var(--bg));
+  --rv-mark: color-mix(in srgb, var(--danger) 38%, var(--bg));
   color: var(--text);
 }
 
@@ -479,6 +481,18 @@
 
 .rv-row.is-del > .rv-sign {
   color: var(--danger);
+}
+
+/* The editor's dark comments are too dim on a tint. */
+@media (prefers-color-scheme: dark) {
+  .rv-diff {
+    --code-comment: var(--text-faint);
+  }
+}
+
+/* The part of a changed line that changed. */
+.rv-changed {
+  background: var(--rv-mark);
 }
 
 .rv-row.is-note {
