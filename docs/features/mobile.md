@@ -264,8 +264,10 @@ Not verified:
   after it leaves the screen. On return the event stream reconnects, but events
   in between are lost; features that keep state from events must refetch on
   reconnect, and a terminal needs to replay its scrollback.
-- **Token storage.** The daemon token is kept in `localStorage`, like on
-  desktop. On a phone it belongs in the Keychain / Keystore.
+- **Token storage on Android.** On an iPhone the token is in the Keychain
+  ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
+  build would keep it in `localStorage`, as the desktop does, until
+  `secrets_cmd` has a Keystore side.
 - **Entering the token.** Typing a long secret on a phone is unpleasant; a QR
   code shown by the desktop app would fix that.
 - **Features not designed for touch yet.** The editor and the browser panel (a
