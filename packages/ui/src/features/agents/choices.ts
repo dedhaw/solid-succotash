@@ -10,7 +10,7 @@
  *     const all = hintChoices("<low|medium|high>"); // low, medium, high
  *     const shown = matchChoices(all, at.arg);      // high
  */
-import type { ProviderModels } from "./types";
+import { menuModels, type ProviderModels } from "./types";
 
 export interface Choice {
   /** What goes after the command's name. */
@@ -81,7 +81,7 @@ export function hintChoices(hint: string | null): Choice[] {
 
 /**
  * The models `/model` chooses from: the provider's default, then each model
- * its CLI lists, as in the model menu. `current` is the model in use (null:
+ * the model menu shows. `current` is the model in use (null:
  * the default). Empty for a provider that lists no models.
  */
 export function modelChoices(
@@ -102,7 +102,7 @@ export function modelChoices(
       },
       null,
     ),
-    ...section.models.map((model) =>
+    ...menuModels(section, current).map((model) =>
       mark(
         {
           value: model.id,

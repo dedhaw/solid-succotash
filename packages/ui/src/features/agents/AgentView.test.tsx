@@ -3610,6 +3610,36 @@ describe("the model", () => {
     expect(useShell.getState().settings).toBe("accounts");
   });
 
+  it("lists only the models chosen for the menu, the one in use among them, and says where the rest are", async () => {
+    const user = userEvent.setup();
+    const old = { ...model("claude-old-1", "Old 1"), shown: false };
+    const older = { ...model("claude-old-0", "Old 0"), shown: false };
+    daemon.models = [listed(claude, [FABLE, OPUS, old, older], "Opus 5.5")];
+    localStorage.setItem("agents.harness", "claude");
+    localStorage.setItem("agents.model", older.id);
+    await show();
+
+    await user.click(selector("Claude Code, Old 0"));
+    const menu = screen.getByRole("menu", { name: "Agent model" });
+    expect(
+      section("Claude Code")
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent),
+    ).toEqual(["DefaultOpus 5.5", "Fable 5.2", "Opus 5.5", "Old 0"]);
+    expect(row("Claude Code", "Old 0")).toHaveAttribute("aria-checked", "true");
+
+    await user.click(within(menu).getByRole("menuitem", { name: "More models…" }));
+    expect(useShell.getState().settings).toBe("accounts");
+  });
+
+  it("has no link to more models when every model is in the menu", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.click(selector("Claude Code, Default"));
+    const menu = screen.getByRole("menu", { name: "Agent model" });
+    expect(within(menu).queryByRole("menuitem")).toBeNull();
+  });
+
   it("shows on the tab too: the harness, never the model or the branch", async () => {
     localStorage.setItem("agents.harness", "claude");
     localStorage.setItem("agents.model", FABLE.id);

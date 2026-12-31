@@ -2405,6 +2405,47 @@ async fn models_are_listed_per_provider_as_each_cli_reports_them() {
 }
 
 #[tokio::test]
+async fn the_menu_shows_three_models_of_a_provider_until_more_are_chosen() {
+    let agy = "a-high\tA (High)\na-low\tA (Low)\nb-low\tB (Low)\nc\tC\nd\tD\n";
+    let fx = Fixture::new(listing_runner(Some(0)).printing("agy", agy));
+    let shown = |models: &[ProviderModels]| -> Vec<String> {
+        let agy = models.iter().find(|entry| entry.provider == "agy").unwrap();
+        // Every model is listed; the menu's are marked.
+        assert_eq!(agy.models.len(), 5);
+        let shown = agy.models.iter().filter(|model| model.shown);
+        shown.map(|model| model.id.clone()).collect()
+    };
+    // One model at two effort levels counts once.
+    assert_eq!(
+        shown(&fx.service.models(false).await),
+        ["a-high", "b-low", "c"]
+    );
+
+    fx.service.show_model("agy", "d", true).unwrap();
+    fx.service.show_model(" agy ", " b-low ", false).unwrap();
+    // The choice applies to a list that is kept, too.
+    let before = listings(&fx.runner);
+    assert_eq!(shown(&fx.service.models(false).await), ["a-high", "c", "d"]);
+    assert_eq!(listings(&fx.runner), before);
+    // The other providers' menus are as they were.
+    let models = fx.service.models(false).await;
+    assert!(models[0].models.iter().all(|model| model.shown));
+
+    assert!(matches!(
+        fx.service.show_model("nope", "d", true),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        fx.service.show_model("agy", "-d", true),
+        Err(Error::Invalid(_))
+    ));
+
+    // Kept over a restart of the daemon.
+    let fx = fx.restart(listing_runner(Some(0)).printing("agy", agy));
+    assert_eq!(shown(&fx.service.models(false).await), ["a-high", "c", "d"]);
+}
+
+#[tokio::test]
 async fn providers_that_are_signed_out_or_not_installed_have_no_models_entry() {
     let runner = FakeRunner::default()
         .with("claude", Some("2.1.0"), Some(1))

@@ -372,6 +372,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/terminal/x/ws", &["GET"]),
     ("/api/agents/providers", &["GET"]),
     ("/api/agents/models", &["GET"]),
+    ("/api/agents/models/shown", &["PUT"]),
     ("/api/agents/providers/x/login", &["POST"]),
     ("/api/agents/providers/x/logout", &["POST"]),
     ("/api/agents/sessions", &["GET", "POST"]),

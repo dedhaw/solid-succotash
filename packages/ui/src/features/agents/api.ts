@@ -29,6 +29,14 @@ export async function fetchModels(): Promise<ProviderModels[]> {
   }));
 }
 
+/** Has the model menu show one model of a provider, or leave it out. */
+export function showModel(provider: string, model: string, shown: boolean): Promise<void> {
+  return api<void>("/api/agents/models/shown", {
+    method: "PUT",
+    body: { provider, model, shown },
+  });
+}
+
 export async function fetchSessions(): Promise<Session[]> {
   return list<Session>(await api("/api/agents/sessions"));
 }

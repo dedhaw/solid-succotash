@@ -79,6 +79,8 @@ interface Call {
 function fakeDaemon() {
   const state = { providers: [claude, codex, agy, gemini] as Provider[] };
   const calls: Call[] = [];
+  /** The JSON bodies sent, in order. */
+  const bodies: unknown[] = [];
   const routes = new Map<string, () => Response | Promise<Response>>();
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
@@ -88,6 +90,7 @@ function fakeDaemon() {
       const method = init?.method ?? "GET";
       const path = new URL(input).pathname;
       calls.push({ method, path });
+      if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
       const custom = routes.get(`${method} ${path}`);
       if (custom) return custom();
       if (method === "GET" && path === "/api/agents/providers") return json(state.providers);
@@ -98,7 +101,7 @@ function fakeDaemon() {
   );
   const made = (method: string, path: string) =>
     calls.filter((call) => call.method === method && call.path === path);
-  return { state, routes, json, made };
+  return { state, routes, json, made, bodies };
 }
 
 const row = async (name: string) => {
@@ -400,6 +403,56 @@ describe("AccountsPanel", () => {
     act(() => useShell.setState({ daemonStatus: "online" }));
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
     expect(daemon.made("GET", "/api/agents/providers")).toHaveLength(2);
+  });
+
+  it("lists a provider's models, and puts one in the model menu or takes it out", async () => {
+    const user = userEvent.setup();
+    const daemon = fakeDaemon();
+    const section = {
+      provider: "claude",
+      name: "Claude Code",
+      chat: true,
+      default_label: null,
+      models: [
+        { id: "opus", name: "Opus 5.5", description: "For complex work" },
+        { id: "sonnet", name: "Sonnet 5.5", description: null },
+        { id: "old", name: "old", description: null, shown: false },
+      ],
+    };
+    daemon.routes.set("GET /api/agents/models", () => daemon.json([section]));
+    daemon.routes.set("PUT /api/agents/models/shown", () => new Response(null, { status: 204 }));
+    render(<AccountsPanel />);
+
+    const claudeRow = await row("Claude Code");
+    const toggle = claudeRow.getByRole("button", { name: "Models of Claude Code" });
+    expect(toggle).toHaveTextContent("2 of 3 in the model menu");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // A provider without a list has no models to choose.
+    expect((await row("Antigravity")).queryByRole("button", { name: /^Models of/ })).toBeNull();
+
+    await user.click(toggle);
+    const boxes = claudeRow.getAllByRole("checkbox");
+    expect(boxes.map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, false]);
+    expect(claudeRow.getByRole("checkbox", { name: /Opus 5\.5/ })).toBeChecked();
+
+    await user.click(claudeRow.getByRole("checkbox", { name: "old" }));
+    expect(claudeRow.getByRole("checkbox", { name: "old" })).toBeChecked();
+    expect(toggle).toHaveTextContent("3 of 3 in the model menu");
+    await waitFor(() => expect(daemon.made("PUT", "/api/agents/models/shown")).toHaveLength(1));
+    expect(daemon.bodies[0]).toEqual({ provider: "claude", model: "old", shown: true });
+
+    // Refused: the tick goes back, and it says why.
+    daemon.routes.set("PUT /api/agents/models/shown", () =>
+      daemon.json({ code: "invalid", message: "no" }, 400),
+    );
+    await user.click(claudeRow.getByRole("checkbox", { name: /Sonnet/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't change the models of Claude Code: no",
+    );
+    expect(claudeRow.getByRole("checkbox", { name: /Sonnet/ })).toBeChecked();
+
+    await user.click(toggle);
+    expect(claudeRow.queryByRole("checkbox")).toBeNull();
   });
 
   it("says where sign-in happens when the daemon is another machine", async () => {

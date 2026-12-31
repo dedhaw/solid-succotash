@@ -34,6 +34,7 @@
 mod antigravity;
 pub mod chat;
 mod claude_code;
+mod menu;
 pub mod models;
 pub mod providers;
 pub mod runner;
@@ -205,6 +206,8 @@ pub struct Service {
     listener: JoinHandle<()>,
     /// The model lists had from the providers' CLIs so far.
     model_lists: models::Cache,
+    /// Which models the model menu shows.
+    model_menu: menu::Menu,
     /// Chat sessions: providers run as structured conversations.
     pub chat: chat::Service,
 }
@@ -298,6 +301,7 @@ impl Service {
             shared,
             listener,
             model_lists: models::Cache::default(),
+            model_menu: menu::Menu::load(&agents_dir),
         }
     }
 
@@ -449,14 +453,24 @@ impl Service {
                 listing
             }
         };
+        let mut models = listing.models;
+        self.model_menu.mark(&definition.id, &mut models);
         Some(ProviderModels {
             chat: self.chat.supports(&definition.id, definition.builtin),
             provider: definition.id,
             name: definition.name,
             default_label: listing.default_label,
-            models: listing.models,
+            models,
             default_effort_levels: listing.default_effort_levels,
         })
+    }
+
+    /// Has the model menu show one model of a provider, or leave it out, from
+    /// now on. The model is not checked against the provider's list: a list
+    /// can be stale.
+    pub fn show_model(&self, provider_id: &str, model: &str, shown: bool) -> Result<()> {
+        let provider = self.definition(provider_id.trim())?;
+        self.model_menu.choose(&provider.id, model.trim(), shown)
     }
 
     /// Starts the provider's own sign-in flow in a terminal, where the user

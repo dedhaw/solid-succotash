@@ -1,7 +1,9 @@
 /**
  * The model menu of one agent tab: a section for each provider that is
- * installed and not signed out, and in it the provider's default and every
- * model its CLI lists. The row of the tab's provider and model is checked.
+ * installed and not signed out, and in it the provider's default and the
+ * models chosen for the menu: three of those its CLI lists, until more are
+ * added under Settings > Accounts. The row of the tab's provider and model
+ * is checked, and is there whatever was chosen.
  * It opens upwards from the selector on the text bar when the tab is alone,
  * and in the pane's top-left corner (under the tab) otherwise.
  */
@@ -11,7 +13,7 @@ import { useShell } from "../../app/store";
 import { Loader } from "../../app/ui/Loader";
 import { AgentLogo } from "./AgentLogo";
 import { useAgentData } from "./agentData";
-import type { AgentModel, ProviderModels } from "./types";
+import { type AgentModel, menuModels, type ProviderModels } from "./types";
 
 /** How long the menu stays in the document to fade out. */
 const LEAVE_MS = 130;
@@ -104,6 +106,10 @@ export function ModelMenu({
   }, [open, shown, loaded]);
 
   if (!open && !shown) return null;
+
+  const inMenu = (section: ProviderModels) =>
+    menuModels(section, section.provider === current.provider ? current.model : null);
+  const more = models?.some((section) => inMenu(section).length < section.models.length) ?? false;
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     const step =
@@ -206,11 +212,24 @@ export function ModelMenu({
                 <span className="ag-menu-name">{section.name}</span>
               </div>
               {row(section, null)}
-              {section.models.map((model) => row(section, model))}
+              {inMenu(section).map((model) => row(section, model))}
             </div>
           );
         })
       )}
+      {more ? (
+        <button
+          type="button"
+          className="ws-menu-item ag-menu-more"
+          role="menuitem"
+          onClick={() => {
+            closeMenu();
+            useShell.getState().openSettings("accounts");
+          }}
+        >
+          More models…
+        </button>
+      ) : null}
     </div>
   );
 }
