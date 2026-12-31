@@ -788,6 +788,17 @@ async fn next_event(events: &mut Receiver<Event>) -> Event {
     .expect("a worktrees event within 5s")
 }
 
+/// The next `worktrees` event of `kind`. Others are skipped: while git is
+/// part way through removing a worktree, a look can see it changed first.
+async fn next_of(events: &mut Receiver<Event>, kind: &str) -> Event {
+    loop {
+        let event = next_event(events).await;
+        if event.kind == kind {
+            return event;
+        }
+    }
+}
+
 /// The kinds of the `worktrees` events published so far.
 fn kinds(events: &mut Receiver<Event>) -> Vec<String> {
     std::iter::from_fn(|| events.try_recv().ok())
@@ -842,8 +853,7 @@ async fn a_worktree_removed_outside_the_service_is_announced() {
 
     git(&dir, &["worktree", "remove", path.to_str().unwrap()]);
 
-    let removed = next_event(&mut events).await;
-    assert_eq!(removed.kind, "removed");
+    let removed = next_of(&mut events, "removed").await;
     assert_eq!(
         removed.payload,
         json!({ "repo": repo.path, "repo_id": repo.id, "path": path })
@@ -923,8 +933,7 @@ async fn worktrees_are_noticed_by_looking_regularly_when_nothing_is_watched() {
     assert_eq!(next_event(&mut events).await.kind, "changed");
 
     git(&dir, &["worktree", "prune"]);
-    let removed = next_event(&mut events).await;
-    assert_eq!(removed.kind, "removed");
+    let removed = next_of(&mut events, "removed").await;
     assert_eq!(removed.payload["path"], json!(path));
 }
 
@@ -945,7 +954,7 @@ async fn repositories_registered_earlier_are_watched_from_the_start() {
         data_dir: fx.ctx.data_dir.clone(),
     };
     let mut events = ctx.events.subscribe();
-    let _restarted = Service::with_options(
+    let restarted = Service::with_options(
         ctx.clone(),
         watch::Options {
             quiet: Duration::from_millis(20),
@@ -953,8 +962,15 @@ async fn repositories_registered_earlier_are_watched_from_the_start() {
             watch: true,
         },
     );
-    // Long enough for its first look: what is already there is not news.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Its first look: what is already there is not news.
+    let seen = restarted.inner.seen(&repo.id);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while seen.lock().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a first look within 5s");
     assert_eq!(kinds(&mut events), Vec::<String>::new());
 
     let after = fx.root.join("after");
