@@ -9,6 +9,18 @@
   /* Room for the macOS window buttons, which overlay the title bar. */
   padding: 0 14px 0 76px;
   user-select: none;
+  transition: padding-left 0.25s ease;
+}
+
+/* In fullscreen the window buttons are gone, so their room is given back. */
+.tb-bar.tb-fullscreen {
+  padding-left: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tb-bar {
+    transition: none;
+  }
 }
 
 .tb-left {
