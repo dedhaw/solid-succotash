@@ -640,12 +640,15 @@ staggered rise.
   reopens, the daemon is switched, Refresh is pressed or ten minutes have
   passed) there is no badge and no message. Any other 404 (a relay's or a
   proxy's page) is a failed request like the rest.
-- **Agents**, **Terminals**, **Browsers**, **Editors**, **Drawings**: what is
+- **Terminals**, **Browsers**, **Editors**, **Drawings**: what is
   open in the selected workspace, one row per tab of that kind in its stage
   (`panes`), so the lists change with the selection. A list with nothing open
-  is its heading and `+` only. Click: `activateTab`; `+`: `newAgentTab()` for
-  an agent, `newTerminalTab()` for a terminal, `openTab(kind, { fresh: true })`
-  for the others. The Agents `+` is "New agent" and says its key (`Mod+N`).
+  is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
+  for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
+  not listed here: they are in the Environment tray's Agents tab, with their
+  "New agent" button. Only a narrow screen, which has no tray, has an
+  **Agents** list too, above Terminals (`useNarrow()`; its `+` is
+  `newAgentTab()`).
   The row of the tab in front in the focused pane is lit (`.sb-active`,
   `aria-current`).
   - **What a row says**: `tabTitle(tab)` (the name the user typed, else the
@@ -834,7 +837,9 @@ tab's name, or F2 on the focused tab, puts a field (`.st-tab-name`) in place
 of the label, whatever the kind: the strip draws it, so a kind's `Label` does
 not have to know. `app/shell/rename.tsx` has `startRename(tabId, place?)`
 (`"strip"`, or `"sidebar"` for the tab's sidebar row: the default when the
-pane is alone and has no strip; the sidebar is opened for it), `useIsRenaming`
+pane is alone and has no strip; the sidebar is opened for it. A lone agent has
+no row there in a wide window, so its strip comes out while its name is typed:
+`useNamingInStrip`, Stage.tsx), `useIsRenaming`
 and the field. What is typed is kept in `useRenaming().draft`: if the field
 goes away without a blur (another workspace is selected, the pane is left
 alone) the name is kept and the rename is over. The commands "Rename tab" (`shell.renameTab`) and "Reset tab
@@ -845,8 +850,8 @@ close x. Enter/Space show a tab, Left/Right move between tabs.
 
 The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
 keys, Escape): the kinds of `tabKinds`, Agent first. Agent always opens a new
-agent tab for the selected workspace (`newAgentTab(paneId)`, as the sidebar's
-"New agent" and `Mod+N` do); Terminal and Editor always open a new
+agent tab for the selected workspace (`newAgentTab(paneId)`, as the Environment
+tray's "New agent" and `Mod+N` do); Terminal and Editor always open a new
 tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
 because their panels are still shared. **A kind that becomes one-thing-per-tab
 adds itself to `PER_TAB` in `TabStrip.tsx`.**

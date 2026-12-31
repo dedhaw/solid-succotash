@@ -29,6 +29,7 @@ import {
   treeSplits,
 } from "../workspace/model";
 import { stageKey, useWorkspace } from "../workspace/store";
+import { useNamingInStrip } from "./rename";
 import { dragRatio, edgesOf, HANDLE_STEP } from "./stageGeometry";
 import { TabStrip, useLeaving } from "./TabStrip";
 import { abortTabDrag } from "./tabDrag";
@@ -262,7 +263,9 @@ const WHOLE: Rect = { x: 0, y: 0, w: 1, h: 1 };
  */
 function StageLayer({ stage, live }: { stage: PaneState; live: boolean }) {
   const { panes, tree, focusedPane } = stage;
-  const solo = isSolo(stage);
+  // Naming a lone agent's tab: its strip is out until the name is typed.
+  const naming = useNamingInStrip();
+  const solo = isSolo(stage) && !(live && naming);
   const rects = paneRects(tree);
   // A pane that lost its last tab stays where it was while it fades out.
   const [drawn, gone] = useLeaving(panes);
