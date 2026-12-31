@@ -4,6 +4,7 @@ import {
   activeTab,
   closeTab,
   focusedTab,
+  focusPane,
   initialPanes,
   isSolo,
   KIND_FEATURE,
@@ -17,6 +18,7 @@ import {
   sanitizePanes,
   setLayout,
   setSplitRatio,
+  setTabDirty,
   splitPane,
   TAB_KINDS,
   treePanes,
@@ -184,6 +186,63 @@ describe("tabs", () => {
     // Within a pane it reorders.
     state = moveTab(state, moved.id, left.id);
     expect(state.panes[0]?.tabs.map((tab) => tab.kind)).toEqual(["agent", "term"]);
+  });
+});
+
+describe("reordering a tab in its own pane", () => {
+  it("keeps the visible tab, and changes nothing when the tab ends up where it was", () => {
+    let state = openTab(initialPanes(), "term");
+    state = openTab(state, "browser");
+    const pane = state.panes[0];
+    const [agent, term, browser] = pane?.tabs ?? [];
+    if (!pane || !agent || !term || !browser) throw new Error("expected three tabs");
+    expect(pane.active).toBe(browser.id);
+
+    const moved = moveTab(state, agent.id, pane.id, 1);
+    expect(moved.panes[0]?.tabs.map((tab) => tab.id)).toEqual([term.id, agent.id, browser.id]);
+    expect(moved.panes[0]?.active).toBe(browser.id);
+    expect(moved.tree).toBe(state.tree);
+    expect(moved.layout).toBe(state.layout);
+
+    expect(moveTab(state, agent.id, pane.id, 0)).toBe(state);
+    expect(moveTab(state, browser.id, pane.id)).toBe(state);
+    // Out of range is the nearest end.
+    expect(moveTab(state, agent.id, pane.id, 99).panes[0]?.tabs[2]?.id).toBe(agent.id);
+    expect(moveTab(state, browser.id, pane.id, -3).panes[0]?.tabs[0]?.id).toBe(browser.id);
+  });
+
+  it("focuses the pane", () => {
+    let state = setLayout(initialPanes(), "cols2");
+    const right = state.panes[1];
+    if (!right) throw new Error("expected two panes");
+    state = openTab(state, "browser", { paneId: right.id });
+    state = focusPane(state, state.panes[0]?.id ?? "");
+    const tab = state.panes[1]?.tabs[1];
+    const next = moveTab(state, tab?.id ?? "", right.id, 0);
+    expect(next.focusedPane).toBe(right.id);
+    expect(next.panes[1]?.tabs[0]?.id).toBe(tab?.id);
+  });
+});
+
+describe("unsaved changes", () => {
+  it("are marked on the tab and cleared again", () => {
+    const state = openTab(initialPanes(), "editor", { ref: "a.ts" });
+    const tab = state.panes[0]?.tabs[1];
+    if (!tab) throw new Error("expected an editor tab");
+    const dirty = setTabDirty(state, tab.id, true);
+    expect(dirty.panes[0]?.tabs[1]).toEqual({ ...tab, dirty: true });
+    expect(setTabDirty(dirty, tab.id, true)).toBe(dirty);
+    const clean = setTabDirty(dirty, tab.id, false);
+    expect(clean.panes[0]?.tabs[1]).toEqual(tab);
+    expect(setTabDirty(clean, tab.id, false)).toBe(clean);
+    expect(setTabDirty(state, "nope", true)).toBe(state);
+  });
+
+  it("are not remembered across launches", () => {
+    const state = openTab(initialPanes(), "editor", { ref: "a.ts" });
+    const dirty = setTabDirty(state, state.panes[0]?.tabs[1]?.id ?? "", true);
+    const restored = sanitizePanes(JSON.parse(JSON.stringify(dirty)));
+    expect(restored?.panes[0]?.tabs[1]).toEqual({ ...state.panes[0]?.tabs[1] });
   });
 });
 

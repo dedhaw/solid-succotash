@@ -1,0 +1,754 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TabLabelProps, TabViewProps } from "../../features/tabs";
+import type { SplitTree, TabKind } from "../workspace/model";
+import { resetWorkspace, useWorkspace } from "../workspace/store";
+import { Stage } from "./Stage";
+import { abortTabDrag } from "./tabDrag";
+
+const { mounts, unmounts } = vi.hoisted(() => ({
+  mounts: {} as Record<string, number>,
+  unmounts: {} as Record<string, number>,
+}));
+
+// Stand-in tab kinds: each view counts its mounts and holds a field, the way a
+// terminal or an editor holds state that a remount would lose. The agent kind
+// supplies its own label with a control inside, as the real one does.
+vi.mock("../../features/tabKinds", async () => {
+  const { useEffect } = await import("react");
+  function View({ tab, paneId, visible }: TabViewProps) {
+    useEffect(() => {
+      mounts[tab.id] = (mounts[tab.id] ?? 0) + 1;
+      return () => {
+        unmounts[tab.id] = (unmounts[tab.id] ?? 0) + 1;
+      };
+    }, [tab.id]);
+    return (
+      <div data-testid={`view-${tab.kind}`} data-pane-id={paneId} data-visible={visible}>
+        <input aria-label={`${tab.kind} field`} />
+      </div>
+    );
+  }
+  function AgentLabel({ active }: TabLabelProps) {
+    return (
+      <>
+        <span className="st-tab-title">Claude Code</span>
+        {active ? (
+          <button type="button" aria-label="Change harness">
+            v
+          </button>
+        ) : null}
+      </>
+    );
+  }
+  const Icon = () => <svg aria-hidden="true" />;
+  const names: [TabKind, string, string][] = [
+    ["term", "terminal", "Terminal"],
+    ["browser", "browser", "Browser"],
+    ["draw", "diagrams", "Diagrams"],
+    ["agent", "agents", "Agent"],
+    ["editor", "editor", "Editor"],
+  ];
+  const tabKinds = names.map(([kind, feature, label]) => ({
+    kind,
+    feature,
+    label,
+    Icon,
+    View,
+    ...(kind === "agent" ? { Label: AgentLabel } : {}),
+  }));
+  return {
+    tabKinds,
+    tabKind: (kind: TabKind) => tabKinds.find((candidate) => candidate.kind === kind),
+  };
+});
+
+const STAGE = { width: 1000, height: 600 };
+const TAB_WIDTH = 100;
+
+/**
+ * jsdom lays nothing out, so the stage gets a made-up geometry: a 1000×600
+ * stage, each pane where its inline percentages put it, a 40px strip over the
+ * body, tabs 100px wide from the pane's left edge.
+ */
+function fakeLayout() {
+  const rect = (left: number, top: number, width: number, height: number) =>
+    ({
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+  const paneRect = (pane: HTMLElement) => {
+    const share = (value: string) => Number.parseFloat(value) / 100;
+    return rect(
+      share(pane.style.left) * STAGE.width,
+      share(pane.style.top) * STAGE.height,
+      share(pane.style.width) * STAGE.width,
+      share(pane.style.height) * STAGE.height,
+    );
+  };
+  const slot = (tab: Element) =>
+    Array.from(tab.parentElement?.querySelectorAll(".st-tab:not([data-leaving])") ?? []).indexOf(
+      tab,
+    ) * TAB_WIDTH;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const pane = this.closest<HTMLElement>(".st-pane");
+    if (this.classList.contains("st-stage")) return rect(0, 0, STAGE.width, STAGE.height);
+    if (!pane) return rect(0, 0, 0, 0);
+    const box = paneRect(pane);
+    if (this === pane) return box;
+    if (this.classList.contains("st-body"))
+      return rect(box.left, box.top + 40, box.width, box.height - 40);
+    if (this.classList.contains("st-tabs")) return rect(box.left, box.top, box.width, 40);
+    if (this.classList.contains("st-tab")) return rect(box.left + slot(this), box.top, 100, 30);
+    return rect(box.left, box.top, 0, 0);
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.classList.contains("st-tab") ? slot(this) : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.classList.contains("st-tab") ? TAB_WIDTH : 0;
+  });
+}
+
+/** A pointer event with a position: jsdom's own PointerEvent drops the coordinates. */
+function pointer(target: EventTarget, type: string, x: number, y: number, button = 0) {
+  act(() => {
+    target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button }),
+    );
+  });
+}
+
+const tabElement = (name: RegExp) => {
+  const element = screen.getByRole("tab", { name }).closest<HTMLElement>(".st-tab");
+  if (!element) throw new Error(`no tab ${name}`);
+  return element;
+};
+
+/** Presses on a tab, drags to each point in turn, and (unless told not to) lets go. */
+function drag(name: RegExp, points: [number, number][], release = true) {
+  const tab = tabElement(name);
+  const box = tab.getBoundingClientRect();
+  pointer(screen.getByRole("tab", { name }), "pointerdown", box.left + 10, box.top + 10);
+  for (const [x, y] of points) pointer(window, "pointermove", x, y);
+  const end = points[points.length - 1] ?? [0, 0];
+  if (release) pointer(window, "pointerup", end[0], end[1]);
+}
+
+const state = () => useWorkspace.getState();
+const kinds = () => state().panes.map((pane) => pane.tabs.map((tab) => tab.kind));
+const views = (container: HTMLElement) =>
+  Object.fromEntries(
+    Array.from(container.querySelectorAll<HTMLElement>(".st-view")).map((host) => [
+      host.dataset.kind,
+      host,
+    ]),
+  );
+const split = (tree: SplitTree) => {
+  if (tree.type !== "split") throw new Error("expected a split");
+  return tree;
+};
+
+beforeEach(() => {
+  resetWorkspace();
+  for (const key of Object.keys(mounts)) delete mounts[key];
+  for (const key of Object.keys(unmounts)) delete unmounts[key];
+});
+
+afterEach(async () => {
+  // A drag a failed test left behind must not leak into the next one.
+  abortTabDrag();
+  vi.restoreAllMocks();
+  // A drag stops swallowing clicks a tick after it ends.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+describe("a pane's tab strip", () => {
+  it("is hidden for a solo pane and takes the tabs once there are two", () => {
+    const { container } = render(<Stage shown />);
+    const pane = container.querySelector(".st-pane");
+    expect(pane).toHaveClass("st-solo");
+    expect(container.querySelector(".st-strip")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+
+    act(() => state().openTab("term"));
+    expect(pane).not.toHaveClass("st-solo");
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+    // One sliding highlight and one insertion marker per strip.
+    expect(container.querySelectorAll(".st-hl")).toHaveLength(1);
+    expect(container.querySelectorAll(".st-mark")).toHaveLength(1);
+  });
+
+  it("marks the pane whose first tab is the visible one, for the body's square corner", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const pane = container.querySelector(".st-pane");
+    expect(pane).not.toHaveClass("st-first-active");
+    expect(pane).toHaveAttribute("data-kind", "term");
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    expect(pane).toHaveClass("st-first-active");
+    expect(pane).toHaveAttribute("data-kind", "agent");
+  });
+
+  it("puts the highlight under the visible tab", () => {
+    fakeLayout();
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const highlight = container.querySelector<HTMLElement>(".st-hl");
+    expect(highlight?.style.left).toBe("100px");
+    expect(highlight?.style.width).toBe("100px");
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    expect(highlight?.style.left).toBe("0px");
+  });
+
+  it("uses a kind's own label, controls included, and its plain title otherwise", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    expect(screen.getByRole("tab", { name: "Terminal" })).toBeInTheDocument();
+    // The agent's label shows its control only while its tab is the visible one.
+    expect(screen.queryByRole("button", { name: "Change harness" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    expect(screen.getByRole("button", { name: "Change harness" })).toBeInTheDocument();
+  });
+
+  it("names an editor tab after its file", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("editor", { ref: "src/app/main.ts" }));
+    expect(screen.getByRole("tab", { name: "main.ts" })).toBeInTheDocument();
+  });
+
+  it("marks a tab with unsaved changes", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("editor", { ref: "a.ts" }));
+    const tab = state().panes[0]?.tabs[1];
+    act(() => state().setTabDirty(tab?.id ?? "", true));
+    expect(tabElement(/a\.ts/)).toHaveClass("st-dirty");
+    expect(
+      screen.getByRole("button", { name: "Close Editor tab (unsaved changes)" }),
+    ).toBeInTheDocument();
+    act(() => state().setTabDirty(tab?.id ?? "", false));
+    expect(tabElement(/a\.ts/)).not.toHaveClass("st-dirty");
+  });
+
+  it("shows a tab on click, Enter or Space, and moves between tabs with the arrow keys", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const agent = screen.getByRole("tab", { name: /Claude Code/ });
+    const terminal = screen.getByRole("tab", { name: "Terminal" });
+
+    await userEvent.click(agent);
+    expect(agent).toHaveAttribute("aria-selected", "true");
+    terminal.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(terminal).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(agent).toHaveFocus();
+    await userEvent.keyboard(" ");
+    expect(agent).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(terminal).toHaveFocus();
+  });
+
+  it("closes a tab from its close button without showing it first", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Close Terminal tab" }));
+    expect(kinds()).toEqual([["agent"]]);
+  });
+});
+
+describe("the new-tab menu", () => {
+  it("opens from the +, lists the kinds, and opens the one picked in that pane", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const add = screen.getByRole("button", { name: "New tab" });
+    expect(add).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(add);
+    expect(add).toHaveAttribute("aria-expanded", "true");
+    const menu = within(screen.getByRole("menu", { name: "New tab" }));
+    expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Agent",
+      "Terminal",
+      "Browser",
+      "Editor",
+      "Diagrams",
+    ]);
+    await userEvent.click(menu.getByRole("menuitem", { name: "Browser" }));
+    expect(kinds()).toEqual([["agent", "term", "browser"]]);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("works from the keyboard and closes on Escape or a press outside", async () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const add = screen.getByRole("button", { name: "New tab" });
+    add.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("menuitem", { name: "Agent" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Terminal" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}{ArrowUp}");
+    expect(screen.getByRole("menuitem", { name: "Diagrams" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(add).toHaveFocus();
+
+    await userEvent.click(add);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    const body = container.querySelector(".st-body");
+    if (!body) throw new Error("no pane body");
+    await userEvent.click(body);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("jumps to the tab of a kind that is already open", async () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    await userEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
+    expect(kinds()).toEqual([["agent", "term"]]);
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens a second agent for a workspace that is not on screen yet", async () => {
+    const workspace = (id: string, main: boolean) => ({
+      id,
+      branch: id,
+      path: id,
+      harness: null,
+      status: "idle" as const,
+      main,
+    });
+    useWorkspace.setState({
+      workspaces: [workspace("/repo", true), workspace("/repo-feature", false)],
+      workspaceId: "/repo",
+    });
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    await userEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Agent" }));
+    expect(state().panes[0]?.tabs.map((tab) => [tab.kind, tab.ws ?? null])).toEqual([
+      ["agent", null],
+      ["term", null],
+      ["agent", "/repo-feature"],
+    ]);
+    // Every workspace is on screen now: Agent jumps to the first one.
+    await userEvent.click(screen.getByRole("button", { name: "New tab" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Agent" }));
+    expect(state().panes[0]?.tabs).toHaveLength(3);
+  });
+});
+
+describe("split handles", () => {
+  beforeEach(() => {
+    act(() => state().setLayout("cols2"));
+  });
+
+  it("drag the split by as far as the pointer travels, clamped", () => {
+    fakeLayout();
+    const { container } = render(<Stage shown />);
+    const handle = screen.getByRole("button", { name: "Resize columns" });
+    const stage = container.querySelector(".st-stage");
+    expect(Number.parseFloat(handle.style.left)).toBe(50);
+
+    pointer(handle, "pointerdown", 500, 300);
+    expect(stage).toHaveClass("st-dragging");
+    expect(handle).toHaveClass("st-active");
+    pointer(handle, "pointermove", 600, 310);
+    expect(split(state().tree).ratio).toBeCloseTo(0.6);
+    expect(state().layout).toBe("custom");
+    expect(Number.parseFloat(handle.style.left)).toBeCloseTo(60);
+    pointer(handle, "pointermove", 990, 300);
+    expect(split(state().tree).ratio).toBe(0.8);
+    pointer(handle, "pointerup", 990, 300);
+    expect(handle).not.toHaveClass("st-active");
+    // Released: further movement does nothing.
+    pointer(handle, "pointermove", 300, 300);
+    expect(split(state().tree).ratio).toBe(0.8);
+  });
+
+  it("move with the arrow keys along their axis", async () => {
+    render(<Stage shown />);
+    const handle = screen.getByRole("button", { name: "Resize columns" });
+    handle.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(split(state().tree).ratio).toBeCloseTo(0.54);
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(split(state().tree).ratio).toBeCloseTo(0.52);
+    await userEvent.keyboard("{ArrowUp}");
+    expect(split(state().tree).ratio).toBeCloseTo(0.52);
+
+    act(() => state().setLayout("rows2"));
+    const rows = screen.getByRole("button", { name: "Resize rows" });
+    rows.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(split(state().tree).ratio).toBeCloseTo(0.52);
+  });
+
+  it("is one per split", () => {
+    const { container } = render(<Stage shown />);
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(1);
+    act(() => state().setLayout("grid"));
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(3);
+    act(() => state().setLayout("single"));
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(0);
+  });
+});
+
+describe("dragging a tab", () => {
+  beforeEach(() => {
+    fakeLayout();
+  });
+
+  it("splits a pane, moves between panes and reorders without ever remounting a view", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    act(() => state().openTab("browser"));
+    const before = views(container);
+    // Something a remount would lose.
+    fireEvent.change(screen.getByLabelText("term field"), { target: { value: "npm test" } });
+    fireEvent.change(screen.getByLabelText("agent field"), { target: { value: "draft" } });
+
+    // Onto the right edge of the body: the terminal opens in a new pane on the right.
+    drag(/Terminal/, [
+      [300, 300],
+      [950, 300],
+    ]);
+    expect(kinds()).toEqual([["agent", "browser"], ["term"]]);
+    expect(state().tree).toMatchObject({ type: "split", dir: "row", ratio: 0.5 });
+    expect(container.querySelectorAll(".st-pane")).toHaveLength(2);
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(1);
+
+    // Onto the bottom edge of the left pane: the browser opens under the agent.
+    drag(/Browser/, [
+      [200, 300],
+      [250, 580],
+    ]);
+    expect(kinds()).toEqual([["agent"], ["term"], ["browser"]]);
+    expect(split(state().tree).a).toMatchObject({ type: "split", dir: "col" });
+
+    // Onto the left pane's strip: the terminal joins the agent, and its pane merges away.
+    drag(/Terminal/, [
+      [600, 100],
+      [20, 20],
+    ]);
+    expect(kinds()).toEqual([["term", "agent"], ["browser"]]);
+    expect(state().tree).toMatchObject({ type: "split", dir: "col" });
+
+    // Into the middle of the other pane's body.
+    drag(/Claude Code/, [
+      [300, 100],
+      [500, 450],
+    ]);
+    expect(kinds()).toEqual([["term"], ["browser", "agent"]]);
+
+    // Along its own strip.
+    drag(/Claude Code/, [
+      [150, 320],
+      [20, 320],
+    ]);
+    expect(kinds()).toEqual([["term"], ["agent", "browser"]]);
+
+    const after = views(container);
+    for (const kind of ["agent", "term", "browser"]) {
+      expect(after[kind]).toBe(before[kind]);
+      expect(after[kind]).toBeInTheDocument();
+    }
+    expect(Object.values(mounts)).toEqual([1, 1, 1]);
+    expect(unmounts).toEqual({});
+    expect(screen.getByLabelText("term field")).toHaveValue("npm test");
+    expect(screen.getByLabelText("agent field")).toHaveValue("draft");
+    // Each view sits in the body of the pane its tab is in now.
+    for (const pane of state().panes) {
+      const body = container.querySelector(`.st-pane[data-pane="${pane.id}"] > .st-body`);
+      for (const tab of pane.tabs) {
+        expect(container.querySelector(`.st-view[data-tab="${tab.id}"]`)?.parentElement).toBe(body);
+      }
+    }
+  });
+
+  it("shows a ghost of the tab, the drop zone over a body and the gap in a strip", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    act(() =>
+      state().splitPane(state().panes[0]?.id ?? "", "right", state().panes[0]?.tabs[1]?.id ?? ""),
+    );
+    act(() => state().openTab("browser"));
+    const stage = container.querySelector<HTMLElement>(".st-stage");
+    const drop = container.querySelector<HTMLElement>(".st-drop");
+    if (!stage || !drop) throw new Error("no stage");
+
+    // Panes: agent on the left (0–500), terminal and browser on the right.
+    drag(/Browser/, [[700, 300]], false);
+    const ghost = container.querySelector<HTMLElement>(".st-ghost");
+    expect(stage).toHaveClass("st-dnd");
+    expect(ghost).toHaveAttribute("aria-hidden", "true");
+    expect(ghost).toHaveTextContent("Browser");
+    expect(ghost?.style.transform.replace(/\s/g, "")).toBe("translate(690px,290px)");
+    expect(tabElement(/Browser/)).toHaveAttribute("data-src");
+    // The ghost is not a second tab to assistive tech or to the drag itself.
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(ghost?.querySelector("[data-tab]")).toBeNull();
+
+    // The middle of its own body is not a target.
+    expect(drop).not.toHaveAttribute("data-on");
+    // The left pane's right edge: the right half of that body.
+    pointer(window, "pointermove", 480, 300);
+    expect(drop).toHaveAttribute("data-on");
+    expect(drop).toHaveAttribute("data-zone", "right");
+    expect(drop.style.left).toBe("254px");
+    expect(drop.style.top).toBe("44px");
+    expect(drop.style.width).toBe("242px");
+    expect(drop.style.height).toBe("552px");
+    // Its middle: the whole body.
+    pointer(window, "pointermove", 250, 300);
+    expect(drop).toHaveAttribute("data-zone", "center");
+    expect(drop.style.width).toBe("492px");
+
+    // The left strip, before its only tab: the tab and the + part around the marker.
+    pointer(window, "pointermove", 20, 20);
+    expect(drop).not.toHaveAttribute("data-on");
+    const agent = tabElement(/Claude Code/);
+    const strip = agent.closest<HTMLElement>(".st-tabs");
+    expect(agent.style.transform).toBe("translateX(18px)");
+    expect(strip?.querySelector<HTMLElement>(".st-add")?.style.transform).toBe("translateX(18px)");
+    expect(strip?.querySelector(".st-mark")).toHaveAttribute("data-on");
+    expect(strip?.querySelector<HTMLElement>(".st-mark")?.style.left).toBe("8px");
+    // The highlight stays under the shifted tab.
+    expect(strip?.querySelector<HTMLElement>(".st-hl")?.style.left).toBe("18px");
+    // After it.
+    pointer(window, "pointermove", 300, 20);
+    expect(agent.style.transform).toBe("");
+    expect(strip?.querySelector<HTMLElement>(".st-mark")?.style.left).toBe("114px");
+
+    pointer(window, "pointerup", 300, 20);
+    expect(kinds()).toEqual([["agent", "browser"], ["term"]]);
+    expect(stage).not.toHaveClass("st-dnd");
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    expect(container.querySelector("[data-src]")).toBeNull();
+    expect(container.querySelector("[data-shift]")).toBeNull();
+    expect(container.querySelector(".st-mark[data-on]")).toBeNull();
+    expect(strip?.querySelector<HTMLElement>(".st-add")?.style.transform).toBe("");
+  });
+
+  it("carries a kind's own label in the ghost, without its controls becoming reachable", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
+    drag(/Claude Code/, [[400, 300]], false);
+    expect(container.querySelector(".st-ghost")).toHaveTextContent("Claude Code");
+    expect(screen.getAllByRole("button", { name: "Change harness" })).toHaveLength(1);
+    pointer(window, "pointerup", 400, 300);
+    expect(screen.getByRole("button", { name: "Change harness" })).toBeInTheDocument();
+  });
+
+  it("is cancelled by Escape, and by letting go over nothing", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const before = state();
+
+    drag(/Terminal/, [[950, 300]], false);
+    expect(container.querySelector(".st-ghost")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    expect(container.querySelector(".st-stage")).not.toHaveClass("st-dnd");
+    expect(container.querySelector(".st-drop")).not.toHaveAttribute("data-on");
+    // The pointer is still down, but the drag is over.
+    pointer(window, "pointermove", 950, 310);
+    pointer(window, "pointerup", 950, 310);
+    expect(state().panes).toBe(before.panes);
+    expect(state().tree).toBe(before.tree);
+
+    drag(/Terminal/, [[500, 300]]);
+    expect(state().panes).toBe(before.panes);
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    expect(tabElement(/Terminal/)).not.toHaveAttribute("data-src");
+  });
+
+  it("starts only after the pointer has travelled, so a click still shows the tab", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const agent = screen.getByRole("tab", { name: /Claude Code/ });
+    pointer(agent, "pointerdown", 10, 10);
+    pointer(window, "pointermove", 12, 12);
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    pointer(window, "pointerup", 12, 12);
+    fireEvent.click(agent);
+    expect(agent).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("does not also show the tab with the click that ends the drag", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const agent = screen.getByRole("tab", { name: /Claude Code/ });
+    drag(/Claude Code/, [[500, 300]]);
+    fireEvent.click(agent);
+    expect(agent).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("does not start from a tab's buttons, from another mouse button, or for a solo tab", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    pointer(screen.getByRole("button", { name: "Close Terminal tab" }), "pointerdown", 110, 10);
+    pointer(window, "pointermove", 950, 300);
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    pointer(window, "pointerup", 950, 300);
+
+    pointer(screen.getByRole("tab", { name: "Terminal" }), "pointerdown", 110, 10, 1);
+    pointer(window, "pointermove", 950, 300);
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    pointer(window, "pointerup", 950, 300);
+    expect(kinds()).toEqual([["agent", "term"]]);
+
+    // A lone tab has a strip to press on only in theory; pressing it moves nothing.
+    act(() => state().closeTab(state().panes[0]?.id ?? "", state().panes[0]?.tabs[1]?.id ?? ""));
+    const lone = container.querySelector<HTMLElement>(".st-tab-main");
+    if (!lone) throw new Error("no tab");
+    pointer(lone, "pointerdown", 10, 10);
+    pointer(window, "pointermove", 950, 300);
+    expect(container.querySelector(".st-ghost")).toBeNull();
+    pointer(window, "pointerup", 950, 300);
+    expect(state().panes).toHaveLength(1);
+  });
+
+  it("ends with the stage", () => {
+    const { container, unmount } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const before = state().panes;
+    drag(/Terminal/, [[950, 300]], false);
+    const ghost = container.querySelector(".st-ghost");
+    unmount();
+    expect(ghost?.isConnected).toBe(false);
+    pointer(window, "pointerup", 950, 300);
+    expect(state().panes).toBe(before);
+  });
+});
+
+describe("with motion", () => {
+  interface FakeAnimation {
+    onfinish: (() => void) | null;
+    oncancel: (() => void) | null;
+    cancel: () => void;
+    element: Element;
+    frames: Keyframe[];
+  }
+  let animations: FakeAnimation[] = [];
+
+  beforeEach(() => {
+    animations = [];
+    // jsdom has no Web Animations: with a stand-in the stage takes its animated paths.
+    Object.defineProperty(Element.prototype, "animate", {
+      configurable: true,
+      value(this: Element, frames: Keyframe[]) {
+        const animation: FakeAnimation = {
+          onfinish: null,
+          oncancel: null,
+          cancel: () => animation.oncancel?.(),
+          element: this,
+          frames,
+        };
+        animations.push(animation);
+        return animation;
+      },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(Element.prototype, "animate");
+    vi.useRealTimers();
+  });
+
+  const finish = (element: Element) => {
+    act(() => {
+      for (const animation of animations) if (animation.element === element) animation.onfinish?.();
+    });
+  };
+
+  it("grows a new tab in, and a closed one out before it goes", () => {
+    render(<Stage shown />);
+    // The first tabs of a strip are simply there.
+    expect(animations).toHaveLength(0);
+    act(() => state().openTab("term"));
+    const terminal = tabElement(/Terminal/);
+    expect(animations.map((animation) => animation.element)).toEqual([terminal]);
+    expect(animations[0]?.frames[0]).toMatchObject({ width: "0px", opacity: 0 });
+    expect(terminal).toHaveAttribute("data-anim");
+    finish(terminal);
+    expect(terminal).not.toHaveAttribute("data-anim");
+
+    act(() => state().openTab("browser"));
+    const pane = state().panes[0];
+    act(() => state().closeTab(pane?.id ?? "", pane?.tabs[1]?.id ?? ""));
+    // Still drawn, between its neighbours, but out of reach.
+    expect(terminal).toBeInTheDocument();
+    expect(terminal).toHaveAttribute("data-leaving");
+    expect(terminal).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(animations[animations.length - 1]?.frames[1]).toMatchObject({ width: "0px" });
+    finish(terminal);
+    expect(terminal).not.toBeInTheDocument();
+  });
+
+  it("fades a pane out where it was when its last tab closes", () => {
+    vi.useFakeTimers();
+    const { container } = render(<Stage shown />);
+    act(() => state().setLayout("cols2"));
+    const right = state().panes[1];
+    const element = container.querySelector(`.st-pane[data-pane="${right?.id}"]`);
+    const host = container.querySelector(`.st-view[data-tab="${right?.tabs[0]?.id}"]`);
+    expect(host?.parentElement?.parentElement).toBe(element);
+
+    act(() => state().closeTab(right?.id ?? "", right?.tabs[0]?.id ?? ""));
+    expect(state().panes).toHaveLength(1);
+    expect(element).toBeInTheDocument();
+    expect(element).toHaveClass("st-leaving");
+    expect(element).toHaveAttribute("aria-hidden", "true");
+    expect(Number.parseFloat((element as HTMLElement).style.left)).toBe(50);
+    // The pane that stays takes the stage at once (and glides there).
+    expect(container.querySelector(".st-pane:not(.st-leaving)")).toHaveClass("st-solo");
+    // The closed tab's view is gone with the tab.
+    expect(host).not.toBeInTheDocument();
+
+    act(() => vi.advanceTimersByTime(250));
+    expect(element).not.toBeInTheDocument();
+    expect(container.querySelectorAll(".st-pane")).toHaveLength(1);
+  });
+
+  it("keeps a moved tab's view in its new pane while the old pane fades", () => {
+    vi.useFakeTimers();
+    const { container } = render(<Stage shown />);
+    act(() => state().setLayout("cols2"));
+    const [left, right] = state().panes;
+    const moved = right?.tabs[0];
+    const host = container.querySelector(`.st-view[data-tab="${moved?.id}"]`);
+
+    act(() => state().moveTab(moved?.id ?? "", left?.id ?? ""));
+    expect(container.querySelectorAll(".st-pane.st-leaving")).toHaveLength(1);
+    const body = container.querySelector(`.st-pane[data-pane="${left?.id}"] > .st-body`);
+    expect(host?.parentElement).toBe(body);
+    expect(host).toHaveClass("st-on");
+    expect(mounts[moved?.id ?? ""]).toBe(1);
+
+    act(() => vi.advanceTimersByTime(250));
+    expect(container.querySelectorAll(".st-pane")).toHaveLength(1);
+    expect(host?.parentElement).toBe(body);
+    expect(unmounts).toEqual({});
+  });
+});
