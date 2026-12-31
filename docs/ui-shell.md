@@ -396,6 +396,12 @@ and does the same, from any window. An editor tab with no `ref` (the new-tab
 menu, `openTab("editor")`) is an untitled buffer beside the worktree's file
 tree; saving it names the file and sets the tab's `ref`.
 
+One more `ref` is not a file: `review:<worktree path>` is the review of that
+worktree's uncommitted changes (`openReview(worktree)`, `reviewRef`,
+`parseReviewRef` in the same module; docs/features/changes.md, "The review
+tab"). Its view names the tab "Changes" with `updateTab`. `isUntitled(tab)`
+tells an editor tab with nothing in it from both.
+
 The tab's label is the file name (plus the worktree's name for a file outside
 the selected one). While the file has unsaved changes the tab's view calls
 `setTabDirty(tab.id, true)`, and the strip draws its dot over the close
@@ -568,7 +574,8 @@ too, and mounts `useEnvFeed(shown)`.
   run in a terminal as plain rows. A click shows the agent tab whose `ref` is
   the session id, else the workspace's agent tab, else opens one. `AgentsBadge`
   counts the agents working or waiting.
-- `ChangesTab.tsx`: see docs/features/changes.md.
+- `ChangesTab.tsx`: see docs/features/changes.md. **Review changes** opens
+  the worktree's review tab (`openReview`, above).
 - `motion.tsx`: `Fold` (a block that animates its height), `useLingering`
   (rows that stay for their fold when they leave), `Tick` (text that ticks
   when it changes). `env.css` has the timing.
