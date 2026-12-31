@@ -23,6 +23,14 @@ impl Member {
         platform::look(self.pid).is_some_and(|(_, started)| started == self.started)
     }
 
+    /// What it started, if it is still there. See [`descendants`].
+    pub(crate) fn descendants(&self) -> Vec<Member> {
+        match self.is_alive() {
+            true => descendants(self.pid),
+            false => Vec::new(),
+        }
+    }
+
     fn send(&self, signal: libc::c_int) {
         if self.pid > 1 && self.is_alive() {
             // SAFETY: `kill` takes two integers and touches no memory of ours.
@@ -65,8 +73,16 @@ pub(crate) fn descendants(pid: i32) -> Vec<Member> {
     found
 }
 
+/// Asks each of `members` to leave, and kills what is still there after
+/// `grace`.
+pub(crate) fn end(members: &[Member], grace: Duration) {
+    hang_up(members);
+    wait_until_gone(members, Instant::now() + grace);
+    kill(members);
+}
+
 /// Asks each of `members` to leave.
-pub(crate) fn hang_up(members: &[Member]) {
+fn hang_up(members: &[Member]) {
     members.iter().for_each(|member| member.send(libc::SIGHUP));
 }
 
