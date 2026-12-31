@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatItem, PermissionItem } from "./chat";
-import { formatDuration, Transcript } from "./Transcript";
+import { Transcript } from "./Transcript";
+import { formatDuration } from "./usage";
 
 const user = (id: string, text = "go"): ChatItem => ({ id, at_ms: 0, type: "user", text });
 const ask = (status: PermissionItem["status"]): PermissionItem => ({

@@ -121,6 +121,23 @@ describe("subagentView", () => {
     expect(requests("h")).toEqual(["p2"]);
   });
 
+  it("has the sub-agents it started, each with its calls under it", () => {
+    const items: ChatItem[] = [
+      agent("g"),
+      agent("inner", { subagent: "g" }),
+      tool("t1", "rg redirect", "inner"),
+      text("s1", "Inner words.", "inner"),
+      agent("other"),
+      tool("t2", "npm test", "other"),
+    ];
+    const view = subagentView(items, "g");
+    expect(view?.items.map((item) => item.id)).toEqual(["g:task", "inner", "t1"]);
+    expect(view?.items[1]).not.toHaveProperty("subagent");
+    expect(view?.items[2]).toBe(items[2]);
+    // The same objects the next time, so their rows are not drawn again.
+    expect(subagentView(items, "g")?.items[1]).toBe(view?.items[1]);
+  });
+
   it("falls back on the short description for the task", () => {
     expect(subagentView(ITEMS, "h")?.items[0]).toMatchObject({ text: "Find the callers" });
   });

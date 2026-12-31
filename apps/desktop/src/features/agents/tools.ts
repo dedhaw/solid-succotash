@@ -11,6 +11,8 @@
  *         // `folded` is one row saying summarize(folded).text; `shown` are rows.
  *       }
  *     }
+ *
+ * and for what a row opens to: `stripAnsi(item.output)`, `agentStats(agent)`.
  */
 import type { ChatItem, PermissionItem, SubagentItem, ToolItem, ToolKind } from "./chat";
 
@@ -33,6 +35,59 @@ export function stripCd(command: string): string {
   return rest === command ? command : rest.trim();
 }
 
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+/** What a program tells its terminal: colours and cursor moves, titles and links, the rest. */
+const ANSI = new RegExp(
+  [
+    String.raw`${ESC}\[[0-?]*[ -/]*[@-~]`,
+    String.raw`${ESC}\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\)`,
+    `${ESC}[ -/]*[0-~]`,
+  ].join("|"),
+  "g",
+);
+
+/** Output as plain text: without its escape codes, with `\n` alone at the end of a line. */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI, "").replace(/\r\n?/g, "\n");
+}
+
+/** "mcp__github__create_issue" as "github · create_issue". Any other name as it is. */
+export function toolName(tool: string): string {
+  const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
+  return server && name ? `${server} · ${name}` : tool;
+}
+
+/** "18.4k": a count of tokens, short. */
+export function formatTokens(count: number): string {
+  const short = (value: number) => value.toFixed(1).replace(/\.0$/, "");
+  if (count >= 999_950) return `${short(count / 1_000_000)}M`;
+  return count >= 1000 ? `${short(count / 1000)}k` : String(Math.round(count));
+}
+
+/** "48s", "1m 02s", "1h 05m". */
+function formatRun(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const two = (value: number) => String(value).padStart(2, "0");
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${two(seconds % 60)}s`;
+  return `${Math.floor(minutes / 60)}h ${two(minutes % 60)}m`;
+}
+
+/** "12 tool uses · 18.4k tokens · 1m 02s": what is known of it. Null when nothing is. */
+export function agentStats(
+  item: Pick<SubagentItem, "tool_uses" | "tokens" | "duration_ms">,
+): string | null {
+  const parts: string[] = [];
+  if (item.tool_uses != null) {
+    parts.push(`${item.tool_uses} tool ${item.tool_uses === 1 ? "use" : "uses"}`);
+  }
+  if (item.tokens != null) parts.push(`${formatTokens(item.tokens)} tokens`);
+  if (item.duration_ms != null) parts.push(formatRun(item.duration_ms));
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 export interface ToolLabel {
   /** What the row says after its dot. */
   text: string;
@@ -47,7 +102,17 @@ export interface ToolLabel {
 /** What a tool call's row says. */
 export function toolLabel(item: ToolItem): ToolLabel {
   const title = item.target ?? item.tool;
-  if (item.kind !== "command" || item.target === null) {
+  if (item.target === null) {
+    // "Used Skill · review": the tool, and the gist of what it was given.
+    const summary = item.summary?.trim();
+    return {
+      text: summary ? `${toolName(item.tool)} · ${summary}` : toolName(item.tool),
+      described: false,
+      command: null,
+      title: summary ? `${title}: ${summary}` : title,
+    };
+  }
+  if (item.kind !== "command") {
     return { text: title, described: false, command: null, title };
   }
   const command = stripCd(item.target);
@@ -85,7 +150,8 @@ function inRun(item: ChatItem): item is RunItem {
 
 /**
  * Splits arranged items into what is drawn by itself and runs of tool
- * activity. Within a run a sub-agent's calls move under the sub-agent.
+ * activity. Within a run a sub-agent's calls, and the sub-agents it started,
+ * move under the sub-agent.
  * A request that is pending, denied or withdrawn ends a run: it stays in
  * plain sight.
  */
@@ -110,7 +176,8 @@ export function blocks(items: ChatItem[]): Block[] {
     const unit: Unit = { item, children: [] };
     // An allowed request goes where the call it allowed goes.
     const call = item.type === "permission" ? items[index + 1] : item;
-    const parent = call?.type === "tool" && call.subagent ? agents.get(call.subagent) : undefined;
+    const by = call?.type === "tool" || call?.type === "subagent" ? call.subagent : null;
+    const parent = by ? agents.get(by) : undefined;
     (parent ? parent.children : run).push(unit);
     if (item.type === "subagent") agents.set(item.id, unit);
   }

@@ -23,7 +23,11 @@ export function showsThinking(items: readonly ChatItem[], status: ChatStatus | u
   const last = items[items.length - 1];
   if (last?.type === "assistant" && last.streaming && last.text !== "") return false;
   return !turnItems(items).some(
-    (item) => (item.type === "tool" || item.type === "subagent") && item.status === "running",
+    // What runs in the background says nothing about the agent: it has gone on.
+    (item) =>
+      (item.type === "tool" || item.type === "subagent") &&
+      item.status === "running" &&
+      !item.background,
   );
 }
 

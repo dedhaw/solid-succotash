@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown, ChevronLeft, Play, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -56,12 +56,14 @@ import { ChatHistory } from "./ChatHistory";
 import {
   adoptWorktree,
   answerPermission,
+  answerQuestion,
   type ChatMode,
   type ChatSession,
   type ChatTranscript,
   chatModeDoes,
   chatModeName,
   DEFAULT_CHAT_MODE,
+  dismissQuestion,
   interruptChat,
   nextChatMode,
   type PermissionDecision,
@@ -92,20 +94,26 @@ import { inputHistory, menuRoom, showsThinking } from "./composer";
 import {
   draftKey,
   draftOf,
+  dropEdit,
   EMPTY_DRAFT,
   editDraft,
   type QueuedMessage,
   queuedMessage,
+  saveEdit,
   useDrafts,
 } from "./drafts";
 import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
+import { LimitNote } from "./LimitNote";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
+import type { AnswerQuestion } from "./Question";
+import { Queued } from "./Queued";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { AgentModel, ProviderModels, Session } from "./types";
+import { statusExtra } from "./usage";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -366,9 +374,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // what is typed for one workspace stays there, and is there after a reload.
   // `text`: what is in the bar. `queue`: messages written while the agent
   // worked, oldest first, each sent when the turn before it ends; the daemon
-  // knows nothing of it. `held`: the queue is paused.
+  // knows nothing of it. `held`: the queue is paused. `editing`: a queued
+  // message is in the bar to be changed.
   const key = draftKey(tab.id, scope);
-  const { text, queue, held } = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
+  const { text, queue, held, editing } = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
+  const editingId = editing?.id ?? null;
   const setText = useCallback(
     (next: string) =>
       editDraft(key, (draft) => (draft.text === next ? draft : { ...draft, text: next })),
@@ -508,12 +518,21 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   }, [sessionMode, chatId]);
   // A running chat without a mode: its provider has none, or the daemon is older.
   const hasModes = chatMode && worktree !== null && (alive ? liveMode != null : true);
+  /**
+   * The agent is in a mode the app has no name for: `mode` is then out of
+   * date. Not once a mode was picked here: the agent is on its way to that.
+   */
+  const reportedMode = alive ? session?.other_mode : undefined;
+  const [leftMode, setLeftMode] = useState<string | undefined>(undefined);
+  if (leftMode !== undefined && leftMode !== reportedMode) setLeftMode(undefined);
+  const otherMode = reportedMode === leftMode ? undefined : reportedMode;
   const pickMode = (next: ChatMode) => {
     if (!hasModes) return;
     setMode(next);
     rememberMode(next);
     if (!session || !live) return;
     setError(null);
+    setLeftMode(reportedMode);
     modeChanges.current += 1;
     setChatMode(session.id, next).then(
       (changed) => {
@@ -524,15 +543,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       (cause: unknown) => {
         modeChanges.current -= 1;
         if (modeChanges.current === 0) setMode(session.mode ?? DEFAULT_CHAT_MODE);
+        setLeftMode(undefined);
         setError(message(cause));
       },
     );
   };
-  const cycleMode = () => pickMode(nextChatMode(mode));
+  // From a mode that is not one of the app's, first back to the last that was.
+  const cycleMode = () => pickMode(otherMode ? mode : nextChatMode(mode));
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
-  const thinking = pendingShown || showsThinking(items, session?.status);
+  /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
+  const activity = session?.status === "working" ? session.activity : undefined;
+  const thinking = pendingShown || activity !== undefined || showsThinking(items, session?.status);
   /** A call of the sub-agent on show is running: its row says that it works. */
   const subLast = sub?.items[sub.items.length - 1];
   const subBusy = subLast?.type === "tool" && subLast.status === "running";
@@ -802,12 +825,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    */
   const submit = async (now = false, typed?: string) => {
     const value = (typed ?? draftOf(key).text).trim();
-    if (!worktree || value === "") return;
     // A file is still on its way into the message: it goes with it.
     if (adding > 0 && typed === undefined) {
       setSendAfterAdding(now);
       return;
     }
+    // A queued message being changed: the change is saved, and it keeps its
+    // place (emptied, it leaves the queue). Control+Enter sends it now.
+    const changing = draftOf(key).editing;
+    if (changing && typed === undefined) {
+      editDraft(key, saveEdit);
+      caret.current = draftOf(key).text.length;
+      const saved = draftOf(key).queue.find((entry) => entry.id === changing.id);
+      if (now && saved) sendQueuedNow(saved);
+      return;
+    }
+    if (!worktree || value === "") return;
     // The app's own commands act on the tab at once and are never sent.
     const own = appCommand(value);
     const ran = own ? runApp(own, parseSlash(value)?.args ?? "") : false;
@@ -853,6 +886,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   sendNext.current = sendQueued;
   useEffect(() => {
     if (!next || busy || !ready || held || stalled || !chatsKnown) return;
+    // The next one is being changed: it goes once the change is saved.
+    if (next.id === editingId) return;
     // The tab is about to show another chat (the one it had before a reload,
     // say): the message is for that one, once it is here.
     const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
@@ -862,11 +897,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       queue: draft.queue.filter((entry) => entry.id !== next.id),
     }));
     sendNext.current(next);
-  }, [next, busy, ready, held, stalled, chatsKnown, key, tab.id, tab.ref]);
+  }, [next, busy, ready, held, stalled, chatsKnown, editingId, key, tab.id, tab.ref]);
 
   /** "Send" on a paused queue: its first message goes now, or when the turn that runs ends. */
   const resumeQueue = () => {
     focusInput();
+    editDraft(key, saveEdit);
     const head = draftOf(key).queue[0];
     if (!head) return;
     if (busy || !ready) {
@@ -1109,27 +1145,38 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   /**
-   * A queued row's text was pressed: it is back in the text bar to be
-   * changed. What was being typed there goes first in the queue, not away.
+   * A queued message goes into the text bar to be changed (a press on it, or
+   * Up). It keeps its place in the queue and waits there until the change is
+   * saved. A change to another one is saved first; what was being typed is
+   * kept, and is back when the change is done.
    */
   const editQueued = (entry: QueuedMessage) => {
     editDraft(key, (draft) => {
-      const rest = draft.queue.filter((other) => other.id !== entry.id);
-      const typed = draft.text.trim();
-      return {
-        ...draft,
-        text: entry.text,
-        queue: typed === "" ? rest : [queuedMessage(typed), ...rest],
-      };
+      const saved = saveEdit(draft);
+      const current = saved.queue.find((other) => other.id === entry.id);
+      if (!current) return saved;
+      return { ...saved, text: current.text, editing: { id: current.id, typed: saved.text } };
     });
     setRecall(null);
-    caret.current = entry.text.length;
+    // A command being changed does not open its menu: the arrows go on through the queue.
+    setSlashClosed(draftOf(key).text);
+    caret.current = draftOf(key).text.length;
     focusInput();
   };
 
+  /** Down past the newest queued message: the change is saved, and the typed text is back. */
+  const finishEdit = () => {
+    editDraft(key, saveEdit);
+    caret.current = draftOf(key).text.length;
+  };
+
   /** "Send now" on a queued row: as Control+Enter does with what is typed. */
-  const sendQueuedNow = (entry: QueuedMessage) => {
+  const sendQueuedNow = (queued: QueuedMessage) => {
     focusInput();
+    // A change in the text bar is saved first, so what goes is what is on screen.
+    editDraft(key, saveEdit);
+    const entry = draftOf(key).queue.find((other) => other.id === queued.id);
+    if (!entry) return;
     if (ready && !busy) {
       editDraft(key, (draft) => ({
         ...draft,
@@ -1329,10 +1376,47 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         return;
       }
     }
+    const plain = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+    // The queue first: Up at the start of the text changes the newest queued
+    // message. While one is being changed, Up on its first line goes to the
+    // one before it, and Down on its last line to the one after it, or, past
+    // the newest, back to what was being typed.
+    const arrow = event.key === "ArrowUp" || event.key === "ArrowDown";
+    if (arrow && plain && !composing && chatMode && queue.length > 0 && recall === null) {
+      const field = event.currentTarget;
+      const collapsed = field.selectionStart === field.selectionEnd;
+      const at = editing ? queue.findIndex((entry) => entry.id === editing.id) : -1;
+      if (event.key === "ArrowUp" && collapsed) {
+        const top = editing
+          ? !field.value.slice(0, field.selectionStart).includes("\n")
+          : field.selectionStart === 0;
+        if (top) {
+          const target = editing ? queue[at - 1] : queue[queue.length - 1];
+          if (target) {
+            event.preventDefault();
+            editQueued(target);
+            return;
+          }
+          // The oldest is being changed: Up goes no further.
+          if (editing) {
+            event.preventDefault();
+            return;
+          }
+        }
+      }
+      if (event.key === "ArrowDown" && editing && collapsed) {
+        if (!field.value.slice(field.selectionEnd).includes("\n")) {
+          event.preventDefault();
+          const target = queue[at + 1];
+          if (target) editQueued(target);
+          else finishEdit();
+          return;
+        }
+      }
+    }
     // Up at the very start of the text goes back through earlier messages;
     // once there, Up and Down move through them until another key is pressed.
-    const plain = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
-    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && plain && !composing) {
+    if (arrow && plain && !composing && !editing) {
       const field = event.currentTarget;
       const atStart = field.selectionStart === 0 && field.selectionEnd === 0;
       if (recall !== null || (event.key === "ArrowUp" && atStart && history.length > 0)) {
@@ -1340,9 +1424,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         recallBy(event.key === "ArrowUp" ? 1 : -1);
         return;
       }
-    } else if (recall !== null && !["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+    } else if (
+      !arrow &&
+      recall !== null &&
+      !["Shift", "Control", "Alt", "Meta"].includes(event.key)
+    ) {
       // Any other key: the message brought back is now the one being written.
       setRecall(null);
+    }
+    // Escape drops the change to a queued message, before it stops anything.
+    if (event.key === "Escape" && editing && !menuOpen && !composing) {
+      event.preventDefault();
+      editDraft(key, dropEdit);
+      caret.current = draftOf(key).text.length;
+      return;
     }
     // Escape stops the turn. The model menu, when open, takes it for itself.
     if (event.key === "Escape" && turn && !menuOpen && !composing) {
@@ -1426,15 +1521,34 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const answer = useCallback(
-    (item: PermissionItem, decision: PermissionDecision, reason?: string) => {
+    (item: PermissionItem, decision: PermissionDecision, reason?: string, suggestion?: string) => {
       if (!session) return;
       setError(null);
-      answerPermission(session.id, item.request_id, decision, reason).catch((cause: unknown) => {
+      answerPermission(session.id, item.request_id, decision, reason, suggestion).catch(
+        (cause: unknown) => {
+          // Answered in another window, or withdrawn: the transcript already says so.
+          if (cause instanceof DaemonError && cause.code === "not_found") return;
+          setError(message(cause));
+        },
+      );
+      // The button pressed goes away with the request: typing goes on in the text bar.
+      focusInput();
+    },
+    [session, focusInput],
+  );
+
+  const reply = useCallback<AnswerQuestion>(
+    (item, answers) => {
+      if (!session) return;
+      setError(null);
+      const sent = answers
+        ? answerQuestion(session.id, item.request_id, answers)
+        : dismissQuestion(session.id, item.request_id);
+      sent.catch((cause: unknown) => {
         // Answered in another window, or withdrawn: the transcript already says so.
         if (cause instanceof DaemonError && cause.code === "not_found") return;
         setError(message(cause));
       });
-      // The button pressed goes away with the request: typing goes on in the text bar.
       focusInput();
     },
     [session, focusInput],
@@ -1466,6 +1580,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   const current = { provider: providerId, model: modelId };
 
+  const extra = statusExtra(session);
+
   const foot = useRef<HTMLDivElement>(null);
   const underTray = useUnderTray(foot);
 
@@ -1488,6 +1604,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             loading={loading}
             pending={pendingShown && pending ? pending.text : null}
             thinking={thinking}
+            activity={activity}
             error={error}
             harness={name}
             visible={visible && !sub}
@@ -1495,8 +1612,26 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
             onAnswer={answer}
+            onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
+            after={
+              <Queued
+                queue={queue}
+                editing={editingId}
+                turn={turn}
+                onEdit={editQueued}
+                onSendNow={sendQueuedNow}
+                onRemove={(entry) => {
+                  editDraft(key, (draft) => ({
+                    ...draft,
+                    queue: draft.queue.filter((other) => other.id !== entry.id),
+                  }));
+                  focusInput();
+                }}
+              />
+            }
+            afterCount={queue.length}
           />
         ) : provider ? (
           <TerminalAgent
@@ -1578,47 +1713,6 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             </button>
           </div>
         ) : null}
-        {chatMode && queue.length > 0 ? (
-          <ul className="ag-queue" aria-label="Queued messages">
-            {queue.map((entry) => (
-              <li key={entry.id} className="ag-queued">
-                <span className="ag-queued-tag">Queued</span>
-                <button
-                  type="button"
-                  className="ag-queued-text"
-                  aria-label={`Edit queued message: ${entry.text}`}
-                  title="Put it back in the text bar to change it"
-                  onClick={() => editQueued(entry)}
-                >
-                  {entry.text}
-                </button>
-                <button
-                  type="button"
-                  className="ag-queued-x"
-                  aria-label={`Send queued message now: ${entry.text}`}
-                  title={turn ? "Stop the agent and send this now" : "Send this now"}
-                  onClick={() => sendQueuedNow(entry)}
-                >
-                  <Play size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="ag-queued-x"
-                  aria-label={`Remove queued message: ${entry.text}`}
-                  onClick={() => {
-                    editDraft(key, (draft) => ({
-                      ...draft,
-                      queue: draft.queue.filter((other) => other.id !== entry.id),
-                    }));
-                    focusInput();
-                  }}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
         {chatMode && adding > 0 ? (
           <div className="ag-adding" role="status">
             {sendAfterAdding === null ? "Adding file…" : "Adding file, then sending…"}
@@ -1656,26 +1750,29 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               <button
                 type="button"
                 className="ag-mode"
-                data-mode={mode}
-                aria-label={`Mode: ${chatModeName(mode)}`}
-                title={`${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`}
+                data-mode={otherMode ? "other" : mode}
+                aria-label={`Mode: ${otherMode ?? chatModeName(mode)}`}
+                title={
+                  otherMode
+                    ? `The agent says it is in this mode, which is not one of the app's. A press puts it in ${chatModeName(mode)}.`
+                    : `${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`
+                }
                 onClick={() => {
                   cycleMode();
                   focusInput();
                 }}
               >
                 <span className="ag-mode-dot" aria-hidden="true" />
-                {chatModeName(mode)}
+                {otherMode ?? chatModeName(mode)}
               </button>
             ) : null}
+            {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {worktree && chatMode ? (
               <StatusPills
                 worktree={worktree}
                 {...(session ? { sessionId: session.id } : {})}
                 {...(session?.model ? { model: { id: session.model } } : {})}
-                {...(session && session.cost_usd !== null
-                  ? { extra: { cost: { total_cost_usd: session.cost_usd } } }
-                  : {})}
+                {...(extra ? { extra } : {})}
               />
             ) : null}
           </div>
@@ -1757,14 +1854,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               placeholder={
                 worktree === null
                   ? "Open a repository to start"
-                  : turn
-                    ? "Queue a message"
-                    : "Ask anything"
+                  : editing
+                    ? "Change the queued message"
+                    : turn
+                      ? "Queue a message"
+                      : "Ask anything"
               }
               title={
-                turn
-                  ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
-                  : undefined
+                editing
+                  ? "Enter saves the change to the queued message. Escape drops it. Up and Down go to the other queued messages."
+                  : turn
+                    ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
+                    : undefined
               }
               aria-label="Message"
               aria-autocomplete="list"

@@ -2,7 +2,13 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { formatShortcut, leftToTerminal, matchesShortcut, shortcutsOf } from "./shortcuts";
+import {
+  formatShortcut,
+  leftToTerminal,
+  leftToText,
+  matchesShortcut,
+  shortcutsOf,
+} from "./shortcuts";
 import { COMMANDS_PREFIX, execute, listCommands, useCommandStore } from "./store";
 import type { PaletteItem, PaletteMode } from "./types";
 import "./palette.css";
@@ -90,7 +96,10 @@ export function useShortcuts(): void {
       if (!event.metaKey && !event.ctrlKey) return;
       const command = listCommands().find((candidate) =>
         shortcutsOf(candidate).some(
-          (shortcut) => matchesShortcut(event, shortcut) && !leftToTerminal(shortcut, event.target),
+          (shortcut) =>
+            matchesShortcut(event, shortcut) &&
+            !leftToTerminal(shortcut, event.target) &&
+            !leftToText(shortcut, event.target),
         ),
       );
       if (!command) return;

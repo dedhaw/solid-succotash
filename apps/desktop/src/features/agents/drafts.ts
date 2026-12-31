@@ -37,6 +37,13 @@ export interface Draft {
    * Set when the turn was stopped, or a queued message could not be sent.
    */
   held: boolean;
+  /**
+   * A queued message is in the text bar to be changed (Up, or a press on
+   * it). It keeps its place in the queue, and is not sent, until the change
+   * is saved (Enter) or dropped (Escape). `typed`: what was in the text bar
+   * before, which is back once the change is done.
+   */
+  editing?: { id: number; typed: string } | null;
 }
 
 export const EMPTY_DRAFT: Draft = Object.freeze({ text: "", queue: [], held: false });
@@ -58,7 +65,9 @@ function isDraft(value: unknown): value is Draft {
     typeof draft.text === "string" &&
     typeof draft.held === "boolean" &&
     Array.isArray(draft.queue) &&
-    draft.queue.every((entry) => typeof entry?.id === "number" && typeof entry.text === "string")
+    draft.queue.every((entry) => typeof entry?.id === "number" && typeof entry.text === "string") &&
+    (draft.editing == null ||
+      (typeof draft.editing.id === "number" && typeof draft.editing.typed === "string"))
   );
 }
 
@@ -119,12 +128,25 @@ export function draftOf(key: string): Draft {
   return useDrafts.getState().drafts[key] ?? EMPTY_DRAFT;
 }
 
-/** Changes one draft. An empty queue is never paused; an empty draft is dropped. */
+/**
+ * Changes one draft. An empty queue is never paused; an empty draft is
+ * dropped. A message being changed that has left the queue (removed, the
+ * queue cleared) takes the change with it: the text bar has what was typed
+ * before it again.
+ */
 export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   const all = useDrafts.getState().drafts;
   const before = all[key] ?? EMPTY_DRAFT;
-  const changed = change(before);
+  let changed = change(before);
   if (changed === before) return;
+  const { editing } = changed;
+  if (editing && !changed.queue.some((entry) => entry.id === editing.id)) {
+    changed = { ...changed, text: editing.typed, editing: null };
+  }
+  if (changed.editing === null) {
+    const { editing: _gone, ...rest } = changed;
+    changed = rest;
+  }
   const after = changed.queue.length === 0 && changed.held ? { ...changed, held: false } : changed;
   const next = { ...all };
   if (after.text === "" && after.queue.length === 0) delete next[key];
@@ -173,6 +195,33 @@ useWorkspace.subscribe((state, before) => {
   const gone = everyTab(before).filter((tab) => tab.kind === "agent" && !open.has(tab.id));
   for (const tab of gone) dropTabDrafts(tab.id);
 });
+
+/**
+ * The draft with the change to the queued message in the text bar saved:
+ * the message has the text bar's text (an emptied one leaves the queue),
+ * and the text bar has what was typed before. Unchanged when none is.
+ */
+export function saveEdit(draft: Draft): Draft {
+  const { editing } = draft;
+  if (!editing) return draft;
+  const changed = draft.text.trim();
+  return {
+    ...draft,
+    text: editing.typed,
+    editing: null,
+    queue:
+      changed === ""
+        ? draft.queue.filter((entry) => entry.id !== editing.id)
+        : draft.queue.map((entry) =>
+            entry.id === editing.id ? { ...entry, text: changed } : entry,
+          ),
+  };
+}
+
+/** The draft with the change to the queued message in the text bar dropped. */
+export function dropEdit(draft: Draft): Draft {
+  return draft.editing ? { ...draft, text: draft.editing.typed, editing: null } : draft;
+}
 
 /** For tests. */
 export function resetDrafts(): void {

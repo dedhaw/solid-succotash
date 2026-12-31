@@ -406,6 +406,15 @@ fn opens_as_tab(url: &Url, dev_url: Option<&Url>) -> bool {
     matches!(url.scheme(), "http" | "https") && navigation_allowed(url, dev_url)
 }
 
+/// True for a dotted version number such as `18.5` or `26.0.1`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_version(text: &str) -> bool {
+    text.len() <= 16
+        && text
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn label_for(id: &str) -> String {
     format!("{LABEL_PREFIX}{id}")
 }
@@ -455,6 +464,39 @@ mod native {
         }
     }
 
+    /// What Safari says it is, version aside. WKWebView says the same without
+    /// the `Version/… Safari/…` end, and sites that go by the name then take it
+    /// for an unknown old browser: Google serves a plain page that is always
+    /// light, so a search would not follow the app's (the system's) dark mode.
+    #[cfg(target_os = "macos")]
+    const SAFARI_AGENT: &str =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+    /// The Safari version to claim when this Mac's cannot be read.
+    #[cfg(target_os = "macos")]
+    const SAFARI_VERSION: &str = "18.5";
+
+    /// The user agent of this Mac's Safari, which pages get the same engine as.
+    #[cfg(target_os = "macos")]
+    fn user_agent() -> &'static str {
+        static AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        AGENT.get_or_init(|| {
+            let installed = std::process::Command::new("/usr/bin/defaults")
+                .args([
+                    "read",
+                    "/Applications/Safari.app/Contents/Info",
+                    "CFBundleShortVersionString",
+                ])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+                .map(|version| version.trim().to_string())
+                .filter(|version| super::is_version(version));
+            let version = installed.as_deref().unwrap_or(SAFARI_VERSION);
+            format!("{SAFARI_AGENT} Version/{version} Safari/605.1.15")
+        })
+    }
+
     fn find(app: &AppHandle, id: &str) -> Result<Webview, String> {
         app.get_webview(&label_for(id))
             .ok_or_else(|| format!("browser: no tab {id:?}"))
@@ -497,7 +539,11 @@ mod native {
         let (on_load, on_title, on_new) = (emit.clone(), emit.clone(), emit);
         let new_window_dev = dev.clone();
 
-        let builder = WebviewBuilder::new(label_for(id), WebviewUrl::External(url))
+        let builder = WebviewBuilder::new(label_for(id), WebviewUrl::External(url));
+        // The other platforms' webviews name a known browser already.
+        #[cfg(target_os = "macos")]
+        let builder = builder.user_agent(user_agent());
+        let builder = builder
             // Or a file dropped on a web page (an upload field) never reaches it.
             .disable_drag_drop_handler()
             .on_navigation(move |target| navigation_allowed(target, dev.as_ref()))
@@ -637,6 +683,23 @@ mod tests {
 
     fn dev() -> Url {
         Url::parse("http://localhost:1420").unwrap()
+    }
+
+    #[test]
+    fn only_dotted_numbers_are_versions() {
+        for good in ["18.5", "26.0.1", "27"] {
+            assert!(is_version(good), "{good}");
+        }
+        for bad in [
+            "",
+            "18.",
+            ".5",
+            "18.5 (beta)",
+            "1.2\r\nX-Evil: 1",
+            "12345678901234567",
+        ] {
+            assert!(!is_version(bad), "{bad:?}");
+        }
     }
 
     #[test]

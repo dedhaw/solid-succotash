@@ -7,6 +7,7 @@ import { subscribe } from "../../lib/events";
 import { createEntry, locate } from "./api";
 import { CodeEditor } from "./CodeEditor";
 import { FileTree } from "./FileTree";
+import { isMarkdown, MarkdownEditor } from "./markdown/MarkdownEditor";
 import { isDirty, rootName, sameRoot, type Tab, useEditor } from "./store";
 import "./editor.css";
 import { Loader } from "../../app/ui/Loader";
@@ -194,14 +195,16 @@ function Document({ tab }: { tab: Tab }) {
       </div>
     );
   }
-  return (
-    <CodeEditor
-      // A new revision means the text was replaced from disk.
-      key={tab.revision}
-      path={tab.path}
-      initialValue={tab.content}
-      onChange={(value) => edit(tab.id, value)}
-    />
+  const text = {
+    path: tab.path,
+    initialValue: tab.content,
+    onChange: (value: string) => edit(tab.id, value),
+  };
+  // A new revision means the text was replaced from disk.
+  return isMarkdown(tab.path) ? (
+    <MarkdownEditor key={tab.revision} root={tab.root} {...text} />
+  ) : (
+    <CodeEditor key={tab.revision} {...text} />
   );
 }
 
