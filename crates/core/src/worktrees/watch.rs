@@ -3,7 +3,9 @@
 //!
 //! One task watches the git folder of every registered repository. Git keeps
 //! a folder per linked worktree in `<git folder>/worktrees/`, so a change
-//! there means a worktree came or went. The task then asks the service to
+//! there means a worktree came or went. Each worktree's `HEAD` says which
+//! branch it is on, and the folder's `gitdir` and `locked` where it is and
+//! whether it is locked. The task then asks the service to
 //! look, and the service publishes what differs. Every so often it looks at
 //! every repository anyway, in case a change was missed or a folder could
 //! not be watched.
@@ -80,6 +82,9 @@ struct Watched {
     /// worktrees. Watched to see worktrees come and go.
     worktrees: PathBuf,
     watching_worktrees: bool,
+    /// The folders in `worktrees` that have a watch of their own, where
+    /// folders are watched one by one.
+    watching_entries: HashSet<PathBuf>,
 }
 
 struct Task {
@@ -259,6 +264,7 @@ impl Task {
                 worktrees: common.join("worktrees"),
                 common,
                 watching_worktrees: false,
+                watching_entries: HashSet::new(),
             };
             watched.watch_worktrees(Some(watcher));
             self.watched.insert(repo.id.clone(), watched);
@@ -298,13 +304,30 @@ impl Task {
     }
 }
 
+/// The files in a worktree's folder that say something a listing shows:
+/// its branch, where it is, whether it is locked.
+const WORKTREE_FILES: [&str; 3] = ["HEAD", "gitdir", "locked"];
+
 impl Watched {
-    /// Whether a changed path means a worktree may have come or gone: the
-    /// `worktrees` folder itself, or an entry directly in it. Deeper paths
-    /// change all the time (each worktree's index lives there).
+    /// Whether a changed path means the list of worktrees may differ: the
+    /// `worktrees` folder itself, an entry directly in it, one of
+    /// [`WORKTREE_FILES`] in an entry, or the main worktree's `HEAD`. Other
+    /// paths change all the time (each worktree's index lives there).
     fn concerns(&self, path: &Path) -> bool {
-        path.strip_prefix(&self.worktrees)
-            .is_ok_and(|rest| rest.components().count() <= 1)
+        if path == self.common.join("HEAD") {
+            return true;
+        }
+        let Ok(rest) = path.strip_prefix(&self.worktrees) else {
+            return false;
+        };
+        let mut parts = rest.components();
+        match (parts.next(), parts.next(), parts.next()) {
+            (_, None, _) => true,
+            (Some(_), Some(file), None) => WORKTREE_FILES
+                .iter()
+                .any(|name| file.as_os_str() == std::ffi::OsStr::new(name)),
+            _ => false,
+        }
     }
 
     fn watch_worktrees(&mut self, watcher: Option<&mut RecommendedWatcher>) {
@@ -314,18 +337,48 @@ impl Watched {
         }
         if !self.worktrees.is_dir() {
             self.stop_watching_worktrees(Some(watcher));
-        } else if !self.watching_worktrees {
+            return;
+        }
+        if !self.watching_worktrees {
             self.watching_worktrees = watcher
                 .watch(&self.worktrees, RecursiveMode::NonRecursive)
                 .is_ok();
         }
+        // Each worktree's folder too, for the files in it.
+        let entries: HashSet<PathBuf> = std::fs::read_dir(&self.worktrees)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for gone in self.watching_entries.difference(&entries) {
+            // Fails when the folder is already gone, which is fine.
+            let _ = watcher.unwatch(gone);
+        }
+        self.watching_entries.retain(|path| entries.contains(path));
+        for entry in entries {
+            if !self.watching_entries.contains(&entry)
+                && watcher.watch(&entry, RecursiveMode::NonRecursive).is_ok()
+            {
+                self.watching_entries.insert(entry);
+            }
+        }
     }
 
     fn stop_watching_worktrees(&mut self, watcher: Option<&mut RecommendedWatcher>) {
-        if let (true, Some(watcher)) = (self.watching_worktrees, watcher) {
-            // Fails when the folder is already gone, which is fine.
-            let _ = watcher.unwatch(&self.worktrees);
+        if let Some(watcher) = watcher {
+            // These fail when the folder is already gone, which is fine.
+            for entry in self.watching_entries.drain() {
+                let _ = watcher.unwatch(&entry);
+            }
+            if self.watching_worktrees {
+                let _ = watcher.unwatch(&self.worktrees);
+            }
         }
+        self.watching_entries.clear();
         self.watching_worktrees = false;
     }
 }
@@ -352,7 +405,15 @@ mod tests {
             common: "/repo/.git".into(),
             worktrees: "/repo/.git/worktrees".into(),
             watching_worktrees: false,
+            watching_entries: HashSet::new(),
         };
+        assert!(watched.concerns(Path::new("/repo/.git/HEAD")));
+        assert!(watched.concerns(Path::new("/repo/.git/worktrees/feature/HEAD")));
+        assert!(watched.concerns(Path::new("/repo/.git/worktrees/feature/gitdir")));
+        assert!(watched.concerns(Path::new("/repo/.git/worktrees/feature/locked")));
+        assert!(!watched.concerns(Path::new("/repo/.git/HEAD.lock")));
+        assert!(!watched.concerns(Path::new("/repo/.git/logs/HEAD")));
+        assert!(!watched.concerns(Path::new("/repo/.git/worktrees/feature/logs/HEAD")));
         assert!(watched.concerns(Path::new("/repo/.git/worktrees")));
         assert!(watched.concerns(Path::new("/repo/.git/worktrees/feature")));
         assert!(!watched.concerns(Path::new("/repo/.git/worktrees/feature/index")));

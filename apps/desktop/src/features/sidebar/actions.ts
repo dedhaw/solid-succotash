@@ -6,7 +6,7 @@ import { DaemonError } from "../../lib/daemon";
 import { NativeUnavailableError, revealInFileManager } from "../../lib/native";
 import { useAgentData } from "../agents/agentData";
 import { adoptWorktree } from "../agents/chat";
-import { createWorktree, removeWorktree } from "../worktrees/api";
+import { activity, createWorktree, inUseAt, NO_ACTIVITY, removeWorktree } from "../worktrees/api";
 
 function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
@@ -27,9 +27,24 @@ export async function revealWorkspace(workspace: Workspace): Promise<void> {
   }
 }
 
+/** How long the confirm waits for the daemon to say what runs in the folder. */
+const IN_USE_WAIT_MS = 1500;
+
+/**
+ * What is still running in a worktree, as a sentence, or null: nothing is,
+ * or the daemon did not say in time (the confirm is not held up for it).
+ */
+async function stillRunning(path: string): Promise<string | null> {
+  const late = new Promise<typeof NO_ACTIVITY>((resolve) =>
+    setTimeout(() => resolve(NO_ACTIVITY), IN_USE_WAIT_MS),
+  );
+  return inUseAt(await Promise.race([activity(), late]), path);
+}
+
 /**
  * Closes a workspace: after a confirm, its worktree folder is deleted from
- * disk (the branch is kept). git refuses while the folder has uncommitted
+ * disk (the branch is kept). The confirm says so when agents or terminals
+ * are still running in it. git refuses while the folder has uncommitted
  * changes; that is asked about once more before forcing. The main worktree
  * cannot be closed. Closing the selected workspace shows the one used before
  * it (main when there is none): never the welcome screen.
@@ -37,9 +52,12 @@ export async function revealWorkspace(workspace: Workspace): Promise<void> {
 export async function closeWorkspace(workspace: Workspace): Promise<void> {
   const repo = useWorkspace.getState().repo;
   if (workspace.main || !repo || repo.provisional) return;
+  const running = await stillRunning(workspace.path);
   const sure = await confirm({
     title: `Close ${workspace.branch}?`,
-    body: `This deletes the worktree folder ${workspace.path} from disk. The branch is kept.`,
+    body: `This deletes the worktree folder ${workspace.path} from disk. The branch is kept.${
+      running ? ` ${running[0]?.toUpperCase()}${running.slice(1)}` : ""
+    }`,
     confirmLabel: "Close and delete folder",
     danger: true,
   });

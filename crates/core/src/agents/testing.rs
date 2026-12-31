@@ -318,7 +318,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `hooks` | a start hook and a prompt hook each say something to the person, then as `hello` |
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
 /// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
-/// | `subagent` | starts an Explore sub-agent that runs `ls`, ends the turn |
+/// | `subagent` | starts an Explore sub-agent that says "Looking around" and runs `ls`, ends the turn |
 /// | `worktree` | runs `git worktree add ../wt-new -b feat/new`, ends the turn |
 /// | `swarm` | starts a sub-agent in a worktree of its own (`isolation: worktree`), ends the turn |
 /// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
@@ -326,6 +326,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `fail` | ends the turn with an error |
 /// | `crash` | starts a tool, complains on stderr and exits with code 3 |
 /// | `quit` | exits with code 0 |
+/// | `bye` | answers "Bye", ends the turn, then exits with code 0 |
 /// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
@@ -333,6 +334,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// Asked to `initialize`, it lists two slash commands, `compact` and `usage`.
 ///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
+/// Started with `--resume` in a directory that has a file `.refuse-resume`,
+/// it says on stderr that it has no such conversation and exits with code 1.
 /// Its permission mode is the one after `--permission-mode` in its arguments,
 /// until a `set_permission_mode` request changes it; it answers such a
 /// request, between turns, the way the CLI does.
@@ -349,6 +352,9 @@ pub const FAKE_CLAUDE_SCRIPT: &str = r#"
 say() { printf '%s\n' "$1"; }
 session='fake-session-1'; started='fresh'
 if [ "$0" = '--resume' ]; then session="$1"; started="resumed $1"; fi
+if [ "$0" = '--resume' ] && [ -e "$PWD/.refuse-resume" ]; then
+  printf '%s\n' "No conversation found with session ID: $1" >&2; exit 1
+fi
 mode=''; model='claude-test-1'; prev="$0"
 for arg in "$@"; do
   if [ "$prev" = '--permission-mode' ]; then mode="$arg"; fi
@@ -428,8 +434,9 @@ while IFS= read -r line; do
           say '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"unexpected answer"}' ;;
       esac ;;
     *subagent*)
-      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore","description":"List the files","prompt":"..."}}]}}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore","description":"List the files","prompt":"List what is here"}}]}}'
       say '{"type":"system","subtype":"task_started","tool_use_id":"a1","subagent_type":"Explore"}'
+      say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"text","text":"Looking around"}]}}'
       say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"ls"}}]}}'
       say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"a.txt"}]}]},"tool_use_result":{"status":"completed","agentType":"Explore"}}'
@@ -472,6 +479,9 @@ while IFS= read -r line; do
       printf '%s\n' 'fatal: something broke' >&2
       exit 3 ;;
     *quit*)
+      exit 0 ;;
+    *bye*)
+      text_start; text_end 'Bye'; ok
       exit 0 ;;
     *'"text":"mode"'*)
       text_start; text_end "mode $mode"; ok ;;

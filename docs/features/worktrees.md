@@ -29,8 +29,9 @@ its worktrees underneath.
   (uncommitted changes, or the worktree is locked), its reason is shown and the
   button becomes **Force remove**. The main worktree cannot be removed.
 - The sidebar does the everyday part without opening Settings: a workspace
-  row's **Close** removes its worktree (confirm first; a second confirm before
-  forcing when git refuses), and the palette's **New workspace** creates one
+  row's **Close** removes its worktree (confirm first, which says so if agents
+  or terminals are still running in it; a second confirm before forcing when
+  git refuses), and the palette's **New workspace** creates one
   from a branch name. The **+** beside "Workspaces" adds a workspace with no
   worktree yet: it gets one when it is given a name, or when the agent asked
   there creates one. See [../ui-shell.md](../ui-shell.md).
@@ -44,19 +45,75 @@ its worktrees underneath.
   a mark coloured by its state. Clicking it opens the pull request in a
   browser tab. This needs the GitHub CLI (`gh`), signed in, on the daemon's
   machine; otherwise there is no badge.
+- **Worktrees made outside the app** (`git worktree add` in a terminal, another
+  tool) are not workspaces: the sidebar does not list them. This page lists
+  every worktree and marks those ones "not in workspaces"; such a row cannot
+  be opened from here until it is shown. Each row but the main worktree's has
+  an eye button: **Show in workspaces** on a hidden one, **Hide from
+  workspaces** on the others (nothing on disk changes; hiding the workspace on
+  screen shows the one used before it). The main worktree, worktrees made in
+  the app and those an agent of the app made are workspaces from the start.
+  The daemon says which is which (`shown` on each worktree, see "Which
+  worktrees are workspaces" below); with a daemon that does not, every
+  worktree is a workspace and there is no button.
+  `isHidden(worktree)`, `showWorktree(path)` and `hideWorktree(path)` are in
+  `api.ts`.
+
+## Which worktrees are workspaces
+
+Every worktree has a `shown` flag. A worktree is shown when it is
+
+- the repository's main worktree (always),
+- made through the app (`POST /api/worktrees`),
+- made by an agent started in the app (the agents feature says so with
+  `agents`/`worktree_spawned`, see [agents.md](agents.md)), or
+- one the user chose to show (`POST /api/worktrees/show`).
+
+Everything else git lists is `shown: false`: a worktree made by hand in a
+terminal, by an agent typed into a plain terminal, by another tool, or by an
+agent harness for its own sub-agents (`.claude/worktrees/agent-…`). Such a
+worktree is not a workspace. It is still in `GET /api/worktrees` (so the
+Worktrees page can list it, show it or remove it) and still announced with
+`created` and `removed`.
+
+The record is `<data_dir>/worktrees/shown.json`: the path, the repository and
+what identified the worktree when it was shown. It is about the worktree, not
+the path: when a shown worktree is removed and something else makes another at
+the same path, the new one is not shown. Removing a worktree drops its entry,
+and the first look at a repository drops the entries of worktrees that went
+away while the daemon was not running. Removing a repository from the list
+keeps its entries, so adding it again shows the same workspaces.
+
+With no `shown.json` (a daemon from before this flag), only main worktrees
+are shown. Linked worktrees that were workspaces before can be shown again
+from the Worktrees page.
 
 ## Where things live
 
 | Layer | Path |
 |---|---|
 | Wire types | `crates/protocol/src/worktrees.rs` |
-| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `pulls.rs` asks `gh`) |
+| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `pulls.rs` asks `gh`) |
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
 | UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
 
 Registered repositories are stored in `<data_dir>/worktrees/repos.json`.
 Worktrees themselves are never stored: every listing asks git, so the daemon
-cannot disagree with `git worktree list`.
+cannot disagree with `git worktree list`. (Which of them are workspaces is
+stored: `shown.json`, above.)
+
+One repository is one entry. `Repo.path` is the path of its main worktree as
+git spells it now, with symlinks resolved. When the directory comes to answer
+to another path (a parent folder was moved and a symlink left in its place,
+or only the case of a name changed), the entry follows at the next listing or
+look, keeping its id, and publishes `changed` for the old and the new path.
+Two entries that turn out to be the same repository become one (the first).
+
+A submodule, and a repository made with `git init --separate-git-dir`, is
+registered as its checkout, although git names its main worktree after the
+git folder (`<outer>/.git/modules/<name>`). One case is left: registering a
+`--separate-git-dir` repository by pointing at one of its linked worktrees
+cannot find the checkout; point at the checkout itself.
 
 ## HTTP API
 
@@ -70,6 +127,8 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `GET` | `/` | optional `?repo=<id>` | `RepoWorktrees[]` |
 | `POST` | `/` | `CreateWorktree` | `Worktree` |
 | `DELETE` | `/` | `?repo=<id>&path=<abs path>[&force=true]` | `204` |
+| `POST` | `/show` | `{ path }` | `Worktree`, with `shown: true` |
+| `POST` | `/hide` | `{ path }` | `Worktree`, with `shown: false` |
 | `GET` | `/pulls` | optional `?repo=<id>`, `&fresh=true` | `RepoPulls[]` |
 
 ```ts
@@ -86,6 +145,7 @@ type Worktree = {
   prunable: boolean;     // its directory is gone
   main: boolean;         // the main worktree; cannot be removed
   dirty: boolean;        // uncommitted or untracked changes
+  shown: boolean;        // one of the user's workspaces (see above)
 };
 
 type RepoWorktrees = { repo: Repo; worktrees: Worktree[]; error: string | null };
@@ -136,12 +196,18 @@ Notes for callers:
 - `dirty` comes from `git status` in each worktree, which gets 5 seconds. A
   worktree where it takes longer (a dead network mount, say) is listed as not
   dirty rather than holding up the list.
-- `POST /` answers with the worktree whenever git made one, also when git
-  then reported a failure (a `post-checkout` hook that exits non-zero): the
-  worktree is there, so it is announced and returned like any other. If the
-  list cannot be read afterwards, the answer is built from the request, with
-  `head` null.
+- `POST /` fails with git's explanation when git reports a failure, also
+  when git made the worktree first (a `post-checkout` hook that exits
+  non-zero, a checkout that ran out of time). The worktree is then there all
+  the same: it is announced (`created`, `origin: "app"`), listed and shown
+  as a workspace. When git succeeded but the list cannot be read afterwards,
+  the answer is built from the request, with `head` null.
 - `force=true` overrides both uncommitted changes and a lock.
+- `/show` and `/hide` take the absolute path (or `~/…`) of a worktree of any
+  registered repository; there is no repository id. A path that is not one is
+  `404 not_found`. Hiding a main worktree is `400 invalid`; showing one, or
+  asking for what is already so, succeeds and changes nothing. A change
+  publishes `worktrees`/`changed`. Neither touches anything on disk.
 - Errors use the usual `{ code, message }` body. Bad input and anything git
   refuses are `400 invalid`, with git's own explanation as the message (minus
   the `fatal:` prefix). An unknown repository id, or a path that is not one of
@@ -174,6 +240,9 @@ A worktree on branch B at commit H gets:
 When several fit a rule the highest number wins, except that in rule 4 a
 merged pull request beats a closed one. A worktree that is bare, detached or
 prunable never has one, and a worktree with no match is left out of `pulls`.
+Whether a worktree is one of the user's workspaces (`shown`) plays no part:
+one made outside the app gets its pull request too, and the Worktrees page
+shows the badge on its row. `path` is spelled as in `GET /`.
 
 Rule 2 is what keeps the badge on a fork's pull request after a commit was
 added locally. One `git config --get-regexp` call per repository reads the
@@ -265,32 +334,53 @@ Published on topic `worktrees`, as listed in `docs/architecture.md`:
 
 | kind | payload | when |
 |---|---|---|
-| `created` | `{ repo, repo_id, path, branch, origin, worktrees }` | a worktree appeared. `origin` is `app` when it was made through this API, `external` otherwise (an agent or a person running `git worktree add`). `branch` is null when detached; `worktrees` is every worktree path of the repository afterwards |
-| `removed` | `{ repo, repo_id, path }` | a worktree is no longer listed |
-| `changed` | `{ repo }` | after every `created` and `removed`, and for any other change to the list: a repository added or removed, a worktree's branch switched, locked, unlocked, or its directory deleted |
+| `created` | `{ repo, repo_id, path, branch, origin, shown, worktrees }` | a worktree appeared. `origin` is `app` when it was made through this API, else `external`. `branch` is null when detached; `worktrees` is every worktree path of the repository afterwards |
+| `removed` | `{ repo, repo_id, path }` | a worktree went away |
+| `changed` | `{ repo }` (the repository's path) | after every `created` and `removed`; a repository was added or removed; a branch was switched, a worktree locked, moved or shown or hidden; a repository's path changed form |
+| `listed` | `{ repo, repo_id, worktrees }` | the daemon's first look at a repository: when it starts, and when the repository is registered. Every worktree path, the main one first, shown or not |
 
-`repo` is the repository's path and `repo_id` its id.
+`created` and `removed` are published for changes made outside the daemon
+too (`git worktree add` in a terminal, an agent's harness): see the next
+section. A worktree that is removed and made again at the same path between
+two looks is announced as `removed`, then `created`: it is told apart by the
+folder git keeps for it (`<git folder>/worktrees/<name>`), which is made anew
+each time.
 
-The daemon watches each registered repository's git folder (`watch.rs`): git
-keeps a folder per linked worktree in `<git folder>/worktrees`, so a change
-there means one came or went, however it was made. It also looks at every
-repository again every 10 seconds, in case a change was missed or a folder
-could not be watched; a branch switched in a worktree is noticed by that
-look. A worktree is announced once, whoever made it.
+Nothing is announced for what happened while the daemon was not running or
+the repository was not registered. `listed` is for that: whoever remembers
+worktree paths (the agents feature's `spawned`, this feature's `shown`) drops
+the ones that are not in it.
+
+A worktree the app made is always `origin: "app"`, also when git reported a
+failure after making it (a checkout that ran out of time).
+
+## Keeping the list current
+
+One task in the daemon (`watch.rs`) watches the git folder of every
+registered repository and looks at the repository (`git worktree list`) when
+something there says the list may differ:
+
+- `<git folder>/worktrees` or an entry directly in it: a worktree came or went;
+- `HEAD`, `gitdir` or `locked` in an entry, and the main worktree's `HEAD`:
+  a branch was switched, a worktree moved, locked or unlocked.
+
+It waits until the folder has been quiet for 75 ms (at most 750 ms), and
+looks at every repository every 10 seconds regardless, which is what catches
+a worktree whose directory was deleted without telling git (it becomes
+`prunable`) and anything the watcher missed.
 
 Edits to files are not watched. Saving a file or committing publishes
 nothing, so `dirty` and `head` are only as new as the last listing.
 
-## Keeping the list current
-
-Worktrees coming and going are announced, but edits and commits are not, so
-the panel also asks again whenever something has probably changed: on a
-`worktrees` event, when an agent finishes (`agents` / `finished`), when a
+The panel asks for the list again whenever something has probably changed: on
+a `worktrees` event, when an agent finishes (`agents` / `finished`), when a
 terminal's process exits (`terminal` / `exited`), when the event stream
 reconnects (`connection` / `open`), when the window gets the focus back or
 becomes visible, when the daemon comes online or is switched, and when the
 refresh button is pressed. Triggers that arrive while a request is in flight
-share one follow-up request.
+share one follow-up request. A client that was too slow to receive some
+events is sent `connection` / `lagged` (`{ missed }`) in their place and
+should read the list again then as well.
 
 Pull requests are kept current separately (`pulls.ts`): asked again on the
 same events, and once a minute while the window shows; the refresh button,
@@ -303,9 +393,10 @@ The sidebar's Workspaces list is fed by the shell
 the daemon is online (the refresh button included) is handed to the sidebar
 too, so the two never disagree after a refresh.
 
-So a worktree created with git directly appears by itself, within moments.
-The dirty dot does not change at the instant of an edit: one made in a
-terminal that is still running shows up at the next of the moments above.
+So a worktree created with git directly appears on this page by itself,
+within moments (marked "not in workspaces" until it is shown). The dirty dot
+is not watched for: an edit made in a terminal that is still running shows up
+at the next of the moments above.
 
 After every successful reload the active worktree is checked against the list.
 If it is not there (or its directory is gone) it is handed over with
@@ -330,20 +421,26 @@ read at the moment.
   still there.
 - **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
   `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
-  `remove(request)`, `pulls(repo, fresh)` (the `RepoPulls` of one repository
-  or of all, see "Pull requests"), `repo_root(path)` (the repository containing a path, or
+  `remove(request)`, `show(path)`, `hide(path)`, `pulls(repo, fresh)` (the
+  `RepoPulls` of one repository or of all, see "Pull requests"),
+  `repo_root(path)` (the repository containing a path, or
   an `Invalid` error saying why it is not one) and `worktree_root(path)` (the
   path, if it is the root of a worktree of a registered repository; the gate
   for features that run git in a directory a client names).
-- **Agent badges** come from `GET /api/agents/sessions`: sessions whose
-  `status` is `running` are counted by their `worktree` path, and re-read on
-  every `agents` event. If that endpoint is missing or fails, no badges are
-  shown and nothing is reported.
+- **Agent badges** count the agents running in a worktree (`activity()` in
+  `api.ts`): terminal agents from `GET /api/agents/sessions` whose `status` is
+  `running`, by their `worktree`, plus chats from `GET /api/agents/chats`
+  whose `running` is true (the agent's process is alive, working or not), by
+  their `home` (the one worktree the chat belongs in; `worktree` on a daemon
+  that does not say). Re-read on every `agents` event and on
+  `agent_chat`/`session` and `agent_chat`/`removed`. An endpoint that is
+  missing or fails counts as none, and nothing is reported.
 - **The "still running" note** on removal counts those agents plus running
   terminals from `GET /api/terminal` whose `cwd` is the worktree or inside it,
   leaving out each agent's own terminal (`terminal_id`). It is a warning, not
   a guard: removal is not blocked, and open editor tabs are the editor's
-  business.
+  business. The sidebar's **Close** says the same in its confirm
+  (`inUseAt(activity, path)`; it waits at most 1.5 s for the daemon to say).
 
 ## Safety
 
@@ -370,8 +467,9 @@ read at the moment.
 - `crates/core/src/worktrees/`: parser cases in `porcelain.rs`; `tests.rs`
   drives the service against real repositories in temp directories (detached,
   locked, prunable, bare, dirty, forced removal, bad input, remote-only
-  branches, `~` paths, worktrees made outside the service, a worktree git made
-  before failing). `pulls.rs` tests reading `gh`'s JSON, summing up checks
+  branches, `~` paths, the events, replaced worktrees, repositories whose
+  path changed form, submodules, every rule of `shown`, and a worktree git
+  made before failing). `pulls.rs` tests reading `gh`'s JSON, summing up checks
   (re-runs, skipped ones), the matching rules, reading a branch's config,
   what is kept for how long and `gh`'s environment; `tests.rs` drives `pulls`
   with a script standing in for `gh` (matching, keeping answers, `fresh`,

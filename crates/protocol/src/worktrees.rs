@@ -37,6 +37,14 @@ pub struct Worktree {
     pub main: bool,
     /// True when the worktree has uncommitted or untracked changes.
     pub dirty: bool,
+    /// Whether the worktree is one of the user's workspaces: the main
+    /// worktree, one made through the daemon, one an agent started in the app
+    /// made, or one the user chose to show (`POST /api/worktrees/show`).
+    /// False for every other worktree git lists (made by hand in a terminal
+    /// or by another tool): clients list those only where the user manages
+    /// worktrees.
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// A repository together with its worktrees. One per repository in
@@ -93,6 +101,13 @@ pub struct RemoveWorktree {
     pub force: bool,
 }
 
+/// Body of `POST /api/worktrees/show` and `POST /api/worktrees/hide`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowWorktree {
+    /// Absolute path of a worktree of a registered repository.
+    pub path: String,
+}
+
 /// Who made a worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +131,11 @@ pub struct WorktreeCreated {
     /// Short branch name. `None` when the HEAD is detached.
     pub branch: Option<String>,
     pub origin: Origin,
+    /// As [`Worktree::shown`]: true for one the app made, false for one made
+    /// some other way (until an agent of the app is found to have made it, or
+    /// the user shows it; `changed` follows then).
+    #[serde(default)]
+    pub shown: bool,
     /// Path of every worktree of the repository, the new one included.
     pub worktrees: Vec<String>,
 }
@@ -206,6 +226,21 @@ pub struct RepoPulls {
     pub unavailable: Option<String>,
 }
 
+/// Payload of the `worktrees` / `listed` event: everything git lists for a
+/// repository, published when the daemon first looks at it (at start, and
+/// when it is registered). Whoever remembers worktree paths can drop the ones
+/// that went away while nobody was watching, for which no `removed` came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreesListed {
+    /// Path of the repository's main worktree, as in [`Repo::path`].
+    pub repo: String,
+    /// Id of the [`Repo`].
+    pub repo_id: String,
+    /// Path of every worktree of the repository, the main one first, shown
+    /// or not.
+    pub worktrees: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +253,7 @@ mod tests {
             path: "/r-x".into(),
             branch: None,
             origin: Origin::External,
+            shown: false,
             worktrees: vec!["/r".into(), "/r-x".into()],
         };
         assert_eq!(
@@ -228,6 +264,7 @@ mod tests {
                 "path": "/r-x",
                 "branch": null,
                 "origin": "external",
+                "shown": false,
                 "worktrees": ["/r", "/r-x"],
             })
         );

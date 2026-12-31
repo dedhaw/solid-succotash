@@ -9,6 +9,7 @@
  * everywhere as soon as the daemon says so.
  */
 import { create } from "zustand";
+import { homeOf } from "../../app/workspace/store";
 import type { ChatSession, ToolKind } from "../agents/chat";
 
 /** One thing waiting for a person. */
@@ -22,8 +23,13 @@ export interface AttentionItem {
   title: string;
   /** Provider id. */
   provider: string;
-  /** Absolute path of the worktree on the daemon's machine. */
+  /** Absolute path of the worktree the agent was started in, on the daemon's machine. */
   worktree: string;
+  /**
+   * The one worktree the chat belongs in (`homeOf`, app/workspace/store.ts):
+   * the one made for its work if there is one, else where it started.
+   */
+  home: string;
   kind: ToolKind | null;
   /** The command, path, pattern or URL; the tool's name when it has none. */
   target: string | null;
@@ -55,6 +61,7 @@ export function attentionItems(chats: ChatSession[]): AttentionItem[] {
       title: chat.title,
       provider: chat.provider,
       worktree: chat.worktree,
+      home: homeOf(chat),
     };
     for (const request of chat.pending) {
       items.push({

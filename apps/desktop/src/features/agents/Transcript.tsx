@@ -3,7 +3,15 @@
  * approval card, and the ends of turns. It keeps the end in view while the
  * agent writes, unless the reader has scrolled up.
  */
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { Loader } from "../../app/ui/Loader";
 import type { ChatItem, PermissionDecision, PermissionItem, ToolKind } from "./chat";
 import { Markdown } from "./Markdown";
@@ -91,9 +99,7 @@ function ApprovalRow({
         <div className="ag-approval-card">
           <div className="ag-approval-text">
             <span className="ag-approval-title">{permissionTitle(harness, item)}</span>
-            <span className="ag-approval-cmd" title={what}>
-              {what}
-            </span>
+            <span className="ag-approval-cmd">{what}</span>
           </div>
           <div className="ag-approval-btns">
             <button type="button" className="ag-btn" onClick={() => onAnswer(item, "deny")}>
@@ -153,42 +159,37 @@ export function arrange(items: ChatItem[]): ChatItem[] {
   return out;
 }
 
-function row(
-  item: ChatItem,
-  fresh: boolean,
-  harness: string,
-  onAnswer: (item: PermissionItem, decision: PermissionDecision) => void,
-  root: string | null,
-): ReactNode {
+interface RowProps {
+  item: ChatItem;
+  fresh: boolean;
+  harness: string;
+  onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
+  root: string | null;
+}
+
+/**
+ * One item of the transcript. Memoised: while the agent writes, only the row
+ * whose item changed is drawn again. So every prop must stay the same object
+ * from one render to the next unless it really changed.
+ */
+const Row = memo(function Row({ item, fresh, harness, onAnswer, root }: RowProps): ReactNode {
   switch (item.type) {
     case "user":
-      return (
-        <div key={item.id} className={rowClass("ag-user", fresh)}>
-          {item.text}
-        </div>
-      );
+      return <div className={rowClass("ag-user", fresh)}>{item.text}</div>;
     case "assistant":
       // Nothing to show until the first words arrive: the thinking dots cover that.
       if (item.text === "") return null;
       return (
-        <div key={item.id} className={rowClass("ag-say", fresh)}>
+        <div className={rowClass("ag-say", fresh)}>
           <Markdown text={item.text} streaming={item.streaming} root={root} />
         </div>
       );
     case "permission":
-      return (
-        <ApprovalRow
-          key={item.id}
-          item={item}
-          fresh={fresh}
-          harness={harness}
-          onAnswer={onAnswer}
-        />
-      );
+      return <ApprovalRow item={item} fresh={fresh} harness={harness} onAnswer={onAnswer} />;
     case "result":
       if (item.ok) {
         return (
-          <div key={item.id} className={rowClass("ag-result", fresh)} data-state="done">
+          <div className={rowClass("ag-result", fresh)} data-state="done">
             <span className="ag-dot" />
             <span className="ag-verb">Done</span>
             {item.duration_ms !== null ? (
@@ -199,34 +200,34 @@ function row(
       }
       if (item.interrupted) {
         return (
-          <div key={item.id} className={rowClass("ag-result", fresh)} data-state="stopped">
+          <div className={rowClass("ag-result", fresh)} data-state="stopped">
             <span className="ag-dot" />
             <span className="ag-verb">Stopped</span>
           </div>
         );
       }
       return (
-        <div key={item.id} className={rowClass("ag-error", fresh)} role="alert">
+        <div className={rowClass("ag-error", fresh)} role="alert">
           {item.error ?? "The turn failed."}
         </div>
       );
     case "error":
       return (
-        <div key={item.id} className={rowClass("ag-error", fresh)} role="alert">
+        <div className={rowClass("ag-error", fresh)} role="alert">
           {item.message}
         </div>
       );
     case "notice":
       // What the harness or a hook says to the person: quiet, and plain text.
       return (
-        <div key={item.id} className={rowClass("ag-notice", fresh)} data-level={item.level}>
+        <div className={rowClass("ag-notice", fresh)} data-level={item.level}>
           {item.text}
         </div>
       );
     default:
       return null;
   }
-}
+});
 
 export interface TranscriptProps {
   items: ChatItem[];
@@ -253,6 +254,12 @@ export interface TranscriptProps {
   /** The folder the agent works in: where the files its messages name are. */
   root?: string | null;
   onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
+  /** Shows a sub-agent: its rows are then buttons. */
+  onAgent?: (id: string) => void;
+  /** What the log is called, when it is not the chat itself. */
+  label?: string;
+  /** Stays at the top of the transcript while it scrolls. */
+  head?: ReactNode;
 }
 
 export function Transcript({
@@ -269,6 +276,9 @@ export function Transcript({
   entering,
   root = null,
   onAnswer,
+  onAgent,
+  label = "Chat",
+  head = null,
 }: TranscriptProps) {
   const scroller = useRef<HTMLDivElement>(null);
   /** The reader is at the end, so new content keeps it in view. */
@@ -292,7 +302,38 @@ export function Transcript({
     if (!loaded) fresh.current.clear();
   }, [loaded]);
 
-  const isFresh = (id: string) => fresh.current.get(id) ?? false;
+  const isFresh = useCallback((id: string) => fresh.current.get(id) ?? false, []);
+
+  // The same function for the life of the view, so that a new `onAnswer`
+  // (there is one after every event) does not draw every row again.
+  const answerNow = useRef(onAnswer);
+  answerNow.current = onAnswer;
+  const answer = useCallback(
+    (item: PermissionItem, decision: PermissionDecision) => answerNow.current(item, decision),
+    [],
+  );
+  const agentNow = useRef(onAgent);
+  agentNow.current = onAgent;
+  const hasAgent = onAgent !== undefined;
+  const showAgent = useMemo(
+    () => (hasAgent ? (id: string) => agentNow.current?.(id) : undefined),
+    [hasAgent],
+  );
+  const permission = useCallback(
+    (item: PermissionItem, isNew: boolean) => (
+      <Row
+        key={item.id}
+        item={item}
+        fresh={isNew}
+        harness={harness}
+        onAnswer={answer}
+        root={root}
+      />
+    ),
+    [harness, answer, root],
+  );
+  // Arranged once for each transcript, not on every render.
+  const arranged = useMemo(() => blocks(arrange(items)), [items]);
 
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
@@ -368,16 +409,27 @@ export function Transcript({
       }}
     >
       {loading ? <Loader label="Loading conversation…" fill /> : null}
-      <div className="ag-chat" role="log" aria-live="polite" aria-label="Chat">
-        {blocks(arrange(items)).flatMap((block) =>
+      <div className="ag-chat" role="log" aria-live="polite" aria-label={label}>
+        {head}
+        {arranged.flatMap<ReactNode>((block) =>
           block.type === "item"
-            ? [row(block.item, isFresh(block.item.id), harness, onAnswer, root)]
+            ? [
+                <Row
+                  key={block.item.id}
+                  item={block.item}
+                  fresh={isFresh(block.item.id)}
+                  harness={harness}
+                  onAnswer={answer}
+                  root={root}
+                />,
+              ]
             : // Tool activity: calls that are over fold into one quiet row.
               runRows({
                 units: block.units,
                 active: block.active,
                 isFresh,
-                permission: (item, isNew) => row(item, isNew, harness, onAnswer, root),
+                permission,
+                onAgent: showAgent,
               }),
         )}
         {pending !== null ? <div className="ag-msg ag-user ag-new">{pending}</div> : null}

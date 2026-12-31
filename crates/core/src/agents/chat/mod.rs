@@ -15,6 +15,8 @@
 //! One whose agent was alive is carried on: the CLI is started again with the
 //! adapter's [`ChatAdapter::resume_args`], in the mode and with the model it
 //! had, and a turn that was cut short is picked up with [`CONTINUE_MESSAGE`].
+//! A chat that has ended is started again the same way by the next message
+//! sent to it, for as long as it is [`ChatSession::resumable`].
 
 pub mod claude;
 mod store;
@@ -37,7 +39,7 @@ use workspace_protocol::agents::{
 use super::models::validate_model;
 use super::{
     find_definition, locate_installed, now_ms, takes_model, validate_title, validate_worktree,
-    CommandRunner,
+    CommandRunner, ProviderDef,
 };
 use crate::{Context, Error, EventBus, Result};
 use store::{Saved, Store};
@@ -122,6 +124,14 @@ pub enum Update {
         key: String,
         name: String,
         description: Option<String>,
+        /// The task as the agent wrote it for the sub-agent.
+        prompt: Option<String>,
+    },
+    /// Something a sub-agent said. `parent` is the key of its
+    /// [`Update::Subagent`].
+    SubagentText {
+        parent: String,
+        text: String,
     },
     /// The agent started something that creates a git worktree: a shell
     /// command with `git worktree add`, or the harness's own worktree tool.
@@ -335,11 +345,122 @@ impl Launcher {
     }
 }
 
+/// What it takes to run a chat's agent again on the conversation it had.
+struct Prepared {
+    provider: ProviderDef,
+    adapter: Arc<dyn ChatAdapter>,
+    program: String,
+    resume_args: Vec<String>,
+}
+
+impl Launcher {
+    /// Checks that a chat's agent can be started again in `worktree` on the
+    /// conversation the provider calls `provider_session`, and gathers what
+    /// that takes. The error is the reason, as the end of a sentence.
+    /// `asked`: something was said in the chat, so there is a conversation
+    /// to pick up.
+    fn prepare(
+        &self,
+        provider_id: &str,
+        worktree: &str,
+        provider_session: Option<&str>,
+        asked: bool,
+    ) -> std::result::Result<Prepared, String> {
+        let provider = find_definition(&self.agents_dir, provider_id)
+            .map_err(|_| "its agent provider is no longer set up".to_string())?;
+        let adapter = self
+            .adapter(&provider.id, provider.builtin)
+            .ok_or_else(|| format!("{} cannot run as a chat any more", provider.name))?;
+        let program =
+            locate_installed(self.runner.as_ref(), &provider).map_err(|error| reason(&error))?;
+        let is_directory = Path::new(worktree).is_absolute()
+            && std::fs::metadata(worktree).is_ok_and(|metadata| metadata.is_dir());
+        if !is_directory {
+            return Err(format!(
+                "worktree \"{worktree}\" is not a directory on this machine"
+            ));
+        }
+        let resume_args = match provider_session {
+            Some(session) => adapter.resume_args(session).ok_or_else(|| {
+                format!("{} cannot pick up an earlier conversation", provider.name)
+            })?,
+            // Nothing was ever said, so there is nothing to pick up: a new
+            // conversation is the same thing.
+            None if !asked => Vec::new(),
+            None => {
+                return Err(format!(
+                    "{} had not yet started a conversation that can be picked up",
+                    provider.name
+                ))
+            }
+        };
+        Ok(Prepared {
+            provider,
+            adapter,
+            program,
+            resume_args,
+        })
+    }
+
+    /// Starts the CLI on an earlier conversation, in the mode the chat was in
+    /// and with the model that was asked for. Also returns the mode it was
+    /// started in: a chat saved before there were modes takes the usual one.
+    fn launch(
+        &self,
+        prepared: &Prepared,
+        worktree: &str,
+        saved_mode: Option<ChatMode>,
+        saved_model: Option<&str>,
+    ) -> std::result::Result<(Agent, Option<ChatMode>), String> {
+        let Prepared {
+            provider,
+            adapter,
+            program,
+            resume_args,
+        } = prepared;
+        let mode = adapter
+            .default_mode()
+            .map(|default| saved_mode.unwrap_or(default));
+        let args = provider
+            .args
+            .iter()
+            .cloned()
+            .chain(adapter.args())
+            .chain(resume_args.iter().cloned())
+            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
+            // The model that was asked for, as when it was first started.
+            .chain(provider.model_args(saved_model));
+        self.spawn(&provider.name, program, args, worktree)
+            .map(|agent| (agent, mode))
+            .map_err(|error| reason(&error))
+    }
+
+    /// What it takes to start an ended chat again, or why that cannot be
+    /// done. `None` as the reason: there is no conversation to go back to.
+    fn revivable(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
+        let session = state.provider_session.as_deref();
+        if state.session.running || state.resume_refused || session.is_none() {
+            return Err(None);
+        }
+        self.prepare(
+            &state.session.provider,
+            &state.session.worktree,
+            session,
+            true,
+        )
+        .map_err(Some)
+    }
+
+    /// See [`ChatSession::resumable`].
+    fn can_resume(&self, state: &State) -> bool {
+        self.revivable(state).is_ok()
+    }
+}
+
 /// A restored chat whose agent was alive, until it is running again.
 struct Resume {
     entry: Arc<Entry>,
     pending_lines: mpsc::UnboundedReceiver<String>,
-    exited: watch::Sender<bool>,
     /// It was in the middle of a turn.
     mid_turn: bool,
     /// Something had been said in it before the daemon stopped.
@@ -365,10 +486,10 @@ pub(super) struct RunningChat {
 struct Entry {
     id: String,
     state: StdMutex<State>,
-    /// Tells the supervisor to end the process.
-    stop: Notify,
-    /// Becomes true once the process has gone and the session is settled.
-    exited: watch::Receiver<bool>,
+    /// How many times this chat's agent has ended (its process gone and the
+    /// session settled). A chat can be started again, so this counts; it is
+    /// only changed with `state` locked.
+    ended: watch::Sender<u64>,
 }
 
 struct State {
@@ -407,6 +528,15 @@ struct State {
     resting: ChatStatus,
     malformed: u64,
     stderr_tail: Vec<u8>,
+    /// Tells the supervisor of the process that runs now to end it. A new one
+    /// for each process, so that a late stop of one never ends the next.
+    stop: Arc<Notify>,
+    /// The agent was started on an earlier conversation and has not yet
+    /// finished a turn: if it exits now, it could not pick the conversation up.
+    unproven: bool,
+    /// The provider's CLI would not pick this conversation up again. The chat
+    /// is not started again after that.
+    resume_refused: bool,
 }
 
 impl Service {
@@ -446,11 +576,7 @@ impl Service {
                 for resume in resumes {
                     resume
                         .entry
-                        .state
-                        .lock()
-                        .unwrap()
                         .could_not_continue("nothing is there to run it");
-                    let _ = resume.exited.send(true);
                 }
             }
         }
@@ -523,7 +649,15 @@ impl Service {
     /// A session and its transcript so far.
     pub fn transcript(&self, id: &str) -> Result<ChatTranscript> {
         let entry = self.entry(id)?;
-        let state = entry.state.lock().unwrap();
+        let mut state = entry.state.lock().unwrap();
+        if !state.session.running {
+            // The worktree or the CLI can have gone, or come back, since.
+            let resumable = self.launcher.can_resume(&state);
+            if state.session.resumable != resumable {
+                state.session.resumable = resumable;
+                state.publish_session();
+            }
+        }
         Ok(ChatTranscript {
             session: state.session.clone(),
             items: state.items.clone(),
@@ -572,13 +706,11 @@ impl Service {
         )?;
 
         let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
-        let (exited_tx, exited) = watch::channel(false);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().to_string();
         let entry = Arc::new(Entry {
             id: id.clone(),
-            stop: Notify::new(),
-            exited,
+            ended: watch::Sender::new(0),
             state: StdMutex::new(State {
                 events: self.ctx.events.clone(),
                 provider_name: provider.name.clone(),
@@ -599,6 +731,7 @@ impl Service {
                     started_at_ms: now,
                     updated_at_ms: now,
                     seq: 0,
+                    resumable: false,
                 },
                 published: None,
                 items: Vec::new(),
@@ -620,6 +753,9 @@ impl Service {
                 resting: ChatStatus::Idle,
                 malformed: 0,
                 stderr_tail: Vec::new(),
+                stop: Arc::new(Notify::new()),
+                unproven: false,
+                resume_refused: false,
             }),
         });
 
@@ -643,26 +779,62 @@ impl Service {
             stdout,
             stderr,
         };
-        run(agent, entry, pending_lines, exited_tx);
+        run(agent, entry, pending_lines, self.launcher.clone());
         Ok(session)
     }
 
-    /// Sends a user message, which starts a turn.
-    pub fn send(&self, id: &str, text: &str) -> Result<ChatItem> {
+    /// Sends a user message, which starts a turn. In a chat that has ended
+    /// and is [`ChatSession::resumable`], the agent is first started again on
+    /// the same conversation: the chat keeps its id and its transcript.
+    pub async fn send(&self, id: &str, text: &str) -> Result<ChatItem> {
         let text = validate_message(text)?;
         let entry = self.entry(id)?;
+        loop {
+            let ended = {
+                let mut state = entry.state.lock().unwrap();
+                if !state.session.running {
+                    revive(&self.launcher, &entry, &mut state)?;
+                    return Ok(state.say(&text));
+                }
+                if state.stdin.is_some() {
+                    if state.turn_active {
+                        return Err(Error::Invalid(
+                            "the agent is still working; wait for it or interrupt it first".into(),
+                        ));
+                    }
+                    return Ok(state.say(&text));
+                }
+                // It is being stopped: once it has gone, it is started again.
+                *entry.ended.borrow()
+            };
+            let mut gone = entry.ended.subscribe();
+            // An error means the chat itself is gone; the next round says so.
+            if gone.wait_for(|count| *count > ended).await.is_err() {
+                return Err(ended_for_good(None));
+            }
+        }
+    }
+
+    /// Gives a chat another title. Allowed whether its agent is alive or not.
+    pub fn rename(&self, id: &str, title: &str) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        if title.trim().is_empty() {
+            return Err(Error::Invalid("title is required".into()));
+        }
         let mut state = entry.state.lock().unwrap();
-        if !state.session.running || state.stdin.is_none() {
-            return Err(Error::Invalid(
-                "this chat has ended; start a new one".into(),
-            ));
-        }
-        if state.turn_active {
-            return Err(Error::Invalid(
-                "the agent is still working; wait for it or interrupt it first".into(),
-            ));
-        }
-        Ok(state.say(&text))
+        let title = validate_title(Some(title.to_string()), None, &state.provider_name)?;
+        state.session.title = title;
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// For a change asked of a chat that has ended: what starting it again
+    /// takes, or the refusal if it cannot be started again.
+    fn ended_but_resumable(&self, state: &mut State) -> Result<Prepared> {
+        self.launcher.revivable(state).map_err(|why| {
+            state.not_resumable();
+            ended_for_good(why)
+        })
     }
 
     /// The worktree at `path` was created for this chat's work by someone
@@ -703,14 +875,27 @@ impl Service {
     }
 
     /// Changes how much the agent does without asking, from its next action
-    /// on. Allowed in the middle of a turn.
+    /// on. Allowed in the middle of a turn. In a chat that has ended and is
+    /// resumable the mode is only kept: the agent is started in it by the
+    /// next message.
     pub fn set_mode(&self, id: &str, mode: ChatMode) -> Result<ChatSession> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.session.running || state.stdin.is_none() {
-            return Err(Error::Invalid(
-                "this chat has ended; start a new one".into(),
-            ));
+        if !state.session.running {
+            // Nothing is started: the mode is kept for when a message is.
+            let prepared = self.ended_but_resumable(&mut state)?;
+            if prepared.adapter.default_mode().is_none() {
+                return Err(Error::Invalid(format!(
+                    "{} has no modes to choose from",
+                    state.provider_name
+                )));
+            }
+            state.session.mode = Some(mode);
+            state.publish_session();
+            return Ok(state.session.clone());
+        }
+        if state.stdin.is_none() {
+            return Err(ended_for_good(None));
         }
         let Some(line) = state.codec.set_mode(mode) else {
             return Err(Error::Invalid(format!(
@@ -727,15 +912,24 @@ impl Service {
 
     /// Changes the model of a live chat, from its next turn on. `None` goes
     /// back to the CLI's own default. The model is not checked here: if the
-    /// agent refuses it, `requested_model` goes back to what it was.
+    /// agent refuses it, `requested_model` goes back to what it was. In a
+    /// chat that has ended and is resumable the model is only kept: the agent
+    /// is started with it by the next message.
     pub fn set_model(&self, id: &str, model: Option<String>) -> Result<ChatSession> {
         let entry = self.entry(id)?;
         let model = validate_model(model)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.session.running || state.stdin.is_none() {
-            return Err(Error::Invalid(
-                "this chat has ended; start a new one".into(),
-            ));
+        if !state.session.running {
+            // Nothing is started: the model is kept for when a message is.
+            let prepared = self.ended_but_resumable(&mut state)?;
+            takes_model(&prepared.provider, model.as_deref())?;
+            state.settled_model = model.clone();
+            state.session.requested_model = model;
+            state.publish_session();
+            return Ok(state.session.clone());
+        }
+        if state.stdin.is_none() {
+            return Err(ended_for_good(None));
         }
         let Some(line) = state.codec.set_model(model.as_deref()) else {
             return Err(Error::Invalid(format!(
@@ -952,12 +1146,13 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 impl Entry {
-    /// Asks the agent to end, without waiting for it. False if it has
+    /// Asks the agent to end, without waiting for it. Returns how many
+    /// times it had ended before (see [`Entry::ended`]), or `None` if it has
     /// already gone.
-    fn ask_to_leave(&self) -> bool {
+    fn ask_to_leave(&self) -> Option<u64> {
         let mut state = self.state.lock().unwrap();
         if !state.session.running {
-            return false;
+            return None;
         }
         if !state.stopping {
             state.stopping = true;
@@ -971,18 +1166,32 @@ impl Entry {
             // Closes the agent's standard input once the lines above are
             // written: the polite way to ask it to leave.
             state.stdin = None;
-            self.stop.notify_one();
+            state.stop.notify_one();
         }
-        true
+        Some(*self.ended.borrow())
     }
 
     async fn stop(&self) {
-        if !self.ask_to_leave() {
+        let Some(ended) = self.ask_to_leave() else {
             return;
-        }
-        let mut exited = self.exited.clone();
-        // An error means the supervisor is gone, which is also an end.
-        let _ = exited.wait_for(|exited| *exited).await;
+        };
+        let mut gone = self.ended.subscribe();
+        // An error means the chat is gone, which is also an end.
+        let _ = gone.wait_for(|count| *count > ended).await;
+    }
+
+    /// The process has gone.
+    fn finish(&self, exit_code: Option<i32>, launcher: &Launcher) {
+        let mut state = self.state.lock().unwrap();
+        state.finish(exit_code, launcher);
+        self.ended.send_modify(|count| *count += 1);
+    }
+
+    /// See [`State::could_not_continue`].
+    fn could_not_continue(&self, reason: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.could_not_continue(reason);
+        self.ended.send_modify(|count| *count += 1);
     }
 
     fn on_line(&self, line: &str) {
@@ -1037,7 +1246,7 @@ impl State {
 
     /// The chat as it is kept on disk.
     fn snapshot(&self) -> Saved {
-        Saved::new(
+        let mut saved = Saved::new(
             self.provider_name.clone(),
             self.provider_session.clone(),
             self.session.clone(),
@@ -1045,7 +1254,9 @@ impl State {
             self.first_item,
             self.next_item,
             self.items.clone(),
-        )
+        );
+        saved.resume_refused = self.resume_refused;
+        saved
     }
 
     fn write(&mut self, line: String) {
@@ -1178,6 +1389,7 @@ impl State {
                     let number = self.push(ChatItemBody::Assistant {
                         text,
                         streaming: true,
+                        subagent: None,
                     });
                     self.keys.insert(key, number);
                 }
@@ -1187,6 +1399,7 @@ impl State {
                     let ChatItemBody::Assistant {
                         text: whole,
                         streaming,
+                        ..
                     } = &mut self.items[index].body
                     else {
                         return;
@@ -1205,6 +1418,7 @@ impl State {
                         let number = self.push(ChatItemBody::Assistant {
                             text,
                             streaming: false,
+                            subagent: None,
                         });
                         self.keys.insert(key, number);
                     }
@@ -1233,6 +1447,7 @@ impl State {
                 key,
                 name,
                 description,
+                prompt,
             } => {
                 if self.keys.contains_key(&key) {
                     return;
@@ -1240,6 +1455,7 @@ impl State {
                 let number = self.push(ChatItemBody::Subagent {
                     name: name.clone(),
                     description: description.clone(),
+                    prompt,
                     status: ToolStatus::Running,
                 });
                 self.keys.insert(key, number);
@@ -1248,6 +1464,21 @@ impl State {
                     name,
                     description,
                     status: ToolStatus::Running,
+                });
+            }
+            Update::SubagentText { parent, text } => {
+                // Its item is no longer kept: nothing to show the text with.
+                let Some(index) = self.index_of_key(&parent) else {
+                    return;
+                };
+                if !matches!(self.items[index].body, ChatItemBody::Subagent { .. }) {
+                    return;
+                }
+                let subagent = Some(self.items[index].id.clone());
+                self.push(ChatItemBody::Assistant {
+                    text,
+                    streaming: false,
+                    subagent,
                 });
             }
             Update::MakesWorktree => self.worktree_call_at_ms = Some(now_ms()),
@@ -1314,6 +1545,7 @@ impl State {
                 if cost_usd.is_some() {
                     self.session.cost_usd = cost_usd;
                 }
+                self.unproven = false;
                 self.turn_active = false;
                 self.interrupting = false;
                 self.resting = if interrupted {
@@ -1455,15 +1687,27 @@ impl State {
     }
 
     /// The process has gone.
-    fn finish(&mut self, exit_code: Option<i32>) {
+    fn finish(&mut self, exit_code: Option<i32>, launcher: &Launcher) {
         self.stdin = None;
         self.session.running = false;
         self.settle(ToolStatus::Failed, true);
+        if self.unproven && !self.stopping {
+            // It left before it answered anything: it will not carry this
+            // conversation on, and is not asked to again.
+            self.resume_refused = true;
+        }
+        self.unproven = false;
         if self.stopping {
             if self.turn_active {
                 self.resting = ChatStatus::Idle;
             }
-        } else if self.turn_active || exit_code != Some(0) {
+        } else if !self.turn_active && exit_code == Some(0) {
+            // It left by itself, between turns and without an error.
+            self.push(ChatItemBody::Notice {
+                text: format!("{} ended the session.", self.provider_name),
+                level: NoticeLevel::Info,
+            });
+        } else {
             self.resting = ChatStatus::Failed;
             let how = match exit_code {
                 Some(code) => format!("exit code {code}"),
@@ -1480,7 +1724,16 @@ impl State {
         }
         self.turn_active = false;
         self.interrupting = false;
+        self.session.resumable = launcher.can_resume(self);
         self.publish_session();
+    }
+
+    /// The chat turned out not to be one that can be started again.
+    fn not_resumable(&mut self) {
+        if self.session.resumable {
+            self.session.resumable = false;
+            self.publish_session();
+        }
     }
 
     /// A restored chat's agent could not be started again: the chat ends, and
@@ -1488,6 +1741,8 @@ impl State {
     fn could_not_continue(&mut self, reason: &str) {
         self.stdin = None;
         self.session.running = false;
+        self.session.resumable = false;
+        self.unproven = false;
         self.turn_active = false;
         self.interrupting = false;
         self.resting = ChatStatus::Failed;
@@ -1516,7 +1771,7 @@ fn restore(
             ChatStatus::Working | ChatStatus::Needs
         );
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
-    let (exited_tx, exited) = watch::channel(!alive);
+    let was = (saved.session.status, saved.session.resumable);
     // User-defined providers cannot chat, so a saved chat's is built in.
     let codec = match launcher.adapter(&saved.session.provider, true) {
         Some(adapter) => adapter.codec(Path::new(&saved.session.worktree)),
@@ -1553,6 +1808,9 @@ fn restore(
         resting: saved.resting,
         malformed: 0,
         stderr_tail: Vec::new(),
+        stop: Arc::new(Notify::new()),
+        unproven: false,
+        resume_refused: saved.resume_refused,
     };
     state.settle(ToolStatus::Failed, true);
     if mid_turn {
@@ -1569,19 +1827,23 @@ fn restore(
     }
     state.session.seq += RESTORE_SEQ_GAP;
     state.session.status = state.status();
+    // Worked out anew: the worktree or the CLI can have gone since.
+    state.session.resumable = launcher.can_resume(&state);
     state.published = Some(state.session.clone());
     state.quiet = false;
-    store.mark(&id);
+    // Closing what was left open has marked the chat as changed already. A
+    // chat that is as it was saved is not written again.
+    if (state.session.status, state.session.resumable) != was {
+        store.mark(&id);
+    }
     let entry = Arc::new(Entry {
         id,
         state: StdMutex::new(state),
-        stop: Notify::new(),
-        exited,
+        ended: watch::Sender::new(0),
     });
     let resume = alive.then(|| Resume {
         entry: entry.clone(),
         pending_lines,
-        exited: exited_tx,
         mid_turn,
         asked,
     });
@@ -1594,7 +1856,6 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
     let Resume {
         entry,
         pending_lines,
-        exited,
         mid_turn,
         asked,
     } = resume;
@@ -1608,64 +1869,20 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             state.session.requested_model.clone(),
         )
     };
-    {
-        // Stopped or removed by the user in the meantime: it stays ended.
-        let mut state = entry.state.lock().unwrap();
-        if state.stopping {
-            state.finish(Some(0));
-            drop(state);
-            let _ = exited.send(true);
-            return;
-        }
+    // Stopped or removed by the user in the meantime: it stays ended.
+    if entry.state.lock().unwrap().stopping {
+        entry.finish(Some(0), &launcher);
+        return;
     }
-    let started = async {
-        let provider = find_definition(&launcher.agents_dir, &provider_id)
-            .map_err(|_| "its agent provider is no longer set up".to_string())?;
-        let adapter = launcher
-            .adapter(&provider.id, provider.builtin)
-            .ok_or_else(|| format!("{} cannot run as a chat any more", provider.name))?;
-        let program = locate_installed(launcher.runner.as_ref(), &provider)
-            .map_err(|error| reason(&error))?;
-        validate_worktree(&worktree)
-            .await
-            .map_err(|error| reason(&error))?;
-        let resume_args = match &provider_session {
-            Some(session) => adapter.resume_args(session).ok_or_else(|| {
-                format!("{} cannot pick up an earlier conversation", provider.name)
-            })?,
-            // Nothing was ever said, so there is nothing to pick up: a new
-            // conversation is the same thing.
-            None if !asked => Vec::new(),
-            None => {
-                return Err(format!(
-                    "{} had not yet started a conversation that can be picked up",
-                    provider.name
-                ))
-            }
-        };
-        // The mode it was in; a chat saved before there were modes takes the
-        // usual one.
-        let mode = adapter
-            .default_mode()
-            .map(|default| saved_mode.unwrap_or(default));
-        let args = provider
-            .args
-            .iter()
-            .cloned()
-            .chain(adapter.args())
-            .chain(resume_args)
-            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
-            // The model that was asked for, as when it was first started.
-            .chain(provider.model_args(saved_model.as_deref()));
-        launcher
-            .spawn(&provider.name, &program, args, &worktree)
-            .map(|agent| (agent, mode))
-            .map_err(|error| reason(&error))
-    }
-    .await;
+    let started = launcher
+        .prepare(&provider_id, &worktree, provider_session.as_deref(), asked)
+        .and_then(|prepared| {
+            launcher.launch(&prepared, &worktree, saved_mode, saved_model.as_deref())
+        });
     let agent = match started {
         Ok((agent, mode)) => {
             let mut state = entry.state.lock().unwrap();
+            state.unproven = provider_session.is_some();
             if state.session.mode != mode {
                 state.session.mode = mode;
                 state.publish_session();
@@ -1674,8 +1891,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             agent
         }
         Err(why) => {
-            entry.state.lock().unwrap().could_not_continue(&why);
-            let _ = exited.send(true);
+            entry.could_not_continue(&why);
             return;
         }
     };
@@ -1692,7 +1908,64 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             state.say(CONTINUE_MESSAGE);
         }
     }
-    run(agent, entry, pending_lines, exited);
+    run(agent, entry, pending_lines, launcher);
+}
+
+/// Starts the agent of an ended chat again, on the conversation it had, in
+/// the mode and with the model the session names. The chat is `running` and
+/// `working` from here on: the caller says the message that asked for this.
+/// Called with the chat's state locked, so nothing else sees it half done.
+fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Result<()> {
+    let started = launcher.revivable(state).and_then(|prepared| {
+        let model = state.session.requested_model.clone();
+        launcher
+            .launch(
+                &prepared,
+                &state.session.worktree,
+                state.session.mode,
+                model.as_deref(),
+            )
+            .map(|(agent, mode)| (agent, mode, prepared.adapter))
+            .map_err(Some)
+    });
+    let (agent, mode, adapter) = match started {
+        Ok(started) => started,
+        Err(why) => {
+            state.not_resumable();
+            return Err(ended_for_good(why));
+        }
+    };
+    let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
+    state.stdin = Some(lines);
+    // The new process knows nothing of the old one's keys and requests.
+    state.codec = adapter.codec(Path::new(&state.session.worktree));
+    state.keys.clear();
+    state.stop = Arc::new(Notify::new());
+    state.stopping = false;
+    state.interrupting = false;
+    state.stderr_tail.clear();
+    state.unproven = true;
+    state.session.running = true;
+    state.session.resumable = false;
+    state.session.mode = mode;
+    // Its message is on its way: one `session` event says both.
+    state.turn_active = true;
+    state.publish_session();
+    state.greet();
+    let stop = state.stop.clone();
+    run_with(agent, entry.clone(), pending_lines, launcher.clone(), stop);
+    Ok(())
+}
+
+/// The refusal of a message or a change sent to a chat that has ended and
+/// cannot be started again, with the reason if there is one to give.
+fn ended_for_good(why: Option<String>) -> Error {
+    Error::Invalid(match why {
+        Some(why) => {
+            format!("this chat has ended and cannot be continued ({why}); start a new one")
+        }
+        None => "this chat has ended; start a new one".to_string(),
+    })
 }
 
 /// An error as the end of a sentence: without its final full stop.
@@ -1781,12 +2054,31 @@ fn run(
     agent: Agent,
     entry: Arc<Entry>,
     pending_lines: mpsc::UnboundedReceiver<String>,
-    exited: watch::Sender<bool>,
+    launcher: Arc<Launcher>,
+) {
+    let stop = entry.state.lock().unwrap().stop.clone();
+    run_with(agent, entry, pending_lines, launcher, stop);
+}
+
+/// [`run`], for a caller that holds the chat's state locked.
+fn run_with(
+    agent: Agent,
+    entry: Arc<Entry>,
+    pending_lines: mpsc::UnboundedReceiver<String>,
+    launcher: Arc<Launcher>,
+    stop: Arc<Notify>,
 ) {
     tokio::spawn(write_lines(agent.stdin, pending_lines));
     let reader = tokio::spawn(read_lines(agent.stdout, entry.clone()));
     let errors = tokio::spawn(read_stderr(agent.stderr, entry.clone()));
-    tokio::spawn(supervise(agent.child, entry, reader, errors, exited));
+    tokio::spawn(supervise(
+        agent.child,
+        entry,
+        reader,
+        errors,
+        launcher,
+        stop,
+    ));
 }
 
 async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<String>) {
@@ -1838,11 +2130,12 @@ async fn supervise(
     entry: Arc<Entry>,
     reader: tokio::task::JoinHandle<()>,
     errors: tokio::task::JoinHandle<()>,
-    exited: watch::Sender<bool>,
+    launcher: Arc<Launcher>,
+    stop: Arc<Notify>,
 ) {
     let status = tokio::select! {
         status = child.wait() => status,
-        _ = entry.stop.notified() => {
+        _ = stop.notified() => {
             match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                 Ok(status) => status,
                 Err(_) => {
@@ -1859,8 +2152,7 @@ async fn supervise(
         }
     }
     let exit_code = status.ok().and_then(|status| status.code());
-    entry.state.lock().unwrap().finish(exit_code);
-    let _ = exited.send(true);
+    entry.finish(exit_code, &launcher);
 }
 
 fn validate_message(text: &str) -> Result<String> {

@@ -11,6 +11,7 @@ import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
+import { showSubagent, useSubagentView } from "../agents/subagent";
 import { type AgentRow, type AgentStatus, agentRows, busyCount, type SubRow, useEnv } from "./data";
 import { Fold, Tick, useLingering } from "./motion";
 
@@ -26,21 +27,28 @@ const STATUS_WORD: Record<AgentStatus, string> = {
 const shownWord = (status: AgentStatus) =>
   status === "needs" || status === "failed" ? STATUS_WORD[status] : "";
 
-/** The agents of the selected workspace. A new array each time the data changes. */
-function useAgentRows(): { worktree: string; rows: AgentRow[] } {
-  const worktree = useSelectedWorkspace()?.path ?? "";
+/**
+ * The agents of the selected workspace. A new array each time the data
+ * changes. `scope` names the workspace: a draft and the main worktree it
+ * stands on share a path, not their agents.
+ */
+function useAgentRows(): { scope: string; rows: AgentRow[] } {
+  const workspace = useSelectedWorkspace();
   const chats = useEnv((state) => state.chats);
   const sessions = useEnv((state) => state.sessions);
   const providers = useEnv((state) => state.providers);
-  return { worktree, rows: worktree ? agentRows({ chats, sessions, providers }, worktree) : [] };
+  return {
+    scope: workspace?.id ?? "",
+    rows: workspace ? agentRows({ chats, sessions, providers }, workspace) : [],
+  };
 }
 
 /** The number on the Agents tab: agents working or waiting. Hidden at zero. */
 export function AgentsBadge() {
-  const { worktree, rows } = useAgentRows();
+  const { scope, rows } = useAgentRows();
   const count = busyCount(rows);
   return (
-    <Tick className="env-badge" scope={worktree} hidden={count === 0}>
+    <Tick className="env-badge" scope={scope} hidden={count === 0}>
       {String(count)}
     </Tick>
   );
@@ -49,18 +57,45 @@ export function AgentsBadge() {
 const rowKey = (row: AgentRow) => row.key;
 const subKey = (sub: SubRow) => sub.id;
 
-function Subs({ row, open }: { row: AgentRow; open: boolean }) {
+function Subs({
+  row,
+  open,
+  selected,
+  onShow,
+}: {
+  row: AgentRow;
+  open: boolean;
+  /** The agent's tab is in front. */
+  selected: boolean;
+  /** Shows the agent's tab. */
+  onShow: () => void;
+}) {
   const subs = useLingering(row.subs, subKey, row.key);
+  /** The sub-agent the agent's tab shows. */
+  const shown = useSubagentView((state) => state.open[row.id]);
   return (
     <Fold className="env-subs" open={open}>
       <ul className="env-sublist" aria-label={`Sub-agents of ${row.name}`}>
         {subs.map(({ item: sub, gone, fresh }) => (
           <li key={sub.id} className={`env-subwrap${gone ? " is-gone" : ""}`}>
             <Fold open={!gone} appear={fresh}>
-              <div className="env-sub" data-status={sub.status}>
+              {/* A click shows what it is doing, in the agent's tab. */}
+              <button
+                type="button"
+                className={`env-sub${selected && shown === sub.id ? " is-sel" : ""}`}
+                data-status={sub.status}
+                title={sub.description ?? undefined}
+                aria-label={sub.status === "working" ? `${sub.name}, working` : sub.name}
+                aria-current={selected && shown === sub.id ? "true" : undefined}
+                disabled={gone}
+                onClick={() => {
+                  onShow();
+                  showSubagent(row.id, sub.id);
+                }}
+              >
                 <span className="env-subdot" aria-hidden="true" />
                 <span className="env-subname">{sub.name}</span>
-              </div>
+              </button>
             </Fold>
           </li>
         ))}
@@ -127,8 +162,8 @@ function Ask({ row }: { row: AgentRow }) {
 
 export function AgentsTab() {
   const workspace = useSelectedWorkspace();
-  const { worktree, rows } = useAgentRows();
-  const shown = useLingering(rows, rowKey, worktree);
+  const { scope, rows } = useAgentRows();
+  const shown = useLingering(rows, rowKey, scope);
   // Sub-agents show unless folded away by hand.
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   // The agent tab in front, when its tab names a session.
@@ -140,7 +175,7 @@ export function AgentsTab() {
 
   if (rows.length === 0 && shown.length === 0) return <div className="env-none">No agents</div>;
   return (
-    <div className="env-agents" key={worktree}>
+    <div className="env-agents" key={scope}>
       {shown.map(({ item: row, gone, fresh }) => {
         const hasSubs = row.subs.length > 0;
         const open = hasSubs && !closed[row.key];
@@ -181,7 +216,12 @@ export function AgentsTab() {
                 ) : null}
               </div>
               <Ask row={row} />
-              <Subs row={row} open={open} />
+              <Subs
+                row={row}
+                open={open}
+                selected={selected}
+                onShow={() => workspace && showAgentTab(workspace.id, row)}
+              />
             </div>
           </Fold>
         );

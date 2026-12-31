@@ -13,7 +13,7 @@ use crate::{Error, Result};
 /// Long enough for a checkout of a large repository, short enough that a
 /// stuck git (a hook waiting for input, a dead network mount) cannot hold a
 /// request open for ever.
-const TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) struct Output {
     pub success: bool,

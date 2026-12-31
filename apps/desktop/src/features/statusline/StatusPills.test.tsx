@@ -410,6 +410,22 @@ describe("StatusPills: fetching", () => {
     expect(fetchMock).toHaveBeenCalledTimes(base + 1);
   });
 
+  it("knows its worktree with a slash at the end of the path", async () => {
+    answerWith(() => status(THREE));
+    render(<StatusPills worktree="/w" />);
+    await tick();
+    const socket = FakeSocket.last;
+    act(() => socket.accept());
+    await tick(2000);
+    const base = fetchMock.mock.calls.length;
+
+    act(() => {
+      socket.receive({ topic: "agents", kind: "started", payload: { worktree: "/w/" }, ts_ms: 0 });
+    });
+    await tick();
+    expect(fetchMock).toHaveBeenCalledTimes(base + 1);
+  });
+
   it("stops when unmounted", async () => {
     answerWith(() => status(["a"], { refresh_interval: 1 }));
     const { unmount } = render(<StatusPills worktree="/w" />);

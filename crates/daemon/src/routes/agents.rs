@@ -12,8 +12,8 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, ChatCommand, ChatCommandsQuery, ChatItem, ChatSession,
-    ChatTranscript, LoginStarted, Provider, ProviderModels, SendChatMessage, Session, SetChatMode,
-    SetChatModel, SpawnedWorktree, StartChat, StartSession,
+    ChatTranscript, LoginStarted, Provider, ProviderModels, RenameChat, SendChatMessage, Session,
+    SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -36,6 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/mode", post(set_chat_mode))
         .route("/chats/{id}/worktrees", post(adopt_worktree))
         .route("/chats/{id}/model", post(set_chat_model))
+        .route("/chats/{id}/title", post(rename_chat))
         .route(
             "/chats/{id}/permissions/{request_id}",
             post(answer_permission),
@@ -140,7 +141,7 @@ async fn send_message(
     Path(id): Path<String>,
     body: Result<Json<SendChatMessage>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<ChatItem>)> {
-    let item = core.agents.chat.send(&id, &json(body)?.text)?;
+    let item = core.agents.chat.send(&id, &json(body)?.text).await?;
     Ok((StatusCode::CREATED, Json(item)))
 }
 
@@ -166,6 +167,14 @@ async fn set_chat_model(
     body: Result<Json<SetChatModel>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
     Ok(Json(core.agents.chat.set_model(&id, json(body)?.model)?))
+}
+
+async fn rename_chat(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<RenameChat>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    Ok(Json(core.agents.chat.rename(&id, &json(body)?.title)?))
 }
 
 async fn adopt_worktree(

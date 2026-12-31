@@ -271,11 +271,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
 | `POST /chats` | `{ provider, worktree, prompt?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
-| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn | `201` and the `user` item |
+| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
+| `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
@@ -311,15 +312,53 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   delivered is lost.
 - `POST /messages` answers `400 invalid` when the text is empty or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
-  interrupt it first), and once the session has ended (`running: false`).
+  interrupt it first), and in a chat that has ended and cannot be continued
+  (`running: false` and `resumable: false`; the message starts with "this
+  chat has ended", and gives the reason when there is one to give).
+- **A message to an ended chat that is `resumable` continues it.** The CLI is
+  started again in the same worktree on the same conversation, in the
+  session's `mode` and with its `requested_model` (Claude Code: `--resume
+  <its session id>`, as after a restart), and the message is its next turn.
+  The chat keeps its id, title, transcript, cost and `started_at_ms`. The
+  route answers `201` with the `user` item as usual, once the process is
+  started. Events, in this order: one `session` with `running: true`,
+  `status: "working"` and `resumable: false`, then the `item` of the message,
+  then the turn like any other. A second message sent at the same moment is
+  answered "still working". A message sent while the chat is being stopped
+  waits until the process has gone, then starts it again. Stop and interrupt
+  work on the started chat like on any other; a chat stopped before its CLI
+  answered stays `resumable`.
+- If the CLI started this way will not pick the conversation up (it exits
+  before it has finished a turn, and nobody stopped it), the chat ends the
+  usual way: `failed`, with the CLI's error output in an `error` item. From
+  then on it is `resumable: false`, also after a restart, so the next message
+  is refused and the app starts a new chat instead of trying again.
+- `POST /title` answers with the session and publishes `session`. `title` is
+  one line of at most 120 characters (`400 invalid` when it is empty or
+  longer). It works whether the agent is alive or not.
 - The chat view does not send into a turn. A message written while the agent
   works is **queued** in the view (a list above the text bar, each row
   removable) and sent when the turn ends, oldest first, one per turn.
   Control+Enter (or Command+Enter) puts the message first in the queue and
   interrupts the turn, so it goes as soon as the agent lets go. The queue is
-  the view's own: it is not saved, and it is dropped when the tab moves to
-  another workspace. A queued message that fails to send goes back to the
-  text bar and the rest wait for the next message.
+  the view's own, not the daemon's: it is kept with the text being typed, for
+  each tab in each workspace (see "Drafts" under "The agent tab"). The view
+  takes the chat for working from the moment a new `user` item arrives, not
+  only from the `session` event after it, so it never sends into the turn
+  that item began.
+- The queue **pauses** instead of sending when a person has to decide: after
+  Stop (the button or Escape), when a queued message could not be sent (it is
+  first in the queue again, in its place, and the text bar is left alone),
+  and when the chat's agent has gone or its last turn `failed` (a queued
+  message never becomes the first prompt of a new chat by itself). A paused
+  queue says "Queue paused" with **Send** (the first message goes now, or
+  when the turn that runs ends; the rest follow) and **Clear**. A message
+  written while the queue is paused and the agent idle is sent at once and
+  is not one of the queue, which stays paused. Control+Enter is not a pause:
+  it interrupts and the queue goes on.
+- A message that was sent at once and could not be sent goes back to the text
+  bar. If something else was typed there meanwhile, it is put first in the
+  queue, which pauses. It is never dropped.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
   running. The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.
@@ -334,8 +373,10 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   are asked about), `"accept_edits"` (file edits are made, the rest is asked
   about) or `"plan"` (it reads and plans and changes nothing). There is no
   mode that skips every check. `POST /mode` works in the middle of a turn and
-  holds from the agent's next action; it answers `400 invalid` once the
-  session has ended. The session shows the new mode at once; if the agent
+  holds from the agent's next action. In an ended chat that is `resumable` it
+  starts nothing: the mode is kept on the session (and `session` published),
+  and the agent is started in it by the next message. In an ended chat that
+  is not, it answers `400 invalid`. The session shows the new mode at once; if the agent
   refuses the change, or changes mode by itself (leaving plan mode), a
   `session` event says which mode it is really in. For Claude Code this is
   `--permission-mode` at the start and a `set_permission_mode` control request
@@ -346,7 +387,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   `{ "model": "sonnet" }`, or `{ "model": null }` for the CLI's own default.
   It answers with the session, whose `requested_model` is already the new
   one, and publishes `session`. It answers `400 invalid` for a model that is
-  not acceptable and once the session has ended. The session's `model` (what
+  not acceptable and in an ended chat that is not `resumable`. In an ended
+  chat that is `resumable` it starts nothing: `requested_model` is kept, and
+  the agent is started with it by the next message. The session's `model` (what
   the agent says it uses) follows when the agent has answered. If the agent
   refuses the model (it does not know it), `requested_model` goes back to
   what it was and a `session` event says so; nothing is added to the
@@ -420,7 +463,7 @@ chat was last saved:
 |---|---|
 | Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
 | Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item, and the chat is `working` again |
-| Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started again |
+| Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started by the restart; `resumable` is worked out anew, and the next message starts it again if it is true (see [Routes](#routes)) |
 | Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
 
 - In every restored chat nothing is left open: unanswered permission requests
@@ -438,7 +481,10 @@ chat was last saved:
 - If the CLI itself refuses to resume (Claude Code no longer has the
   conversation, say), it exits and the chat ends the usual way, with the
   CLI's error output in an `error` item.
-- A chat that could not be continued stays ended; it is not tried again.
+- A chat that could not be continued stays ended; the restart does not try
+  again. A message can, as long as the chat is `resumable`.
+- A chat's file is written again at the start only if restoring changed the
+  chat (something was left open, or `resumable` is not what was saved).
 - `seq` goes on from where it was plus 100 000, so every event after a restart
   is newer than anything a client saw before it. A client that kept a
   transcript across the restart sees a skipped `seq` and fetches again.
@@ -466,7 +512,8 @@ chat was last saved:
       subagents,       // SubagentSummary[]: every sub-agent started, oldest first
       spawned,         // string[]: paths of the worktrees this agent created
       started_at_ms, updated_at_ms,
-      seq              // number of this session's last event (see Events)
+      seq,             // number of this session's last event (see Events)
+      resumable        // an ended chat that the next message starts again
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms }
     SubagentSummary   { item_id, name, description, status }
@@ -494,7 +541,17 @@ in a menu compare `requested_model`; to show what is running use `model`.
 `running` is separate from `status`: after a `done` or `failed` turn the agent
 is normally still alive and takes the next message. `running: false` means the
 process has gone (stopped, crashed, or left by itself); the session stays
-listed until it is deleted, and cannot be continued.
+listed until it is deleted.
+
+`resumable` says whether an ended chat can be continued: it is true when the
+process has gone, the agent had said which conversation it was in (it does
+with its first turn), its provider is installed and can pick a conversation
+up (Claude Code can), the worktree is still a directory, and the CLI has not
+refused to resume it before. It is false while `running` is true. The daemon
+works it out when the agent ends, when it starts, and each time
+`GET /chats/{id}` is read (a change is published as `session`); `GET /chats`
+gives the last answer. A daemon older than this field never sends it: read a
+missing `resumable` as false.
 
 Every item has `id` (unique within the session, never changes; an item is
 updated in place), `at_ms`, and `type` with these fields:
@@ -502,9 +559,9 @@ updated in place), `at_ms`, and `type` with these fields:
 | type | Fields | Notes |
 |---|---|---|
 | `user` | `text` | A message a person sent |
-| `assistant` | `text`, `streaming` | The agent's text. While `streaming` is true more arrives as `delta` events |
+| `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent` | One tool call |
-| `subagent` | `name`, `description`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore` |
+| `subagent` | `name`, `description`, `prompt`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
@@ -536,8 +593,14 @@ updated in place), `at_ms`, and `type` with these fields:
 - `added` and `removed` are line counts, set when an `edit` or `write` is
   `done` (a new file counts every line as added). Null otherwise.
 - `subagent` on a `tool` item is the `id` of the `subagent` item that made the
-  call; null when the agent itself made it. A sub-agent's own text is not in
-  the transcript, only its tool calls.
+  call; null when the agent itself made it.
+- `subagent` on an `assistant` item is the `id` of the `subagent` item that
+  said it; null (absent in a transcript saved before the field existed) when
+  the agent itself did. A sub-agent's text is no part of the conversation: a
+  client leaves it out of the chat and shows it with that sub-agent. It comes
+  whole, a block at a time (`streaming` is false, no `delta` events), and
+  only while the `subagent` item is still kept. `prompt` and each such text
+  are cut at 20000 characters.
 - Permission `status`: `pending`, `allowed`, `denied`, or `cancelled` (the
   agent withdrew the request: the turn was interrupted or the agent ended).
   A permission item follows the `tool` item it is about, with the same
@@ -549,7 +612,9 @@ updated in place), `at_ms`, and `type` with these fields:
 - `error` items are written by the daemon: "Claude Code stopped unexpectedly
   (exit code 3). It said: …" with the end of the CLI's error output.
 - `notice`: plain text, cut at 2000 characters. `level` is `info` or
-  `warning` (something was stopped: a hook blocked the prompt). A daemon
+  `warning` (something was stopped: a hook blocked the prompt). The daemon
+  writes one itself, "Claude Code ended the session.", when the CLI exits
+  with code 0 between turns and nobody stopped it. A daemon
   older than this item never sends it; a saved transcript without any reads
   as before.
 
@@ -593,7 +658,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
 | `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
-| `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
+| `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. A fetch that fails with anything but `not_found` is tried again after 0.5s, 1s, 2s … up to every 15s, and at most 2000 events are kept while it waits. Returns a stop function |
 | `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. Returns a stop function |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
 | `CHAT_TOPIC` | `"agent_chat"` |
@@ -663,8 +728,11 @@ What a Claude Code chat does and does not do:
   exposed. Context-window percentage and plan-usage percentage are not: the
   CLI prints token counts and rate-limit notices, but nothing here turns them
   into those two numbers yet.
-- **Sub-agents** are known by their type (`Explore`) and the task description
-  the agent gave them. A sub-agent sent to the background is expected to stay
+- **Sub-agents** are known by their type (`Explore`), the task description
+  the agent gave them and the task itself (the `prompt` of the `Agent` call).
+  What a sub-agent says is the `text` blocks of the `assistant` lines whose
+  `parent_tool_use_id` is its call; its `stream_event` lines are not read.
+  A sub-agent sent to the background is expected to stay
   `running` until the CLI reports its end; that path was not exercised.
 - **Carried on after a restart**, see [After a restart](#after-a-restart).
   Claude Code's own `session_id` is kept for that. Checked by running Claude
@@ -837,6 +905,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`noteDraftChat`). When the draft gets its worktree (its agent made one, or
   the user named it) the tab keeps the chat, the text being typed and the
   queue: it is the same workspace under its name.
+- **Drafts** (`drafts.ts`): the text in the text bar and the queue are kept
+  for each tab in each workspace (`localStorage["agents.drafts"]`, by tab id
+  and workspace id). Text typed for one workspace stays there when the tab
+  moves to another, and is back when the tab returns and after a reload. A
+  draft is renamed when a workspace with no worktree becomes its worktree,
+  and removed when its tab is closed. A queue that comes back after a reload
+  is sent as any queue is, once the tab's chat is known and has loaded.
 - **Another agent tab**: `newAgentTab(paneId?)` (`show.ts`) opens a new tab
   pinned to the selected workspace (`ws`) in the focused pane, which starts as
   an empty chat. It is the sidebar's Agents `+`, the tab strip's `+` → Agent,
@@ -866,9 +941,26 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Empty chat**: only the 44px "Ask anything" text bar. Enter sends,
   Shift+Enter is a new line, and the bar grows with its text (to 160px). The
   first message is `POST /chats` with the prompt; later ones `POST
-  /messages`. While a turn runs the send button is Stop (`/interrupt`) and
-  Enter does nothing. A message sent after the agent's process has gone
-  (`running: false`) starts a new chat with the same provider.
+  /messages`. While a turn runs the send button is Stop (`/interrupt`), and
+  so is Escape in the text bar and the command `agents.stop` ("Stop agent");
+  Enter queues the message for when the turn ends (see "Chat sessions").
+  Enter while the chat's transcript still loads queues the message too. A
+  message sent after the agent's process has gone (`running: false`) starts
+  a new chat with the same provider; the chat that ended stays on screen
+  until the new one has started, and stays if it cannot start. After Stop,
+  the mode switch, a queued row's button and Allow or Deny, the focus is
+  back in the text bar. With no repository open the bar says so.
+- **Files**: a file dropped on the text bar, or pasted into it, is kept by
+  the daemon (`POST /api/fs/drop`) and its path is written where the caret
+  was, with the caret after it. While it is on its way the bar says "Adding
+  file…", and Enter or Send waits for it, so a message never goes without
+  the file. A dropped folder is refused with a line that says so.
+- **Mode**: the pill on the status line; a press, Shift+Tab in the text bar
+  or `agents.cycleMode` goes to the next mode. A chat shows its own mode
+  (`session.mode`), also once it has ended, and a live chat is told
+  (`POST /mode`); while that request is on its way the daemon's older word
+  does not take a second press back. The mode picked last
+  (`localStorage["agents.mode"]`) is the mode of the next empty chat.
 - **Slash commands** (`commands.ts`, `SlashMenu.tsx`): while the message is
   one word that starts with `/`, a list opens over the text bar with the
   commands whose name or alias matches what is typed: the app's own first,
@@ -876,17 +968,39 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the list opens). Up and Down move the highlight, Tab writes the command's
   name into the text bar for its arguments, Enter (or a click) runs it, or
   completes it like Tab when its hint starts with a required `<argument>`,
-  and Escape closes the list until the text changes. A provider's command is
+  and Escape closes the list until the text changes. With only `/` typed,
+  Enter does not run a command of the app that throws work away (`/clear`,
+  the first row): one letter of its name must be typed first. A provider's command is
   sent as the message `/name arguments` like any other (first message, later
   message, or queued while the agent works), so a command the list does not
   have still runs when typed in full. The app's own are never sent:
   `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
   harness and stops the agent of the chat it leaves (`POST /stop`), unless
   that agent is in the middle of a turn, which it finishes; the chat itself
-  stays on the daemon. Before any chat of the provider has run since the
+  stays on the daemon. The tab stays an empty chat (it does not take up an
+  older chat of the workspace) until it has a chat again: its next message
+  starts one, or `showAgentTab` binds one. Before any chat of the provider has run since the
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
+- **A command's choices** (`choices.ts`, `ChoiceMenu` in `SlashMenu.tsx`):
+  once a listed command's name is typed in full and a space follows
+  (`/effort `, which is also what Enter on a command that needs an argument
+  leaves in the text bar), the same list shows the values of its first
+  argument, narrowed by what is typed of it. They come from the command's own
+  hint when it spells them out (`<low|medium|high>`, `[on|off]`; a
+  `<placeholder>` is not a choice, and a hint with fewer than two values gives
+  no list). `/model` lists the models of the tab's harness instead, as the
+  model menu does (the default first, the one in use marked). A command that
+  needs its argument starts on a row (the model in use, else the first); one
+  that runs without starts on none, so Enter still sends it as typed and Down
+  goes into the list. Enter or a click sends `/name value`; Tab writes it into
+  the text bar; a value more is typed after (`/mcp disable`, or a command
+  with further arguments such as `/code-review high`) is always written, not
+  sent. A model is not sent as a message: it changes the way the model menu
+  changes it (`POST /chats/{id}/model` for a chat that runs, and not while
+  the agent works), so the selector and the chat agree. Escape closes the
+  list; a value the list does not have is sent as typed.
 - **Transcript**: user bubbles, the agent's text as markdown with the HTML
   agents mix into it (see "What the agent's text may draw" below), a
   `notice` as a quiet row of plain text (a hook's words are never read as
@@ -921,6 +1035,23 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     rules while it works. Once it is over it folds with the calls around it
     as "ran 1 agent"; opened, its row is followed by its own folded calls.
     Calls that failed inside it count on every fold above them.
+  - A sub-agent's row is a button (`onAgent`), in a fold too: it shows the
+    sub-agent. See "A sub-agent's view" below.
+- **A sub-agent's view** (`subagent.ts`): a click on a sub-agent, on its row
+  in the transcript or in Environment > Agents, shows what it is doing in the
+  chat's agent tab. `showSubagent(chatId, itemId)` sets it, by chat
+  (`useSubagentView`); it is not saved. The view is a second `Transcript`
+  over the chat's own, made by `subagentView(items, id)`: the task (`prompt`,
+  else `description`) as a message, then the sub-agent's text, its calls and
+  the requests about them in the order they came, then "Done", or why it
+  did not finish. It follows the sub-agent live and has the thinking dots
+  while the sub-agent runs and no call of its is running. A bar that stays at
+  its top (`.ag-subhead`) has the way back ("‹ Claude Code") and the
+  sub-agent's status dot, type and description. The chat's transcript stays
+  mounted under it (`.ag-body[data-sub]` hides it), so going back is where
+  the reader was. The text bar stays the agent's: sending a message goes
+  back to the chat. `mainItems(items)` is the chat without what sub-agents
+  said. A sub-agent whose item the daemon no longer keeps shows the chat.
 - **Width, and the Environment tray**: rows run the pane's whole width, with
   24px of padding at the sides and no cap. Where the tray floats over the
   pane (one agent pane, `data-tray="shown"`) the transcript wraps around it:
@@ -928,7 +1059,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   bottom edge runs the whole width. See "Wrapping around the tray" below.
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
-  (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
+  (`POST /permissions/{request_id}`). The whole target shows: a long command
+  wraps, and past about seven lines its block scrolls. Once answered, anywhere, it collapses
   to "Allowed" / "Denied" / "Not answered" and the target. There is no
   "always allow": the API has none.
 - **Model**: with no tab strip it is a selector on the text bar's top-left;
@@ -939,7 +1071,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   that are not installed or are signed out are not in the menu. Picking a
   model of the provider a live chat runs changes that chat's model
   (`POST /chats/{id}/model`); picking one of another provider starts a new
-  empty chat on the tab (the old one stays on the daemon); with no live chat
+  empty chat on the tab (the old one stays on the daemon, and its agent is
+  stopped as `/clear` stops it; a queue pauses); with no live chat
   the pick is used for the next start. Everything but the current row is
   disabled while a turn runs. The last pick is the default of the next empty
   chat (`localStorage["agents.harness"]` for the provider,
@@ -961,7 +1094,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 
 | Written | Drawn |
 |---|---|
-| Paragraphs, headings, fenced and inline code, `**bold**`, `*italic*`, `~~struck~~` | As such. Headings never above `h3` |
+| Paragraphs, headings, fenced and inline code, `**bold**`, `*italic*`, `***both***`, `~~struck~~` | As such. Headings never above `h3`. The first word after a fence's marks is its language; the rest of that line (`title="a.ts"`) is allowed and not used |
+| `__bold__`, `_italic_` | As such, around whole words only: `snake_case_name` and `pkg/__init__.py` stay as written |
 | Lists | Nested, numbered, and task lists (`- [x]`) with a box that cannot be ticked |
 | Tables (`\| a \| b \|` over `\|---\|---\|`) | A table that scrolls sideways in its own box. Column alignment is kept |
 | `> quotes`, `---` rules | As such |
@@ -972,7 +1106,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 | `<details>` with `<summary>` | A fold, with markdown read inside it |
 | A line that starts with `div p table center h1`…`h6 ul ol dl blockquote pre hr figure` or a sectioning tag | That block, to its closing tag, through the allowlist |
 | A fenced `html` block, or a page written straight into the text (`<!doctype html>` … `</html>`) | A preview: Preview / Source. A page starts on Preview, a snippet on Source |
-| `<!-- comments -->` | Nothing |
+| `<!-- comments -->` | Nothing. One that is never closed is text like any other |
 | A fenced `mermaid` block | Its source, as code. Not drawn: the diagrams feature is a canvas, not a Mermaid renderer |
 | Any other tag (`<script>`, `Vec<String>`) | In running text, the text as written. Inside an HTML block, unknown tags keep only what is inside them |
 
@@ -1019,7 +1153,7 @@ file that was written to attack whoever reads it.
   file over 20 MB is refused.
 - **Streaming.** Text may end mid-construct. An open fence, tag or fold runs
   to the end; half a tag at the very end (`<a href="htt`) is held back until
-  it is whole; a table is a table once its rule line is there; a page is
+  it is whole, and so is a comment that is not closed yet; a table is a table once its rule line is there; a page is
   previewed only once its fence is closed, so the frame does not reload with
   every word.
 

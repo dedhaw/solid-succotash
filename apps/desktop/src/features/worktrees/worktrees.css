@@ -124,6 +124,11 @@
   cursor: default;
 }
 
+/* Made outside the app and not shown among the workspaces: quieter. */
+.wt-hidden .wt-select {
+  color: var(--text-faint);
+}
+
 .wt-flags {
   flex: none;
   color: var(--text-faint);

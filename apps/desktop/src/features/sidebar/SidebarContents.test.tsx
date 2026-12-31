@@ -173,9 +173,11 @@ describe("Workspaces", () => {
       [{ ...session("/code/app", "running", Date.now()), spawned: ["/code/app-cart"] }],
     );
     render(<SidebarContents />);
-    const [, login, cart] = rows("Workspaces") as HTMLElement[];
+    const [main, login, cart] = rows("Workspaces") as HTMLElement[];
     await waitFor(() => expect(cart).toHaveTextContent("fix/cart, opened by Claude Code"));
-    expect(cart).toHaveTextContent("Claude Code · working");
+    // The agent is listed where it belongs: the workspace it opened does not say it works there.
+    expect(main).toHaveTextContent("Claude Code · working");
+    expect(cart).not.toHaveTextContent("working");
     expect(cart?.querySelector(".sb-ico-opened")).not.toBeNull();
     expect(login).not.toHaveTextContent("opened by");
     expect(login?.querySelector(".sb-ico-opened")).toBeNull();
@@ -354,6 +356,30 @@ describe("Workspaces", () => {
       timeout: ROW_MS + 1000,
     });
     expect(screen.queryByText("feat/login")).not.toBeInTheDocument();
+  });
+
+  it("says so before closing a workspace an agent is still running in", async () => {
+    const calls = daemon((url) => {
+      if (url.pathname !== "/api/agents/chats") return undefined;
+      return json([
+        { id: "c1", worktree: "/code/app", home: "/code/app-login", status: "idle", running: true },
+      ]);
+    });
+    open();
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Close feat/login?" });
+    expect(dialog).toHaveTextContent(
+      "1 agent is still running in it and will be left without a directory.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toHaveLength(0);
   });
 
   it("closing the selected workspace shows the one used before it, never the welcome screen", async () => {

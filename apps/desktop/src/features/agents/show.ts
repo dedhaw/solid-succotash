@@ -62,6 +62,9 @@ export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
       return;
     }
     if (hit.tab.ref !== agent.id) state.updateTab(hit.tab.id, { ref: agent.id });
+    // The tab has a chat again: "new chat" (`/clear`) is over for it here.
+    const shown = tabWorkspace(state, hit.tab)?.path;
+    if (shown) useAgentData.getState().setFresh(hit.tab.id, shown, false);
     state.activateTab(hit.pane.id, hit.tab.id);
     return;
   }

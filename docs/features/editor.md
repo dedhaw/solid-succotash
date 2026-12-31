@@ -120,6 +120,31 @@ An editor tab whose `ref` names no file (`UntitledView.tsx`).
 - Without a selected worktree the buffer still takes text, but there is
   nowhere to save it: no tree, no Save as.
 
+## The review tab
+
+An editor tab whose `ref` is `review:<worktree path>` shows no file: it is the
+review of that worktree's uncommitted changes, every changed file down one
+page with its diff, like the "Files changed" page of a pull request. The
+Environment tray's **Review changes** opens it (`openReview(worktree)` in
+`open.ts`); a second press shows the tab that is already open, and each
+worktree has its own. The tab is called "Changes", with the branch beside it.
+It is closed like any tab and has nothing to save.
+
+`ReviewView.tsx` draws it, `reviewData.ts` feeds it, `review.css` styles it.
+What it shows and when it asks the daemon is in
+[changes.md](changes.md), "The review tab". Three things in the editor know
+about it: `EditorTabView` and `EditorTabLabel` hand a review `ref` to
+`ReviewView` / `ReviewTabLabel`, and `isUntitled(tab)` (`open.ts`) is false
+for it, so opening a file does not use the review tab up as an empty one, and
+"Save" and "New file" do not take it for an untitled buffer.
+
+```ts
+import { openReview, parseReviewRef, reviewRef } from "../editor/open";
+openReview(workspace.path);       // shows that worktree's review tab, else opens one
+reviewRef(worktree);              // "review:/abs/path", to find the tab
+parseReviewRef(tab.ref);          // the worktree's path | null
+```
+
 ## Opening a file from another feature
 
 In the workspace window, call `openFile` (it has no editor code behind it, so
@@ -303,6 +328,10 @@ save that fails that way has the same effect. A change of daemon URL
 - `marks.ts` turns a unified diff into the gutter's change bars.
 
 ## Not built yet
+
+- The review tab's diffs are plain coloured text: no syntax colours (a hunk is
+  a fragment, and the highlighter wants a whole file), no side-by-side view,
+  no word-level marks inside a changed line.
 
 - "Save as…" is for an untitled tab only: a file that has a name cannot be
   saved under another. The older panel of an editor window of its own

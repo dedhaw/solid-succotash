@@ -6,6 +6,7 @@ import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
+import { useSubagentView } from "../agents/subagent";
 import { diffLines } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
 import { agentRows, busyCount, resetEnv } from "./data";
@@ -90,6 +91,7 @@ beforeEach(() => {
   handlers.clear();
   calls.length = 0;
   resetWorkspace();
+  useSubagentView.setState({ open: {} });
   resetEnv();
   setDaemon({ url: "http://host:1", token: "secret" });
   routes = {
@@ -338,25 +340,38 @@ describe("Changes", () => {
     });
   });
 
-  it("opens every diff with Review changes, and closes them again", async () => {
+  it("opens the review of the worktree in a tab with Review changes, once", async () => {
     render(<EnvTray shown />);
     const changes = page("changes");
     const review = await changes.findByRole("button", { name: "Review changes" });
+    const reviews = () =>
+      useWorkspace
+        .getState()
+        .panes.flatMap((pane) => pane.tabs.map((tab) => ({ tab, pane })))
+        .filter(({ tab }) => tab.kind === "editor");
     await userEvent.click(review);
-    expect(changes.getByRole("button", { name: /page\.tsx/ })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(changes.getByRole("button", { name: /logo\.png/ })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(await changes.findByText("Binary file")).toBeInTheDocument();
-    await userEvent.click(review);
+    expect(reviews().map(({ tab }) => tab.ref)).toEqual(["review:/code/app"]);
+    expect(reviews()[0]?.pane.active).toBe(reviews()[0]?.tab.id);
+    // The tray's rows stay as they were: the diffs are in the tab.
     expect(changes.getByRole("button", { name: /page\.tsx/ })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
+    expect(review).not.toHaveAttribute("aria-pressed");
+
+    // Again, with another tab in front: the same tab comes back, not a second one.
+    act(() => useWorkspace.getState().openTab("term", { fresh: true }));
+    await userEvent.click(review);
+    expect(reviews()).toHaveLength(1);
+    expect(reviews()[0]?.pane.active).toBe(reviews()[0]?.tab.id);
+
+    // Another workspace has a review of its own.
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
+    await userEvent.click(await changes.findByRole("button", { name: "Review changes" }));
+    expect(reviews().map(({ tab }) => tab.ref)).toEqual([
+      "review:/code/app",
+      "review:/code/app-feature",
+    ]);
   });
 
   it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {
@@ -372,6 +387,19 @@ describe("Changes", () => {
     const gone = changes.getByText("logo.png").closest(".env-cwrap");
     expect(gone).toHaveAttribute("inert");
     await waitFor(() => expect(changes.queryByText("logo.png")).not.toBeInTheDocument());
+  });
+
+  it("asks again for a chat whose home is this worktree, however the path is spelled", async () => {
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await changes.findByText("2 files changed");
+    routes["GET /api/changes"] = () => changesOf([file("app/page.tsx")]);
+    // Started elsewhere, working here; the daemon ends the path with a slash.
+    emit("agent_chat", "session", {
+      ...chat({ worktree: "/code/other", seq: 9 }),
+      home: "/code/app/",
+    });
+    expect(await changes.findByText("1 file changed")).toBeInTheDocument();
   });
 
   it("says so when nothing changed", async () => {
@@ -424,6 +452,16 @@ describe("Agents", () => {
     expect(agents.getByRole("button", { name: "codex, done" })).toBeInTheDocument();
     expect(agents.getAllByRole("button", { name: /Claude Code/ })).toHaveLength(2);
     expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
+
+    // A sub-agent is a button: it shows the sub-agent in the agent's tab.
+    await userEvent.click(subs.getByRole("button", { name: "test-runner, working" }));
+    expect(useSubagentView.getState().open).toEqual({ c1: "i2" });
+    const state = useWorkspace.getState();
+    expect(state.panes.flatMap((pane) => pane.tabs).some((tab) => tab.ref === "c1")).toBe(true);
+    expect(subs.getByRole("button", { name: "test-runner, working" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
 
     await userEvent.click(agents.getByRole("button", { name: "Sub-agents of Claude Code" }));
     expect(agents.getByRole("button", { name: "Sub-agents of Claude Code" })).toHaveAttribute(
@@ -574,7 +612,7 @@ describe("helpers", () => {
         ],
         providers: { claude: "Claude Code" },
       },
-      "/code/app",
+      { path: "/code/app" },
     );
     expect(rows.map((row) => [row.key, row.name, row.status])).toEqual([
       ["chat:c1", "Claude Code", "needs"],
@@ -583,7 +621,7 @@ describe("helpers", () => {
     expect(busyCount(rows)).toBe(2);
   });
 
-  it("lists an agent in a worktree it created as well as the one it started in", () => {
+  it("lists an agent in the one worktree it belongs to, not in those it created", () => {
     const state = {
       chats: [chat({ worktree: "/code/app", spawned: ["/code/app-cart/"] })],
       sessions: [
@@ -601,11 +639,19 @@ describe("helpers", () => {
       ],
       providers: {},
     };
-    const keys = (worktree: string) => agentRows(state, worktree).map((row) => row.key);
+    const keys = (path: string) => agentRows(state, { path }).map((row) => row.key);
     expect(keys("/code/app")).toEqual(["chat:c1", "term:s1"]);
-    expect(keys("/code/app-cart")).toEqual(["chat:c1", "term:s1"]);
+    expect(keys("/code/app-cart")).toEqual([]);
     expect(keys("/code/app-login")).toEqual([]);
-    expect(agentRows(state, "/code/app-cart")[1]).toMatchObject({ provider: "codex" });
+    expect(agentRows(state, { path: "/code/app" })[1]).toMatchObject({ provider: "codex" });
+    // A chat the daemon gives a home is that worktree's, and only its.
+    const moved = { ...state, chats: [{ ...state.chats[0], home: "/code/app-cart/" }] };
+    expect(
+      agentRows(moved as typeof state, { path: "/code/app-cart" }).map((row) => row.key),
+    ).toEqual(["chat:c1"]);
+    expect(agentRows(moved as typeof state, { path: "/code/app" }).map((row) => row.key)).toEqual([
+      "term:s1",
+    ]);
   });
 
   it("picks an icon by the file's extension", () => {
