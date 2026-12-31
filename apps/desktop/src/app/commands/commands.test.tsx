@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CommandLayer,
   formatShortcut,
+  isComposing,
   matchesShortcut,
   openPalette,
   useCommandStore,
@@ -32,6 +33,15 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("a key of an input method", () => {
+  it("is told by what Chrome says and by what Safari says", () => {
+    expect(isComposing(key({ key: "Enter", isComposing: true }))).toBe(true);
+    expect(isComposing(key({ key: "Enter", keyCode: 229 }))).toBe(true);
+    expect(isComposing({ nativeEvent: key({ key: "Escape", keyCode: 229 }) })).toBe(true);
+    expect(isComposing(key({ key: "Enter", keyCode: 13 }))).toBe(false);
+  });
 });
 
 describe("shortcuts", () => {

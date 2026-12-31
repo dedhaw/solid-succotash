@@ -1,6 +1,6 @@
 import { ChevronLeft, Eye, EyeOff, FilePlus, RefreshCw, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type Command, useCommands } from "../../app/commands";
+import { type Command, isComposing, useCommands } from "../../app/commands";
 import { useIsFront, useShell } from "../../app/store";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
@@ -50,7 +50,7 @@ function NewFile({ root, onDone }: { root: string; onDone: (created: string | nu
           spellCheck={false}
           onChange={(event) => setPath(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") onDone(null);
+            if (event.key === "Escape" && !isComposing(event)) onDone(null);
           }}
         />
       </label>
