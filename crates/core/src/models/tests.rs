@@ -791,10 +791,9 @@ async fn a_missing_key_variable_stops_before_any_request() {
 async fn an_unreachable_server_is_reported_with_its_url() {
     let tmp = tempfile::tempdir().unwrap();
     let service = service(tmp.path());
-    // Bind to learn a free port, then close it so nothing is listening.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    drop(listener);
+    // Nothing listens on port 1. A port that was just freed is not safe: a
+    // program another test starts can hold a copy of the socket for a moment.
+    let base_url = "http://127.0.0.1:1/v1".to_string();
     service
         .set_config(selecting(http_backend(&base_url, None)))
         .await
