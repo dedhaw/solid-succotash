@@ -459,7 +459,7 @@ describe("terminal commands", () => {
     expect(await screen.findByTestId("view-new1")).toBeInTheDocument();
     await run("terminal.new");
     expect(await screen.findByTestId("view-new2")).toBeInTheDocument();
-    expect(command("terminal.new")?.shortcut).toBe("Mod+T");
+    expect(command("terminal.new")?.shortcut).toEqual(["Mod+T", "Ctrl+Shift+`"]);
   });
 
   it("closes and steps through terminal tabs only while one is in front", async () => {

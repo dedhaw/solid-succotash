@@ -377,6 +377,76 @@ export function closeTab(state: PaneState, paneId: string, tabId: string): PaneS
   return replacePane(state, { ...pane, tabs: [tab], active: tab.id });
 }
 
+/** A closed tab, as much of it as is needed to bring it back. */
+export interface ClosedTab {
+  /** What the tab was: its kind and, where it had them, `ws`, `ref`, `title` and `sub`. */
+  tab: Omit<Tab, "id" | "dirty">;
+  /** Where it was: the pane, and its place among that pane's tabs. */
+  paneId: string;
+  index: number;
+}
+
+/**
+ * What to remember of a tab that is about to be closed, or null when there
+ * is nothing to bring back: an editor tab with no file is only a prompt.
+ */
+export function closedTabOf(state: PaneState, paneId: string, tabId: string): ClosedTab | null {
+  const pane = findPane(state, paneId);
+  const index = pane?.tabs.findIndex((tab) => tab.id === tabId) ?? -1;
+  const found = pane?.tabs[index];
+  if (!found) return null;
+  if (found.kind === "editor" && found.ref === undefined) return null;
+  const { id: _id, dirty: _dirty, ...tab } = found;
+  // A terminal's shell ends with its tab: the tab comes back by name, with a new shell.
+  if (tab.kind === "term") delete tab.ref;
+  return { tab, paneId, index };
+}
+
+/**
+ * Brings a closed tab back: in the pane it was in and at its old place when
+ * that pane is still there, else last in the focused pane. If a tab showing
+ * the same thing was opened since (same `ref`; for agents, same `ws` too),
+ * that tab is shown instead.
+ */
+export function reopenTab(state: PaneState, closed: ClosedTab): PaneState {
+  const { tab } = closed;
+  if (tab.ref !== undefined) {
+    const open = findTab(
+      state,
+      (other) =>
+        other.kind === tab.kind &&
+        other.ref === tab.ref &&
+        (tab.kind !== "agent" || (other.ws ?? null) === (tab.ws ?? null)),
+    );
+    if (open) return activateTab(state, open.pane.id, open.tab.id);
+  }
+  const home = findPane(state, closed.paneId);
+  const pane = home ?? focusedPane(state);
+  if (!pane) return state;
+  const back: Tab = { ...tab, id: newId("t") };
+  const tabs = [...pane.tabs];
+  tabs.splice(home ? Math.min(Math.max(closed.index, 0), tabs.length) : tabs.length, 0, back);
+  return { ...replacePane(state, { ...pane, tabs, active: back.id }), focusedPane: pane.id };
+}
+
+/** Shows the next (`1`) or previous (`-1`) tab of the focused pane, round and round. */
+export function cycleTab(state: PaneState, delta: 1 | -1): PaneState {
+  const pane = focusedPane(state);
+  if (!pane || pane.tabs.length < 2) return state;
+  const index = pane.tabs.findIndex((tab) => tab.id === activeTab(pane)?.id);
+  const next = pane.tabs[(index + delta + pane.tabs.length) % pane.tabs.length];
+  return next ? activateTab(state, pane.id, next.id) : state;
+}
+
+/** Focuses the next (`1`) or previous (`-1`) pane, in reading order, round and round. */
+export function cyclePane(state: PaneState, delta: 1 | -1): PaneState {
+  const order = treePanes(state.tree).filter((id) => findPane(state, id));
+  if (order.length < 2) return state;
+  const index = order.indexOf(focusedPane(state)?.id ?? "");
+  const next = order[(Math.max(index, 0) + delta + order.length) % order.length];
+  return next ? focusPane(state, next) : state;
+}
+
 /**
  * Moves a tab to `toPaneId` (at `index`, default last), within its pane or
  * across panes. In another pane the tab becomes the visible one; within its

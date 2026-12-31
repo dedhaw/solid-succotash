@@ -20,7 +20,12 @@ import { daemonKey, useShell, windowRole } from "../store";
 import {
   activateTab,
   activeTab,
+  type ClosedTab,
+  closedTabOf,
   closeTab,
+  cyclePane,
+  cycleTab,
+  findTab,
   focusedTab,
   focusPane,
   initialPanes,
@@ -33,6 +38,7 @@ import {
   openTab,
   type PaneState,
   patchTab,
+  reopenTab,
   type SplitSide,
   sanitizePanes,
   setLayout,
@@ -105,6 +111,11 @@ export interface WorkspaceState extends PaneState {
    * (`app/shell/useTray.ts`). Remembered.
    */
   trayOpen: boolean | null;
+  /**
+   * The tabs closed in this window, the last one closed last, each with the
+   * id of the repository it was open in. Not remembered across launches.
+   */
+  closedTabs: (ClosedTab & { repo: string | null })[];
 
   /**
    * Opens a known repository (by id): in the workspace last selected there
@@ -127,6 +138,16 @@ export interface WorkspaceState extends PaneState {
    * now. `force` skips the guard: it is what a guard calls once the user agreed.
    */
   closeTab: (paneId: string, tabId: string, force?: boolean) => void;
+  /** Closes every other tab of a pane. Each goes through `closeTab`, so a close guard can keep one. */
+  closeOtherTabs: (paneId: string, tabId: string) => void;
+  /** Closes every tab of every pane, through `closeTab`: what is left is one agent tab, and what a guard kept. */
+  closeAllTabs: () => void;
+  /** Brings back the tab closed last in the open repository (see `reopenTab` in `model.ts`). */
+  reopenClosedTab: () => void;
+  /** Shows the next (`1`) or previous (`-1`) tab of the focused pane, round and round. */
+  cycleTab: (delta: 1 | -1) => void;
+  /** Focuses the next (`1`) or previous (`-1`) pane, in reading order, round and round. */
+  cyclePane: (delta: 1 | -1) => void;
   /** A feature names one of its tabs, or points it at something else: `ref`, `title`, `sub`. */
   updateTab: (tabId: string, patch: TabPatch) => void;
   activateTab: (paneId: string, tabId: string) => void;
@@ -203,6 +224,9 @@ interface OpenRepo {
   /** Paths of its workspaces, the last selected first. */
   recent: string[];
 }
+
+/** How many closed tabs a window remembers. */
+const CLOSED_MAX = 20;
 
 /** How many workspaces of one repository are kept in order of use. */
 const RECENT_MAX = 12;
@@ -451,6 +475,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     workspaceId: null,
     trayTab: "files",
     trayOpen: load().trayOpen ?? null,
+    closedTabs: [],
     ...initialPanes(),
 
     openRepo: (repoId) => {
@@ -503,8 +528,33 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const guard = tab && closeGuards.get(tab.kind);
         if (tab && guard && !guard(tab, paneId)) return;
       }
+      const closed = closedTabOf(get(), paneId, tabId);
       change((state) => closeTab(state, paneId, tabId));
+      if (closed && !findTab(get(), (candidate) => candidate.id === tabId)) {
+        const repo = get().repo?.id ?? null;
+        set({ closedTabs: [...get().closedTabs, { ...closed, repo }].slice(-CLOSED_MAX) });
+      }
     },
+    closeOtherTabs: (paneId, tabId) => {
+      const pane = get().panes.find((candidate) => candidate.id === paneId);
+      if (!pane?.tabs.some((tab) => tab.id === tabId)) return;
+      for (const tab of pane.tabs) if (tab.id !== tabId) get().closeTab(paneId, tab.id);
+    },
+    closeAllTabs: () => {
+      for (const pane of get().panes) {
+        for (const tab of pane.tabs) get().closeTab(pane.id, tab.id);
+      }
+    },
+    reopenClosedTab: () => {
+      const repo = get().repo?.id ?? null;
+      const closedTabs = get().closedTabs;
+      const closed = [...closedTabs].reverse().find((candidate) => candidate.repo === repo);
+      if (!closed) return;
+      set({ closedTabs: closedTabs.filter((candidate) => candidate !== closed) });
+      change((state) => reopenTab(state, closed));
+    },
+    cycleTab: (delta) => change((state) => cycleTab(state, delta)),
+    cyclePane: (delta) => change((state) => cyclePane(state, delta)),
     updateTab: (tabId, patch) => change((state) => patchTab(state, tabId, patch)),
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
@@ -857,6 +907,22 @@ export const selectTrayPlace = (state: WorkspaceState): TrayPlace | null => {
 export const selectTrayVisible = (state: WorkspaceState): boolean =>
   selectTrayPlace(state) !== null;
 
+/**
+ * The tab to bring to the front for the layout to have an Environment tray,
+ * when it has none: the only pane's first agent or editor tab. Undefined when
+ * there is a tray already, or no such tab, or no repository.
+ */
+export const selectTrayHost = (state: WorkspaceState): Tab | undefined => {
+  if (state.repo === null || selectTrayPlace(state) !== null) return undefined;
+  return state.panes[0]?.tabs.find((tab) => tab.kind === "agent" || tab.kind === "editor");
+};
+
+/** A tab closed in the open repository can be brought back. */
+export const selectCanReopen = (state: WorkspaceState): boolean => {
+  const repo = state.repo?.id ?? null;
+  return state.closedTabs.some((closed) => closed.repo === repo);
+};
+
 /** The sidebar is drawn as the full tray, not the pill. */
 export const selectSidebarShown = (state: WorkspaceState): boolean =>
   state.repo !== null && state.sidebarOpen;
@@ -1004,11 +1070,13 @@ export function resetWorkspace(): void {
     workspaceId: null,
     trayTab: "files",
     trayOpen: null,
+    closedTabs: [],
     ...initialPanes(),
   });
 }
 
 export type {
+  ClosedTab,
   Layout,
   LayoutPreset,
   OpenOptions,

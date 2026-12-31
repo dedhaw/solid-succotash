@@ -90,6 +90,7 @@ stylesheet with its component, `mobile.css` last.
 | `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref?, title?, sub? }` (`title` and `sub`: the name and second line a feature gave its tab, e.g. "Terminal 1" / "zsh"; saved with the layout). |
 | `focusedPane` | `string` | The pane keyboard commands act on. (Not in the spec's model; the prototype has it.) |
 | `trayTab` | `TrayTab` | `files \| agents \| changes`. |
+| `closedTabs` | `(ClosedTab & { repo })[]` | The tabs closed in this window, newest last, at most 20, each with the id of the repository it was closed in. `closeTab` adds to it. Not saved. |
 | `trayOpen` | `boolean \| null` | The Environment tray as the person left it: open or pushed away. `null` until they choose: it then follows the window's size. Remembered. Read it through `useTray()` (`app/shell/useTray.ts`), which also knows the layout and the window. |
 
 | Action | Does |
@@ -100,6 +101,10 @@ stylesheet with its component, `mobile.css` last.
 | `toggleSidebar()` / `setSidebarOpen(open)` | Toggle does nothing without a repository. |
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
 | `closeTab(paneId, tabId, force?)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. A kind's close guard (below) can keep the tab open; `force` skips the guard. |
+| `closeOtherTabs(paneId, tabId)` / `closeAllTabs()` | Close every other tab of a pane, or every tab of every pane, one `closeTab` at a time: a close guard can keep a tab. After `closeAllTabs` one agent tab is left, and whatever a guard kept. |
+| `reopenClosedTab()` | Brings back the tab closed last in the open repository: same kind, `ws`, `ref`, `title` and `sub`, a new id, at its old place in its pane (last in the focused pane when that pane is gone). If a tab showing the same thing (`ref`; agents: `ws` too) was opened since, that one is shown. A terminal tab comes back by name with a new shell, because closing it ended the old one. An editor tab with no file is not remembered. |
+| `cycleTab(1 \| -1)` | Shows the next or previous tab of the focused pane, wrapping. |
+| `cyclePane(1 \| -1)` | Focuses the next or previous pane in reading order (`treePanes`), wrapping. |
 | `updateTab(tabId, { ref?, title?, sub? })` | A feature names its tab or points it at something else. The view is not remounted. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
 | `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). Within its pane the visible tab does not change; in another pane the moved tab shows. A source pane left empty is removed. The view is not remounted. |
@@ -118,6 +123,9 @@ stylesheet with its component, `mobile.css` last.
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayPlace` (`over`
 a single agent or editor pane, `beside` split panes, or `null`),
 `selectTrayVisible` (the layout has a tray, open or not),
+`selectTrayHost` (where the layout has no tray: the only pane's agent or
+editor tab that would bring one, if any), `selectCanReopen` (a tab closed in
+the open repository can be brought back),
 `selectSidebarShown`, `selectWorkspace` (selectors for `useWorkspace(…)`);
 hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
@@ -648,14 +656,32 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 ## Commands and keys
 
 Shell commands are in `app/shell/commands.tsx`: `Mod+K` palette, `Mod+O`
-open a repository (`repo.open`), `Mod+B` sidebar, `Mod+1…9` select the nth
-workspace (`workspace.select.<n>`), `Mod+\` split side by side or back to one
-pane (`layout.toggleSplit`), `Mod+,` settings; without keys: `Show Terminal /
-Browser / Diagrams / Agent / Editor` (`shell.show.<feature>`), `Close this
-tab`, `Move this tab to a new pane on the right / below`
-(`layout.split.<side>`), `Layout: …` (`layout.<preset>`), `Open repository:
-<name>`, `Close the repository` (`shell.welcome`: to the open repository used
-before it, the welcome screen when none is left).
+open a repository (`repo.open`), `Mod+B` sidebar, `Mod+Alt+B` Environment
+tray (`shell.tray`), `Mod+1…9` select the nth workspace
+(`workspace.select.<n>`), `Mod+\` split side by side or back to one pane
+(`layout.toggleSplit`), `Mod+,` settings; without keys: `Show Browser /
+Diagrams / Agent / Editor` (`shell.show.<feature>`), `Move this tab to a new
+pane on the right / below` (`layout.split.<side>`), `Layout: …`
+(`layout.<preset>`), `Open repository: <name>`, `Close the repository`
+(`shell.welcome`: to the open repository used before it, the welcome screen
+when none is left).
+
+Moving around the window, with VS Code's keys:
+
+| Keys | Command | Notes |
+|---|---|---|
+| `Mod+W` | `shell.closeTab` Close this tab | Always in the palette. It holds the key only while the tab in front is a kind whose feature has no close command of its own (an agent, a diagram): Terminal, Editor and Browser keep their `Mod+W`, so one command answers the key at a time. A new tab kind gets the shell's key unless it is added to `OWN_CLOSE_KEY`. Outside a Mac the key is written `Ctrl+W` and so left to a terminal that has the focus. |
+| `Mod+Shift+T` | `shell.reopenTab` Reopen closed tab | `reopenClosedTab()`. Listed only while there is one to bring back. |
+| `Mod+Alt+ArrowRight` / `ArrowLeft`, `Ctrl+Tab` / `Ctrl+Shift+Tab` | `shell.nextTab` / `shell.previousTab` | `cycleTab`: the focused pane's tabs, wrapping. The features' `Mod+Shift+]` / `[` step through tabs of one kind across panes. |
+| `Mod+Alt+ArrowDown` / `ArrowUp` | `shell.nextPane` / `shell.previousPane` | `cyclePane`. Listed only in a split layout. |
+| `Mod+J`, ``Ctrl+` `` | `shell.show.terminal` Show Terminal | The open terminal tab, else a new one. New terminal is the terminal feature's `Mod+T` / ``Ctrl+Shift+` ``. |
+| `Mod+Shift+E` / `Mod+Shift+G` | `shell.tray.files` / `shell.tray.changes` Show files / changes | Sets `trayTab` and opens the tray when it is pushed away. In a single pane showing a terminal, a browser or a diagram there is no tray: the pane's first agent or editor tab (`selectTrayHost`) comes to the front first. Not listed when there is no such tab, or no repository. |
+| none | `shell.closeOtherTabs`, `shell.closeAllTabs` | `closeOtherTabs` (the focused pane) and `closeAllTabs`. Close guards apply: a file with unsaved changes stays and asks. |
+
+Closing and stepping are off while the welcome screen covers the panes.
+Stepping to another tab or pane lets go of the keyboard held inside the pane
+(`releaseFocus`), so the view that comes to the front takes it: a view leaves
+the focus alone while someone is typing elsewhere.
 
 The shell also makes an "Open <title> settings" command for every settings
 section (`settings.open.<feature id>`); a section's `keywords` in its

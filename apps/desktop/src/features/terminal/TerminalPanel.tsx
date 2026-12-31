@@ -199,7 +199,8 @@ export function TerminalPanel() {
       id: "terminal.new",
       title: "New terminal",
       group: "Terminal",
-      shortcut: "Mod+T",
+      // Control+Shift+` as in VS Code (a terminal that has the focus keeps Control keys).
+      shortcut: ["Mod+T", "Ctrl+Shift+`"],
       keywords: ["shell", "console", "open"],
       run: () => {
         showPanel();
