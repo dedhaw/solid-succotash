@@ -14,7 +14,7 @@ build has been produced yet** (see [What is verified](#what-is-and-is-not-verifi
 
 | Piece | Where |
 |---|---|
-| One-column layout, drawer, bottom tabs, safe areas, touch targets | `apps/desktop/src/app/mobile.css` |
+| One-column layout, drawer, tab strip, safe areas, touch targets | `apps/desktop/src/app/mobile.css` |
 | Room for the on-screen keyboard | `features/mobile/keyboard.ts` |
 | Drawer state and its top-bar button | `apps/desktop/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
 | First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (in the feature's `Background`) |
@@ -42,10 +42,13 @@ In that layout:
 - The sidebar is a drawer that slides over the page. The button at the left of
   the top bar opens it; tapping outside it, pressing Escape, picking a worktree,
   or anything that switches the main tab closes it. While closed it is `inert`.
-- The main tabs (Terminal, Editor, Browser) are a bar at the bottom. The
-  pop-out button is hidden.
+- Panes keep their tab strip, 44px tall. More tabs than fit scroll with a swipe
+  along the row. Only the tab in front has a close button: to close another,
+  go to it first, or use its row in the drawer.
+- The Environment tray (Files, Agents, Changes) drops down from its button in
+  the top bar, over the page. Choosing a file or **Review changes** closes it.
 - Settings covers everything below the top bar, which says "Settings", with its
-  sections in a scrolling row.
+  sections in a scrolling row that ends before the close button.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
   so that what you type is easy to read.
 - Safe-area insets (notch, home indicator) are padded on every edge.
@@ -68,6 +71,13 @@ For other features: the shell element carries `data-drawer="open" | "closed"`
 on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
 Style your own panel for small screens with the same media query in your own
 CSS. Do not import from `features/mobile`.
+
+### With no repository open
+
+A narrow screen then lists what the daemon is busy with:
+agents that need you (Allow and Deny as in the bell), working, finished, then
+the repositories. A row opens the chat, or the agent's terminal, in its
+workspace.
 
 ## Connecting
 
@@ -116,6 +126,11 @@ the computer ([Pair a phone](network.md#pair-a-phone)), opens the app and asks
 The link reaches the page through `links_cmd`
 (`src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
 once. The scheme is registered in `Info.ios.plist`.
+
+**Scanner** (`Scanner.tsx`). In the phone app the same form has "Scan a pairing
+code". It reads the QR code with the camera and asks as for a link. The camera
+is reached through `scan_cmd` (`src-tauri/src/features/scan.rs`), which hands
+over pairing links only. In a simulator, which has no camera, it says so.
 
 **Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
 the status, and whether a token is set (never the token itself). The kind
@@ -250,6 +265,7 @@ Verified on a Mac:
 
 Not verified:
 
+- The camera: the scanner has run only against a fake one.
 - A real iPhone or iPad, a signed or release build, and `make ios-dev`.
 - Any Android build.
 
@@ -272,8 +288,6 @@ Not verified:
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until
   `secrets_cmd` has a Keystore side.
-- **Scanning inside the app.** The pairing code is read by the iPhone's own
-  Camera app. The connect screen has no scanner.
 - **Features not designed for touch yet.** The editor and the browser panel (a
   native child webview on desktop) each need their own small-screen pass.
 - **Launch screen and store metadata**, and an Android icon.

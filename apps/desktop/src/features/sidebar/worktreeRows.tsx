@@ -7,17 +7,7 @@
  * typed in (double-click, F2).
  */
 import { ArrowRightLeft } from "lucide-react";
-import {
-  type KeyboardEvent,
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { BranchIcon, XIcon } from "../../app/icons/ws";
 import { LoaderMark } from "../../app/ui/Loader";
 import {
@@ -30,6 +20,7 @@ import {
 import { PullBadge } from "../worktrees/PullBadge";
 import { describePull, usePull } from "../worktrees/pulls";
 import { addWorktree, isGroup, moveToWorkspace, nameWorkspace, removeOneWorktree } from "./actions";
+import { RowMenu } from "./RowMenu";
 import { type Presence, Row, usePresence } from "./rows";
 
 const STATUS_WORDS: Record<WorkspaceWorktree["status"], string> = {
@@ -51,116 +42,30 @@ function useMoveTargets(from: Workspace): Workspace[] {
   );
 }
 
-/**
- * "Move to…": a menu of the other workspaces and "Own workspace". Drawn on
- * the page, not in the row: the Workspaces list clips what leaves it.
- */
+/** "Move to…": a menu of the other workspaces and "Own workspace". */
 function MoveMenu({ worktree, from }: { worktree: WorkspaceWorktree; from: Workspace }) {
   const targets = useMoveTargets(from);
-  const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<{ top: number; right: number } | null>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-
-  const close = useCallback((refocus: boolean) => {
-    setOpen(false);
-    if (refocus) button.current?.focus();
-  }, []);
-
-  // Placed before it opens: a hidden menu could not take the focus.
-  const show = () => {
-    const rect = button.current?.getBoundingClientRect();
-    setPlace(
-      rect ? { top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) } : null,
-    );
-    setOpen(true);
-  };
-
-  useLayoutEffect(() => {
-    if (open) menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (menu.current?.contains(target) || button.current?.contains(target)) return;
-      close(false);
-    };
-    window.addEventListener("pointerdown", away, true);
-    return () => window.removeEventListener("pointerdown", away, true);
-  }, [open, close]);
-
-  const choose = (to: Workspace | null) => {
-    close(true);
-    void moveToWorkspace(worktree, to);
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" || event.key === "Tab") {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-      return;
-    }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    const items = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    items[(at + step + items.length) % items.length]?.focus();
-  };
-
   return (
-    <>
-      <button
-        type="button"
-        ref={button}
-        className="ws-iconbtn sb-act"
-        aria-label={`Move ${worktree.branch} to another workspace`}
-        title="Move to…"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => (open ? close(false) : show())}
-      >
-        <ArrowRightLeft size={12} strokeWidth={1.7} aria-hidden="true" />
-      </button>
-      {open
-        ? createPortal(
-            <div
-              className="ws-menu sb-move-menu"
-              role="menu"
-              aria-label={`Move ${worktree.branch} to`}
-              ref={menu}
-              style={place ? { top: place.top, right: place.right } : undefined}
-              onKeyDown={onKeyDown}
-            >
-              {targets.map((target) => (
-                <button
-                  key={target.id}
-                  type="button"
-                  className="ws-menu-item"
-                  role="menuitem"
-                  onClick={() => choose(target)}
-                >
-                  <BranchIcon size={13} />
-                  <span className="sb-move-name">{target.name}</span>
-                </button>
-              ))}
-              <button
-                type="button"
-                className="ws-menu-item"
-                role="menuitem"
-                onClick={() => choose(null)}
-              >
-                <ArrowRightLeft size={13} strokeWidth={1.6} aria-hidden="true" />
-                Own workspace
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
+    <RowMenu
+      label={`Move ${worktree.branch} to another workspace`}
+      title="Move to…"
+      menuLabel={`Move ${worktree.branch} to`}
+      icon={<ArrowRightLeft size={12} strokeWidth={1.7} aria-hidden="true" />}
+      items={[
+        ...targets.map((target) => ({
+          key: target.id,
+          icon: <BranchIcon size={13} />,
+          label: <span className="sb-move-name">{target.name}</span>,
+          run: () => void moveToWorkspace(worktree, target),
+        })),
+        {
+          key: "own workspace",
+          icon: <ArrowRightLeft size={13} strokeWidth={1.6} aria-hidden="true" />,
+          label: "Own workspace",
+          run: () => void moveToWorkspace(worktree, null),
+        },
+      ]}
+    />
   );
 }
 
@@ -211,7 +116,12 @@ function WorktreeRow({
           <span className="sr-only">{STATUS_WORDS[worktree.status]}</span>
           {pull ? <PullBadge pull={pull} /> : null}
           <span className="sb-meta">
-            <span className="sb-dot" data-status={worktree.status} aria-hidden="true" />
+            <span
+              className="sb-dot"
+              data-status={worktree.status}
+              data-unseen={worktree.unseen || undefined}
+              aria-hidden="true"
+            />
           </span>
         </button>
         {acts > 0 ? (
@@ -251,8 +161,8 @@ function AddWorktreeRow({
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const errorId = useId();
-  // Not the state: Enter disables the field, which takes its focus, which is
-  // a second request before the state has been drawn.
+  // Not the state: a second Return, or leaving the field, can come before the
+  // state has been drawn.
   const adding = useRef(false);
 
   useEffect(() => field.current?.focus(), []);
@@ -289,7 +199,10 @@ function AddWorktreeRow({
             aria-label={`New worktree in ${workspace.name}`}
             aria-describedby={error ? errorId : undefined}
             aria-invalid={error ? true : undefined}
-            disabled={busy}
+            // Not `disabled`, which would take the focus away: a refused name
+            // is there to be changed, or left with Escape.
+            readOnly={busy}
+            aria-busy={busy}
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
@@ -311,7 +224,8 @@ function AddWorktreeRow({
                 void commit(true);
               } else if (event.key === "Escape") {
                 event.preventDefault();
-                onDone(true);
+                // Under way: it can only be waited for.
+                if (!adding.current) onDone(true);
               }
             }}
           />

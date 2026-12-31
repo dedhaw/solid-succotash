@@ -417,5 +417,7 @@ fn request(repo: &Repo, path: &str, command: &str) -> SpawnRequest {
             ("WORKSPACE_MAIN_WORKTREE".into(), repo.path.clone()),
         ],
         title: Some(format!("Setup: {name}")),
+        // Not an agent: what it prints is never read as one's report.
+        reports: false,
     }
 }

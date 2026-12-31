@@ -1,7 +1,8 @@
 # Changes
 
 What is uncommitted in a worktree: every file that differs from HEAD, with
-lines added and removed, and the diff of any one of them. It is the data
+lines added and removed, and the diff of any one of them. Or everything the
+worktree's branch changed, committed or not. It is the data
 behind the Environment tray's **Changes** tab ("4 files changed +86 −12", one
 row per file, **Review changes**), the review tab that button opens, and the
 change dots in the file tree.
@@ -26,8 +27,8 @@ All under `/api/changes`, token required like the rest of `/api`.
 
 | Method | Path | Response |
 |---|---|---|
-| `GET` | `/?worktree=<abs path>` | `Changes` |
-| `GET` | `/diff?worktree=<abs path>&path=<rel path>[&old_path=<rel path>]` | `FileDiff` |
+| `GET` | `/?worktree=<abs path>[&against=branch]` | `Changes` |
+| `GET` | `/diff?worktree=<abs path>&path=<rel path>[&old_path=<rel path>][&base=<commit id>]` | `FileDiff` |
 
 ```ts
 type ChangeStatus =
@@ -52,11 +53,12 @@ type Changes = {
   files: FileChange[];     // sorted by path
   totals: { files: number; added: number; removed: number };
   truncated: boolean;      // more than 2000 files changed; only the first are listed
+  base?: { name: string; commit: string }; // what a branch was compared with
 };
 
 type FileDiff = {
   path: string;
-  diff: string;            // unified diff against HEAD; "" when nothing changed
+  diff: string;            // unified diff against HEAD or `base`; "" when nothing changed
   binary: boolean;         // git printed "Binary files … differ" instead of hunks
   truncated: boolean;      // cut at 1 MiB, at the end of a line
 };
@@ -88,6 +90,24 @@ has none.
 - **An untracked symlink** counts as one line (its target) and its diff
   describes the link. It is never followed.
 
+### A whole branch
+
+With `against=branch` the files are compared with the commit where the branch
+left the repository's default branch (`git merge-base`), so committed work is
+listed too, and what the default branch got since is not. `base` says which
+commit, and on which branch it was found; pass `base.commit` to `/diff` to see
+a file's changes since then.
+
+- The default branch is the one `origin/HEAD` names, else `main`, else `master`.
+- The local default branch and origin's can each be behind the other: the later
+  of the two meeting points is used. No fetch is made.
+- The default branch itself is compared with origin's (`origin/main`): what was
+  not pushed.
+- With no such branch, or no commit in common, there is no `base` and the
+  answer is what is uncommitted.
+- A branch made from another feature branch shows that branch's work too, until
+  it is merged.
+
 ### The diff
 
 `diff` is what `git diff HEAD -- <path>` prints, with settings that would
@@ -106,7 +126,7 @@ The usual `{ code, message }` body.
 | Status | When |
 |---|---|
 | `404 not_found` | `worktree` is not the root of a worktree of a registered repository (see Safety) |
-| `400 invalid` | a parameter is missing, `worktree` is not absolute (`~/` is accepted), `path` is empty, absolute or contains `..`, or git refused |
+| `400 invalid` | a parameter is missing, `base` is not a full commit id, `worktree` is not absolute (`~/` is accepted), `path` is empty, absolute or contains `..`, or git refused |
 
 A `path` that names nothing changed is not an error: the diff is empty.
 
@@ -139,8 +159,8 @@ background is not needed
 
 | Export | |
 |---|---|
-| `listChanges(worktree, signal?)` | `Promise<Changes>` |
-| `fileDiff(worktree, file, signal?)` | `Promise<FileDiff>`; `file` is a `FileChange` or `{ path, old_path? }` |
+| `listChanges(worktree, signal?, against?)` | `Promise<Changes>`; `against` is `"head"` (default) or `"branch"` |
+| `fileDiff(worktree, file, signal?, base?)` | `Promise<FileDiff>`; `file` is a `FileChange` or `{ path, old_path? }` |
 | `splitPath(path)` | `{ name, dir }` for a row: `page.tsx` and `app/checkout` |
 | `changeMarks(files)` | `Map<path, ChangeStatus>` for the file tree's dots: every changed file, and every folder containing one (as `"modified"`); keys match `/api/fs/tree` paths |
 | types | `ChangeStatus`, `FileChange`, `Totals`, `Changes`, `FileDiff` |
@@ -148,8 +168,8 @@ background is not needed
 Failures reject with `DaemonError` (`status`, `code`, `message`) like every
 other call through `lib/daemon.ts`.
 
-From Rust: `core.changes.list(worktree)` and
-`core.changes.diff(worktree, path, old_path)`.
+From Rust: `core.changes.list(worktree, against)` and
+`core.changes.diff(worktree, path, old_path, base)`.
 
 ## Safety
 
@@ -202,7 +222,8 @@ read too).
   the row opens and again when its counts change): the hunks without git's
   header, added and removed lines coloured, the first 60 lines.
   **Review changes** opens the review tab (below) for the worktree; the rows
-  stay as they are.
+  stay as they are. With nothing uncommitted it is **Review branch**, which
+  opens the tab on the whole branch (not in the repository's own checkout).
 - Refetching, while the tray is on screen: when it appears or the workspace
   changes; 400 ms after `connection`/`open`, `worktrees`/`changed`,
   `terminal`/`exited`, an `agents` event or an `agent_chat`/`session` event
@@ -218,34 +239,67 @@ styles: `review.css`). **Review changes** calls `openReview(worktree)`
 (`features/editor/open.ts`), which shows the editor tab whose `ref` is
 `review:<worktree path>`, or opens it: one per worktree, remembered with the
 layout like any tab. It is the "Files changed" page of a pull request, for
-what is uncommitted:
+what is uncommitted or for the whole branch:
 
+- **Uncommitted | Branch** in the header chooses what the files are compared
+  with (`useReviewAgainst` in `open.ts`, by worktree, until the window closes).
+  Each has its own list (`useEnv().changes`, `useBranchChanges().changes`), and
+  the header names the base ("feat/login since main"). An empty list of
+  uncommitted changes offers the branch.
 - **Header**: "N files changed +A −R", the branch (the folder's name for a
   worktree the window does not list), **Wrap long lines** (on until it is
   turned off; kept in localStorage as `workspace.review.wrap`), **Collapse
   all** / **Expand all** and **Refresh**. A count of nothing ("+0") is left out,
   here and below. "N+" and a line under the header when the list is `truncated`.
-- **Changed files** (a `nav` on the left, hidden when the tab is narrower
-  than 620px): one button per file with a status letter (`A M D R U !`, the
+- **Changed files** (a `nav` on the left; in a tab narrower than 620px a menu,
+  opened from a button in the header and closed by a choice, Escape or a press
+  on the page): one button per file with a status letter (`A M D R U !`, the
   word for screen readers), name, folder and counts. A click scrolls to the
-  file's section and moves focus to its heading.
+  file's section and moves focus to its heading. The file at the top of the
+  page is marked (`aria-current`) and its row kept in view
+  (`useCurrentFile`, `reviewNav.ts`); after a jump that is the file jumped to,
+  until the person scrolls, because the last files cannot reach the top.
 - **One section per file**, in the list's order: a heading that is a button
   (`aria-expanded`) and folds the section, the path (`old → new` for a
   rename; one too long for its room loses folders, never the name), the status
   in words (only a screen reader hears "Modified"), the counts (or `binary`), and **Open file**,
   which opens the file in an editor tab (`openFile`); a deleted file and a
   nested repository have none. The heading stays at the top of the page while
-  its diff scrolls.
+  its diff scrolls, and folding the file from there keeps it there.
 - **The diff** (`DiffTable.tsx`) is a table: old line number, new line number, the sign
   (`+`, `-`, or `\` for git's "No newline at end of file") and the text, in a
   monospace font. In place of git's `@@` line, a band says how many unchanged
   lines are left out before a hunk and what the hunk is in; a hunk that leaves
   nothing out has none. Added and removed lines stand on a tint of `--ok` or
   `--danger`, stronger under the numbers, and the sign is always there, so
-  colour is not the only mark. Long lines wrap; with wrapping off they scroll
+  colour is not the only mark. The code has the editor's syntax
+  colours, and the words that changed in an edited line are marked
+  (`diffColour.ts`): both come from the diff alone, a hunk at a time, so a hunk
+  that starts inside a comment or a string can be coloured wrongly. Lines over
+  2000 characters stay plain. Long lines wrap; with wrapping off they scroll
   sideways and the numbers and signs stay put. Numbers and signs are not selected
   when text is copied. `parseDiff` in `features/environment/diff.ts` reads the
   diff for both the tab and the tray's preview (`diffLines`).
+- **Comments** (`notes.ts`, `NoteBox.tsx`): a press on a line's numbers or sign
+  opens a text box under it; a drag takes several lines, of one hunk. By
+  keyboard, with the diff focused: arrow keys choose a line, Shift takes
+  several, Enter writes. ⌘/Ctrl+Enter saves, Escape drops the change. A bar
+  under the page counts the comments and names the agent tab that gets them:
+  one that works in the worktree and has a text bar (the one in front first), or
+  a new one, with a harness that can chat. An agent that runs in a terminal has
+  no text bar and is not offered (`hasTextBar`). **Add to message** puts them all in that tab's text bar
+  (`drafts.ts`), after what is there, as one message with each comment's file,
+  lines and up to 12 quoted lines of the diff, and shows the tab. Nothing is sent: the person
+  does that. The comments then leave the review, and only then: with no such
+  agent, or while a queued message is being changed in the text bar, they stay
+  and the bar says why.
+  - A comment keeps the lines it was written on. While the diff still has the
+    last of them, at the same number and with the same text, it is under it;
+    otherwise it is over the file's diff, or at the top of the page when the
+    file is no longer listed. A folded file's comments are folded with it, and
+    still counted.
+  - Comments are kept by worktree until the window closes or reloads, also
+    while the tab is closed. Text not saved yet is handed over too.
 - **Instead of a diff**: "Binary file…" for a file with `binary` set and "A
   folder with a repository of its own…" for a path ending in `/` (neither is
   asked for); "Empty file.", "Moved without changes." or "No text changes." for an empty
@@ -278,9 +332,10 @@ what is uncommitted:
 
 ## Not built yet
 
-- The review tab has no syntax colours, no side-by-side view, no word-level
-  marks, and no way to stage, discard or comment on a change.
-- No staged/unstaged split, and no comparison with anything but HEAD (a
-  branch's changes against `main`, say).
+- The review tab has no side-by-side view, no way to see the lines a diff
+  leaves out, and no way to stage or discard a change. Its comments are lost
+  when the window reloads.
+- No staged/unstaged split, and no way to choose the commit or branch to
+  compare with.
 - No whole-worktree diff in one call: **Review changes** asks per file.
 - No event; see above.

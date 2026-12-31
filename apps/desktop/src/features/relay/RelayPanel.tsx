@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
-import { api, getDaemon, onDaemonChange } from "../../lib/daemon";
+import { api, DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import type { ConnectRequest, RelayState, RelayStatus } from "./types";
 import "./relay.css";
@@ -35,6 +35,8 @@ export function RelayPanel() {
   const urlId = useId();
   const secretId = useId();
   const secretHintId = useId();
+  const ownId = useId();
+  const ownHintId = useId();
 
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -43,6 +45,9 @@ export function RelayPanel() {
   const [relayUrl, setRelayUrl] = useState("");
   const [urlTouched, setUrlTouched] = useState(false);
   const [secret, setSecret] = useState("");
+  // Where the daemon reaches itself. Null until it could not: the address this
+  // app uses for it nearly always works there too.
+  const [ownAddress, setOwnAddress] = useState<string | null>(null);
   const [copied, setCopied] = useState<{ what: CopyTarget; ok: boolean } | null>(null);
   const [daemon, setDaemonTarget] = useState(getDaemon);
   const [revealed, setRevealed] = useState(false);
@@ -97,7 +102,14 @@ export function RelayPanel() {
     };
   }, [load]);
 
-  useEffect(() => onDaemonChange(setDaemonTarget), []);
+  useEffect(
+    () =>
+      onDaemonChange((next) => {
+        setDaemonTarget(next);
+        setOwnAddress(null);
+      }),
+    [],
+  );
 
   // Until the user types, the field shows what the daemon remembers.
   const urlValue = urlTouched ? relayUrl : (status?.relay_url ?? "");
@@ -107,17 +119,21 @@ export function RelayPanel() {
   const publicUrl = status?.public_url ?? null;
   const token = daemon.token || null;
   const connected = status?.state === "connected";
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when any of these changes
-  useEffect(() => {
+  // While rendering, not in an effect: that runs after the change is on screen,
+  // so it would show a new token first, and undo a click that came in between.
+  const [drawn, setDrawn] = useState({ publicUrl, token, connected });
+  if (drawn.publicUrl !== publicUrl || drawn.token !== token || drawn.connected !== connected) {
+    setDrawn({ publicUrl, token, connected });
     setCopied(null);
     setRevealed(false);
-  }, [publicUrl, token, connected]);
+  }
 
   async function connect(event: FormEvent) {
     event.preventDefault();
     const body: ConnectRequest = { relay_url: urlValue.trim() };
     // A blank secret means "use the one you already have".
     if (secret) body.secret = secret;
+    if (ownAddress?.trim()) body.local_url = ownAddress.trim();
     setBusy(true);
     setActionError(null);
     try {
@@ -126,6 +142,9 @@ export function RelayPanel() {
       setSecret("");
       setUrlTouched(false);
     } catch (error) {
+      if (error instanceof DaemonError && error.code === "own_address") {
+        setOwnAddress((typed) => typed ?? status?.local_url ?? "");
+      }
       setActionError(message(error));
     } finally {
       setBusy(false);
@@ -243,6 +262,25 @@ export function RelayPanel() {
                 : "The relay's WORKSPACE_RELAY_SECRET. Kept in the daemon's memory, never saved to disk."}
           </span>
         </div>
+        {ownAddress !== null ? (
+          <div className="relay-field">
+            <label htmlFor={ownId}>The daemon's own address</label>
+            <input
+              id={ownId}
+              type="url"
+              placeholder="http://127.0.0.1:7433"
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={ownHintId}
+              value={ownAddress}
+              onChange={(event) => setOwnAddress(event.target.value)}
+            />
+            <span id={ownHintId} className="relay-hint">
+              The address the daemon listens on, as its own machine sees it. Leave this blank to use
+              the address this app has for it.
+            </span>
+          </div>
+        ) : null}
         {status.insecure ? (
           <p className="relay-warning">
             This relay URL is plain HTTP on another machine: the secret and all traffic would cross

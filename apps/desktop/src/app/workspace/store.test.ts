@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatSession } from "../../features/agents/chat";
-import type { Session } from "../../features/agents/types";
+import type { AgentReport, Session } from "../../features/agents/types";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { useShell } from "../store";
+import { focusedTab } from "./model";
 import {
   attention,
   describeWorktree,
@@ -408,6 +409,19 @@ describe("workspaces", () => {
     expect(workspace().workspaces.map((ws) => ws.status)).toEqual(["idle", "idle"]);
   });
 
+  it("have the status a terminal agent gives itself, since when it does", () => {
+    const says = (state: AgentReport["state"]) => {
+      const report = { state, question: false, message: null, at_ms: 50 };
+      workspace().syncDaemon(null, [{ ...session("/code/app-login", "running", 2), report }]);
+      return workspace().workspaces[1];
+    };
+    expect(says("needs")).toMatchObject({ status: "needs", since: 50 });
+    expect(attention(workspace()).map((ws) => ws.branch)).toEqual(["feat/login"]);
+    expect(says("working")).toMatchObject({ status: "working", since: 50 });
+    expect(says("done")).toMatchObject({ status: "done", since: null });
+    expect(says("idle")).toMatchObject({ status: "idle", since: null });
+  });
+
   it("can be marked as needing a person, which is what attention lists", () => {
     expect(attention(workspace())).toEqual([]);
     workspace().setWorkspaceStatus("/code/app-login", "needs");
@@ -588,6 +602,14 @@ describe("chat sessions", () => {
     expect(login()?.status).toBe("idle");
     workspace().syncChats([]);
     expect(login()).toMatchObject({ status: "idle", harness: null });
+  });
+
+  it("are at work while a sub-agent goes on after the turn", () => {
+    const after = { still_working: true, updated_at_ms: 40 };
+    workspace().syncChats([chat("/code/app-login", "done", after)]);
+    expect(login()).toMatchObject({ status: "working", since: 40 });
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90 })]);
+    expect(login()).toMatchObject({ status: "done", since: null });
   });
 
   it("count together with agents started in a terminal", () => {
@@ -1165,6 +1187,37 @@ describe("a stage per workspace", () => {
     expect(workspace().workspaceId).toBe("/code/app");
     expect(workspace().parked).toEqual({});
     expect(everyTab(workspace()).map((tab) => tab.kind)).toEqual(["agent"]);
+  });
+
+  it("a workspace that is removed leaves its unsaved tabs to the one on screen", () => {
+    const gone = { ...APP, worktrees: APP.worktrees.filter((item) => item.main) };
+    const openTwo = () => {
+      workspace().selectWorkspace("/code/app-login");
+      workspace().openTab("term", { ref: "t-login" });
+      workspace().openTab("editor", { ref: "/code/app-login/notes.txt" });
+      const id = focusedTab(workspace())?.id ?? "";
+      workspace().setTabDirty(id, true);
+      return id;
+    };
+
+    // Selected, with the unsaved file in front: it stays in front.
+    const first = openTwo();
+    workspace().syncDaemon([gone, SITE], null);
+    expect(workspace().workspaceId).toBe("/code/app");
+    expect(workspace().parked).toEqual({});
+    expect(everyTab(workspace()).map((tab) => tab.kind)).toEqual(["agent", "editor"]);
+    expect(focusedTab(workspace())).toMatchObject({ id: first, dirty: true });
+    expect(focusedTab(workspace())).not.toHaveProperty("wt");
+    workspace().closeTab(workspace().focusedPane, first, true);
+
+    // Out of sight: it is kept, and what is in front stays there.
+    workspace().syncDaemon([APP, SITE], null);
+    const second = openTwo();
+    workspace().selectWorkspace("/code/app");
+    const front = focusedTab(workspace())?.id;
+    workspace().syncDaemon([gone, SITE], null);
+    expect(everyTab(workspace()).map((tab) => tab.id)).toContain(second);
+    expect(focusedTab(workspace())?.id).toBe(front);
   });
 
   it("is remembered for each workspace, and comes back with the repository", () => {

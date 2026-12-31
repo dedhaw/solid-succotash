@@ -5,9 +5,8 @@
  *
  * Modifiers: `Mod` (Command on a Mac, Control elsewhere), `Shift`, `Alt`, and
  * `Ctrl`: the Control key itself, on every platform (`Ctrl+Tab`, `Ctrl+N`).
- * Outside a Mac `Ctrl` and `Mod` are the same key. A shortcut with `Ctrl` and
- * no `Mod` is left to a terminal that has the focus: there Control keys
- * belong to the shell (see `leftToTerminal`).
+ * Outside a Mac `Ctrl` and `Mod` are the same key. Control keys belong to the
+ * shell while a terminal has the focus (see `leftToTerminal`).
  * The key is a letter, a digit, a punctuation character, or a
  * `KeyboardEvent.key` name such as `Enter`, `Escape`, `ArrowLeft`, `Backspace`.
  */
@@ -95,13 +94,17 @@ export function shortcutsOf(command: { shortcut?: string | string[] }): string[]
 }
 
 /**
- * True for a shortcut that a focused terminal keeps for itself: one made with
- * the Control key and no `Mod`. Control+N, Control+R and the like are the
- * shell's and the agent CLIs' own keys.
+ * True for a shortcut that a focused terminal keeps for itself. Control+N,
+ * Control+R and the like are the shell's and the agent CLIs' own keys, so
+ * that is a shortcut written with `Ctrl` and no `Mod`, and outside a Mac,
+ * where `Mod` is Control too, any without Shift or Alt. With one of those held
+ * the app has the key, as in other terminals. Control+, says nothing to a
+ * shell, so Settings keeps it.
  */
 export function leftToTerminal(shortcut: string, target: EventTarget | null): boolean {
-  const { mod, ctrl } = parse(shortcut);
-  if (!ctrl || mod) return false;
+  const { mod, ctrl, shift, alt, key } = parse(shortcut);
+  const control = mod ? !isMac() && !shift && !alt && key !== "," : ctrl;
+  if (!control) return false;
   return target instanceof Element && target.closest(".xterm") !== null;
 }
 

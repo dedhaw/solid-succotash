@@ -25,11 +25,18 @@ export type ChatMark = "working" | "needs" | "ended";
 export function chatMark(
   chat: Pick<
     ChatSession,
-    "status" | "running" | "asleep" | "pending" | "resumable" | "forked_from" | "cost_usd"
+    | "status"
+    | "still_working"
+    | "running"
+    | "asleep"
+    | "pending"
+    | "resumable"
+    | "forked_from"
+    | "cost_usd"
   >,
 ): ChatMark | null {
   if (chat.status === "needs" || chat.pending.length > 0) return "needs";
-  if (chat.status === "working") return "working";
+  if (chat.status === "working" || chat.still_working) return "working";
   // A copy nobody has spoken to yet: its agent has not gone, it was never there.
   if (chat.forked_from && chat.resumable && chat.cost_usd === null) return null;
   return chatAlive(chat) ? null : "ended";

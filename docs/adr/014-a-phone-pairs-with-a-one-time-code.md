@@ -23,7 +23,7 @@ The QR code holds the daemon's address and a one-time code, never the token.
 2. The Machines page shows it as a QR code after a click. It hides when it was
    used, has expired, or the page closes.
 3. The QR code is a link, `workspace://pair?url=…&code=…`. The iPhone's Camera
-   app opens Workspace with it.
+   app opens Workspace with it. Workspace can also scan it itself.
 4. The phone shows the address and asks. Until the person agrees it sends
    nothing.
 5. The phone sends the code to `POST /pair/claim` and gets the daemon's token,

@@ -48,6 +48,19 @@ describe("arrange", () => {
     expect(arrange(items)).toEqual(items);
   });
 
+  it("knows the calls a request names, whatever it says itself", () => {
+    // Codex: the row leaves out the shell, and a change of files has a row for each.
+    const about = (calls: string[], status: PermissionItem["status"]) => ({
+      ...ask("p", "/bin/zsh -lc 'npm i'", status),
+      calls,
+    });
+    const two = [user("u"), tool("t0", "ls", "done"), tool("t1", "npm i"), tool("t2", "npm i")];
+    expect(ids([...two, about(["t2"], "pending")])).toEqual(["u", "t0", "t1", "p"]);
+    expect(ids([...two, about(["t1", "t2"], "pending")])).toEqual(["u", "t0", "p"]);
+    expect(ids([...two, about(["t1", "t2"], "denied")])).toEqual(["u", "t0", "p"]);
+    expect(ids([...two, about(["t1", "t2"], "allowed")])).toEqual(["u", "t0", "p", "t1", "t2"]);
+  });
+
   it("shows only the card while a call waits to be allowed", () => {
     expect(ids([user("u"), tool("t", "npm i"), ask("p", "npm i", "pending")])).toEqual(["u", "p"]);
   });

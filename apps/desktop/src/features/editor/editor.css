@@ -91,6 +91,17 @@
   color: var(--text);
 }
 
+/* Files are being dragged over the tree: this is where they would go. */
+.tree[data-dropping] {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.tree-row[data-dropping] {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--text);
+}
+
 .tree-row[aria-current="true"] {
   background: var(--bg-active);
   color: var(--text);
@@ -101,9 +112,25 @@
   text-overflow: ellipsis;
 }
 
-/* Files line up with folder names, past the chevron. */
-.tree-file .tree-name {
-  margin-left: 17px;
+/* A file's icon lines up with the folders' icons, past the chevron. */
+.tree-file::before {
+  flex: none;
+  width: 13px;
+  content: "";
+}
+
+.tree-row > svg,
+.tree-row > [aria-hidden="true"] {
+  display: flex;
+  flex: none;
+}
+
+.tree-folder {
+  color: var(--accent);
+}
+
+.tree-folder svg {
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .tree-note {
@@ -465,6 +492,32 @@
 .ed-root[data-narrow="true"] .ed-head {
   gap: 10px;
   padding: 0 10px 0 12px;
+}
+
+/* Saving without a keyboard. With one, Cmd+S or Ctrl+S does it. */
+.ed-btn.ed-save {
+  display: none;
+}
+
+@media (max-width: 700px), (hover: none) and (pointer: coarse) {
+  /* As tall as a tap needs at all times, so typing does not move the text. */
+  .ed-head {
+    height: 44px;
+  }
+
+  .ed-btn.ed-save {
+    position: relative;
+    display: block;
+    flex: none;
+    min-height: 0;
+  }
+
+  /* What can be tapped is taller than what is drawn. */
+  .ed-btn.ed-save::after {
+    position: absolute;
+    inset: -8px 0;
+    content: "";
+  }
 }
 
 /* ---------- changed on disk, and the other things a file can say ---------- */

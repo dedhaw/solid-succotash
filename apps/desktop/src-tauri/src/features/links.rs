@@ -22,13 +22,17 @@ pub const OPENED_EVENT: &str = "links:pair";
 const PAIR_PREFIX: &str = "workspace://pair?";
 const MAX_LINK_LEN: usize = 2048;
 
+pub fn is_pair_link(link: &str) -> bool {
+    link.starts_with(PAIR_PREFIX) && link.len() <= MAX_LINK_LEN
+}
+
 /// The newest link nobody took yet.
 #[derive(Default)]
 pub struct Opened(Mutex<Option<String>>);
 
 impl Opened {
     fn put(&self, link: &str) -> bool {
-        if !link.starts_with(PAIR_PREFIX) || link.len() > MAX_LINK_LEN {
+        if !is_pair_link(link) {
             return false;
         }
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.to_string());

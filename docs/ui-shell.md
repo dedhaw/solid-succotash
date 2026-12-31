@@ -27,7 +27,7 @@ All paths are under `apps/desktop/src/`.
 │   └─ .tb-right                   daemon status, Environment button (unless the tray is over a full agent view), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
-│   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
+│   └─ main.st-stage               left --stage-left: 272px, 0 when the sidebar is a pill or a drawer   app/shell/Stage.tsx
 │       ├─ .st-panes > section.st-pane (one per pane, keyed by pane id)
 │       │     ├─ .st-strip         tab strip, height 0 when solo     app/shell/TabStrip.tsx
 │       │     └─ .st-body          holds this pane's .st-view hosts
@@ -235,7 +235,9 @@ other workspaces' stages wait in `parked`.
   worktree the stage becomes that workspace's; discarded, its tabs move to
   the main workspace (see "Workspaces without a worktree").
   **A workspace the daemon's fresh list no longer holds** loses its stage:
-  its tabs are then closed, as `everyTab` says. A worktree git calls
+  its tabs are then closed, as `everyTab` says, but for those with unsaved
+  changes (`tab.dirty`): they move to the workspace on screen, in front if
+  the person was on one, where the editor offers the text. A worktree git calls
   prunable is still held, and nothing is judged while the repository cannot
   be read. A saved stage of a worktree that was removed while the repository
   was not on screen is not brought back.
@@ -758,9 +760,12 @@ staggered rise.
   for the eye only (`aria-hidden`): the row's tooltip gains a line ("Pull
   request #108 Title — checks passing"), which is also the row's description,
   the one place a screen reader hears of it (the row's name stays branch and
-  status). The hover actions gain **Open pull request #108** (first, on main
-  too), which shows the page in a browser tab as a link in an agent's answer
-  does (`openPull`). The palette has "Open pull request #108: Title"
+  status). The hover actions gain **Pull request #108** (first, on main
+  too): while it is open a menu (`RowMenu.tsx`, as for "Move to…") with **Open on
+  GitHub**, **Fix failing checks…** and **Address comments…**
+  (docs/features/worktrees.md, "Handing it to an agent"); once it is merged or
+  closed a button that opens it. Opening shows the page in a browser tab as a
+  link in an agent's answer does (`openPull`). The palette has "Open pull request #108: Title"
   (`workspace.openPull`; the title is cut at 80 characters, and left out with
   its colon when empty) while the selected workspace has one. Only an
   `https:` or `http:` address is opened (`pullLink`, any host): with another
@@ -795,7 +800,8 @@ staggered rise.
   is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
   for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
   not listed here: they are in the Environment tray's Agents tab, with their
-  "New agent" button. Only a narrow screen, which has no tray, has an
+  "New agent" button. Only a narrow screen, where the tray is
+  a menu over the stage, has an
   **Agents** list too, above Terminals (`useNarrow()`; its `+` is
   `newAgentTab()`).
   The row of the tab in front in the focused pane is lit (`.sb-active`,
@@ -843,6 +849,12 @@ hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
 machine, so there is no native folder picker) with the known repositories
 under it.
 
+On a narrow screen `Running.tsx` takes the place of that button when there is
+something to list: the agents that need an answer (the bell's rows,
+`AttentionRows`), the ones that work, the ones that are done (five, then "Show
+more"), and the repositories. The top bar has no bell until a repository is
+open, so this is where a phone that was just connected sees them.
+
 ### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: attention)
 
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
@@ -875,14 +887,17 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
 `topbar.css`).
 
 - `sync.ts`: `useAttentionSync()`, mounted by the bell (one per workspace
-  window, none in pop-outs). It is the window's one `watchChats`: it keeps
+  window, none in pop-outs). It is the window's one `watchChats`, and reads
+  the terminal agents again on each `agents` event: it keeps
   `useAttention` current, calls `useWorkspace.syncChats`, and raises a system
   notification when a request appears that nobody is looking at
   (`isLookingAt(chat)`: the window is in front and the selected workspace is
   the chat's, by `chatsOf`, so a draft and the main worktree it stands on are
   told apart).
 - `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
-  `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
+  `sessions`: every agent in a terminal; `names`; `loaded`),
+  `attentionItems(chats, sessions)` (one item per terminal agent whose own
+  `report` says it needs the person, which is answered in its terminal, and per unanswered
   permission request or question, all repositories, oldest first; a question
   has nothing to allow or deny there and is answered in the chat), `harnessName(id,
   names?)`, `wants(item)`, `ago(at, now)`. **Pending requests have one source,
@@ -890,15 +905,31 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   Environment tray's Agents tab stay consistent with the bell by reading the
   same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
   of their own.
-- `AttentionList.tsx`: the popover's rows. A row names the workspace the chat
+- `AttentionList.tsx`: the popover's rows. A row has the whole command, over as
+  many lines as it takes, because it can be allowed there. Where it cannot show
+  all that is asked (`showsWhole`, `features/agents/whole.ts`: a long command, a
+  file's new text, a tool's input, empty lines, a character that does not show),
+  it says so and has "Go to workspace" in place of Allow. It names the workspace the chat
   belongs in (`item.home`, the store's `homeOf`). `goToAgent(item)` shows the
   chat that asked: the workspace of the tab that already has it, else the
   draft it was started in, else its home (opening its repository if needed),
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is
@@ -949,12 +980,14 @@ too, and mounts `useEnvFeed(shown)`.
   `openTab("editor", { ref: path, wt: worktree })` with the worktree-relative path, and the
   `workspace:open-file` event with the absolute path for the editor panel
   that still keeps its own open files (docs/features/editor.md). The row of
-  the file the editor in front shows (`tab.ref`) is marked.
+  the file the editor in front shows (`tab.ref`) is marked. Files dropped on
+  it are added to the worktree (docs/features/editor.md, "Adding files").
 - `AgentsTab.tsx`: the selected workspace's current chats (alive or asleep, working or waiting, or shown in an open agent tab: an ended chat is history and is in the agent tab's resume list; provider name, status dot,
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
   docs/features/agents.md "A sub-agent's view") and, while it
-  waits, what it asks for with Allow / Deny (`answerPermission`); then agents
+  waits, what it asks for with Allow / Deny (`answerPermission`), or "Show in
+  chat" in place of Allow by the bell's rule (`showsWhole`); then agents
   run in a terminal as plain rows. A click shows the agent tab whose `ref` is
   the session id, else the workspace's agent tab, else opens one. `AgentsBadge`
   counts the agents working or waiting.
@@ -981,9 +1014,11 @@ on screen, with the `.st-handles` of its splits; the others are
 same rects, each with an empty `.st-strip` in place of its tab strip, so the
 views keep their size. Tab drags and split handles see the shown layer only.
 
-The strip (`.st-strip > .st-tabs[role=tablist]`) holds one `.st-hl` (the
-highlight that slides under the active tab and joins it to the body), the
-tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
+The strip (`.st-strip`) holds the row of tabs (`.st-tabs[role=tablist]`) and,
+right after it, the `+` (`.st-add`). With more tabs than fit the row scrolls;
+the `+` stays at the strip's end and never lies on a tab. The row holds one
+`.st-hl` (the highlight that slides under the active tab and joins it to the
+body), the tabs and the insertion marker (`.st-mark`):
 
 ```
 .st-tab[data-tab][data-kind]  (+ .st-active .st-first .st-dirty; data-leaving while it closes up)
@@ -1108,6 +1143,22 @@ useCover("dialog", open, element);
 
 A small menu that opens at its own button and moves the focus in and out itself
 (a tab's **+**, the model menu, a row's "Move to…") needs none of this.
+
+### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
+
+A view with a large library in it (the terminal, the diagram editor) is fetched
+when it is first shown. That request can fail, and an error in React's root
+takes the whole window away. So never use `React.lazy` directly:
+
+```tsx
+const clock = lazySource<ClockProps>("The clock", () => import("./Clock").then((m) => m.Clock));
+<Lazy source={clock} props={{ zone }} fallback={<Loader label="Loading…" fill />} />
+```
+
+In place of a view that did not load, or stopped with an error, it says so and
+offers "Try again". If that does not help the button becomes "Reload window":
+WebKit remembers for as long as the page lives that a file failed, when it was
+one the view's code imports, and no request for it is made again.
 
 ### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
 
@@ -1246,7 +1297,9 @@ docs/features/commands.md.
   Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
   when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
-  Environment tray is hidden, panes keep their tab strips.
+  Environment tray is always the menu, as wide as the screen, and its button is
+  an icon; it closes when something chosen in it comes to the front
+  (`useTrayGivesWay`). Panes keep their tab strips.
 - The Environment tray goes over the right side of a full agent view, a single
   pane with an agent in front (`data-tray="shown"`: the view keeps clear of
   it). The top bar's **Environment** button, left of the bell, or
@@ -1256,7 +1309,9 @@ docs/features/commands.md.
   a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
-  is open; Escape, a press outside it, or the button closes it. It starts
+  is open; Escape, a press outside it, or the button closes it, and so does
+  opening something from it (a file, the review, an agent), which it would
+  cover (`app/shell/leaveTrayMenu.ts`). It starts
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Between the two the tray flies (`app/shell/trayFlight.ts`, run by
   `EnvTray`): an open tray shrinks up into the Environment button, which

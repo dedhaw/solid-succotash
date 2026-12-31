@@ -284,6 +284,8 @@ impl State {
             // Its agent is not started before something is said to it.
             running: false,
             asleep: false,
+            still_working: false,
+            unseen: false,
             status: ChatStatus::Idle,
             resumable: true,
             cost_usd: None,
@@ -291,6 +293,10 @@ impl State {
             spawned: Vec::new(),
             subagents,
             activity: None,
+            // Only the source waits for a limit, and only it was told to.
+            limit_stop: None,
+            limit_stops: 0,
+            continue_at_reset: false,
             // They are of the source's process.
             mcp_servers: Vec::new(),
             context: source.context.clone().filter(|_| !rewound),
@@ -329,6 +335,10 @@ impl State {
         );
         saved.note = (!notes.is_empty()).then(|| notes.join("\n\n"));
         saved.untold = untold;
+        saved.workflow_dirs = self.workflow_dirs.clone();
+        saved
+            .workflow_dirs
+            .retain(|item, _| number_of(item).is_some_and(|number| number < cut.before));
         let mut points = self.lineage.points.clone();
         points.split_off(&cut.before);
         saved.lineage = Lineage {
@@ -376,7 +386,12 @@ impl Service {
             &self.commands,
             &self.launcher,
         );
-        self.list_copy(entry, take_now)
+        let copy = self.list_copy(entry, take_now)?;
+        if rewound {
+            // The person goes on in the copy.
+            source.state.lock().unwrap().stop_waiting();
+        }
+        Ok(copy)
     }
 
     fn list_copy(&self, entry: Arc<Entry>, take_now: bool) -> Result<ChatSession> {
@@ -407,7 +422,9 @@ fn number_of(item_id: &str) -> Option<u64> {
 fn still_runs(item: &ChatItem) -> bool {
     use workspace_protocol::agents::ToolStatus::Running;
     match &item.body {
-        ChatItemBody::Subagent { status, .. } => *status == Running,
+        ChatItemBody::Subagent { status, .. } | ChatItemBody::Workflow { status, .. } => {
+            *status == Running
+        }
         ChatItemBody::Tool {
             status, background, ..
         } => *background && *status == Running,

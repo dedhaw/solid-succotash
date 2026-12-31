@@ -1,5 +1,6 @@
 import type { FeatureModule } from "../types";
 import { WorktreesPanel } from "./Panel";
+import { PullFeedback } from "./PullFeedback";
 import { SetupBackground } from "./SetupNotice";
 
 /** The Settings page: the list under the same heading and width as its neighbours. */
@@ -12,13 +13,23 @@ function WorktreesPage() {
   );
 }
 
+/** Mounted once in every workspace window. */
+function WorktreesBackground() {
+  return (
+    <>
+      <SetupBackground />
+      <PullFeedback />
+    </>
+  );
+}
+
 const feature: FeatureModule = {
   id: "worktrees",
   title: "Worktrees",
   area: "settings",
   order: 18,
   Panel: WorktreesPage,
-  Background: SetupBackground,
+  Background: WorktreesBackground,
 };
 
 export default feature;

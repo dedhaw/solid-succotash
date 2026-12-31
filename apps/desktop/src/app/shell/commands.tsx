@@ -12,7 +12,7 @@ import {
   LAYOUT_LABELS,
   type TabKind,
 } from "../workspace/model";
-import { selectCanReopen, selectSolo, selectTrayPlace, useWorkspace } from "../workspace/store";
+import { selectCanReopen, selectSolo, useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
 import { startRename } from "./rename";
 import { useTray } from "./useTray";
@@ -289,7 +289,7 @@ export function ShellCommands() {
           const state = useWorkspace.getState();
           state.setTrayTab(page);
           // No full agent view: the page shows in the menu under the top bar's button.
-          if (selectTrayPlace(state) === "menu") {
+          if (tray.place === "menu") {
             state.setTrayMenuOpen(true);
             return;
           }
