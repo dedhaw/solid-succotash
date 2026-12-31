@@ -13,7 +13,17 @@ export interface DaemonFacts {
   fixtures: string;
 }
 
-let cached: DaemonFacts | undefined;
+/** A daemon a scenario may restart: `spare-1`, `spare-2`, ... */
+interface Spare {
+  url: string;
+  /** Its folder on the machine: its data, and how it is told to restart. */
+  dir: string;
+}
+
+let cached: (DaemonFacts & { spares: Record<string, Spare> }) | undefined;
+
+/** Where a scenario keeps the name of the spare daemon it works with. */
+const SPARE_KEY = "daemon.spare";
 
 /**
  * The daemon facts. Calling this registers the token as a secret of the
@@ -22,18 +32,53 @@ let cached: DaemonFacts | undefined;
  */
 export function daemonFacts(ctx: VerbContext): DaemonFacts {
   if (!cached) {
-    let parsed: Partial<DaemonFacts>;
+    let parsed: Partial<DaemonFacts> & { spares?: Record<string, Spare> };
     try {
-      parsed = JSON.parse(readFileSync(RUN_FACTS, "utf8")) as Partial<DaemonFacts>;
+      parsed = JSON.parse(readFileSync(RUN_FACTS, "utf8")) as typeof parsed;
     } catch {
       throw new Error(`${RUN_FACTS} is missing from the session. Run the suite with \`make bdd\`.`);
     }
-    const { url, token, fixtures } = parsed;
+    const { url, token, fixtures, spares } = parsed;
     if (!url || !token || !fixtures) throw new Error(`${RUN_FACTS} is incomplete.`);
-    cached = { url: url.replace(/\/+$/, ""), token, fixtures: fixtures.replace(/\/+$/, "") };
+    cached = {
+      url: url.replace(/\/+$/, ""),
+      token,
+      fixtures: fixtures.replace(/\/+$/, ""),
+      spares: spares ?? {},
+    };
   }
   ctx.exportPrivate("daemonToken", cached.token);
-  return cached;
+  const spare = spareName(ctx);
+  return spare ? { ...cached, url: spareOf(spare).url } : cached;
+}
+
+function spareName(ctx: VerbContext): string | undefined {
+  const name = ctx.state.get(SPARE_KEY);
+  return typeof name === "string" ? name : undefined;
+}
+
+function spareOf(name: string): Spare {
+  const spare = cached?.spares[name];
+  if (!spare) {
+    const known = Object.keys(cached?.spares ?? {}).join(", ") || "none";
+    throw new Error(`There is no machine "${name}"; scripts/bdd.sh starts: ${known}.`);
+  }
+  return spare;
+}
+
+/** From here on the scenario works with a spare daemon: `daemonFacts` and `daemonCall` mean it. */
+export function useSpare(ctx: VerbContext, name: string): void {
+  daemonFacts(ctx);
+  spareOf(name);
+  ctx.state.set(SPARE_KEY, name);
+}
+
+/** The folder of the spare daemon this scenario works with. */
+export function spareDir(ctx: VerbContext): string {
+  daemonFacts(ctx);
+  const name = spareName(ctx);
+  if (!name) throw new Error('Put `works on the machine "spare-N"` before this step.');
+  return spareOf(name).dir;
 }
 
 /** Absolute path, on the daemon's machine, of a fixture repository such as `repo-07`. */
@@ -52,12 +97,15 @@ export async function daemonCall(
   options: { query?: Record<string, string>; body?: unknown } = {},
 ): Promise<RestCallRaw> {
   const { token } = daemonFacts(ctx);
+  const spare = spareName(ctx);
   const action: RestCallAction = {
     executor: "rest-api",
     kind: "call",
     payload: {
       method,
-      // Resolved against the rest-api executor's baseUrl (attest.server.ts).
+      // Resolved against the rest-api executor's baseUrl, or the spare
+      // daemon's (attest.server.ts).
+      ...(spare ? { target: spare } : {}),
       path,
       headers: { authorization: `Bearer ${token}` },
       query: options.query ?? {},

@@ -108,6 +108,18 @@ All scenarios of a run share one daemon and run at the same time, so:
   other scenarios are adding to it. Look for your own item.
 - give things you create (branches, files, machine names) names of your own.
 
+**A daemon you may restart.** Restarting the shared daemon would break every
+other scenario. `scripts/bdd.sh` also starts `spare-1` .. `spare-4`, each on
+its own data and used by one scenario: begin with `Given <persona> works on the
+machine "spare-N"`, and everything after it (`daemonFacts`, `daemonCall`, the
+window) means that daemon. `When <persona>'s machine restarts the daemon` stops
+it and starts it again.
+
+**An agent you can talk to.** The spare daemons, and only they, have a stand-in
+for the `claude` CLI on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the
+head of that file lists what it answers. It asks no model and touches no
+account. `drivers/web/chat.ts` talks to it in the agent tab.
+
 | Range | Area |
 |---|---|
 | 01-04 | the baseline scenarios |
@@ -124,6 +136,7 @@ All scenarios of a run share one daemon and run at the same time, so:
 | 33-34 | notifications |
 | 35-36 | models |
 | 41-44 | workspaces |
+| 45-48 | daemon-restart |
 
 ## A worked example
 
