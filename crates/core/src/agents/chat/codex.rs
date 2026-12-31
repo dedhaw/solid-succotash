@@ -1067,8 +1067,33 @@ impl CodexCodec {
             })
             .map(|(request, _)| request.clone())
             .collect();
+        self.withdraw(stale)
+    }
+
+    /// A change became one that cannot be read, so it cannot be shown either:
+    /// what was known of it is forgotten, and a request for it refused. An id
+    /// that is not known could be any.
+    fn change_lost(&mut self, thread: &Value, item: &Value) -> Vec<Update> {
+        let (thread, item) = (thread.as_str(), item.as_str());
+        let is = |wanted: Option<&str>, it: Option<&str>| wanted.is_none() || wanted == it;
+        self.changes
+            .retain(|(of, id), _| !(is(thread, Some(of)) && is(item, Some(id))));
+        let lost: Vec<String> = self
+            .requests
+            .iter()
+            .filter(|(_, waiting)| {
+                is(thread, waiting.from.thread.as_deref())
+                    && matches!(&waiting.ask, Ask::Files { item: of, .. } if is(item, Some(of)))
+            })
+            .map(|(request, _)| request.clone())
+            .collect();
+        self.withdraw(lost)
+    }
+
+    /// Refuses requests that wait, and takes them back from the person.
+    fn withdraw(&mut self, requests: Vec<String>) -> Vec<Update> {
         let mut updates = Vec::new();
-        for request_id in stale {
+        for request_id in requests {
             if let Some(line) = self.answer(&request_id, PermissionDecision::Deny, None, None) {
                 updates.push(Update::Send(line));
             }
@@ -1484,7 +1509,7 @@ impl ChatCodec for CodexCodec {
     /// a turn or an item ended after it.
     fn decode_cut(&mut self, start: &str) -> Vec<Update> {
         let Some(mut message) = closed(start) else {
-            return Vec::new();
+            return self.change_lost(&Value::Null, &Value::Null);
         };
         let opens = |asked: &Asked| matches!(asked, Asked::Open);
         match (message["method"].as_str(), message.get("id")) {
@@ -1506,9 +1531,27 @@ impl ChatCodec for CodexCodec {
                 }
                 self.decode(&message.to_string())
             }
-            // The conversation it belongs to comes last; its id is enough.
+            (Some("item/fileChange/patchUpdated"), None) => {
+                let params = &message["params"];
+                self.change_lost(&params["threadId"], &params["itemId"])
+            }
+            // The conversation an item belongs to comes last.
+            (Some("item/started"), None) => {
+                let (params, item) = (&message["params"], &message["params"]["item"]);
+                if matches!(item["type"].as_str(), Some("fileChange") | None) {
+                    self.change_lost(&params["threadId"], &item["id"])
+                } else {
+                    Vec::new()
+                }
+            }
             (Some("item/completed"), None) => {
-                let item = &message["params"]["item"];
+                let item = &mut message["params"]["item"];
+                // Not all of them, and maybe none was made: that comes later.
+                item["changes"] = Value::Null;
+                if let Some(id) = item["id"].as_str() {
+                    self.changes.retain(|(_, of), _| of != id);
+                    self.tools.retain(|(_, of), _| of != id);
+                }
                 let known = item["id"]
                     .as_str()
                     .is_some_and(|id| self.items.contains_key(id));
@@ -1528,6 +1571,7 @@ impl ChatCodec for CodexCodec {
             {
                 self.decode(&message.to_string())
             }
+            (None, None) => self.change_lost(&Value::Null, &Value::Null),
             _ => Vec::new(),
         }
     }

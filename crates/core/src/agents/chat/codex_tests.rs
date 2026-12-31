@@ -1472,6 +1472,66 @@ fn a_cut_request_is_refused_and_a_cut_item_is_over() {
 }
 
 #[test]
+fn a_change_that_became_one_too_long_to_read_is_not_allowed_any_more() {
+    let add = |text: &str| json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": text }]);
+    let updated = format!(
+        r#"{{"method":"item/fileChange/patchUpdated","params":{{"threadId":"{THREAD}","turnId":"turn-1","itemId":"exec-2","changes":[{{"path":"/w/a","kind":{{"type":"add"}},"diff":"LONG"#
+    );
+    // Here the conversation comes after the changes.
+    let started = r#"{"method":"item/started","params":{"item":{"type":"fileChange","id":"exec-2","changes":[{"path":"/w/a","diff":"LONG"#;
+    let unknown = r#"{"jsonrpc":"2.0","params":{"changes":["LONG"#;
+    for line in [&updated, started, unknown, "LONG"] {
+        let mut codec = working();
+        let ask = shown(asks_change(&mut codec, add("hi\n"), json!({})));
+        let updates = codec.decode_cut(&cut(line));
+        assert_eq!(sent(&updates)[0]["result"]["decision"], "decline", "{line}");
+        let request_id = ask.request_id.clone();
+        assert_eq!(updates[1], Update::PermissionCancelled { request_id });
+        assert_eq!(
+            codec.answer(&ask.request_id, PermissionDecision::Allow, None, None),
+            None
+        );
+        // Asked again, there is nothing to show.
+        let again = json!({ "method": "item/fileChange/requestApproval", "id": 2, "params": {
+            "threadId": THREAD, "turnId": "turn-1", "itemId": "exec-2", "startedAtMs": 1,
+            "reason": null, "grantRoot": null } });
+        let updates = codec.decode(&again.to_string());
+        assert_eq!(sent(&updates)[0]["result"]["decision"], "decline", "{line}");
+    }
+
+    // Another item's change is not this one.
+    let mut codec = working();
+    let ask = shown(asks_change(&mut codec, add("hi\n"), json!({})));
+    let other = cut(&updated.replace("exec-2", "exec-3"));
+    assert_eq!(codec.decode_cut(&other), []);
+    assert!(codec
+        .answer(&ask.request_id, PermissionDecision::Allow, None, None)
+        .is_some());
+}
+
+#[test]
+fn a_change_whose_end_is_cut_is_not_shown_as_made() {
+    let mut codec = working();
+    let add = json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": "hi\n" }]);
+    asks_change(&mut codec, add, json!({}));
+    let over = r#"{"method":"item/completed","params":{"item":{"type":"fileChange","id":"exec-2","changes":[{"path":"/w/a","kind":{"type":"add"},"diff":"hi\n"},{"path":"/w/b","diff":"LONG"#;
+    let updates = codec.decode_cut(&cut(over));
+    assert!(
+        matches!(
+            &updates[..],
+            [Update::ToolEnd {
+                diff: None,
+                added: None,
+                removed: None,
+                ..
+            }]
+        ),
+        "{updates:?}"
+    );
+    assert!(codec.changes.is_empty());
+}
+
+#[test]
 fn a_cut_answer_still_opens_the_conversation() {
     let mut codec = CodexCodec::new(Path::new("/w"));
     codec.user_message("go");
