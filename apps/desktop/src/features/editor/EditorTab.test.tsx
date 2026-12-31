@@ -15,7 +15,7 @@ import { marksFromDiff } from "./marks";
 import { fileRef, openFile, parseFileRef } from "./open";
 import { flushDrafts, isDirty, tabId, useEditor } from "./store";
 import { saveUntitled } from "./UntitledView";
-import { editUntitled, flushUntitled, untitledText, useUntitled } from "./untitled";
+import { dropUntitled, editUntitled, flushUntitled, untitledText, useUntitled } from "./untitled";
 // Registers the editor kind's close guard, as the app does.
 import "./tab";
 
@@ -206,6 +206,22 @@ describe("EditorTabView", () => {
       expected_modified_ms: 1000,
     });
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+  });
+
+  it("has a Save button while there are unsaved changes, for a phone without Cmd or Ctrl", async () => {
+    const daemon = repo();
+    const { editor } = await renderMain();
+    // The style sheet is not loaded here, so the button counts as drawn.
+    const save = () => screen.queryByRole("button", { name: "Save main.rs" });
+    expect(save()).toBeNull();
+    await userEvent.type(editor, "// more");
+    await waitFor(() => expect(save()).toBeInTheDocument());
+
+    await userEvent.click(save() as HTMLElement);
+    await waitFor(() => expect(save()).toBeNull());
+    const [put] = daemon.sent("PUT", "/api/fs/file");
+    expect(put?.body).toMatchObject({ path: "src/main.rs", content: "fn main() {}\n// more" });
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
   });
 
   it("marks the tab while the file has unsaved changes", async () => {
@@ -544,6 +560,52 @@ describe("an editor tab with no file", () => {
     expect(untitledText(blank.id)).toBe("");
     // It is a file's tab now.
     expect(await screen.findByLabelText("Contents of tools/list.py")).toBeInTheDocument();
+  });
+
+  it("saves what is typed while the file is being written", async () => {
+    const written: unknown[] = [];
+    let id = "";
+    repo({
+      ...created,
+      "PUT /api/fs/file": ({ body }) => {
+        written.push(body?.content);
+        // Typed before the daemon's first answer is back.
+        if (written.length === 1) editUntitled(id, "one two");
+        return { json: { path: body?.path, size: 1, modified_ms: 1 } };
+      },
+    });
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    id = editorTabs()[0]?.id ?? "";
+    act(() => editUntitled(id, "one"));
+    await act(async () => {
+      expect(await saveUntitled(id, "/repo", "notes.txt")).toBeNull();
+    });
+    expect(written).toEqual(["one", "one two"]);
+    expect(editorTabs()[0]?.ref).toBe(fileRef("/repo", "notes.txt"));
+    expect(untitledText(id)).toBe("");
+  });
+
+  it("leaves the file as it was saved when the tab is closed while it is written", async () => {
+    const written: unknown[] = [];
+    let id = "";
+    repo({
+      ...created,
+      "PUT /api/fs/file": ({ body }) => {
+        written.push(body?.content);
+        // What the close guard does for "Discard".
+        dropUntitled(id);
+        const pane = useWorkspace.getState().panes[0];
+        if (pane) useWorkspace.getState().closeTab(pane.id, id, true);
+        return { json: { path: body?.path, size: 1, modified_ms: 1 } };
+      },
+    });
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    id = editorTabs()[0]?.id ?? "";
+    act(() => editUntitled(id, "one"));
+    await act(async () => {
+      await saveUntitled(id, "/repo", "notes.txt");
+    });
+    expect(written).toEqual(["one"]);
   });
 
   it("still becomes the file's tab when another workspace was selected while it was written", async () => {

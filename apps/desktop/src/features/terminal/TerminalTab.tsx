@@ -37,7 +37,9 @@ export function TerminalTabLabel({ tab }: TabLabelProps) {
       <span className="st-tab-icon">
         <TermIcon size={13} />
       </span>
-      <span className="st-tab-title">{title ?? "Terminal"}</span>
+      <span className="st-tab-title" title={title ?? "Terminal"}>
+        {title ?? "Terminal"}
+      </span>
     </>
   );
 }

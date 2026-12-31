@@ -21,7 +21,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { formatShortcut } from "../../../app/commands";
+import { formatShortcut, isComposing } from "../../../app/commands";
 import {
   type Format,
   type InlineMark,
@@ -306,7 +306,7 @@ export function MarkdownBar({ view, format, inTable, mode, onMode }: MarkdownBar
             run(setLink(linking));
           }}
           onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
+            if (event.key !== "Escape" || isComposing(event)) return;
             event.stopPropagation();
             setLinking(null);
             view?.focus();

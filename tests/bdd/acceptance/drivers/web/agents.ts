@@ -1,7 +1,7 @@
 import type { VerbContext } from "@sageox/attest";
 import { repoPath } from "../daemon/api.js";
 import { click, clickText, q, read, see, textContaining } from "./page.js";
-import { closeSettings, frontTabTitle, openSettings, tabView } from "./shell.js";
+import { closeSettings, FOCUSED_PANE, frontTabTitle, openSettings, tabView } from "./shell.js";
 import { SCREEN_TEXT } from "./terminal.js";
 
 // Agents that run in a terminal (apps/desktop/src/features/agents/AgentsPanel.tsx):
@@ -83,7 +83,7 @@ export const verbs = {
     if (front !== `Tidy ${body.repo}`) return { closed: false, front };
     await clickText(
       ctx,
-      { within: ".shell .st-pane.st-focused", candidates: "button", text: `Close ${front} tab` },
+      { within: `.shell ${FOCUSED_PANE}`, candidates: "button", text: `Close ${front} tab` },
       "Close the agent's terminal tab",
     );
     return { closed: true, front };

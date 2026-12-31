@@ -21,12 +21,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
+use tokio::sync::broadcast::{error::RecvError, Receiver};
 use tokio::sync::Notify;
 use workspace_protocol::agents::{
     ChatCleanup, ChatItemBody, ChatRemoved, ChatSession, ChatSettings, ChatSettingsPatch,
     ToolStatus,
 };
+use workspace_protocol::Event;
 
+use super::awake::Awake;
 use super::store::Store;
 use super::{images, now_ms, Entry, Launcher, Service, State, TOPIC};
 use crate::{Error, EventBus, Result};
@@ -70,6 +73,8 @@ pub(super) struct Housekeeper {
     settings_file: PathBuf,
     /// The settings changed: look again now.
     changed: Arc<Notify>,
+    /// Keeps the machine from going to sleep while an agent works.
+    pub(super) awake: Awake,
 }
 
 impl Housekeeper {
@@ -98,11 +103,39 @@ impl Housekeeper {
             settings: StdMutex::new(settings),
             settings_file,
             changed: Arc::new(Notify::new()),
+            awake: Awake::default(),
         }
     }
 
     fn entries(&self) -> Vec<Arc<Entry>> {
         self.sessions.lock().unwrap().clone()
+    }
+
+    /// The settings as clients see them: what the machine cannot do is not
+    /// in them.
+    fn told_settings(&self) -> ChatSettings {
+        let kept = self.settings.lock().unwrap().clone();
+        let possible = Awake::possible();
+        ChatSettings {
+            keep_awake: possible.then(|| kept.keep_awake.unwrap_or(false)),
+            awake_now: possible.then(|| self.awake.holds()),
+            ..kept
+        }
+    }
+
+    /// Keeps the machine awake if that is set and an agent works, else lets
+    /// it sleep. Tells clients when that changed.
+    fn keep_awake(&self) {
+        let wanted = || {
+            let on = self.settings.lock().unwrap().keep_awake == Some(true);
+            on && self
+                .entries()
+                .iter()
+                .any(|entry| entry.state.lock().unwrap().works())
+        };
+        if self.awake.hold_if(wanted) {
+            self.events.publish(TOPIC, "settings", self.told_settings());
+        }
     }
 
     /// How long to wait before the next look: often enough that a short
@@ -233,7 +266,44 @@ pub(super) async fn keep_house(keeper: Weak<Housekeeper>) {
     }
 }
 
+/// Keeps the machine awake while agents work, for as long as the service
+/// lives. Looks when `events` say that a chat or the settings changed, and now
+/// and then in case that was missed.
+pub(super) async fn stay_awake(keeper: Weak<Housekeeper>, mut events: Receiver<Event>) {
+    loop {
+        match keeper.upgrade() {
+            Some(keeper) => keeper.keep_awake(),
+            None => return,
+        }
+        let news = async {
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        let kinds = ["session", "removed", "settings"];
+                        if event.topic == TOPIC && kinds.contains(&event.kind.as_str()) {
+                            return true;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => return true,
+                    Err(RecvError::Closed) => return false,
+                }
+            }
+        };
+        if tokio::time::timeout(LOOK_EVERY, news).await == Ok(false) {
+            return;
+        }
+    }
+}
+
 impl State {
+    /// The agent is in a turn, which includes waiting for a person's answer,
+    /// or one of its sub-agents still is.
+    fn works(&self) -> bool {
+        let mut subagents = self.session.subagents.iter();
+        self.session.running
+            && (self.turn_active || subagents.any(|it| it.status == ToolStatus::Running))
+    }
+
     /// True if ending the agent's process now loses nothing: it is between
     /// turns, nobody and nothing is waited for, nothing of its own runs on,
     /// and it can be started again as it was.
@@ -319,12 +389,12 @@ impl State {
 
 impl Service {
     pub fn settings(&self) -> ChatSettings {
-        self.keeper.settings.lock().unwrap().clone()
+        self.keeper.told_settings()
     }
 
     /// Changes the settings named in `patch`, keeps them and announces them.
     pub fn update_settings(&self, patch: ChatSettingsPatch) -> Result<ChatSettings> {
-        let next = {
+        {
             let mut settings = self.keeper.settings.lock().unwrap();
             let mut next = settings.clone();
             if let Some(after) = patch.sleep_after_secs {
@@ -343,15 +413,25 @@ impl Service {
                 }
                 next.delete_unused_days = days;
             }
+            if let Some(on) = patch.keep_awake {
+                if !Awake::possible() {
+                    return Err(Error::Invalid(
+                        "keep_awake: this machine cannot be kept awake".into(),
+                    ));
+                }
+                next.keep_awake = Some(on);
+            }
             // Kept before they count: what is on disk is what is done.
             write_json(&self.keeper.settings_file, &next)?;
-            *settings = next.clone();
-            next
-        };
+            *settings = next;
+        }
         if patch.delete_unused_days.is_some() {
             // Not only tomorrow.
             self.keeper.windows.lock().unwrap().cleaned_ms = None;
         }
+        // First, so that the answer says how it is from now on.
+        self.keeper.keep_awake();
+        let next = self.settings();
         self.ctx.events.publish(TOPIC, "settings", &next);
         self.keeper.changed.notify_one();
         Ok(next)

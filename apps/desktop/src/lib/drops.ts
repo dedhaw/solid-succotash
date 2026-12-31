@@ -7,7 +7,7 @@
  * the bytes go to the daemon, which keeps the file and answers with its path
  * there. See `POST /api/fs/drop` in docs/features/editor.md.
  */
-import { DaemonError, daemonReady } from "./daemon";
+import { DaemonError, daemonReady, request } from "./daemon";
 
 export interface Dropped {
   /** Absolute path of the file on the daemon's machine. */
@@ -60,7 +60,7 @@ export async function keepFile(file: File): Promise<Dropped> {
     "Content-Type": file.type || "application/octet-stream",
   };
   if (target.token) headers.Authorization = `Bearer ${target.token}`;
-  const response = await fetch(
+  const response = await request(
     `${target.url}/api/fs/drop?name=${encodeURIComponent(nameOf(file))}`,
     { method: "POST", headers, body: file },
   );

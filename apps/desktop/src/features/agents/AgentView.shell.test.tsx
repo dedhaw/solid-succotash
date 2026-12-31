@@ -6,8 +6,9 @@ import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { DaemonEvent } from "../../lib/events";
 import { resetAgentData } from "./agentData";
 import type { ChatItem, ChatSession, ChatTranscript, ShellItem } from "./chat";
-import { resetDrafts } from "./drafts";
+import { draftKey, draftOf, editDraft, queuedMessage, resetDrafts } from "./drafts";
 import tabKind from "./tab";
+import { fenced } from "./textBar";
 import type { Provider } from "./types";
 
 const handlers = vi.hoisted(() => new Set<(event: DaemonEvent) => void>());
@@ -268,6 +269,59 @@ describe("a shell command in the text bar", () => {
     refusal = new DaemonError(404, "not_found", "no such route");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("too old"));
+  });
+});
+
+describe("a text with a quote the app put in the text bar", () => {
+  const QUOTE = `Failed check:\n${fenced("echo ran > file", "text")}`;
+  const put = (text: string) => {
+    const key = draftKey(tab()?.id ?? "", WT);
+    act(() => editDraft(key, (draft) => ({ ...draft, text })));
+    return key;
+  };
+  const nothingWent = () => {
+    expect(posts("/api/agents/chats/c1/shell")).toEqual([]);
+    expect(posts("/api/agents/chats/c1/messages")).toEqual([]);
+    expect(posts("/api/agents/chats")).toEqual([]);
+  };
+
+  it.each(["!", "!npm test\n\n", "/", "/clear ", " /review "])(
+    "is no command with %j put before it, and stays in the bar",
+    async (before) => {
+      const user = userEvent.setup();
+      await show({}, [said("i1", "Fix it")]);
+      put(`${before}${QUOTE}`);
+      expect(screen.queryByText("Shell")).toBeNull();
+      await user.click(box());
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent("not run as a command");
+      expect(box()).toHaveValue(`${before}${QUOTE}`);
+      nothingWent();
+
+      put(QUOTE);
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(posts("/api/agents/chats/c1/messages")).toEqual([{ text: QUOTE }]),
+      );
+      // Sent once and brought back, it is no command either.
+      await user.keyboard("{ArrowUp}");
+      expect(box()).toHaveValue(QUOTE);
+      put(`!${QUOTE}`);
+      await user.keyboard("{Enter}");
+      expect(posts("/api/agents/chats/c1/shell")).toEqual([]);
+    },
+  );
+
+  it("is not sent from the queue as a command", async () => {
+    const user = userEvent.setup();
+    await show({}, [said("i1", "Fix it")]);
+    const entry = queuedMessage(`/review ${QUOTE}`);
+    const key = put("");
+    act(() => editDraft(key, (draft) => ({ ...draft, queue: [entry], held: true })));
+    await user.click(await screen.findByRole("button", { name: /^Send queued message now/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("not run as a command");
+    expect(draftOf(key)).toMatchObject({ queue: [entry], held: true });
+    nothingWent();
   });
 });
 

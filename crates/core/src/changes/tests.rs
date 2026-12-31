@@ -84,12 +84,22 @@ impl Fixture {
     }
 
     async fn list(&self, dir: &Path) -> Changes {
-        self.service.list(dir.to_str().unwrap()).await.unwrap()
+        self.service
+            .list(dir.to_str().unwrap(), Against::Head)
+            .await
+            .unwrap()
+    }
+
+    async fn list_branch(&self, dir: &Path) -> Changes {
+        self.service
+            .list(dir.to_str().unwrap(), Against::Branch)
+            .await
+            .unwrap()
     }
 
     async fn diff(&self, dir: &Path, path: &str) -> FileDiff {
         self.service
-            .diff(dir.to_str().unwrap(), path, None)
+            .diff(dir.to_str().unwrap(), path, None, None)
             .await
             .unwrap()
     }
@@ -190,7 +200,12 @@ async fn a_staged_rename_names_both_paths() {
 
     let diff = fixture
         .service
-        .diff(dir.to_str().unwrap(), "new name.rs", Some("old/name.rs"))
+        .diff(
+            dir.to_str().unwrap(),
+            "new name.rs",
+            Some("old/name.rs"),
+            None,
+        )
         .await
         .unwrap();
     assert!(
@@ -319,7 +334,7 @@ async fn only_worktree_roots_of_registered_repositories_are_accepted() {
     ] {
         let error = fixture
             .service
-            .list(path.to_str().unwrap())
+            .list(path.to_str().unwrap(), Against::Head)
             .await
             .unwrap_err();
         assert!(
@@ -329,13 +344,17 @@ async fn only_worktree_roots_of_registered_repositories_are_accepted() {
         );
         let error = fixture
             .service
-            .diff(path.to_str().unwrap(), "a.txt", None)
+            .diff(path.to_str().unwrap(), "a.txt", None, None)
             .await
             .unwrap_err();
         assert!(matches!(error, Error::NotFound(_)), "{error:?}");
     }
 
-    let error = fixture.service.list("relative/path").await.unwrap_err();
+    let error = fixture
+        .service
+        .list("relative/path", Against::Head)
+        .await
+        .unwrap_err();
     assert!(matches!(error, Error::Invalid(_)), "{error:?}");
 }
 
@@ -427,7 +446,7 @@ async fn diff_paths_cannot_leave_the_worktree_or_act_as_patterns_or_options() {
     for path in ["../outside.txt", "/etc/hosts", "", "."] {
         let error = fixture
             .service
-            .diff(dir.to_str().unwrap(), path, None)
+            .diff(dir.to_str().unwrap(), path, None, None)
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Invalid(_)), "{path:?}: {error:?}");
@@ -484,10 +503,14 @@ async fn a_repository_git_cannot_read_is_an_error_not_a_clean_worktree() {
     let worktree = dir.to_str().unwrap();
 
     for error in [
-        fixture.service.list(worktree).await.unwrap_err(),
         fixture
             .service
-            .diff(worktree, "a.txt", None)
+            .list(worktree, Against::Head)
+            .await
+            .unwrap_err(),
+        fixture
+            .service
+            .diff(worktree, "a.txt", None, None)
             .await
             .unwrap_err(),
     ] {
@@ -551,11 +574,179 @@ async fn an_untracked_file_that_cannot_be_read_is_listed_and_its_diff_says_why()
     );
     let error = fixture
         .service
-        .diff(dir.to_str().unwrap(), "locked.txt", None)
+        .diff(dir.to_str().unwrap(), "locked.txt", None, None)
         .await
         .unwrap_err();
     assert!(
         matches!(&error, Error::Invalid(message) if message.contains("locked.txt")),
         "{error:?}"
     );
+}
+
+fn commit_all(dir: &Path, message: &str) {
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", message]);
+}
+
+fn head(dir: &Path) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[tokio::test]
+async fn a_branch_is_compared_with_where_it_left_the_default_branch() {
+    let fixture = Fixture::new();
+    let dir = fixture
+        .repo(&[("a.txt", "one\n"), ("b.txt", "one\n")])
+        .await;
+    let start = head(&dir);
+    git(&dir, &["checkout", "--quiet", "-b", "feature"]);
+    write(&dir, "a.txt", "one\ntwo\n");
+    write(&dir, "new.txt", "new\n");
+    commit_all(&dir, "work");
+    write(&dir, "a.txt", "one\ntwo\nthree\n");
+    write(&dir, "loose.txt", "loose\n");
+    // Work that main got since is not the branch's.
+    git(&dir, &["stash", "--quiet"]);
+    git(&dir, &["checkout", "--quiet", "main"]);
+    write(&dir, "b.txt", "one\nmain\n");
+    git(&dir, &["commit", "--quiet", "-am", "main goes on"]);
+    git(&dir, &["checkout", "--quiet", "feature"]);
+    git(&dir, &["stash", "pop", "--quiet"]);
+
+    assert_eq!(
+        summary(&fixture.list(&dir).await),
+        vec![
+            ("a.txt", ChangeStatus::Modified, 1, 0),
+            ("loose.txt", ChangeStatus::Untracked, 1, 0),
+        ]
+    );
+    assert_eq!(fixture.list(&dir).await.base, None);
+
+    let branch = fixture.list_branch(&dir).await;
+    assert_eq!(
+        summary(&branch),
+        vec![
+            ("a.txt", ChangeStatus::Modified, 2, 0),
+            ("loose.txt", ChangeStatus::Untracked, 1, 0),
+            ("new.txt", ChangeStatus::Added, 1, 0),
+        ]
+    );
+    let base = branch.base.expect("there is a main");
+    assert_eq!(
+        (base.name.as_str(), base.commit.as_str()),
+        ("main", &*start)
+    );
+
+    let diff = fixture
+        .service
+        .diff(dir.to_str().unwrap(), "a.txt", None, Some(&base.commit))
+        .await
+        .unwrap();
+    assert!(diff.diff.contains("+two\n+three\n"), "{}", diff.diff);
+}
+
+#[tokio::test]
+async fn the_later_of_the_local_and_the_pushed_default_branch_is_the_base() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    let pushed = head(&dir);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &pushed]);
+    write(&dir, "a.txt", "one\ntwo\n");
+    commit_all(&dir, "not pushed");
+    let local = head(&dir);
+
+    // The default branch itself: what was not pushed.
+    let main = fixture.list_branch(&dir).await;
+    assert_eq!(
+        summary(&main),
+        vec![("a.txt", ChangeStatus::Modified, 1, 0)]
+    );
+    assert_eq!(
+        main.base.map(|base| (base.name, base.commit)),
+        Some(("origin/main".to_string(), pushed.clone()))
+    );
+
+    // A branch made from the local one: main's own commit is not the branch's.
+    git(&dir, &["checkout", "--quiet", "-b", "feature"]);
+    let feature = fixture.list_branch(&dir).await;
+    assert!(feature.files.is_empty());
+    assert_eq!(
+        feature.base.map(|base| (base.name, base.commit)),
+        Some(("main".to_string(), local.clone()))
+    );
+
+    // The local one is behind.
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &local]);
+    git(&dir, &["update-ref", "refs/heads/main", &pushed]);
+    let feature = fixture.list_branch(&dir).await;
+    assert_eq!(
+        feature.base.map(|base| (base.name, base.commit)),
+        Some(("main".to_string(), local))
+    );
+}
+
+#[tokio::test]
+async fn origin_says_which_branch_is_the_default() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    git(&dir, &["checkout", "--quiet", "-b", "develop"]);
+    write(&dir, "a.txt", "one\ntwo\n");
+    commit_all(&dir, "develop");
+    let develop = head(&dir);
+    git(
+        &dir,
+        &["update-ref", "refs/remotes/origin/develop", &develop],
+    );
+    git(
+        &dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    );
+    git(&dir, &["checkout", "--quiet", "-b", "feature"]);
+    let base = fixture.list_branch(&dir).await.base.unwrap();
+    assert_eq!((base.name.as_str(), base.commit), ("develop", develop));
+}
+
+#[tokio::test]
+async fn without_a_default_branch_only_uncommitted_work_is_listed() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    write(&dir, "a.txt", "two\n");
+    // Main, never pushed.
+    let main = fixture.list_branch(&dir).await;
+    assert_eq!(main.base, None);
+    assert_eq!(main.files.len(), 1);
+    // No branch called main or master.
+    git(&dir, &["branch", "--quiet", "-m", "trunk"]);
+    assert_eq!(fixture.list_branch(&dir).await.base, None);
+}
+
+#[tokio::test]
+async fn a_base_must_be_a_full_commit_id() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    for base in ["main", "HEAD~1", "--output=/tmp/x", "abc123"] {
+        let error = fixture
+            .service
+            .diff(dir.to_str().unwrap(), "a.txt", None, Some(base))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{base}: {error}");
+    }
+    // A well-formed id of nothing is git's to refuse.
+    let nothing = "0123456789012345678901234567890123456789";
+    assert!(fixture
+        .service
+        .diff(dir.to_str().unwrap(), "a.txt", None, Some(nothing))
+        .await
+        .is_err());
 }

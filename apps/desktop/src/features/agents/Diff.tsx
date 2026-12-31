@@ -18,6 +18,8 @@ export interface DiffViewProps {
   truncated?: boolean | undefined;
   /** The file, shown over the lines. Leave it out where the row already names it. */
   path?: string | null | undefined;
+  /** The keyboard can go to the lines and scroll them. */
+  tabbable?: boolean | undefined;
 }
 
 /** How many lines of a hunk were there before the change, and after. */
@@ -48,7 +50,12 @@ export function hunkHeader(hunk: DiffHunk): string | null {
 
 const SIGNS: Record<string, "add" | "del"> = { "+": "add", "-": "del" };
 
-export const DiffView = memo(function DiffView({ hunks, truncated = false, path }: DiffViewProps) {
+export const DiffView = memo(function DiffView({
+  hunks,
+  truncated = false,
+  path,
+  tabbable = false,
+}: DiffViewProps) {
   return (
     // One box, so the Environment tray moves it as a whole.
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls
@@ -63,7 +70,7 @@ export const DiffView = memo(function DiffView({ hunks, truncated = false, path 
           {path}
         </div>
       ) : null}
-      <div className="ag-diff-scroll">
+      <div className="ag-diff-scroll" tabIndex={tabbable ? 0 : undefined}>
         <div className="ag-diff-lines">
           {hunks.map((hunk, at) => {
             const header = hunkHeader(hunk);

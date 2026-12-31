@@ -109,7 +109,7 @@ fn start_embedded_daemon(
 #[cfg(desktop)]
 fn shut_down_embedded_daemon(app: &tauri::AppHandle) {
     if let Some(core) = app.try_state::<EmbeddedCore>() {
-        core.shutdown();
+        tauri::async_runtime::block_on(core.quit());
     }
 }
 
@@ -334,6 +334,22 @@ mod tests {
             reason.trim().len() >= 10,
             "Info.plist needs a real NSMicrophoneUsageDescription, found {reason:?}"
         );
+    }
+
+    #[test]
+    fn a_signed_build_may_use_the_microphone() {
+        // Under the hardened runtime, which notarizing needs, Info.plist is not
+        // enough: without this entitlement macOS denies the microphone.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["bundle"]["macOS"]["entitlements"],
+            "Entitlements.plist"
+        );
+        let after = include_str!("../Entitlements.plist")
+            .split_once("<key>com.apple.security.device.audio-input</key>")
+            .map(|(_, rest)| rest.trim_start());
+        assert!(after.is_some_and(|rest| rest.starts_with("<true/>")));
     }
 
     #[test]

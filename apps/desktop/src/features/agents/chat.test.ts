@@ -224,10 +224,12 @@ describe("watchChat", () => {
     api.mockRejectedValueOnce(failure);
     const onChange = vi.fn();
     const onError = vi.fn();
-    chat.watchChat("nope", onChange, onError);
+    const stop = chat.watchChat("nope", onChange, onError);
     await settle();
     expect(onError).toHaveBeenCalledWith(failure);
     expect(onChange).not.toHaveBeenCalled();
+    // Or it asks again half a second later, in the middle of another test.
+    stop();
   });
 });
 
@@ -514,6 +516,7 @@ describe("chat API calls", () => {
     await chat.answerPermission("c1", "r 1", "allow");
     await chat.answerPermission("c1", "r1", "deny", "not now");
     await chat.answerPermission("c1", "r2", "allow", undefined, "s0");
+    await chat.wholeRequest("c1", "r 3");
     await chat.answerQuestion("c1", "q 1", {
       "Which colour?": "blue",
       "Toppings?": ["ham", "cheese"],
@@ -539,6 +542,7 @@ describe("chat API calls", () => {
         "/api/agents/chats/c1/permissions/r2",
         { method: "POST", body: { decision: "allow", suggestion: "s0" } },
       ],
+      ["/api/agents/chats/c1/permissions/r%203"],
       [
         "/api/agents/chats/c1/questions/q%201",
         {

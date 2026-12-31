@@ -2,9 +2,10 @@
 //! a real CLI or touch a real login.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -13,6 +14,9 @@ use crate::path::search_path;
 
 /// How long a version or status command may take before we give up on it.
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a CLI may take to print its help, and how much of it is read.
+const HELP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_HELP_BYTES: u64 = 1024 * 1024;
 /// Longest version string we keep.
 const MAX_VERSION_CHARS: usize = 80;
 /// How long a process that was asked something gets to leave by itself, once
@@ -78,6 +82,22 @@ pub trait CommandRunner: Send + Sync {
         limits: Limits,
     ) -> Option<String>;
 
+    /// Whether `program --help` lists `flag`. False when it does not answer
+    /// in time. Blocks: sessions are started again before the daemon serves.
+    fn knows_flag(&self, program: &Path, flag: &str) -> bool;
+
+    /// The person's home directory, where the CLIs keep their own files.
+    fn home(&self) -> Option<PathBuf> {
+        dirs::home_dir()
+    }
+
+    /// Where Claude Code keeps its files, when it was told another place than
+    /// the home directory's `.claude`.
+    fn claude_config(&self) -> Option<PathBuf> {
+        let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+        set.map(PathBuf::from)
+    }
+
     /// Extra environment for processes started for a provider.
     fn env(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -119,6 +139,12 @@ impl Default for SystemRunner {
     }
 }
 
+/// Whether a help text has `flag` as a word of its own.
+fn lists_flag(help: &str, flag: &str) -> bool {
+    help.split(|ch: char| !(ch.is_alphanumeric() || ch == '-' || ch == '_'))
+        .any(|word| word == flag)
+}
+
 fn first_non_empty_line(output: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(output);
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
@@ -135,7 +161,8 @@ impl CommandRunner for SystemRunner {
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
         let mut command = self.command(program, args);
         command.stdout(Stdio::piped());
-        let output = tokio::time::timeout(TIMEOUT, command.output())
+        let child = crate::process::spawn(&mut command).ok()?;
+        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
             .ok()?
             .ok()?;
@@ -148,7 +175,8 @@ impl CommandRunner for SystemRunner {
     async fn exit_code(&self, program: &Path, args: &[String]) -> Option<i32> {
         let mut command = self.command(program, args);
         command.stdout(Stdio::null());
-        let status = tokio::time::timeout(TIMEOUT, command.status())
+        let mut child = crate::process::spawn(&mut command).ok()?;
+        let status = tokio::time::timeout(TIMEOUT, child.wait())
             .await
             .ok()?
             .ok()?;
@@ -165,7 +193,7 @@ impl CommandRunner for SystemRunner {
         let mut command = self.command(program, args);
         command.current_dir(cwd).stdout(Stdio::piped());
         // Dropped, and with that killed, when the time is up.
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::process::spawn(&mut command).ok()?;
         let stdout = child.stdout.take()?;
         let finished = async {
             let mut output = Vec::new();
@@ -196,7 +224,7 @@ impl CommandRunner for SystemRunner {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        let mut child = command.spawn().ok()?;
+        let mut child = crate::process::spawn(&mut command).ok()?;
         let mut stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let answered = async {
@@ -235,6 +263,45 @@ impl CommandRunner for SystemRunner {
         answer
     }
 
+    fn knows_flag(&self, program: &Path, flag: &str) -> bool {
+        let started = std::process::Command::new(program)
+            .arg("--help")
+            .env("PATH", &self.search_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(mut child) = started else {
+            return false;
+        };
+        // Some print their help as an error (`agy` 1.6.7), so both are read.
+        let (said, help) = std::sync::mpsc::channel();
+        let stdout = child.stdout.take().map(|out| Box::new(out) as _);
+        let stderr = child.stderr.take().map(|err| Box::new(err) as _);
+        let outputs: [Option<Box<dyn Read + Send>>; 2] = [stdout, stderr];
+        for output in outputs.into_iter().flatten() {
+            let said = said.clone();
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                let _ = output.take(MAX_HELP_BYTES).read_to_end(&mut text);
+                let _ = said.send(text);
+            });
+        }
+        drop(said);
+        let deadline = Instant::now() + HELP_TIMEOUT;
+        let mut known = false;
+        while !known {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(text) = help.recv_timeout(left) else {
+                break;
+            };
+            known = lists_flag(&String::from_utf8_lossy(&text), flag);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        known
+    }
+
     fn env(&self) -> Vec<(String, String)> {
         match self.search_path.to_str() {
             Some(path) => vec![("PATH".to_string(), path.to_string())],
@@ -259,6 +326,40 @@ mod tests {
             first_non_empty_line(long.as_bytes()).unwrap().len(),
             MAX_VERSION_CHARS
         );
+    }
+
+    #[test]
+    fn a_flag_is_looked_for_as_a_word_of_its_own() {
+        let help = "  --standalone     Run alone\n  --no-daemon-x, -c=<X>  Other\n";
+        assert!(lists_flag(help, "--standalone"));
+        assert!(!lists_flag(help, "--no-daemon"));
+        assert!(!lists_flag("", "--standalone"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_is_asked_for_its_help_and_one_that_cannot_answer_has_no_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = SystemRunner::new();
+        // One prints its help as output, the other as an error.
+        for (name, stream) in [("out", "1"), ("err", "2")] {
+            let program = tmp.path().join(name);
+            let script =
+                format!("#!/bin/sh\n[ \"$1\" = --help ] && echo '  --own  Alone' >&{stream}\n");
+            // Written by a shell, not by this process: a program another test
+            // starts meanwhile holds a copy of every file open here, and Linux
+            // does not run a file that is open for writing.
+            let wrote = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"printf '%s' "$2" > "$1" && chmod +x "$1""#, "sh"])
+                .arg(&program)
+                .arg(&script)
+                .status()
+                .unwrap();
+            assert!(wrote.success());
+            assert!(runner.knows_flag(&program, "--own"), "{name}");
+            assert!(!runner.knows_flag(&program, "--other"), "{name}");
+        }
+        assert!(!runner.knows_flag(&tmp.path().join("gone"), "--own"));
     }
 
     fn sh(script: &str) -> Vec<String> {

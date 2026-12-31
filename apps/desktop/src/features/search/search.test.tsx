@@ -205,7 +205,9 @@ describe("search in files", () => {
     })) as HTMLInputElement;
     expect(input.value).toBe("%");
 
-    await user.type(input, "greet");
+    // At once: between keys, a busy machine may pause for longer than the
+    // search waits for the typing to stop. That wait has tests of its own.
+    await user.paste("greet");
     const list = screen.getByRole("listbox");
     const rows = await within(list).findAllByRole("option");
     expect(rows.map((row) => row.textContent)).toEqual([
