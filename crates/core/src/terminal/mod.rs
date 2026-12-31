@@ -28,6 +28,8 @@
 //! through [`Spawner::respawn`].
 
 mod activity;
+#[cfg(unix)]
+mod family;
 mod modes;
 mod scrollback;
 #[cfg(unix)]
@@ -365,8 +367,37 @@ impl Service {
     /// Writes what is pending and then stops saving for good. Call it before
     /// the daemon goes away: its processes are killed then, and that must not
     /// be remembered as their having ended, or nothing would be restored.
+    ///
+    /// Then ends every command that runs and all it started, which takes at
+    /// most twice `KILL_GRACE`. The system only hangs up on the command itself
+    /// when the daemon goes: what an agent runs in a process group of its own
+    /// would go on without it.
     pub fn shutdown(&self) {
         self.store.freeze();
+        #[cfg(unix)]
+        self.end_commands();
+    }
+
+    #[cfg(unix)]
+    fn end_commands(&self) {
+        let (commands, leaders): (Vec<i32>, Vec<_>) = lock(&self.terminals)
+            .values()
+            .filter(|terminal| !terminal.shared.shell)
+            .filter(|terminal| lock(&terminal.shared.state).exit.is_none())
+            .filter_map(|terminal| terminal.process.as_ref()?.pid)
+            // One that ended just now has an id that can be another's.
+            .filter_map(|pid| Some((pid, family::member(pid)?)))
+            .unzip();
+        let started: Vec<_> = commands
+            .iter()
+            .flat_map(|pid| family::descendants(*pid))
+            .collect();
+        for group in &commands {
+            signal::send_to_group(*group, signal::Signal::HangUp);
+        }
+        family::wait_until_gone(&leaders, std::time::Instant::now() + KILL_GRACE);
+        family::kill(&leaders);
+        end_family(&started);
     }
 
     /// Starts a terminal and publishes `terminal` / `created`.
@@ -1204,7 +1235,7 @@ fn wait_for_exit(
             // Asked to kill, or the terminal was dropped (the service went
             // away).
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                end_process(child.as_mut());
+                end_process(child.as_mut(), shared.shell);
                 break None;
             }
         }
@@ -1238,27 +1269,51 @@ fn wait_for_exit(
 /// started with plus its children. Signalling only the process would leave a
 /// child that ignores the hang-up running with nobody watching it.
 ///
-/// If the process itself ends on the hang-up, the group is not force-killed:
-/// a child that chose to ignore hang-ups (`nohup`) is left alone, as it would
-/// be when any other terminal closes.
-fn end_process(child: &mut (dyn Child + Send + Sync)) {
+/// If the user's own shell ends on the hang-up, the group is not
+/// force-killed: a child that chose to ignore hang-ups (`nohup`) is left
+/// alone, as it would be when any other terminal closes.
+///
+/// Of a command (an agent) nothing is left: whatever it started that is still
+/// its descendant ends too, also in a process group of its own, which is how
+/// Codex runs each shell command.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn end_process(child: &mut (dyn Child + Send + Sync), shell: bool) {
     #[cfg(unix)]
     if let Some(group) = child.process_id().and_then(|pid| i32::try_from(pid).ok()) {
+        // Asked for before the process goes: its children are nobody's then.
+        let mut started = match shell {
+            true => Vec::new(),
+            false => family::descendants(group),
+        };
         signal::send_to_group(group, signal::Signal::HangUp);
         let deadline = std::time::Instant::now() + KILL_GRACE;
         while std::time::Instant::now() < deadline {
             if !matches!(child.try_wait(), Ok(None)) {
+                end_family(&started);
                 return;
             }
             std::thread::sleep(EXIT_POLL);
         }
+        if !shell {
+            started.extend(family::descendants(group));
+        }
         // Not reaped yet, so the id still names this group and nothing else.
         signal::send_to_group(group, signal::Signal::Kill);
         let _ = child.wait();
+        family::kill(&started);
         return;
     }
     // Elsewhere, or without a process id: the pty layer's own kill, which
     // reaches the process only.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Ends what a command that is gone had started: a hang-up, then a forced
+/// kill of what is still there after `KILL_GRACE`.
+#[cfg(unix)]
+fn end_family(started: &[family::Member]) {
+    family::hang_up(started);
+    family::wait_until_gone(started, std::time::Instant::now() + KILL_GRACE);
+    family::kill(started);
 }
