@@ -29,7 +29,15 @@ vi.mock("./CodeEditor", () => ({
 }));
 
 // The real stream opens a WebSocket; tests never touch the network.
-vi.mock("../../lib/events", () => ({ subscribe: () => () => {} }));
+const handlers = new Map<string, Set<() => void>>();
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: () => void, topic: string) => {
+    const set = handlers.get(topic) ?? new Set();
+    handlers.set(topic, set);
+    set.add(handler);
+    return () => set.delete(handler);
+  },
+}));
 
 interface Call {
   method: string;
@@ -406,6 +414,32 @@ describe("the editor's commands", () => {
     const ids = listCommands().map((command) => command.id);
     expect(ids).not.toContain("editor.newFile");
     expect(ids).not.toContain("editor.goToFile");
+  });
+
+  it.each(["worktrees", "connection"])(
+    "check that the files' worktrees are still there on a %s event",
+    async (topic) => {
+      render(<EditorBackground />);
+      await useEditor.getState().open("/repo", "a.txt");
+      await useEditor.getState().open("/repo", "b.txt");
+      act(() => useEditor.getState().edit(A, "mine"));
+      routes["GET /api/fs/tree"] = () => ({
+        status: 404,
+        json: { code: "not_found", message: "/repo does not exist" },
+      });
+      await act(async () => {
+        for (const handler of handlers.get(topic) ?? []) handler();
+      });
+      await waitFor(() => expect(doc(B)).toBeUndefined());
+      expect(doc(A)).toMatchObject({ gone: "worktree", content: "mine" });
+    },
+  );
+
+  it("save an untitled tab by asking where to", async () => {
+    render(<EditorBackground />);
+    await run("editor.newFile");
+    await run("editor.save");
+    expect(useUntitled.getState().asking).toBe(front()?.id);
   });
 
   it("close the clean files and keep the edited ones when the app moves to another daemon", async () => {

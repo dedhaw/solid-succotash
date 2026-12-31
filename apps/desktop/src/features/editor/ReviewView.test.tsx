@@ -609,6 +609,53 @@ describe("the review tab", () => {
     }
   });
 
+  it.each([
+    [1, "connection", "open", {}],
+    [1, "worktrees", "changed", {}],
+    [1, "terminal", "exited", {}],
+    [1, "agents", "finished", { worktree: `${WT}/` }],
+    [0, "agents", "finished", { worktree: "/code/other" }],
+    [0, "agent_chat", "session", { worktree: "/code/other" }],
+    [0, "terminal", "created", null],
+  ])("asks %d more time(s) after %s %s %o", async (more, topic, kind, payload) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await review();
+      const asked = listCalls().length;
+      // They come in bursts; one ask answers them all.
+      emit(topic, kind, payload);
+      emit(topic, kind, payload);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(listCalls()).toHaveLength(asked + more);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not take an answer without a list of files for an empty one", async () => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ ok: true }));
+    render(<View at={reviewTab()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The daemon did not list the changes.",
+    );
+    expect(screen.queryByText(/No uncommitted changes/)).toBeNull();
+  });
+
+  it("shows the newest diff when an older answer comes last", async () => {
+    let release: (json: unknown) => void = () => {};
+    diffs["src/b.ts"] = () => new Promise((resolve) => (release = resolve));
+    await review();
+    await waitFor(() => expect(diffCalls("src/b.ts")).toHaveLength(1));
+
+    files = [file("src/a.ts"), file("src/b.ts", { added: 9 })];
+    diffs["src/b.ts"] = answer("src/b.ts", "@@ -1 +1 @@\n-was\n+newer\n");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await section("src/b.ts").findByText("newer")).toBeInTheDocument();
+    await act(async () => release(answer("src/b.ts", "@@ -1 +1 @@\n-was\n+older\n")));
+    expect(section("src/b.ts").getByText("newer")).toBeInTheDocument();
+    expect(section("src/b.ts").queryByText("older")).toBeNull();
+  });
+
   it("asks for nothing while its tab is hidden", async () => {
     const at = reviewTab();
     render(<View at={at} visible={false} />);
