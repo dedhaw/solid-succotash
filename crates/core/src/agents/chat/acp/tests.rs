@@ -962,3 +962,130 @@ fn no_line_makes_it_panic() {
         codec.decode_cut(line);
     }
 }
+
+#[test]
+fn its_steps_are_shown_as_the_plans_of_the_others() {
+    let (mut codec, _) = working();
+    let step = |title: &str, status: &str| json!({ "title": title, "status": status });
+    let input = json!({ "steps": [step("Write the test", "done"), step("Ask", "skipped"),
+        step("Fix it", "in_progress"), step("Clean up", "pending")] });
+    let steps = |status: &str| {
+        json!({ "toolCallId": "s", "name": "update_steps", "kind": "other", "status": status,
+            "title": "Run update_steps", "rawInput": input })
+    };
+    let mut begins = steps("in_progress");
+    begins["sessionUpdate"] = json!("tool_call");
+    let updates = codec.decode(&news(begins));
+    let Update::Tool { call, .. } = &updates[0] else {
+        panic!("{updates:?}")
+    };
+    assert_eq!(call.tool, "Plan");
+    assert_eq!(call.summary.as_deref(), Some("1 of 4 done: Fix it"));
+    let updates = codec.decode(&over(steps("in_progress"), "completed", json!({})));
+    let Update::ToolEnd { output, .. } = &updates[0] else {
+        panic!("{updates:?}")
+    };
+    assert_eq!(
+        output.as_deref(),
+        Some("[x] Write the test\n[-] Skipped: Ask\n[>] Fix it\n[ ] Clean up")
+    );
+}
+
+#[test]
+fn it_says_which_slash_commands_it_has() {
+    let (mut codec, _) = working();
+    let updates = codec.decode(&news(json!({
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [{ "name": "compact", "description": "Compact\nnow" }],
+    })));
+    let [Update::Commands(list)] = &updates[..] else {
+        panic!("{updates:?}")
+    };
+    assert_eq!(
+        (&*list[0].name, &*list[0].description),
+        ("compact", "Compact now")
+    );
+}
+
+#[test]
+fn a_compacted_conversation_is_said() {
+    let said = |updates: &[Update]| {
+        let notice = |update: &Update| matches!(update, Update::Notice { text, .. } if text.contains("compacted"));
+        updates.iter().any(notice)
+    };
+    let ends = |id: u64, why: &str| reply(id, json!({ "stopReason": why }));
+    let (mut codec, id) = working();
+    assert!(!said(&codec.decode(&ends(id, "end_turn"))));
+    for (text, why, expected) in [
+        ("/compact", "end_turn", true),
+        ("/compact keep the names", "end_turn", true),
+        ("/compactor", "end_turn", false),
+        ("/compact", "refusal", false),
+        ("/compact", "something_new", false),
+        ("Go on", "end_turn", false),
+    ] {
+        let id = sent(&codec.user_message(text))["id"].as_u64().unwrap();
+        assert_eq!(
+            said(&codec.decode(&ends(id, why))),
+            expected,
+            "{text} {why}"
+        );
+    }
+    // One that failed ends as well, after a text that says so.
+    let id = sent(&codec.user_message("/compact"))["id"]
+        .as_u64()
+        .unwrap();
+    let failed = json!({ "sessionUpdate": "agent_message_chunk", "messageId": "e",
+        "content": { "type": "text", "text": "\n⚠ agent executor error: Error 400" } });
+    codec.decode(&news(failed));
+    assert!(!said(&codec.decode(&ends(id, "end_turn"))));
+    // Stopped just before its end.
+    let id = sent(&codec.user_message("/compact"))["id"]
+        .as_u64()
+        .unwrap();
+    codec.interrupt();
+    assert!(!said(&codec.decode(&ends(id, "end_turn"))));
+}
+
+#[test]
+fn an_error_that_comes_as_a_text_fails_the_turn() {
+    // Recorded from 1.6.7, as is what follows a text of the model's.
+    let error = "\n⚠ agent executor error: generating and executing: Error 429, Message: no, Status: RESOURCE_EXHAUSTED, Details: []\n";
+    let text = |text: &str, step: &str| {
+        news(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": step,
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    let used = news(json!({ "sessionUpdate": "usage_update", "used": 1207, "size": 1_048_576 }));
+    let ends = |id: u64| reply(id, json!({ "stopReason": "end_turn" }));
+    let shows = |updates: &[Update]| {
+        let is = |update: &Update| matches!(update, Update::TextDelta { text, .. } if text.contains("executor"));
+        updates.iter().any(is)
+    };
+
+    let (mut codec, id) = working();
+    codec.decode(&text("I will do that. ", "step-1"));
+    codec.decode(&used);
+    // Not shown twice.
+    assert!(!shows(&codec.decode(&text(error, "step-3"))));
+    let updates = codec.decode(&ends(id));
+    assert!(!shows(&updates));
+    let said =
+        "generating and executing: Error 429, Message: no, Status: RESOURCE_EXHAUSTED, Details: []";
+    assert_eq!(ended(&updates), Some((false, Some(said.to_string()))));
+
+    // The model writes the same words.
+    let id = sent(&codec.user_message("Say it"))["id"].as_u64().unwrap();
+    assert!(!shows(&codec.decode(&text(error, "step-1"))));
+    assert!(shows(&codec.decode(&used)));
+    assert_eq!(ended(&codec.decode(&ends(id))), Some((true, None)));
+
+    // Interrupted meanwhile: the person is told what agy said all the same.
+    let id = sent(&codec.user_message("Again"))["id"].as_u64().unwrap();
+    codec.decode(&text(error, "step-1"));
+    codec.interrupt();
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "cancelled" })));
+    assert!(shows(&updates));
+    assert_eq!(ended(&updates), Some((false, None)));
+}
