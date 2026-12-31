@@ -142,8 +142,7 @@ whose sign-in state is `unknown` has.
   worktree's settings apply, and keeps each model's id, name and description.
 - `models` is empty when nothing lists the provider's models (Gemini CLI, a
   provider of yours without `models_args` or `models`), when the provider
-  cannot be started with a model (no model flag: opencode, a provider of yours
-  without `model_flag`), and when the listing failed. A failure is never an
+  cannot be started with a model (one of yours without `model_flag`), and when the listing failed. A failure is never an
   error for the whole call: it is logged with the provider's id, and the entry
   is there with no models.
 - Each listing may take 10 seconds and print 4 MiB; at most 500 models are
@@ -161,8 +160,8 @@ A `model` in a request (`POST /sessions`, `POST /chats`,
 - is trimmed; an empty one, null and a missing one all mean "no model": the
   CLI's own default.
 - is `400 invalid` when it is over 200 characters, contains a NUL, or starts
-  with `-` (it would be read as an option), and when the provider has no model
-  flag.
+  with `-` (it would be read as an option), and when the provider has no way
+  to be started with a model.
 - is **not** checked against the list: a list can be stale, and the CLI
   refuses what it does not know. What each CLI does when started with a
   model it does not know was not tried; a live Claude Code chat refuses the
@@ -176,7 +175,8 @@ When the daemon starts, before it answers its first request:
   (same `terminal_id`, so its tab reattaches and shows the old output above
   the new), with the provider's *resume arguments*: `args` followed by
   `resume_args` (see the provider table), and then the model flag and the
-  session's `model` if it has one (`codex resume --last --model gpt-6-luna`).
+  session's `model` if it has one (`codex --no-daemon resume --last --model
+  gpt-6-luna`).
   Its `id`, `title`, `started_at_ms`, `spawned` and `model` are unchanged and
   it is `running`.
 - **The original prompt is never passed again**: that would make the agent do
@@ -1685,12 +1685,23 @@ handling are shared and need no change.
 | id | Session | With a prompt | After a restart | Sign in | Sign out | Status check | Chat |
 |---|---|---|---|---|---|---|---|
 | `claude` | `claude` | `claude -- <prompt>` | `claude --continue` | `claude auth login` | `claude auth logout` | `claude auth status` | yes |
-| `codex` | `codex` | `codex -- <prompt>` | `codex resume --last` | `codex login` | `codex logout` | `codex login status` | no |
+| `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | no |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
-| `opencode` | `opencode` | `opencode --prompt <prompt>` | `opencode --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
-| `agy` | `agy` | `agy --prompt-interactive <prompt>` | `agy --continue` | `agy login` | `agy logout` | `agy login --status` | no |
+| `opencode` | `opencode --standalone` | `opencode --standalone --prompt <prompt>` | `opencode --standalone --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
+| `agy` | `agy --no-server` | `agy --no-server --prompt-interactive <prompt>` | `agy --no-server --continue` | `agy login` | `agy logout` | `agy login --status` | no |
 
 The prompt is always passed as one argument, never through a shell.
+
+**Each session does its own work.** Codex, opencode and Antigravity can leave
+the work to a background server that all their windows share. The process in
+our terminal is then only a screen: after Stop, or after the app was quit, the
+agent would work on with nobody watching. `--no-daemon`, `--standalone` and
+`--no-server` keep the work in the session's own processes. Older versions do
+not know these flags, so each is passed only when the CLI's `--help` lists it
+(asked at each start; once per provider when the daemon starts). Seen with
+opencode 2.5.1 and, on a private app server, Codex 0.179: without the flag a
+`sleep 40 && touch file` went on after Stop and made its file; with it nothing
+was left running. The conversations are the same ones either way.
 
 Models:
 
@@ -1699,7 +1710,7 @@ Models:
 | `claude` | `claude -p --input-format stream-json --output-format stream-json --verbose`, sent one `initialize` control request on its standard input | `models[]` of the answer: `value` (the id), `displayName`, `description`, `resolvedModel` | `--model` |
 | `codex` | `codex debug models` | JSON `models[]` with `visibility: "list"`: `slug` (the id), `display_name`, `description` | `--model` |
 | `gemini` | nothing known | | `--model` |
-| `opencode` | `opencode models` (one `provider/model` per line) | not asked: see below | none |
+| `opencode` | `opencode models` (one `provider/model` per line) | the line, as the id | none: `OPENCODE_CONFIG_CONTENT`, see below |
 | `agy` | `agy models` | `id<TAB>name` per line | `--model` |
 
 - Claude Code is started as for a chat but sent no message, so nothing is
@@ -1711,17 +1722,19 @@ Models:
 - A line without a tab among lines with tabs is not a model ("Fetching
   available models...", which `agy` prints on its error output anyway). A
   line with blanks in what would be its id never is.
-- **opencode has no model flag**, so `GET /models` lists it with no models
-  and a model in a request for it is `400 invalid`. opencode 2.5.1's
-  interactive session does not take one: `opencode --model <id>` prints the
-  help and exits 1 (seen). `opencode run` and `opencode mini` have `--model`,
-  but those are another interface. Its 15 models were listed by
-  `opencode models`; the registry keeps that command for the day the session
-  takes a flag.
+- **opencode gets its model in its environment.** Its interactive session has
+  no flag for one (2.5.1: `opencode --model <id>` prints the help and exits
+  1; `opencode run` and `opencode mini` have it, but those are another
+  interface). It reads settings from `OPENCODE_CONFIG_CONTENT`, over those in
+  its files, so the session gets `{"model":"<id>"}` there. Settings the
+  daemon's own environment has in that variable are kept. It works because of
+  `--standalone`: the shared background server has an environment of its own.
+  A version without that flag can ignore the choice.
+  Checked with 2.5.1: a session started this way answered with that model.
 - Checked by running a daemon on this machine with Claude Code 2.1.352, Codex
   0.179, opencode 2.5.1 and Antigravity 1.6.6 installed and Gemini CLI not:
   `GET /models` answered Claude Code (14 models, default "Opus 5.5"), Codex
-  (2), opencode (none) and Antigravity (23), no entry for Gemini CLI, in
+  (2), opencode (15) and Antigravity (23), no entry for Gemini CLI, in
   under 3 seconds; again from the kept lists in 0.2 seconds.
 - `--model` was read from the `--help` of `claude`, `codex` (also under
   `codex resume`) and `agy`. No session was started with one against a real

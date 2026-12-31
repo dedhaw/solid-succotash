@@ -1,7 +1,7 @@
 //! Fakes for tests of this service, here and in the daemon's route tests.
 //! With them a test never runs a real agent CLI or touches a real login.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
@@ -27,6 +27,8 @@ pub struct FakeRunner {
     /// program name -> what a command of it that is read prints.
     printed: StdMutex<HashMap<String, String>>,
     calls: StdMutex<Vec<String>>,
+    /// Programs too old to know any flag that is asked about.
+    old: HashSet<String>,
     /// Where each command whose output is read was run, in order.
     directories: StdMutex<Vec<PathBuf>>,
 }
@@ -39,6 +41,12 @@ impl FakeRunner {
             .lock()
             .unwrap()
             .insert(program.to_string(), (version.map(str::to_string), status));
+        self
+    }
+
+    /// Makes `program` an old version, whose help lists no new flag.
+    pub fn old(mut self, program: &str) -> Self {
+        self.old.insert(program.to_string());
         self
     }
 
@@ -137,6 +145,10 @@ impl CommandRunner for FakeRunner {
             .unwrap()
             .contains_key(program)
             .then(|| PathBuf::from("/fake/bin").join(program))
+    }
+
+    fn knows_flag(&self, program: &Path, _flag: &str) -> bool {
+        !self.old.contains(self.name(program))
     }
 
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
