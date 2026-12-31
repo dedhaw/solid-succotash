@@ -162,12 +162,7 @@ function Shell() {
         ) : null}
       </div>
       <Sidebar open={sidebarShown} drawer={drawer} />
-      <EnvTray
-        shown={trayShown}
-        available={tray.place === "over" && !welcome}
-        menu={tray.place === "menu"}
-        onToggle={tray.toggle}
-      />
+      <EnvTray shown={trayShown} menu={tray.place === "menu"} onToggle={tray.toggle} />
 
       <DrawerScrim />
       <SettingsView />

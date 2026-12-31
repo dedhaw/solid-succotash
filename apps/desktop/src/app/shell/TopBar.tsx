@@ -1,6 +1,6 @@
 /**
- * The 40px top bar: the frame, the sidebar toggle, the daemon status and, in
- * a split layout, the Environment button. The rest is the top bar feature's
+ * The 40px top bar: the frame, the sidebar toggle, the daemon status and the
+ * Environment button. The rest is the top bar feature's
  * (features/topbar): the repository switcher in the centre, the bell on the
  * right.
  */
@@ -33,19 +33,23 @@ function Status() {
 }
 
 /**
- * Split panes take the whole stage, so the Environment tray has no place
- * beside them: this button drops it down as a menu (EnvTray.tsx), under the
- * bar's right end. A single pane has the tray itself and no button.
+ * Opens and closes the Environment tray (EnvTray.tsx). Over a single pane it
+ * pushes the tray away and brings it back. Split panes take the whole stage,
+ * so there it drops the tray down as a menu under the bar's right end. A
+ * layout with no tray, and the welcome screen, have no button.
  */
 function EnvironmentButton() {
   const tray = useTray();
-  if (tray.place !== "menu") return null;
+  const hasRepo = useWorkspace((state) => state.repo !== null);
+  const dismissed = useShell((state) => state.welcomeDismissed);
+  // The welcome screen covers the stage: there is no tray to open.
+  if (tray.place === null || (!hasRepo && !dismissed)) return null;
   return (
     <button
       type="button"
       id={ENV_MENU_BUTTON}
       className="tb-env"
-      aria-haspopup="true"
+      aria-haspopup={tray.place === "menu" ? "true" : undefined}
       aria-expanded={tray.open}
       aria-controls="env-tray"
       title={`${tray.open ? "Hide" : "Show"} environment (${formatShortcut("Mod+Alt+B")})`}

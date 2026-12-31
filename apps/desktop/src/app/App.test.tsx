@@ -213,17 +213,22 @@ describe("App shell", () => {
     expect(useWorkspace.getState().trayTab).toBe("changes");
   });
 
-  it("pushes the Environment tray away with its arrow tab, and brings it back", async () => {
+  it("pushes the Environment tray away with the top bar's button, and brings it back", async () => {
     windowWidth(true);
     const { container } = render(<App />);
     await screen.findByRole("button", { name: "Switch repository" });
     const shell = container.querySelector(".shell");
-    await userEvent.click(screen.getByRole("button", { name: "Hide environment" }));
+    const button = screen.getByRole("button", { name: "Environment" });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    // The arrow tab at the window's edge is gone.
+    expect(screen.queryByRole("button", { name: /(Show|Hide) environment/ })).toBeNull();
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "false");
     expect(shell).toHaveAttribute("data-tray", "hidden");
     expect(useWorkspace.getState().trayOpen).toBe(false);
     expect(screen.queryByRole("complementary", { name: "Environment" })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Show environment" }));
+    await userEvent.click(button);
     expect(shell).toHaveAttribute("data-tray", "shown");
     // Open is what a window this wide does anyway: the choice is dropped.
     expect(useWorkspace.getState().trayOpen).toBeNull();
@@ -245,12 +250,15 @@ describe("App shell", () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: /^feat\/login/ });
     const shell = container.querySelector(".shell");
-    // A single pane has the tray itself: no button in the top bar.
-    expect(screen.queryByRole("button", { name: "Environment" })).not.toBeInTheDocument();
+    // A single pane has the tray over it, open: the button says so.
+    expect(screen.getByRole("button", { name: "Environment" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
     await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(2));
 
-    // Split: the panes take the stage, the arrow tab is gone, the menu is closed.
+    // Split: the panes take the stage and the menu is closed.
     const button = screen.getByRole("button", { name: "Environment" });
     expect(button).toHaveAttribute("aria-expanded", "false");
     expect(shell).toHaveAttribute("data-tray", "hidden");
@@ -276,11 +284,10 @@ describe("App shell", () => {
     await userEvent.click(button);
     expect(shell).toHaveAttribute("data-tray", "hidden");
 
-    // Back to one pane with the menu open: the button goes, and the menu with it.
+    // Back to one pane with the menu open: the menu goes, the tray is over the pane again.
     await userEvent.click(button);
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
     await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(1));
-    expect(screen.queryByRole("button", { name: "Environment" })).not.toBeInTheDocument();
     expect(useWorkspace.getState().trayMenuOpen).toBe(false);
     expect(shell).toHaveAttribute("data-tray", "shown");
   });
@@ -291,8 +298,8 @@ describe("App shell", () => {
     await screen.findByRole("button", { name: "Switch repository" });
     const shell = container.querySelector(".shell");
     expect(shell).toHaveAttribute("data-tray", "hidden");
-    // The arrow tab is there, and opens it over the small window all the same.
-    await userEvent.click(screen.getByRole("button", { name: "Show environment" }));
+    // The top bar's button opens it over the small window all the same.
+    await userEvent.click(screen.getByRole("button", { name: "Environment" }));
     expect(shell).toHaveAttribute("data-tray", "shown");
     expect(useWorkspace.getState().trayOpen).toBe(true);
   });
