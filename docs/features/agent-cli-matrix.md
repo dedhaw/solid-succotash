@@ -45,7 +45,26 @@ written; works with that pull request. **no**: broken or missing in the app.
 | Process killed from outside | yes, can go on; ending the command it ran is fixed by #309 | session says failed; notification not tested | announced since #293 | announced since #293 | announced since #293 |
 | Quits cleanly by itself | not tested | yes | yes | yes | yes |
 
-Not looked at for any of them: how the sidebar shows these states. The daemon's
+### Codex as a chat
+
+With #383, #384, #385 and #390, Codex runs as a chat too. The column above is
+Codex in a terminal. The chat, with the real CLI:
+
+| | Codex, chat |
+|---|---|
+| Starts, streamed answer, tool calls | yes |
+| Model and effort | yes; the model was also switched in a session, and back to the default |
+| Asks, approve and deny | yes, for commands and for a change to two files; a reason for "no" arrives |
+| Interrupt, Stop | yes, and the command it ran is gone |
+| Comes back after a daemon restart | yes, it knew the conversation; a turn that was cut off went on |
+| Process killed from outside | yes, says so in the chat, and the command it ran is gone. Killed in the middle of a turn: only with a stand-in |
+| "Needs you" while it asks | yes, in the sidebar and the bell |
+| An MCP server's tool | asks; seen from the CLI only, not through a daemon |
+| Images, usage and limits, Codex's own questions | no: #389 |
+| Slash commands | no: Codex has them in its terminal screen only |
+| Message during a turn, when signed out, when not installed | not tested |
+
+Not looked at for any of the terminal agents: how the sidebar shows these states. The daemon's
 session status was right in every row above unless it says otherwise.
 
 [^agy]: Without credentials `agy login --status` exits 1. A signed out session
