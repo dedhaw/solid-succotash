@@ -222,6 +222,34 @@ describe("Worktrees panel", () => {
     expect(screen.getByRole("button", { name: "main" })).not.toHaveAttribute("aria-current");
   });
 
+  it("knows the active worktree by its path, give or take a trailing slash", async () => {
+    const OTHER: RepoWorktrees = {
+      repo: { id: "r2", path: "/code/site", name: "site" },
+      worktrees: [worktree({ repo: "r2", path: "/code/site", main: true })],
+      error: null,
+    };
+    daemon({ "GET /api/worktrees": { body: [OTHER, repo([MAIN, FEATURE])] } });
+    // As the shell may hold it; the daemon lists "/code/app-feature".
+    useShell.setState({ activeWorktree: "/code/app-feature/" });
+    render(<WorktreesPanel />);
+
+    // The row is marked,
+    const feature = await screen.findByRole("button", { name: "feature" });
+    expect(feature).toHaveAttribute("aria-current", "true");
+    expect(feature.closest(".wt-row")).toHaveClass("wt-active");
+    // there is no command to go where you are,
+    const switches = commandIds().filter((id) => id.startsWith("worktrees.switch."));
+    expect(switches).toEqual(["worktrees.switch./code/site", "worktrees.switch./code/app"]);
+    // a new worktree goes in its repository, not in the first one,
+    await run("worktrees.new");
+    expect(screen.getByRole("form", { name: "New worktree in app" })).toBeInTheDocument();
+    // and it is the one "Remove current worktree" means.
+    await run("worktrees.remove");
+    expect(
+      within(feature.closest("li") as HTMLElement).getByText(/^Remove worktree feature\?/),
+    ).toBeInTheDocument();
+  });
+
   it("does not offer a bare repository or a missing directory as a place to work", async () => {
     daemon({
       "GET /api/worktrees": {
@@ -952,15 +980,52 @@ describe("Worktrees panel", () => {
       ],
     });
 
+    /** The addresses other features were asked to show in a browser tab. */
+    function opened(): string[] {
+      const urls: string[] = [];
+      const listener = (event: Event) => urls.push((event as CustomEvent).detail.url);
+      window.addEventListener("workspace:open-url", listener);
+      listening.push(() => window.removeEventListener("workspace:open-url", listener));
+      return urls;
+    }
+    const listening: (() => void)[] = [];
+    afterEach(() => {
+      for (const stop of listening.splice(0)) stop();
+    });
+
+    it("shows the badge and no button for an address that is not a web page", async () => {
+      daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] },
+        "GET /api/worktrees/pulls": pulls({
+          "/code/app-feature": pull({ url: "javascript:alert(1)" }),
+        }),
+      });
+      const urls = opened();
+      useShell.setState({ settings: "worktrees" });
+      render(<WorktreesPanel />);
+
+      const badge = (await screen.findByText("#108")).closest(".wt-pr") as HTMLElement;
+      expect(badge.closest("button, a")).toBeNull();
+      expect(screen.queryByRole("button", { name: /pull request/i })).toBeNull();
+      // Still said, to the eye and to a screen reader.
+      expect(badge.parentElement).toHaveAttribute(
+        "title",
+        "Pull request #108 Add the feature — checks running",
+      );
+      expect(badge.parentElement).toHaveTextContent(
+        "Pull request #108 Add the feature — checks running",
+      );
+      await userEvent.click(badge);
+      expect(urls).toEqual([]);
+      expect(useShell.getState().settings).toBe("worktrees");
+    });
+
     it("shows a worktree's pull request as a button that opens it and closes the settings", async () => {
       const fake = daemon({
         "GET /api/worktrees": { body: [repo([MAIN, FEATURE, DETACHED])] },
         "GET /api/worktrees/pulls": pulls({ "/code/app-feature": pull() }),
       });
-      const urls: string[] = [];
-      window.addEventListener("workspace:open-url", (event) =>
-        urls.push((event as CustomEvent).detail.url),
-      );
+      const urls = opened();
       useShell.setState({ settings: "worktrees" });
       render(<WorktreesPanel />);
 
@@ -968,6 +1033,11 @@ describe("Worktrees panel", () => {
         name: "Open pull request #108 Add the feature — checks running",
       });
       expect(button).toHaveTextContent("#108");
+      // The tooltip says what the press does, as the label does.
+      expect(button).toHaveAttribute(
+        "title",
+        "Open pull request #108 Add the feature — checks running",
+      );
       expect(button.querySelector(".wt-pr")).toHaveAttribute("data-tone", "busy");
       expect(button.closest("li")).toContainElement(
         screen.getByRole("button", { name: "feature" }),

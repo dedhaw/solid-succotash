@@ -300,6 +300,14 @@
   background: none;
 }
 
+/* The same badge where its address cannot be opened: not a button. */
+.wt-pull-off {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 3px 5px;
+}
+
 .wt-pull:hover {
   background: var(--bg-active);
 }

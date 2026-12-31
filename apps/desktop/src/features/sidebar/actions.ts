@@ -3,7 +3,7 @@ import { confirm, toast } from "../../app/overlays";
 import { leaveWorktree, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { refreshWorktrees, worktreeListed } from "../../app/workspace/sync";
 import { DaemonError } from "../../lib/daemon";
-import { fileManagerName, revealInFileManager } from "../../lib/native";
+import { NativeUnavailableError, revealInFileManager } from "../../lib/native";
 import { useAgentData } from "../agents/agentData";
 import { adoptWorktree } from "../agents/chat";
 import { createWorktree, removeWorktree } from "../worktrees/api";
@@ -17,7 +17,13 @@ export async function revealWorkspace(workspace: Workspace): Promise<void> {
   try {
     await revealInFileManager(workspace.path);
   } catch (failure) {
-    toast(`Could not open ${fileManagerName()}: ${messageOf(failure)}`);
+    // Not being in the desktop app says all of it; anything else (the folder
+    // is gone, the file manager did not start) is about this folder.
+    toast(
+      failure instanceof NativeUnavailableError
+        ? failure.message
+        : `Could not show ${workspace.path}: ${messageOf(failure)}`,
+    );
   }
 }
 

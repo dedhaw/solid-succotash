@@ -25,7 +25,7 @@ import {
 import "./worktrees.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { PullBadge } from "./PullBadge";
-import { describePull, openPull, refreshPulls, usePull } from "./pulls";
+import { describePull, openPull, pullLink, refreshPulls, usePull } from "./pulls";
 
 /**
  * What a command asks one part of the panel to do, for the state that lives
@@ -275,11 +275,12 @@ function WorktreeRow({
           {label}
         </button>
         {flags.length > 0 ? <span className="wt-flags">{flags.join(", ")}</span> : null}
-        {pull ? (
+        {pull && pullLink(pull) !== null ? (
           <button
             type="button"
             className="wt-pull"
-            title={describePull(pull).words}
+            // Says what the press does, as the label does.
+            title={`Open pull request ${describePull(pull).words}`}
             aria-label={`Open pull request ${describePull(pull).words}`}
             onClick={() => {
               openPull(pull);
@@ -289,6 +290,12 @@ function WorktreeRow({
           >
             <PullBadge pull={pull} />
           </button>
+        ) : pull ? (
+          // An address no browser tab can show: the badge, and nothing to press.
+          <span className="wt-pull-off" title={`Pull request ${describePull(pull).words}`}>
+            <PullBadge pull={pull} />
+            <span className="sr-only">Pull request {describePull(pull).words}</span>
+          </span>
         ) : null}
         {worktree.dirty ? (
           <span className="wt-dirty" title="Uncommitted changes">
@@ -442,7 +449,7 @@ function RepoSection({
             <WorktreeRow
               key={worktree.path}
               worktree={worktree}
-              active={worktree.path === activeWorktree}
+              active={activeWorktree !== null && samePath(worktree.path, activeWorktree)}
               agents={agentsIn(running.agents, worktree.path)}
               terminals={terminalsIn(running.terminals, worktree.path)}
               ask={ask}
@@ -618,9 +625,11 @@ export function WorktreesPanel() {
   }, [daemonStatus, load, loadActivity]);
 
   useEffect(() => {
-    // Git is the source of truth and the daemon does not watch it: commits,
-    // edits and `git worktree add` in a terminal reach this list only by
-    // asking again. These are the moments something has probably changed.
+    // Git is the source of truth. The daemon announces a worktree that was
+    // added or removed, also with git in a terminal (`worktrees` events), but
+    // not what happens inside one: commits and edits (the dirty dot) reach
+    // this list only by asking again. These are the moments something has
+    // probably changed.
     const returned = () => {
       if (document.visibilityState === "hidden") return;
       if (useShell.getState().daemonStatus === "offline") return;
@@ -689,12 +698,14 @@ export function WorktreesPanel() {
     setAsk(next);
   };
 
+  // The shell may hold the path with a trailing slash the daemon's list lacks.
+  const isActive = (path: string) => activeWorktree !== null && samePath(path, activeWorktree);
   const entries = repos ?? [];
   const readable = entries.filter((entry) => entry.error === null);
   const activeEntry = entries.find((entry) =>
-    entry.worktrees.some((worktree) => worktree.path === activeWorktree),
+    entry.worktrees.some((worktree) => isActive(worktree.path)),
   );
-  const current = activeEntry?.worktrees.find((worktree) => worktree.path === activeWorktree);
+  const current = activeEntry?.worktrees.find((worktree) => isActive(worktree.path));
   // A new worktree goes where the user is working, else in the first repository.
   const newIn = activeEntry ?? readable[0];
 
@@ -746,7 +757,7 @@ export function WorktreesPanel() {
             title: `Switch to worktree: ${repo.name} / ${worktreeLabel(worktree)}`,
             group: "Worktrees",
             keywords: ["open", "go to", worktree.path],
-            enabled: worktree.path !== activeWorktree,
+            enabled: !isActive(worktree.path),
             run: () => useShell.getState().setActiveWorktree(worktree.path),
           }),
         ),

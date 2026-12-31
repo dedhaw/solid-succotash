@@ -27,6 +27,7 @@ import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
+import { subscribe } from "../../lib/events";
 import { canReveal, fileManagerName } from "../../lib/native";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
@@ -34,7 +35,7 @@ import { AgentName } from "../agents/tab";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
-import { usePull } from "../worktrees/pulls";
+import { pullLink, usePull } from "../worktrees/pulls";
 import { closeWorkspace, nameDraft, revealWorkspace } from "./actions";
 import { NewWorkspace } from "./NewWorkspace";
 import { PullAction, rowTitle, usePullCommands } from "./pull";
@@ -78,22 +79,34 @@ function useHarnessNames(needed: boolean): Record<string, string> {
   const [names, setNames] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!needed) return;
-    let current = true;
+    // Only the answer to the latest request counts; -1 once nobody listens.
+    let latest = 0;
     const load = () => {
+      const request = ++latest;
       fetchProviders()
         .then((providers) => {
-          if (!current) return;
+          if (request !== latest) return;
           setNames(Object.fromEntries(providers.map((provider) => [provider.id, provider.name])));
         })
         .catch(() => {
-          // No agents service: the provider's id is shown as it is.
+          // No agents service (yet): the provider's id is shown as it is.
         });
     };
     load();
-    const stop = onDaemonChange(load);
+    const stops = [
+      // Another daemon has its own providers: the names of the last one go.
+      onDaemonChange(() => {
+        setNames({});
+        load();
+      }),
+      // The first request may have failed while the daemon was starting.
+      subscribe((event) => {
+        if (event.kind === "open") load();
+      }, "connection"),
+    ];
     return () => {
-      current = false;
-      stop();
+      latest = -1;
+      for (const stop of stops) stop();
     };
   }, [needed]);
   return names;
@@ -142,7 +155,9 @@ function WorkspaceRow({
   const closable = !workspace.main;
   // The pull request of its branch, once the daemon has said.
   const pull = usePull(workspace.path);
-  const actions = Number(reveal) + Number(closable) + Number(pull !== undefined);
+  // Only an address a browser tab can show gets the button that opens it.
+  const openable = pull !== undefined && pullLink(pull) !== null;
+  const actions = Number(reveal) + Number(closable) + Number(openable);
   const acted = actions > 0;
   return (
     <Row
@@ -183,7 +198,7 @@ function WorkspaceRow({
       </button>
       {acted ? (
         <div className="sb-acts">
-          {pull ? <PullAction pull={pull} branch={workspace.branch} /> : null}
+          {pull && openable ? <PullAction pull={pull} branch={workspace.branch} /> : null}
           {reveal ? (
             <button
               type="button"

@@ -181,9 +181,11 @@ export const verbs = {
       const rows = Array.from(
         shell.querySelectorAll('nav[aria-label="Workspace"] section[aria-label="Workspaces"] li > button'),
       ).filter((row) => !row.closest('[inert], [aria-hidden="true"]'));
+      // The first line of a row's title is its path; more may follow (its pull request).
+      const pathOf = (row) => (row?.getAttribute("title") ?? "").split("\\n")[0];
       return {
-        stillListed: rows.some((row) => row.getAttribute("title") === ${JSON.stringify(gone)}),
-        selected: rows.find((row) => row.getAttribute("aria-current") === "true")?.getAttribute("title") ?? "",
+        stillListed: rows.some((row) => pathOf(row) === ${JSON.stringify(gone)}),
+        selected: pathOf(rows.find((row) => row.getAttribute("aria-current") === "true")),
       };
     }`;
     const found = await read<{ stillListed: boolean; selected: string }>(

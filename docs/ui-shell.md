@@ -454,28 +454,42 @@ staggered rise.
   (`PullBadge`, features/worktrees/PullBadge.tsx): a mark for the state and
   `#108`. `describePull` (features/worktrees/pulls.ts) decides what it says,
   the most pressing thing first: merged, closed, draft, then for an open one
-  conflicts, checks failing, merging (set to merge by itself), checks
+  conflicts, checks failing, auto-merge on (set to merge by itself), checks
   running, changes requested, checks passing or approved, else open. The mark
   is coloured by that (`data-tone`: `danger`, `busy` = `--pop`, `warn`, `ok`,
-  `merged` = `--info`, `muted`, `plain`); the number stays quiet. The row is a
-  button, so the badge is not one: the row's tooltip gains a line ("#108
-  Title — checks passing"), a screen reader hears ", pull request #108, checks
-  passing", and the hover actions gain **Open pull request #108** (first, on
-  main too), which shows the page in a browser tab as a link in an agent's
-  answer does (`openPull`). The palette has "Open pull request #108: Title"
-  (`workspace.openPull`) while the selected workspace has one. A draft shows
-  nothing. The Worktrees settings page draws the same badge as a button on
-  each worktree's row. Both read one shared store (`usePull(path)`,
-  `usePulls()`): one `GET /api/worktrees/pulls` for every reader, asked again
-  on `worktrees` events, `agents`/`finished`, `terminal`/`exited`,
-  `connection`/`open`, a daemon change, the window coming back, and every 60
-  seconds while the window shows and something reads; nothing is asked while
-  nothing reads. A failed request keeps the badges; another daemon drops them
-  at once. Where GitHub cannot be asked (`unavailable`) or the daemon is
-  older (404, then not asked again until the stream reopens) there is no
-  badge and no message. The Worktrees page's Refresh asks with `fresh=true`,
-  as do `agents`/`finished` and `terminal`/`exited` (whatever ended may have
-  just pushed or opened one).
+  `merged` = `--info`, `muted`, `plain`; auto-merge on is `busy` with the
+  ordinary open mark, the merge mark is for merged alone); the number is
+  `--text-muted`. The row is a button, so the badge is not one, and it is
+  for the eye only (`aria-hidden`): the row's tooltip gains a line ("Pull
+  request #108 Title — checks passing"), which is also the row's description,
+  the one place a screen reader hears of it (the row's name stays branch and
+  status). The hover actions gain **Open pull request #108** (first, on main
+  too), which shows the page in a browser tab as a link in an agent's answer
+  does (`openPull`). The palette has "Open pull request #108: Title"
+  (`workspace.openPull`; the title is cut at 80 characters, and left out with
+  its colon when empty) while the selected workspace has one. Only an
+  `https:` or `http:` address is opened (`pullLink`, any host): with another
+  the badge shows, and there is no hover action, no command and, on the
+  Worktrees page, no button. A draft shows nothing. The Worktrees settings
+  page draws the same badge as a button on each worktree's row ("Open pull
+  request #108 Title — checks passing", label and tooltip). Both read one
+  shared store (`usePull(path)`, `usePulls()`): one `GET /api/worktrees/pulls`
+  for every reader, asked again on `worktrees` events, `connection`/`open`, a
+  daemon change, the window coming back, and every 60 seconds while the
+  window shows and something reads; nothing is asked while nothing reads.
+  `agents`/`finished` and `terminal`/`exited` ask with `fresh=true` (whatever
+  ended may have just pushed or opened one), as the Worktrees page's Refresh
+  does: the first such event starts a 2 second wait (`PULLS_SETTLE_MS`) and
+  every other one in that time shares its one request; in a hidden window
+  they ask nothing, and the window coming back then asks with `fresh=true`.
+  A failed request keeps the badges, as does an entry that is not a pull
+  request (no number, title or address: left out); another daemon drops them
+  at once, and an answer from the daemon the window has left is not shown.
+  Where GitHub cannot be asked (`unavailable`) or the daemon is older (its
+  own 404, `code: "not_found"`; then not asked again until the stream
+  reopens, the daemon is switched, Refresh is pressed or ten minutes have
+  passed) there is no badge and no message. Any other 404 (a relay's or a
+  proxy's page) is a failed request like the rest.
 - **Agents**, **Terminals**, **Browsers**: one row per open pane tab of that
   kind (click: `activateTab`; `+`: `newAgentTab()` for an agent,
   `newTerminalTab()` for a terminal, `openTab("browser", { fresh: true })` for

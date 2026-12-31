@@ -22,21 +22,21 @@ export function PullIconMark({ pull, size = 11 }: { pull: PullRequest; size?: nu
 }
 
 /**
- * "#108" with its mark. Not interactive, so it can sit inside a button; what
- * it says is also there for a screen reader (", pull request #108, checks
- * passing").
+ * "#108" with its mark. Not interactive, so it can sit inside a button, and
+ * for the eye only: it would lengthen the name of whatever holds it. The
+ * holder says it in words where a screen reader finds them (the sidebar row
+ * in its description, the Worktrees page in its button's label).
  */
 export function PullBadge({ pull, className }: { pull: PullRequest; className?: string }) {
-  const { tone, label, status } = describePull(pull);
+  const { tone, label } = describePull(pull);
   return (
-    <span className={className ? `wt-pr ${className}` : "wt-pr"} data-tone={tone}>
+    <span
+      className={className ? `wt-pr ${className}` : "wt-pr"}
+      data-tone={tone}
+      aria-hidden="true"
+    >
       <PullIconMark pull={pull} />
-      <span className="wt-pr-n" aria-hidden="true">
-        {label}
-      </span>
-      <span className="sr-only">
-        , pull request {label}, {status}
-      </span>
+      <span className="wt-pr-n">{label}</span>
     </span>
   );
 }

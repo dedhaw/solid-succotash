@@ -19,8 +19,9 @@
   transition: color var(--med) ease;
 }
 
+/* Text at 11px: --text-faint is too pale for it on the light theme. */
 .wt-pr-n {
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 
 .wt-pr[data-tone="muted"] {
