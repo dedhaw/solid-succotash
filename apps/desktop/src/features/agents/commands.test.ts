@@ -4,6 +4,8 @@ import {
   APP_COMMANDS,
   appCommand,
   matchCommands,
+  mentionQuery,
+  modeNamed,
   needsArguments,
   parseSlash,
   slashCommands,
@@ -98,5 +100,50 @@ describe("needsArguments", () => {
       needsArguments(command("compact", { argument_hint: "<optional custom instructions>" })),
     ).toBe(false);
     expect(needsArguments(command("usage"))).toBe(false);
+  });
+});
+
+describe("modeNamed", () => {
+  it("takes a mode however it is written, and by its first letters when they are one mode's", () => {
+    expect(modeNamed("plan")).toBe("plan");
+    expect(modeNamed("accept-edits")).toBe("accept_edits");
+    expect(modeNamed("Accept edits")).toBe("accept_edits");
+    expect(modeNamed("acc")).toBe("accept_edits");
+    expect(modeNamed("p")).toBe("plan");
+    // `a` could be three of them.
+    expect(modeNamed("a")).toBeNull();
+    expect(modeNamed("sideways")).toBeNull();
+    expect(modeNamed("")).toBeNull();
+  });
+});
+
+describe("mentionQuery", () => {
+  it("is the word after an @ that ends at the caret, and where the @ is", () => {
+    expect(mentionQuery("@", 1)).toEqual({ query: "", start: 0 });
+    expect(mentionQuery("see @src/ma", 11)).toEqual({ query: "src/ma", start: 4 });
+    expect(mentionQuery("see @src/ma and more", 11)).toEqual({ query: "src/ma", start: 4 });
+    expect(mentionQuery("a\n@b", 4)).toEqual({ query: "b", start: 2 });
+  });
+
+  it("is null away from such a word, and for an address", () => {
+    expect(mentionQuery("see @src/ma and more", 20)).toBeNull();
+    expect(mentionQuery("see @src ", 9)).toBeNull();
+    expect(mentionQuery("me@example.com", 14)).toBeNull();
+    expect(mentionQuery("plain", 5)).toBeNull();
+  });
+});
+
+describe("the app's commands", () => {
+  it("each say what they run, and are found by name or alias", () => {
+    expect(APP_COMMANDS.map((each) => [each.name, each.run])).toEqual([
+      ["clear", "clear"],
+      ["model", "model"],
+      ["mode", "mode"],
+      ["plan", "plan"],
+      ["stop", "stop"],
+    ]);
+    expect(appCommand("/interrupt")?.run).toBe("stop");
+    expect(appCommand("/mode plan")?.run).toBe("mode");
+    expect(appCommand("/compact")).toBeNull();
   });
 });

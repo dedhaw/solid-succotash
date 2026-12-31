@@ -207,6 +207,12 @@ export interface ChatSession {
   status: ChatStatus;
   /** True while the agent's process is alive and can take a message. */
   running: boolean;
+  /**
+   * True when a chat whose process has gone (`running` false) still takes a
+   * message, a mode and a model: the daemon starts its CLI again on the same
+   * conversation. Missing on a daemon that cannot.
+   */
+  resumable?: boolean;
   /** Null until the provider has said which model it uses. */
   model: string | null;
   /** The model that was asked for; null: the CLI's own default. Missing on an older daemon. */

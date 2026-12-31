@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem, ToolStatus } from "./chat";
-import { showsThinking, turnItems } from "./composer";
+import { inputHistory, menuRoom, showsThinking, turnItems } from "./composer";
 
 const user = (id: string): ChatItem => ({ id, at_ms: 1, type: "user", text: "Fix it" });
 const tool = (id: string, status: ToolStatus): ChatItem => ({
@@ -73,5 +73,40 @@ describe("showsThinking", () => {
 
   it("does not mind a tool left running by an earlier turn", () => {
     expect(showsThinking([user("a"), tool("b", "running"), user("c")], "working")).toBe(true);
+  });
+});
+
+describe("inputHistory", () => {
+  const said = (id: string, words: string): ChatItem => ({
+    id,
+    at_ms: 1,
+    type: "user",
+    text: words,
+  });
+
+  it("is the transcript's messages, then what was sent from here and is not among them", () => {
+    const items = [said("a", "One"), tool("b", "done"), said("c", "Two")];
+    expect(inputHistory(items, ["Two", "/plan", "Three"])).toEqual([
+      "One",
+      "Two",
+      "/plan",
+      "Three",
+    ]);
+    expect(inputHistory([], [])).toEqual([]);
+  });
+
+  it("has the same text twice in a row once", () => {
+    expect(inputHistory([said("a", "Again"), said("b", "Again"), said("c", "Other")], [])).toEqual([
+      "Again",
+      "Other",
+    ]);
+  });
+});
+
+describe("menuRoom", () => {
+  it("is the room above the bar less the gaps, and never less than a couple of rows", () => {
+    expect(menuRoom(300.6)).toBe(284);
+    expect(menuRoom(40)).toBe(72);
+    expect(menuRoom(0)).toBe(72);
   });
 });
