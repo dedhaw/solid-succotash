@@ -304,15 +304,31 @@ tests depend on neither timing nor the developer's shell.
 
 One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 
+- **A terminal tab belongs to the workspace it was opened in** (each
+  workspace has its own stage, docs/ui-shell.md). Selecting another workspace
+  takes the tab off the screen and leaves its shell running, its view
+  mounted and hidden; it is there on return.
 - **New terminal** (`Mod+T`, the palette, or any `openTab("term", { fresh:
-  true })`): the tab opens at once and starts a shell in the selected
-  workspace's worktree, or in the home folder when no repository is open (the
-  welcome screen gives way). The tab is named "Terminal N" (`tab.title`), with
-  the shell's name as its second line (`tab.sub`, "zsh"); both are in the
-  workspace store for the tab strip and the sidebar.
+  true })`): the tab opens at once and starts a shell in the worktree of the
+  workspace the tab is in (`tabWorkspace`, not whatever is selected by the
+  time the shell is asked for), or in the home folder when no repository is
+  open (the welcome screen gives way).
+- **Its name** is kept in the workspace store (`tab.title`, `tab.sub`) for the
+  tab strip and the sidebar, and follows the daemon's `command` and
+  `live_cwd` (`autoName` in `terminals.ts`), also while its workspace is not
+  selected: while a command runs, the command ("npm run dev") with the folder
+  as the second line; at the prompt, the folder the shell is in ("app") with
+  the shell's name ("zsh"). A terminal something else started keeps the
+  daemon's title, with its folder. A name the user typed (`tab.name`,
+  `renameTab`) is another field and always shows instead. A daemon that
+  reports neither field: "Terminal N" and the shell's name, as before.
 - **Closing the tab ends its shell** (no question asked, as in the
-  prototype). A command something else started (an agent, a login) that is
-  still running is left alone: closing only takes the tab away.
+  prototype), in whichever workspace the tab is; so does its workspace going
+  away (a draft discarded, a worktree removed), because its stage goes.
+  Selecting another workspace or switching repository ends nothing
+  (`watchClosedTabs` compares the terminal tabs of every stage). A command
+  something else started (an agent, a login) that is still running is left
+  alone: closing only takes the tab away.
 - **Ended**: when the process exits, what it printed stays and a note says
   "Ended" (or "Exit 2" for a command that failed) with **Restart**, which
   starts a new shell in the same folder in the same tab and removes the old
@@ -329,9 +345,12 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   nothing.
 - **Terminals without a tab** (started by an agent or another window) are in
   the command palette: "Open terminal: <name> (<folder>)", one per terminal
-  the daemon has.
+  the daemon has. A terminal that has a tab in another workspace is shown
+  there (`showTab`: that workspace is selected); it never gets a second tab.
+  `workspace:focus-terminal` does the same.
 - Commands: `terminal.new` (`Mod+T`), `terminal.close` (`Mod+W` on a Mac),
-  `terminal.next` / `terminal.previous` (`Mod+Shift+]` / `[`, across panes),
+  `terminal.next` / `terminal.previous` (`Mod+Shift+]` / `[`, across the
+  selected workspace's panes),
   `terminal.show.<id>`. The last three need a terminal tab in front.
 - A hidden tab stays mounted (the stage hides it with `visibility`), so output
   keeps arriving. The terminal is fitted when it is first laid out, when its
