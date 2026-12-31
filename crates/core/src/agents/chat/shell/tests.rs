@@ -260,6 +260,9 @@ async fn a_command_dies_with_the_daemon_and_the_agent_is_told_so() {
     h.agents.chat.run_shell(&id, STUBBORN).unwrap();
     let pid = pid_of(&h.until(&id, printed(" .")).await);
     h.agents.chat.shutdown();
+    h.agents.chat.gone().await;
+    let entry = h.agents.chat.entry(&id).unwrap();
+    assert!(!entry.state.lock().unwrap().command_runs());
     until_gone(&pid).await;
     assert!(h.agents.chat.run_shell(&id, "echo late").is_err());
 
