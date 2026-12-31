@@ -78,6 +78,7 @@ impl Core {
     /// the next time it starts.
     pub fn shutdown(&self) {
         self.agents.shutdown();
+        self.agents.chat.shutdown();
         self.terminal.shutdown();
     }
 }

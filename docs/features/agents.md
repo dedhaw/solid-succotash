@@ -257,10 +257,11 @@ chat was last saved:
   transcript across the restart sees a skipped `seq` and fetches again.
 - A saved file that cannot be read (damaged, another version, not named after
   its chat) is logged and skipped; the other chats still come back.
-- When the daemon is told to stop, `chat::Service::shutdown()` writes what is
-  pending and then writes nothing more, so the agents dying with the daemon
-  are not recorded as chats ending. Without that call (a crash, `kill -9`) the
-  last write decides, which says the same thing unless the daemon saw the
+- When the daemon is told to stop, `Core::shutdown()` calls
+  `chat::Service::shutdown()`, which writes what is pending and then writes
+  nothing more, so the agents dying with the daemon are not recorded as chats
+  ending. Without that call (a crash, `kill -9`) the last write decides, which
+  says the same thing unless the daemon saw the
   agent die in its own last moment.
 
 ### Types
