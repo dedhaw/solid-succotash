@@ -1057,4 +1057,30 @@ async fn a_repositorys_setup_command_runs_in_a_terminal_once_approved() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // One that still runs ends with its worktree.
+    let uri = format!("/api/worktrees/repos/{}/setup", repo.id);
+    let sleeps = json!({ "command": "exec sleep 600" });
+    let _: Value = fx.ok(Method::PATCH, &uri, Some(sleeps)).await;
+    let started: Value = fx
+        .ok(Method::POST, run, Some(json!({ "path": made })))
+        .await;
+    assert_eq!(started["state"], "running");
+    let terminal = started["terminal_id"].as_str().unwrap();
+    let running = || fx.core.terminal.get(terminal).unwrap().running;
+    assert!(running());
+    let uri = format!(
+        "/api/worktrees?repo={}&path={}&force=true",
+        repo.id,
+        made.display()
+    );
+    let (status, _) = fx.send(Method::DELETE, &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while running() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command ends with its worktree");
 }
