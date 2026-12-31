@@ -78,12 +78,14 @@ pre{overflow:auto;padding:14px;border-radius:10px;background:#090b09;border:1px 
 <li><strong>Harness selector:</strong> with no tab strip it is a tab attached flush-left to the text bar; with a tab strip it sits on the agent's tab.</li>
 <li><strong>Status line</strong> is floating pills on the text bar's line (whatever the user's status line prints, e.g. <code>ox statusline</code>), split into separate pills that size to their text; extras stack as circles; pills can be dragged to reorder.</li>
 <li><strong>Environment tray</strong> has Files, Agents, Changes as browser-style tabs, is only as tall as its content, and shows only with a single agent pane. Terminal, browser and diagram views take the full width.</li>
+<li><strong>Splits are made by dragging tabs,</strong> not from a layout menu. Drag a tab to a pane's edge to split that pane on that side; drag it onto another pane's tab strip to move it there; drag within a strip to reorder. Dragging a pane's last tab out closes that pane. The layout button in the prototype is a stand-in and does not ship.</li>
 <li><strong>Bell top right</strong> lists agents that need a person.</li>
 <li><strong>Tabs look like browser tabs:</strong> the active tab is joined to the panel below with curved corners, and the pane's tab strip lines up with the tray's.</li>
 </ul>
 <h3>Not decided</h3>
 <ul>
 <li>Whether clicking a workspace row itself should open Finder, or only its Reveal in Finder button. Built as: click selects, a hover button reveals.</li>
+<li>The drag-and-drop details: how the drop zones look while dragging, whether a tab can be dragged out into its own window, and the keyboard equivalent. None of this is mocked or prototyped yet.</li>
 <li>How the sidebar is reopened by mouse when closed. The prototype adds a toggle button in the top bar.</li>
 <li>First-run, drag-and-drop, offline and not-a-repo screens: parked on a separate canvas, old colours.</li>
 </ul>
@@ -1055,7 +1057,8 @@ pre{overflow:auto;padding:14px;border-radius:10px;background:#090b09;border:1px 
 <tr><td><strong>Reveal in Finder / close workspace</strong></td><td>Reveal opens the worktree folder. Close asks, then deletes the folder from disk and removes the row. <code>main</code> cannot be closed.</td><td>Row collapses away.</td></tr>
 <tr><td><strong>Open a second tab</strong></td><td>Tab strip appears; harness selector moves from the text bar to the agent tab.</td><td>Strip grows in; pane body gains its surface.</td></tr>
 <tr><td><strong>Activate a terminal, browser or diagram tab</strong></td><td>View takes the full width; Environment tray hides.</td><td>Tray slides out right.</td></tr>
-<tr><td><strong>Change layout</strong></td><td>Panes are added or merged to fit: single, side by side, top and bottom, one left two right, two top one below, three columns, two by two.</td><td>Panes glide to their new rectangles.</td></tr>
+<tr><td><strong>Drag a tab</strong> (to be built)</td><td>To a pane's left, right, top or bottom edge: split that pane on that side with the tab in the new pane. Onto another tab strip: move it there. Within its strip: reorder. A pane whose last tab leaves is removed and its neighbours take the space. The mocked arrangements (side by side, top and bottom, one left two right, two top one below, three columns, two by two) are all reachable this way.</td><td>The tab lifts and follows the pointer; the target half of the pane highlights as a drop zone; on drop, panes glide to their new rectangles.</td></tr>
+<tr><td><strong>Layout button</strong> (prototype only)</td><td>Jumps straight to one of the seven arrangements so splits can be shown before drag-and-drop exists. Not part of the app.</td><td>Panes glide to their new rectangles.</td></tr>
 <tr><td><strong>Environment tab change</strong></td><td>Files, Agents or Changes.</td><td>Tray height animates to fit the new content.</td></tr>
 <tr><td><strong>Agent needs a person</strong></td><td>Sidebar dot turns warm, bell gets a count, Allow / Deny appear in the chat, the bell list and the Agents tab.</td><td>Badge pops; answered items collapse.</td></tr>
 <tr><td><strong>Diagram changed on disk</strong></td><td>No unsaved edits: reload silently. Unsaved edits: banner with Overwrite or Reload from disk.</td><td>Banner slides down.</td></tr>
@@ -1087,6 +1090,7 @@ derived         solo = one pane with one tab (no tab strip)
 <li>Tray look: background <code>#080706</code>, <code>box-shadow: inset 0 2px 5px rgba(5,4,3,.9), inset 0 -1px 0 rgba(241,236,227,.07)</code>.</li>
 <li>Status pills: mono 11.5px on <code>#0c0b0a</code>, a six-dot grip, bars drawn with ━ and ─ characters.</li>
 <li>The diagram canvas in the mocks and prototype is a stand-in; the app uses Excalidraw (<code>docs/features/diagrams.md</code>).</li>
+<li>Tab drag-and-drop is not in the prototype: tabs cannot be moved between panes there, and its fixed list of seven layouts (<code>LAYOUTS</code> in <code>js/core.js</code>) should become a free split tree in the app.</li>
 <li>A web page cannot open Finder or delete folders: the prototype shows a toast for those.</li>
 </ul></details>
 </section>
