@@ -5,13 +5,14 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { fetchSessions } from "../../features/agents/api";
+import { harnessName, useAttention } from "../../features/attention/store";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
 import { onDaemonChange } from "../../lib/daemon";
-import { subscribe } from "../../lib/events";
+import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
 import { toast } from "../overlays";
 import { useShell } from "../store";
-import { forgetDaemon, useWorkspace } from "./store";
+import { describeWorktree, forgetDaemon, useWorkspace } from "./store";
 
 let latestWorktrees = 0;
 let latestSessions = 0;
@@ -39,6 +40,48 @@ export async function refreshSessions(): Promise<void> {
   } catch {
     // No agents service: every workspace is idle.
   }
+}
+
+/** Payload of `agents`/`worktree_spawned`: an agent created a worktree. */
+interface WorktreeSpawned {
+  repo: string;
+  path: string;
+  branch: string | null;
+  agent: { kind: "terminal" | "chat"; id: string; provider: string; worktree: string };
+}
+
+/** How long the "opened" toast stays: long enough to reach its button. */
+export const SPAWNED_TOAST_MS = 8000;
+
+function trimSlash(path: string): string {
+  return path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
+}
+
+/** Selects the workspace of a worktree, opening its repository if another one is open. */
+async function showWorktree(path: string): Promise<void> {
+  await refreshWorktrees();
+  const store = useWorkspace.getState();
+  const here = store.workspaces.find((workspace) => trimSlash(workspace.id) === trimSlash(path));
+  if (here) store.selectWorkspace(here.id);
+  else if (describeWorktree(path)) useShell.getState().setActiveWorktree(path);
+  else toast("That workspace is gone.");
+}
+
+/**
+ * An agent created a worktree: its row appears, and a toast offers to show
+ * it. The selected workspace stays: the user may be typing in it.
+ */
+function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
+  void refreshWorktrees();
+  const path = payload?.path;
+  const provider = payload?.agent?.provider;
+  if (typeof path !== "string" || typeof provider !== "string") return;
+  const name = harnessName(provider, useAttention.getState().names);
+  const branch = payload?.branch || trimSlash(path).split(/[\\/]/).pop() || path;
+  toast(`${name} opened ${branch}`, {
+    duration: SPAWNED_TOAST_MS,
+    action: { label: "Show", run: () => void showWorktree(path) },
+  });
 }
 
 /**
@@ -100,7 +143,12 @@ export function useWorkspaceSync(): void {
   useEffect(() => {
     const stops = [
       subscribe(() => void refreshWorktrees(), "worktrees"),
-      subscribe(() => void refreshSessions(), "agents"),
+      subscribe((event: DaemonEvent) => {
+        void refreshSessions();
+        if (event.kind === "worktree_spawned") {
+          worktreeSpawned(event.payload as Partial<WorktreeSpawned> | null);
+        }
+      }, "agents"),
       subscribe(() => {
         void refreshWorktrees();
         void refreshSessions();

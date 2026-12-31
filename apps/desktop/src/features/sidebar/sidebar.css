@@ -170,6 +170,11 @@
   padding-top: 2px;
 }
 
+/* A worktree an agent created. */
+.sb-ico-opened {
+  color: var(--accent);
+}
+
 .sb-text {
   display: flex;
   flex-direction: column;
