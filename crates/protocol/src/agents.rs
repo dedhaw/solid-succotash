@@ -40,6 +40,33 @@ pub struct Provider {
     pub chat: bool,
 }
 
+/// One model a provider's CLI offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModel {
+    /// What goes after the CLI's model flag, verbatim.
+    pub id: String,
+    /// Human name. The id again when the CLI gives none.
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// One entry of `GET /api/agents/models`: a provider that is installed and
+/// not signed out, with the models its CLI lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModels {
+    /// Provider id, e.g. `claude`.
+    pub provider: String,
+    /// The provider's human name, e.g. `Claude Code`.
+    pub name: String,
+    /// Same as [`Provider::chat`].
+    pub chat: bool,
+    /// Name of the model the CLI uses when none is asked for. Null when it
+    /// does not say.
+    pub default_label: Option<String>,
+    /// Empty when the CLI gave no list.
+    pub models: Vec<AgentModel>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -69,6 +96,9 @@ pub struct Session {
     /// Worktrees this agent created, oldest first. Absolute paths.
     #[serde(default)]
     pub spawned: Vec<String>,
+    /// The model it was started with. Null: the CLI's own default.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// Body of `POST /api/agents/sessions`.
@@ -83,6 +113,9 @@ pub struct StartSession {
     /// line, or the provider's name.
     #[serde(default)]
     pub title: Option<String>,
+    /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// Response of `POST /api/agents/providers/{id}/login` and `.../logout`: the
@@ -260,6 +293,11 @@ pub enum ChatItemBody {
         /// The file, command, pattern or URL. Paths inside the worktree are
         /// relative to it. Null when the tool has no single target.
         target: Option<String>,
+        /// What the call is for, in the agent's own words ("Run the unit
+        /// tests"). Null when the provider gave none. A client shows it in
+        /// place of a command's shell line.
+        #[serde(default)]
+        description: Option<String>,
         status: ToolStatus,
         /// Lines added and removed, for `edit` and `write` once they are done.
         added: Option<u32>,
@@ -351,6 +389,10 @@ pub struct ChatSession {
     pub running: bool,
     /// The model the provider says it is using. Null until it has said so.
     pub model: Option<String>,
+    /// The model that was asked for, at start or with
+    /// `POST /api/agents/chats/{id}/model`. Null: the CLI's own default.
+    #[serde(default)]
+    pub requested_model: Option<String>,
     /// What the session has cost so far in US dollars, as the provider reports
     /// it at the end of each turn. Null until then, or if it does not say.
     pub cost_usd: Option<f64>,
@@ -402,6 +444,42 @@ pub struct StartChat {
     /// there. The request is not part of the transcript.
     #[serde(default)]
     pub make_worktree: bool,
+    /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/model`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetChatModel {
+    /// Null or absent: back to the CLI's own default.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// One entry of `GET /api/agents/commands`: a slash command the provider's
+/// CLI takes as a message (`/name arguments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommand {
+    /// Without the slash, e.g. `compact`.
+    pub name: String,
+    /// One line on what it does. Empty when the CLI gives none.
+    pub description: String,
+    /// What to type after the name, e.g. `<model>` or `[on|off]`. Null when
+    /// it takes nothing.
+    pub argument_hint: Option<String>,
+    /// Other names it answers to, without the slash.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Query of `GET /api/agents/commands`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommandsQuery {
+    /// Provider id.
+    pub provider: String,
+    /// Absolute path of the worktree the chat is (or will be) in.
+    pub worktree: String,
 }
 
 /// Body of `POST /api/agents/chats/{id}/mode`.
@@ -475,6 +553,7 @@ mod tests {
             exit_code: None,
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
+            model: Some("sonnet".into()),
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
@@ -488,6 +567,7 @@ mod tests {
                 "exit_code": null,
                 "started_at_ms": 7,
                 "spawned": ["/repo/wt-2"],
+                "model": "sonnet",
             })
         );
     }
@@ -500,6 +580,7 @@ mod tests {
         )
         .unwrap();
         assert!(session.spawned.is_empty());
+        assert_eq!(session.model, None);
 
         let chat: ChatSession = serde_json::from_str(
             r#"{ "id": "c1", "provider": "claude", "worktree": "/w", "title": "x",
@@ -509,6 +590,59 @@ mod tests {
         )
         .unwrap();
         assert!(chat.spawned.is_empty());
+        assert_eq!(chat.requested_model, None);
+    }
+
+    #[test]
+    fn provider_models_serialise_in_the_documented_shape() {
+        let entry = ProviderModels {
+            provider: "claude".into(),
+            name: "Claude Code".into(),
+            chat: true,
+            default_label: Some("Opus 5.5".into()),
+            models: vec![
+                AgentModel {
+                    id: "sonnet".into(),
+                    name: "Sonnet 5.5".into(),
+                    description: Some("Most efficient for simpler tasks".into()),
+                },
+                AgentModel {
+                    id: "ollama/qwen".into(),
+                    name: "ollama/qwen".into(),
+                    description: None,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&entry).unwrap(),
+            serde_json::json!({
+                "provider": "claude",
+                "name": "Claude Code",
+                "chat": true,
+                "default_label": "Opus 5.5",
+                "models": [
+                    { "id": "sonnet", "name": "Sonnet 5.5",
+                      "description": "Most efficient for simpler tasks" },
+                    { "id": "ollama/qwen", "name": "ollama/qwen", "description": null },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_model_is_optional_wherever_one_can_be_asked_for() {
+        let chat: StartChat =
+            serde_json::from_str(r#"{ "provider": "claude", "worktree": "/w" }"#).unwrap();
+        assert_eq!(chat.model, None);
+        let chat: StartChat = serde_json::from_str(
+            r#"{ "provider": "claude", "worktree": "/w", "model": "sonnet" }"#,
+        )
+        .unwrap();
+        assert_eq!(chat.model.as_deref(), Some("sonnet"));
+        let set: SetChatModel = serde_json::from_str(r#"{ "model": null }"#).unwrap();
+        assert_eq!(set.model, None);
+        let set: SetChatModel = serde_json::from_str(r#"{ "model": "opus" }"#).unwrap();
+        assert_eq!(set.model.as_deref(), Some("opus"));
     }
 
     #[test]
@@ -556,6 +690,7 @@ mod tests {
             serde_json::from_str(r#"{ "provider": "codex", "worktree": "/w" }"#).unwrap();
         assert_eq!(body.prompt, None);
         assert_eq!(body.title, None);
+        assert_eq!(body.model, None);
     }
 
     #[test]
@@ -575,6 +710,7 @@ mod tests {
                 tool: "Edit".into(),
                 kind: ToolKind::Edit,
                 target: Some("lib/auth.ts".into()),
+                description: None,
                 status: ToolStatus::Done,
                 added: Some(9),
                 removed: Some(4),
@@ -588,13 +724,22 @@ mod tests {
             "tool": "Edit",
             "kind": "edit",
             "target": "lib/auth.ts",
+            "description": null,
             "status": "done",
             "added": 9,
             "removed": 4,
             "subagent": null,
         });
         assert_eq!(serde_json::to_value(&item).unwrap(), json);
-        assert_eq!(serde_json::from_value::<ChatItem>(json).unwrap(), item);
+        assert_eq!(
+            serde_json::from_value::<ChatItem>(json.clone()).unwrap(),
+            item
+        );
+
+        // A transcript saved before `description` existed still loads.
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("description");
+        assert_eq!(serde_json::from_value::<ChatItem>(old).unwrap(), item);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-/* Agent view: transcript, status pills, text bar, harness menu. Prefix ag-.
+/* Agent view: transcript, status pills, text bar, model menu. Prefix ag-.
    Ported from design/prototype/css/agent.css. */
 .ag-root {
   position: relative;
@@ -45,19 +45,30 @@
 .ag-scroll {
   position: absolute;
   inset: 0;
-  padding-right: 0;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
-  transition:
-    opacity var(--fast) ease,
-    padding-right var(--med) var(--ease);
+  transition: opacity var(--fast) ease;
 }
 
-/* The Environment tray floats over the stage's right side. */
-.shell[data-tray="shown"] .ag-scroll {
-  padding-right: 264px;
+/* The Environment tray floats over the pane's top-right corner. The blocks
+   level with it end to its left; the ones under it run the whole width.
+   useTrayExclusion.ts marks them: the children of a [data-tray-wrap] keep
+   clear, up to the one marked [data-tray-free]. A row that the tray's bottom
+   edge cuts is a [data-tray-wrap] itself, so its own blocks are told apart.
+   This covers any row, whatever its kind. */
+.ag-scroll [data-tray-wrap] > :not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  /* biome-ignore lint/complexity/noImportantStyles: must beat every row's own margin. */
+  margin-right: var(--ag-tray-clear, 0px) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: a block with a set width has to shrink too. */
+  max-width: calc(100% - var(--ag-tray-clear, 0px)) !important;
+}
+
+/* A block steps aside, and back, in one short move. No specificity: a row
+   with a transition of its own keeps it. */
+:where(.ag-chat *) {
+  transition: margin-right var(--fast) var(--ease);
 }
 
 .ag-scroll.ag-layer-in {
@@ -105,6 +116,14 @@
   white-space: pre-wrap;
 }
 
+/* Level with the Environment tray: left of it, and still no wider than 80%. */
+.ag-scroll
+  [data-tray-wrap]
+  > .ag-user:not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  /* biome-ignore lint/complexity/noImportantStyles: beats the rule for every block level with the tray. */
+  max-width: min(80%, calc(100% - var(--ag-tray-clear, 0px))) !important;
+}
+
 .ag-say {
   color: var(--text-soft);
   overflow-wrap: anywhere;
@@ -123,6 +142,38 @@
 
 .ag-say > * + * {
   margin-top: 8px;
+}
+
+.ag-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+}
+
+.ag-table th,
+.ag-table td {
+  padding: 4px 14px 4px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ag-table th {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ag-table tr:last-child td {
+  border-bottom: 0;
 }
 
 .ag-h {
@@ -266,6 +317,132 @@
 
 .ag-counts {
   flex: none;
+}
+
+/* Calls that are over, folded into one row that opens to them. */
+.ag-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ag-group.ag-sub {
+  padding-left: 15px;
+}
+
+.ag-tool + .ag-group,
+.ag-group + .ag-tool,
+.ag-group + .ag-group,
+.ag-tool + .ag-cmd,
+.ag-cmd + .ag-tool,
+.ag-cmd + .ag-group,
+.ag-group-rows .ag-msg {
+  margin-top: 0;
+}
+
+.ag-fold {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ag-fold-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  transition: color var(--fast) ease;
+}
+
+.ag-fold:hover .ag-fold-t,
+.ag-fold:focus-visible .ag-fold-t,
+.ag-fold.ag-open .ag-fold-t {
+  color: var(--text-soft);
+}
+
+.ag-fold:focus-visible,
+.ag-more:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-fold-bad {
+  flex: none;
+  color: var(--danger);
+}
+
+/* A small arrow: right when shut, down when open. */
+.ag-chev {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid currentcolor;
+  border-bottom: 1px solid currentcolor;
+  opacity: 0.7;
+  transform: rotate(-45deg);
+  transition: transform var(--fast) ease;
+}
+
+.ag-fold.ag-open .ag-chev {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.ag-group-rows {
+  padding-left: 15px;
+  animation: ag-unfold var(--fast) ease;
+}
+
+/* Inside a sub-agent's fold the fold is what is indented. */
+.ag-group.ag-sub .ag-group-rows .ag-sub {
+  padding-left: 0;
+}
+
+@keyframes ag-unfold {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A command's row says what it is for; a click shows the command. */
+.ag-more {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ag-more:hover,
+.ag-more[aria-expanded="true"] {
+  color: var(--text);
+}
+
+.ag-cmd {
+  max-height: 132px;
+  margin-bottom: 4px;
+  margin-left: 15px;
+  padding: 6px 9px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--ag-bubble);
+  color: var(--text-soft);
+  font: 12px / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  animation: ag-unfold var(--fast) ease;
+}
+
+.ag-cmd.ag-sub {
+  margin-left: 30px;
 }
 
 .ag-result[data-state="done"] .ag-dot {
@@ -703,6 +880,7 @@
 
 /* The thin "Ask anything" pill. One line is 44px; it grows with its text. */
 .ag-bar {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -714,6 +892,62 @@
   transition:
     background-color var(--fast) ease,
     border-radius var(--med) var(--ease);
+}
+
+/* ---------- slash commands ---------- */
+/* The list opens over the text bar, as wide as it is, while a command's name is typed. */
+.ag-slash {
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 6;
+  max-height: min(292px, 50vh);
+  overflow-y: auto;
+  cursor: default;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  transform-origin: bottom left;
+  animation-name: ag-pop-up;
+}
+
+.ag-slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  color: var(--text-soft);
+  font: 12.5px / 18px var(--font-ui);
+  cursor: pointer;
+}
+
+.ag-slash-item[aria-selected="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ag-slash-name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-slash-hint {
+  color: var(--text-faint);
+}
+
+.ag-slash-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Files are being dragged over the bar: dropping them adds their paths. */
@@ -880,10 +1114,17 @@
   background: var(--dim);
 }
 
-/* ---------- harness menu ---------- */
+/* ---------- model menu ---------- */
 .ag-menu {
   z-index: 6;
   min-width: 220px;
+  max-width: 320px;
+  /* A provider may list two dozen models: the menu scrolls. */
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The section headers reach the top edge, where they stay. */
+  padding-top: 0;
 }
 
 .ag-menu-up {
@@ -898,10 +1139,9 @@
   top: 8px;
   /* It stays inside a pane narrower than itself, which would cut it off. */
   min-width: min(220px, calc(100% - 16px));
-  max-width: calc(100% - 16px);
+  max-width: min(320px, calc(100% - 16px));
   /* Nor does it run out of a short pane: it scrolls inside it. */
-  max-height: calc(100% - 16px);
-  overflow-y: auto;
+  max-height: min(420px, calc(100% - 16px));
   transform-origin: top left;
 }
 
@@ -926,6 +1166,21 @@
 .ag-menu .ws-menu-item:disabled:hover {
   background: none;
   color: var(--text-faint);
+}
+
+/* A provider's name over its models. It stays in view while they scroll under it. */
+.ag-menu-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 10px 4px;
+  background: var(--bg-raised);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ag-menu-name {
@@ -960,12 +1215,12 @@
 }
 
 .ag-menu-empty {
-  padding: 8px 10px;
+  padding: 12px 10px 6px;
   color: var(--text-faint);
   font-size: 12px;
 }
 
-/* The harness button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
+/* The model menu's button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
 .ag-tab-chev {
   margin-left: -4px;
   color: var(--text-muted);
@@ -996,10 +1251,6 @@
   }
 
   /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
-  .shell[data-tray="shown"] .ag-scroll {
-    padding-right: 0;
-  }
-
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }

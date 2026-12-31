@@ -110,9 +110,58 @@
   background: var(--warn);
 }
 
-.status-online .status-dot {
-  background: var(--ok);
-  opacity: 0.55;
+/* Connected: nothing to show, only the words for a screen reader. */
+.status-online {
+  margin-right: 0;
+}
+
+/* The Environment button of a split layout: its menu is the tray (tray.css). */
+.tb-env {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin-right: 2px;
+  padding: 0 7px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-muted);
+  font: 500 12px var(--font-ui);
+  white-space: nowrap;
+  animation: ws-fade var(--med) ease;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease,
+    transform var(--fast) ease;
+}
+
+.tb-env svg {
+  flex: none;
+  color: var(--text-faint);
+  transition: transform var(--med) var(--ease);
+}
+
+.tb-env:hover,
+.tb-env[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tb-env[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.tb-env:active {
+  transform: translateY(1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tb-env,
+  .tb-env svg {
+    animation: none;
+    transition: none;
+  }
 }
 
 .status-offline .status-dot {

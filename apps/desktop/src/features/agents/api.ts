@@ -1,5 +1,12 @@
 import { api } from "../../lib/daemon";
-import type { LoginStarted, Provider, Session, SpawnedWorktree, StartSession } from "./types";
+import type {
+  LoginStarted,
+  Provider,
+  ProviderModels,
+  Session,
+  SpawnedWorktree,
+  StartSession,
+} from "./types";
 
 /** Anything that is not a list (an older daemon, a proxy's error page) counts as empty. */
 function list<T>(value: unknown): T[] {
@@ -8,6 +15,18 @@ function list<T>(value: unknown): T[] {
 
 export async function fetchProviders(): Promise<Provider[]> {
   return list<Provider>(await api("/api/agents/providers"));
+}
+
+/**
+ * The models to choose from, by provider: only providers that are installed
+ * and not signed out. Rejects with status 404 on a daemon from before models.
+ */
+export async function fetchModels(): Promise<ProviderModels[]> {
+  return list<ProviderModels>(await api("/api/agents/models")).map((entry) => ({
+    ...entry,
+    default_label: entry.default_label ?? null,
+    models: list(entry.models),
+  }));
 }
 
 export async function fetchSessions(): Promise<Session[]> {

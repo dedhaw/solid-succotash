@@ -19,11 +19,12 @@ All paths are under `apps/desktop/src/`.
 
 ```
 .shell  [data-repo=open|none] [data-welcome=shown|hidden]
-        [data-sidebar=open|pill] [data-tray=shown|beside|hidden] [data-drawer=open|closed]
+        [data-sidebar=open|pill] [data-tray=shown|menu|hidden] [data-tray-place=over|menu|none]
+        [data-drawer=open|closed]
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, <Bell/>
+│   └─ .tb-right                   daemon status, Environment button (split layout), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
@@ -125,7 +126,7 @@ stylesheet with its component, `mobile.css` last.
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it. `fresh: false` marks a list that was asked for before the active worktree was selected: it cannot say that worktree is gone. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayPlace` (`over`
-a single agent or editor pane, `beside` split panes, or `null`),
+a single agent or editor pane, `menu` for split panes, or `null`),
 `selectTrayVisible` (the layout has a tray, open or not),
 `selectTrayHost` (where the layout has no tray: the only pane's agent or
 editor tab that would bring one, if any), `selectCanReopen` (a tab closed in
@@ -332,7 +333,7 @@ interface TabKindDef {
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id; a chat belongs in the workspace it started in and in those its agent created), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the harness menu button on the tab in front. See docs/features/agents.md, "UI". |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id; a chat belongs in the workspace it started in and in those its agent created), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the model menu's button ("Change model") on the tab in front. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the model's name, or the harness's name when the model is its default; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its host (`localhost:3000`) and `sub` its document title; all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
@@ -349,7 +350,10 @@ Facts a `View` can rely on:
 - The host is `position: absolute; inset: 0; overflow: auto` inside the pane
   body (`.st-body`, radius 14, `--surf`; transparent with no padding for a
   solo agent pane, which sits directly on the stage with the Environment tray
-  floating over its right 264px).
+  floating over its top-right corner: 248px wide, 16px from the window's
+  edge, as tall as its content.
+  A view keeps what it shows clear of it; the agent's transcript wraps around
+  it, see features/agents.md).
 
 **The wrapped panels are singletons**: each still keeps all its own terminals
 / browser tabs / files inside one panel and registers its commands once.
@@ -386,10 +390,11 @@ parseFileRef(tab.ref);                      // { root, path } | null
 ```
 
 `openFile` is `openTab("editor", { ref: fileRef(root, path) })` plus one
-thing: an editor tab with no file is used up. The `workspace:open-file` window
-event (docs/features/editor.md) still works and does the same, from any
-window. An editor tab with no `ref` (the new-tab menu, `openTab("editor")`)
-shows a path field that opens or creates a file in the selected worktree.
+thing: an editor tab with no file is used up, unless text was typed into it.
+The `workspace:open-file` window event (docs/features/editor.md) still works
+and does the same, from any window. An editor tab with no `ref` (the new-tab
+menu, `openTab("editor")`) is an untitled buffer beside the worktree's file
+tree; saving it names the file and sets the tab's `ref`.
 
 The tab's label is the file name (plus the worktree's name for a file outside
 the selected one). While the file has unsaved changes the tab's view calls
@@ -450,7 +455,7 @@ staggered rise.
   a browser). The Agents `+` is "New agent" and says its key (`Mod+N`). An
   agent row shows the harness name and its status dot (`AgentName`,
   features/agents/tab.tsx), not the tab's whole `Label`: that one holds the
-  harness menu button, and a row is a button. The row of the tab in front in the focused
+  model menu's button, and a row is a button. The row of the tab in front in the focused
   pane is lit (`.sb-active`, `aria-current`). A row shows the tab's `title`
   and, quieter on the right, its `sub` (both kept by the tab's feature with
   `updateTab`); a tab with no `title` yet shows the kind's `Label` (in
@@ -484,7 +489,8 @@ under it.
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
 holds the sidebar toggle (left, after the window buttons; not on narrow
-screens, which have the drawer button) and the daemon status dot. The bar gets
+screens, which have the drawer button), the daemon status and the split
+layout's Environment button. The bar gets
 `.tb-has-repo` while a repository is open; anything with `.tb-repo-only` (the
 toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
 `inert` without a repository.
@@ -583,7 +589,7 @@ tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
 ```
 
 `.st-tab-main` is a `div`, not a button, so a kind's `Label` may hold
-buttons of its own (the agent tab's harness menu): a press on any `button`,
+buttons of its own (the agent tab's model menu): a press on any `button`,
 `a`, `input` or `[role=menu]` inside a tab neither drags it nor is swallowed.
 Without a `Label` the title is `tab.title`, else the file name of an editor
 tab's `ref`, else the kind's `label`. `tab.dirty` (set with
@@ -694,7 +700,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `topbar.*` | `tb-` | `app/shell/TopBar.tsx`, `app/shell/topbar.css`, `features/topbar/*` | Label ⇄ switcher cross-slide; repo-only controls fade/slide in; `/ branch` slides in and out; branch name swap; repository menu opens and closes | — (bell shake, badge pop, attention popover and its collapsing rows: `features/attention`, prefix `at-`) |
 | toasts, confirm (in `topbar.*`) | `ov-` | `app/overlays/*` | Toast enter and collapse out; modal and scrim in and out | — |
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles, fade in and fade out; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray; sliding tab highlight with the curved joins; tabs grow in and out; tab drag (lift, ghost, drop zones, strip gap and marker, landing); handle hover/drag/keyboard | A closed tab's view fading out (`.st-gone`): the view unmounts with its tab |
-| `agent.*` | `ag-` | `features/agents/tab.tsx`, `AgentView.tsx`, `Transcript.tsx`, `HarnessMenu.tsx`, `TerminalAgent.tsx`, `Markdown.tsx`, `agentData.ts`, `agent.css`; pills: `features/statusline` | Rows rise in; verb swap; live dot and ellipsis; thinking dots; approval card collapsing to its summary; chat fading in when the tab moves to another workspace; send ⇄ stop; selector tab folding away with a tab strip; harness menu in and out; foot clearing the sidebar pill | The old chat fading out under the new one (it is replaced at once); an attach button (the chat API takes text only) |
+| `agent.*` | `ag-` | `features/agents/tab.tsx`, `AgentView.tsx`, `Transcript.tsx`, `ModelMenu.tsx`, `TerminalAgent.tsx`, `Markdown.tsx`, `agentData.ts`, `agent.css`; pills: `features/statusline` | Rows rise in; verb swap; live dot and ellipsis; thinking dots; approval card collapsing to its summary; chat fading in when the tab moves to another workspace; send ⇄ stop; selector tab folding away with a tab strip; model menu in and out; foot clearing the sidebar pill | The old chat fading out under the new one (it is replaced at once); an attach button (the chat API takes text only) |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/*` (`BrowserView.tsx`, `browser.css`) | View fades in; loading bar (`tl-load`, as transitions: a real load has no fixed length); page rises in (`tl-page`) and dims while loading (both iframe mode only: a native webview is not DOM); reload icon turns (`tl-rot`); address row focus ring | The "Reloaded" chip (needs a hot-reload signal from a dev server) |
@@ -754,8 +760,9 @@ docs/features/commands.md.
   still the `?view=agents` pop-out. Its commands exist while it is mounted.
 - The old main tab row (Terminal, Editor, Browser, Diagrams) is gone: each is
   a tab kind. "Open … in a new window / as a widget" remain palette commands.
-- The daemon status is a dot in the top bar; it says "Connecting" / "Daemon
-  offline" in words only when not connected.
+- The daemon status shows nothing in the top bar while connected (the words
+  are there for a screen reader); when not, it is a dot with "Connecting" /
+  "Daemon offline".
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
   menu is open over it.
@@ -763,11 +770,16 @@ docs/features/commands.md.
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray goes over the right side of a single pane whose
   visible tab is an agent or an editor (`data-tray="shown"`: the view keeps
-  clear of it), and beside the panes of a split layout (`data-tray="beside"`:
-  the stage ends at it). The arrow tab at the window's right edge, or
-  `Mod+Alt+B`, pushes it away and brings it back. Until the person chooses,
-  it is open in a window with room for it (900px wide over a single pane,
-  1200px beside split panes) and pushed away in a smaller one.
+  clear of it). The arrow tab at the window's right edge, or `Mod+Alt+B`,
+  pushes it away and brings it back. Until the person chooses, it is open in
+  a window with room for it (900px wide) and pushed away in a smaller one.
+- In a split layout the panes take the whole stage and the tray is a menu
+  (`data-tray-place="menu"`): the top bar's **Environment** button, left of
+  the bell, drops it down over the panes (`data-tray="menu"`), as does
+  `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
+  is open; Escape, a press outside it, or the button closes it. It starts
+  closed and is not remembered (`trayMenuOpen`, read through `useTray()`),
+  and the arrow tab is not shown.
 - Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page

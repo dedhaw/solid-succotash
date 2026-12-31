@@ -111,7 +111,8 @@ The keymap is assigned here, so features do not collide:
 | `Mod+T`, ``Ctrl+Shift+` `` | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |
 | `Mod+Shift+]` / `Mod+Shift+[` | Next / previous tab | terminal, editor, browser |
-| `Mod+S` | Save file | editor |
+| `Mod+S` | Save file (on an untitled editor tab: Save as…) | editor |
+| `Mod+Shift+S` | Save as…: name an untitled editor tab's file | editor |
 | `Mod+P` | Go to file (the palette's `files` mode) | editor |
 | `Ctrl+G` | Go to line (the palette's `:` mode) | editor |
 | `Mod+F` | Find in the file. Not a command: CodeMirror's own key, while an editor has the focus | editor |

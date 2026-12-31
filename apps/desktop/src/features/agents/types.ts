@@ -32,6 +32,32 @@ export interface Session {
   started_at_ms: number;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
+  /** The model it was started with; null or missing (an older daemon): the CLI's own default. */
+  model?: string | null;
+}
+
+/** One model a provider's CLI lists. */
+export interface AgentModel {
+  /** What goes after the CLI's model flag, as it is. */
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+/**
+ * One entry of `GET /api/agents/models`: a provider that is installed and not
+ * signed out, with the models its CLI lists. A section of the model menu.
+ */
+export interface ProviderModels {
+  /** Provider id. */
+  provider: string;
+  name: string;
+  /** Same as the provider's `chat`. */
+  chat: boolean;
+  /** Name of the model the CLI's default is, when known. */
+  default_label: string | null;
+  /** Empty when the CLI gave no list. */
+  models: AgentModel[];
 }
 
 /** One entry of `GET /api/agents/spawned`: a worktree an agent created. */
@@ -48,6 +74,8 @@ export interface StartSession {
   worktree: string;
   prompt?: string;
   title?: string;
+  /** Omit for the CLI's own default. */
+  model?: string;
 }
 
 /** Answer of both sign-in and sign-out: the terminal the provider's command runs in. */

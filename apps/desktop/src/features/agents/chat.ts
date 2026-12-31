@@ -70,6 +70,11 @@ export interface ToolItem extends ItemBase {
   kind: ToolKind;
   /** Paths inside the worktree are relative to it. */
   target: string | null;
+  /**
+   * What the call is for, in the agent's own words ("Run the unit tests").
+   * Null when it gave none; missing in a transcript saved by an older daemon.
+   */
+  description?: string | null;
   status: ToolStatus;
   /** Lines added and removed, for a finished `edit` or `write`. */
   added: number | null;
@@ -179,6 +184,8 @@ export interface ChatSession {
   running: boolean;
   /** Null until the provider has said which model it uses. */
   model: string | null;
+  /** The model that was asked for; null: the CLI's own default. Missing on an older daemon. */
+  requested_model?: string | null;
   /** Cost so far in US dollars as the provider reports it; null if unknown. */
   cost_usd: number | null;
   /** Null for a provider without modes; missing on an older daemon. */
@@ -215,6 +222,8 @@ export interface StartChat {
    * do it there. That request is not in the transcript.
    */
   make_worktree?: boolean;
+  /** A model id of the provider. Omit for the CLI's own default. */
+  model?: string;
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -271,6 +280,33 @@ export function fetchChat(id: string): Promise<ChatTranscript> {
   return api<ChatTranscript>(chatPath(id));
 }
 
+/** A slash command the provider's CLI takes as a message: `/name arguments`. */
+export interface ChatCommand {
+  /** Without the slash, e.g. `compact`. */
+  name: string;
+  /** One line on what it does; empty when the CLI gives none. */
+  description: string;
+  /** What to type after the name, e.g. `<model>`. Null when it takes nothing. */
+  argument_hint: string | null;
+  /** Other names it answers to, without the slash. */
+  aliases: string[];
+}
+
+/**
+ * The slash commands a chat of `provider` takes in `worktree`, as its CLI
+ * last listed them. Empty until a chat of that provider has run since the
+ * daemon started, on a daemon older than slash commands, and for a provider
+ * that lists none.
+ */
+export async function fetchChatCommands(
+  provider: string,
+  worktree: string,
+): Promise<ChatCommand[]> {
+  const query = new URLSearchParams({ provider, worktree });
+  const commands = await api<unknown>(`/api/agents/commands?${query}`);
+  return Array.isArray(commands) ? (commands as ChatCommand[]) : [];
+}
+
 /**
  * Sends a user message, which starts a turn. Rejects (`invalid`) while a turn
  * is running, and once the session has ended (`running` false).
@@ -291,6 +327,14 @@ export function interruptChat(id: string): Promise<void> {
  */
 export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/mode`, { method: "POST", body: { mode } });
+}
+
+/**
+ * Changes the model of a live chat; null goes back to the CLI's own default.
+ * Rejects (`invalid`) once the session has ended.
+ */
+export function setChatModel(id: string, model: string | null): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/model`, { method: "POST", body: { model } });
 }
 
 /** Ends the agent's process. The session and its transcript stay listed. */

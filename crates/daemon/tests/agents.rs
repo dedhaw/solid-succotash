@@ -24,13 +24,23 @@ use workspace_core::{
     Core, EventBus,
 };
 
+/// What Claude Code answers to `initialize`, shortened, with made-up account
+/// details where the real ones are.
+const CLAUDE_MODELS: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"account":{"email":"someone@example.com"},"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"sonnet","displayName":"Sonnet 5.5","resolvedModel":"claude-sonnet-5-5"}]}}}"#;
+
 /// `claude` is installed and signed in, `codex` installed and signed out,
 /// `gemini` (which has no sign-out command) installed, nothing else exists.
+/// `claude` and `codex` can list their models.
 fn runner() -> FakeRunner {
     FakeRunner::default()
         .with("claude", Some("claude 1.0.0"), Some(0))
         .with("codex", Some("codex 1.0.0"), Some(1))
         .with("gemini", Some("gemini 1.0.0"), None)
+        .printing("claude", CLAUDE_MODELS)
+        .printing(
+            "codex",
+            r#"{"models":[{"slug":"gpt-x","display_name":"GPT-X","visibility":"list"}]}"#,
+        )
 }
 
 struct Harness {
@@ -219,6 +229,7 @@ async fn session_lifecycle_over_http() {
             "exit_code": null,
             "started_at_ms": started_at_ms,
             "spawned": [],
+            "model": null,
         }])
     );
     {
@@ -380,6 +391,7 @@ async fn agents_routes_require_the_token() {
     let app = workspace_daemon::app(h.core.clone(), Some("secret".into()));
     for uri in [
         "/api/agents/providers",
+        "/api/agents/models",
         "/api/agents/sessions",
         "/api/agents/chats",
     ] {
@@ -444,6 +456,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "status": "needs",
             "running": true,
             "model": "claude-test-1",
+            "requested_model": null,
             "cost_usd": null,
             "mode": "auto",
             "pending": [pending],
@@ -463,8 +476,8 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(
         items[1],
         json!({ "id": "i2", "at_ms": items[1]["at_ms"], "type": "tool", "tool": "Bash",
-                "kind": "command", "target": "npm install", "status": "running",
-                "added": null, "removed": null, "subagent": null })
+                "kind": "command", "target": "npm install", "description": null,
+                "status": "running", "added": null, "removed": null, "subagent": null })
     );
     assert_eq!(
         items[2],
@@ -562,6 +575,49 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(done["items"][6]["text"], "Hello");
     // Chat sessions never go through a terminal.
     assert!(h.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn slash_commands_are_listed_once_a_chat_has_started() {
+    let h = Harness::with_scripted_chat();
+    let worktree = h.worktree();
+    let path = format!(
+        "/api/agents/commands?provider=claude&worktree={}",
+        worktree.replace(' ', "%20")
+    );
+    let (status, commands) = h.send("GET", &path, None).await;
+    assert_eq!((status, commands), (StatusCode::OK, json!([])));
+
+    let (status, _) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": worktree })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut listed = json!([]);
+    for _ in 0..500 {
+        listed = h.send("GET", &path, None).await.1;
+        if listed != json!([]) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        listed,
+        json!([
+            { "name": "compact", "description": "Free up context",
+              "argument_hint": "<instructions>", "aliases": [] },
+            { "name": "usage", "description": "Show usage",
+              "argument_hint": null, "aliases": ["cost"] },
+        ])
+    );
+
+    let (status, error) = h.send("GET", "/api/agents/commands", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
 }
 
 #[tokio::test]
@@ -793,6 +849,184 @@ async fn a_chats_mode_is_changed_over_http() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---- models ----------------------------------------------------------------
+
+#[tokio::test]
+async fn models_lists_what_each_usable_provider_offers() {
+    let h = Harness::new();
+    let (status, models) = h.send("GET", "/api/agents/models", None).await;
+    assert_eq!(status, StatusCode::OK);
+    // codex is signed out, opencode and agy are not installed: no entry.
+    // Nothing lists Gemini CLI's models: an entry with none.
+    assert_eq!(
+        models,
+        json!([
+            {
+                "provider": "claude",
+                "name": "Claude Code",
+                "chat": true,
+                "default_label": "Opus 5.5",
+                "models": [
+                    { "id": "opus", "name": "Opus 5.5", "description": "For complex work" },
+                    { "id": "sonnet", "name": "Sonnet 5.5", "description": null },
+                ],
+            },
+            {
+                "provider": "gemini",
+                "name": "Gemini CLI",
+                "chat": false,
+                "default_label": null,
+                "models": [],
+            },
+        ])
+    );
+
+    let (status, refreshed) = h.send("GET", "/api/agents/models?refresh=true", None).await;
+    assert_eq!((status, &refreshed), (StatusCode::OK, &models));
+    let (status, again) = h
+        .send("GET", "/api/agents/models?refresh=false", None)
+        .await;
+    assert_eq!((status, again), (StatusCode::OK, models));
+
+    let (status, error) = h
+        .send("GET", "/api/agents/models?refresh=sometimes", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+}
+
+#[tokio::test]
+async fn a_session_is_started_with_a_model_over_http() {
+    let h = Harness::new();
+    let (status, session) = h
+        .start(json!({
+            "provider": "claude",
+            "worktree": h.worktree(),
+            "prompt": "Add a test",
+            "model": " sonnet ",
+        }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(session["model"], "sonnet");
+    assert_eq!(
+        h.spawner.requests()[0].args,
+        ["--model", "sonnet", "--", "Add a test"]
+    );
+
+    let (_, session) = h
+        .start(json!({ "provider": "claude", "worktree": h.worktree(), "model": "" }))
+        .await;
+    assert_eq!(session["model"], json!(null));
+    assert!(h.spawner.requests()[1].args.is_empty());
+    let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
+    assert_eq!(sessions[0]["model"], "sonnet");
+    assert_eq!(sessions[1]["model"], json!(null));
+
+    for model in [
+        json!("--yolo"),
+        json!("x".repeat(201)),
+        json!("a\u{0}b"),
+        json!(7),
+    ] {
+        let body = json!({ "provider": "claude", "worktree": h.worktree(), "model": model });
+        let (status, error) = h.start(body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error["code"], "invalid", "{body}");
+    }
+    assert_eq!(h.spawner.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_chats_model_is_set_at_start_and_changed_over_http() {
+    let h = Harness::with_scripted_chat();
+    let mut events = h.core.ctx.events.subscribe();
+    let start = json!({ "provider": "claude", "worktree": h.worktree(), "model": "sonnet" });
+    let (status, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(session["requested_model"], "sonnet");
+    assert_eq!(session["model"], json!(null));
+    let id = session["id"].as_str().unwrap();
+
+    let path = format!("/api/agents/chats/{id}/model");
+    let (status, changed) = h
+        .send("POST", &path, Some(json!({ "model": "opus" })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["id"], id);
+    assert_eq!(changed["requested_model"], "opus");
+    // Told to everyone as a `session` event.
+    let told = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic == "agent_chat"
+                && event.kind == "session"
+                && event.payload["requested_model"] == "opus"
+            {
+                return event;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(told.payload["id"], id);
+
+    // The agent took it: `model` is what it says it uses now.
+    let chat = format!("/api/agents/chats/{id}");
+    let mut using = json!(null);
+    for _ in 0..12_000 {
+        let (_, transcript) = h.send("GET", &chat, None).await;
+        using = transcript["session"]["model"].clone();
+        if using == "full-opus" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(using, "full-opus");
+
+    // Null, or nothing: back to the CLI's own default.
+    let (status, cleared) = h.send("POST", &path, Some(json!({ "model": null }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["requested_model"], json!(null));
+    let (status, cleared) = h.send("POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["requested_model"], json!(null));
+
+    for body in [
+        json!({ "model": "--yolo" }),
+        json!({ "model": 7 }),
+        json!("opus"),
+    ] {
+        let (status, error) = h.send("POST", &path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error["code"], "invalid", "{body}");
+    }
+    let (status, error) = h
+        .send(
+            "POST",
+            "/api/agents/chats/nope/model",
+            Some(json!({ "model": "opus" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
+
+    // Once the chat has ended its model cannot be changed.
+    let (status, _) = h
+        .send("POST", &format!("/api/agents/chats/{id}/stop"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, error) = h
+        .send("POST", &path, Some(json!({ "model": "opus" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+
+    let bad = json!({ "provider": "claude", "worktree": h.worktree(), "model": "-m" });
+    let (status, error) = h.send("POST", "/api/agents/chats", Some(bad)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
 }
 
 #[tokio::test]

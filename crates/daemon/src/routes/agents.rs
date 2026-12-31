@@ -2,14 +2,18 @@
 //! `docs/features/agents.md`.
 
 use axum::{
-    extract::{rejection::JsonRejection, Path, State},
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        Path, Query, State,
+    },
     http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
 };
 use workspace_protocol::agents::{
-    AdoptWorktree, AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
-    SendChatMessage, Session, SetChatMode, SpawnedWorktree, StartChat, StartSession,
+    AdoptWorktree, AnswerPermission, ChatCommand, ChatCommandsQuery, ChatItem, ChatSession,
+    ChatTranscript, LoginStarted, Provider, ProviderModels, SendChatMessage, Session, SetChatMode,
+    SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -17,11 +21,13 @@ use crate::{error::ApiFailure, ApiResult, AppState};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/providers", get(providers))
+        .route("/models", get(models))
         .route("/providers/{id}/login", post(login))
         .route("/providers/{id}/logout", post(logout))
         .route("/sessions", get(sessions).post(start))
         .route("/sessions/{id}", delete(forget))
         .route("/spawned", get(spawned))
+        .route("/commands", get(commands))
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
         .route("/chats/{id}/messages", post(send_message))
@@ -29,6 +35,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/stop", post(stop_chat))
         .route("/chats/{id}/mode", post(set_chat_mode))
         .route("/chats/{id}/worktrees", post(adopt_worktree))
+        .route("/chats/{id}/model", post(set_chat_model))
         .route(
             "/chats/{id}/permissions/{request_id}",
             post(answer_permission),
@@ -43,6 +50,22 @@ fn json<T>(body: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
 
 async fn providers(State(core): State<AppState>) -> Json<Vec<Provider>> {
     Json(core.agents.providers().await)
+}
+
+/// Query of `GET /api/agents/models`.
+#[derive(serde::Deserialize)]
+struct ModelsQuery {
+    /// Ask every CLI again instead of using a list had a moment ago.
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn models(
+    State(core): State<AppState>,
+    query: Result<Query<ModelsQuery>, QueryRejection>,
+) -> ApiResult<Json<Vec<ProviderModels>>> {
+    let Query(query) = query.map_err(|rejection| ApiFailure::invalid(rejection.body_text()))?;
+    Ok(Json(core.agents.models(query.refresh).await))
 }
 
 async fn login(
@@ -61,6 +84,18 @@ async fn logout(
 
 async fn sessions(State(core): State<AppState>) -> Json<Vec<Session>> {
     Json(core.agents.sessions().await)
+}
+
+async fn commands(
+    State(core): State<AppState>,
+    request: Result<Query<ChatCommandsQuery>, QueryRejection>,
+) -> ApiResult<Json<Vec<ChatCommand>>> {
+    let Query(request) = request.map_err(|rejection| ApiFailure::invalid(rejection.body_text()))?;
+    Ok(Json(
+        core.agents
+            .chat
+            .commands(&request.provider, &request.worktree),
+    ))
 }
 
 async fn spawned(State(core): State<AppState>) -> Json<Vec<SpawnedWorktree>> {
@@ -123,6 +158,14 @@ async fn set_chat_mode(
     body: Result<Json<SetChatMode>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
     Ok(Json(core.agents.chat.set_mode(&id, json(body)?.mode)?))
+}
+
+async fn set_chat_model(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<SetChatModel>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    Ok(Json(core.agents.chat.set_model(&id, json(body)?.model)?))
 }
 
 async fn adopt_worktree(

@@ -26,12 +26,13 @@ export function fakeDaemon({ base = DAEMON, token = "secret" } = {}) {
 
 /** Makes `window.matchMedia` report a phone-sized (or desktop-sized) screen. */
 export function stubViewport(narrow: boolean) {
-  const listeners = new Set<() => void>();
+  type Listener = (event: { type: string; matches: boolean; media: string }) => void;
+  const listeners = new Set<Listener>();
   const query = {
     matches: narrow,
     media: "",
-    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    addEventListener: (_: string, listener: Listener) => listeners.add(listener),
+    removeEventListener: (_: string, listener: Listener) => listeners.delete(listener),
   };
   vi.stubGlobal(
     "matchMedia",
@@ -41,7 +42,8 @@ export function stubViewport(narrow: boolean) {
     /** Simulates rotating or resizing across the breakpoint. */
     set(next: boolean) {
       query.matches = next;
-      for (const listener of listeners) listener();
+      // With the event a browser sends: other listeners (CodeMirror's) read it.
+      for (const listener of listeners) listener({ type: "change", matches: next, media: "" });
     },
   };
 }

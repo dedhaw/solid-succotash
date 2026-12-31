@@ -250,6 +250,20 @@ describe("watchChats", () => {
   });
 });
 
+describe("fetchChatCommands", () => {
+  it("asks for a provider's commands in a worktree", async () => {
+    const commands = [{ name: "compact", description: "", argument_hint: null, aliases: [] }];
+    api.mockResolvedValueOnce(commands);
+    await expect(chat.fetchChatCommands("claude", "/code/my app")).resolves.toEqual(commands);
+    expect(api).toHaveBeenLastCalledWith(
+      "/api/agents/commands?provider=claude&worktree=%2Fcode%2Fmy+app",
+    );
+    // An older daemon's or a proxy's page counts as none.
+    api.mockResolvedValueOnce("<html>");
+    await expect(chat.fetchChatCommands("claude", "/w")).resolves.toEqual([]);
+  });
+});
+
 describe("chat API calls", () => {
   it("call the documented routes", async () => {
     api.mockResolvedValue(undefined);

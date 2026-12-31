@@ -22,6 +22,19 @@
 //!   doing both). It has to run in the same directory: Claude Code keeps its
 //!   conversations per directory.
 //!
+//! - A `control_request` we send with subtype `initialize` is answered at
+//!   once (before any message) with, among much else, `commands`: every slash
+//!   command this process takes, each with `name`, `description`,
+//!   `argumentHint` and sometimes `aliases`. A `system`/`commands_changed`
+//!   line carries the whole list again when it changes (`/reload-skills`). A
+//!   user message that starts with `/name` runs that command: no flag needed.
+//!
+//! - A `control_request` with subtype `set_model` and a `model` changes the
+//!   model of the running process; without `model` it goes back to the
+//!   default. The answer is a `control_response`: `success` with the model's
+//!   full name in `response.model`, or `error` for a model it does not know
+//!   (checked by sending both, without a turn).
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 
@@ -29,13 +42,20 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use workspace_protocol::agents::{ChatMode, PermissionDecision, ToolKind, ToolStatus};
+use workspace_protocol::agents::{ChatCommand, ChatMode, PermissionDecision, ToolKind, ToolStatus};
 
 use super::{ChatAdapter, ChatCodec, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
 const MAX_ERROR_CHARS: usize = 2000;
+/// Slash commands kept from one list, and how much of each.
+const MAX_COMMANDS: usize = 1000;
+const MAX_COMMAND_NAME_CHARS: usize = 120;
+const MAX_COMMAND_DESCRIPTION_CHARS: usize = 400;
+const MAX_COMMAND_HINT_CHARS: usize = 200;
+/// Id of the request [`ChatCodec::hello`] sends.
+const HELLO_REQUEST: &str = "hello-1";
 
 pub struct ClaudeAdapter;
 
@@ -117,6 +137,9 @@ pub struct ClaudeCodec {
     mode_requests: u64,
     /// The mode the CLI last said it is in.
     mode: Option<ChatMode>,
+    model_requests: u64,
+    /// The model of each change of model not yet answered, by request id.
+    model_changes: HashMap<String, Option<String>>,
 }
 
 impl ClaudeCodec {
@@ -138,6 +161,8 @@ impl ClaudeCodec {
             session: None,
             mode_requests: 0,
             mode: None,
+            model_requests: 0,
+            model_changes: HashMap::new(),
         }
     }
 
@@ -161,16 +186,35 @@ impl ClaudeCodec {
         updates.push(Update::Mode(mode));
     }
 
-    /// The CLI refused a change of mode we asked for: the mode is still the
-    /// one it last named.
+    /// An answer to one of our requests. To the first one: the slash
+    /// commands. To a change of mode the CLI refused: the mode is still the
+    /// one it last named. To a change of model: whether it took it, and the
+    /// full name of the model it is using now.
     fn on_control_response(&mut self, message: &Value, updates: &mut Vec<Update>) {
         let response = &message["response"];
-        let ours = response["request_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("mode-"));
-        if ours && response["subtype"] == "error" {
+        if response["request_id"] == HELLO_REQUEST {
+            // Only `commands` is read: the rest names the account.
+            if let Some(commands) = commands(&response["response"]["commands"]) {
+                updates.push(Update::Commands(commands));
+            }
+            return;
+        }
+        let Some(request_id) = response["request_id"].as_str() else {
+            return;
+        };
+        let refused = response["subtype"] == "error";
+        if request_id.starts_with("mode-") && refused {
             if let Some(mode) = self.mode {
                 updates.push(Update::Mode(mode));
+            }
+        }
+        if let Some(model) = self.model_changes.remove(request_id) {
+            updates.push(Update::ModelChange {
+                model,
+                accepted: !refused,
+            });
+            if let (false, Some(now)) = (refused, response["response"]["model"].as_str()) {
+                updates.push(Update::Model(now.to_string()));
             }
         }
     }
@@ -210,10 +254,16 @@ impl ClaudeCodec {
             "WebFetch" => (ToolKind::Fetch, text("url")),
             _ => (ToolKind::Other, None),
         };
+        // Only a command says what it is for; a file call's path already does.
+        let description = match kind {
+            ToolKind::Command => text("description").filter(|text| !text.trim().is_empty()),
+            _ => None,
+        };
         ToolCall {
             tool: name.to_string(),
             kind,
             target,
+            description,
         }
     }
 
@@ -383,6 +433,11 @@ impl ClaudeCodec {
                 self.note_mode(message, updates);
             }
             Some("status") => self.note_mode(message, updates),
+            Some("commands_changed") => {
+                if let Some(commands) = commands(&message["commands"]) {
+                    updates.push(Update::Commands(commands));
+                }
+            }
             Some("task_notification") => {
                 let Some(id) = message["tool_use_id"].as_str() else {
                     return;
@@ -496,6 +551,15 @@ impl ChatCodec for ClaudeCodec {
         updates
     }
 
+    fn hello(&mut self) -> Vec<String> {
+        vec![json!({
+            "type": "control_request",
+            "request_id": HELLO_REQUEST,
+            "request": { "subtype": "initialize" },
+        })
+        .to_string()]
+    }
+
     fn user_message(&mut self, text: &str) -> String {
         json!({
             "type": "user",
@@ -523,6 +587,26 @@ impl ChatCodec for ClaudeCodec {
                 "type": "control_request",
                 "request_id": format!("mode-{}", self.mode_requests),
                 "request": { "subtype": "set_permission_mode", "mode": mode_name(mode) },
+            })
+            .to_string(),
+        )
+    }
+
+    fn set_model(&mut self, model: Option<&str>) -> Option<String> {
+        self.model_requests += 1;
+        let request_id = format!("model-{}", self.model_requests);
+        self.model_changes
+            .insert(request_id.clone(), model.map(str::to_string));
+        let request = match model {
+            Some(model) => json!({ "subtype": "set_model", "model": model }),
+            // Without a model: the CLI's own default.
+            None => json!({ "subtype": "set_model" }),
+        };
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": request,
             })
             .to_string(),
         )
@@ -576,6 +660,52 @@ fn adds_worktree(command: &str) -> bool {
     words.windows(2).enumerate().any(|(index, pair)| {
         pair == ["worktree", "add"] && words[..index].iter().any(|word| is_git(word))
     })
+}
+
+/// The slash commands in a list from the CLI. `None` when it is not a list.
+/// Entries without a usable name are left out, and so are the CLI's internal
+/// ones (`__name`).
+fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
+    let cut = |text: &str, limit: usize| -> String {
+        // One line: a description can be several paragraphs.
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.chars().take(limit).collect()
+    };
+    let usable_name = |value: &Value| -> Option<String> {
+        let name = value.as_str()?.trim().trim_start_matches('/');
+        let usable = !name.is_empty()
+            && !name.starts_with("__")
+            && name.chars().count() <= MAX_COMMAND_NAME_CHARS
+            && !name.chars().any(|ch| ch.is_whitespace() || ch.is_control());
+        usable.then(|| name.to_string())
+    };
+    let mut commands: Vec<ChatCommand> = Vec::new();
+    for entry in list.as_array()?.iter().take(MAX_COMMANDS) {
+        let Some(name) = usable_name(&entry["name"]) else {
+            continue;
+        };
+        if commands.iter().any(|known| known.name == name) {
+            continue;
+        }
+        commands.push(ChatCommand {
+            name,
+            description: cut(
+                entry["description"].as_str().unwrap_or(""),
+                MAX_COMMAND_DESCRIPTION_CHARS,
+            ),
+            argument_hint: entry["argumentHint"]
+                .as_str()
+                .map(|hint| cut(hint, MAX_COMMAND_HINT_CHARS))
+                .filter(|hint| !hint.is_empty()),
+            aliases: entry["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(usable_name)
+                .collect(),
+        });
+    }
+    Some(commands)
 }
 
 fn bounded_target(text: &str) -> String {
@@ -800,7 +930,17 @@ mod tests {
             (call.kind, call.target.as_deref()),
             (ToolKind::Command, Some("npm test"))
         );
-        let call = codec.tool_call("mcp__x__y", &json!({ "anything": 1 }));
+        assert_eq!(call.description, None);
+        let call = codec.tool_call(
+            "Bash",
+            &json!({ "command": "cd /repo/wt && npm test", "description": "Run the tests" }),
+        );
+        assert_eq!(call.target.as_deref(), Some("cd /repo/wt && npm test"));
+        assert_eq!(call.description.as_deref(), Some("Run the tests"));
+        let call = codec.tool_call("Bash", &json!({ "command": "ls", "description": " " }));
+        assert_eq!(call.description, None);
+        let call = codec.tool_call("mcp__x__y", &json!({ "anything": 1, "description": "x" }));
+        assert_eq!(call.description, None);
         assert_eq!((call.kind, call.target), (ToolKind::Other, None));
         assert_eq!(call.tool, "mcp__x__y");
     }
@@ -878,6 +1018,7 @@ mod tests {
                     tool: "Bash".into(),
                     kind: ToolKind::Command,
                     target: Some("npm install".into()),
+                    description: Some("Install".into()),
                 },
             }]
         );
@@ -927,6 +1068,64 @@ mod tests {
         let reply: Value = serde_json::from_str(line).unwrap();
         assert_eq!(reply["response"]["subtype"], "error");
         assert_eq!(reply["response"]["request_id"], "r9");
+    }
+
+    #[test]
+    fn the_cli_is_asked_for_its_slash_commands_and_only_they_are_kept() {
+        let mut codec = codec();
+        let [hello] = codec.hello().try_into().unwrap();
+        let hello: Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(hello["type"], "control_request");
+        assert_eq!(hello["request"]["subtype"], "initialize");
+
+        let answer = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": hello["request_id"], "response": {
+                "account": { "email": "must never be kept" },
+                "commands": [
+                    { "name": "compact", "description": "Free up context\n\nby  summarizing",
+                      "argumentHint": "<optional instructions>", "builtin": true },
+                    { "name": "clear", "description": "Start over", "argumentHint": "",
+                      "aliases": ["reset", "new", 7] },
+                    { "name": "__remote-workflow", "description": "internal" },
+                    { "name": "two words", "description": "not a name" },
+                    { "name": "compact", "description": "said twice" },
+                    { "description": "no name" },
+                    "not an object",
+                ] } } });
+        assert_eq!(
+            decode(&mut codec, answer),
+            vec![Update::Commands(vec![
+                ChatCommand {
+                    name: "compact".into(),
+                    description: "Free up context by summarizing".into(),
+                    argument_hint: Some("<optional instructions>".into()),
+                    aliases: vec![],
+                },
+                ChatCommand {
+                    name: "clear".into(),
+                    description: "Start over".into(),
+                    argument_hint: None,
+                    aliases: vec!["reset".into(), "new".into()],
+                },
+            ])]
+        );
+
+        // The whole list again, when it changes.
+        let changed = json!({ "type": "system", "subtype": "commands_changed",
+            "commands": [{ "name": "ship", "description": "Ship it" }] });
+        let [Update::Commands(list)] = &decode(&mut codec, changed)[..] else {
+            panic!("expected the new list");
+        };
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "ship");
+
+        // An answer without a list, and one that refuses, change nothing.
+        let empty = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": "hello-1", "response": {} } });
+        assert_eq!(decode(&mut codec, empty), vec![]);
+        let refused = json!({ "type": "control_response", "response": {
+            "subtype": "error", "request_id": "hello-1", "error": "no" } });
+        assert_eq!(decode(&mut codec, refused), vec![]);
     }
 
     #[test]

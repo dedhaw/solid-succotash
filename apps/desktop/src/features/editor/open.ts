@@ -8,6 +8,7 @@ import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import { locate } from "./api";
+import { untitledText } from "./untitled";
 
 const trimRoot = (root: string) => root.replace(/\/+$/, "") || "/";
 
@@ -26,11 +27,15 @@ export function parseFileRef(ref: string | undefined): { root: string; path: str
 
 /**
  * Shows a file in an editor tab: the tab that already has it, else a new one
- * in `paneId` or the focused pane. An editor tab with no file is used up.
+ * in `paneId` or the focused pane. An editor tab with no file is used up,
+ * unless something was typed into it.
  */
 export function openFile(root: string, path: string, paneId?: string): void {
   const workspace = useWorkspace.getState();
-  const blank = findTab(workspace, (tab) => tab.kind === "editor" && !parseFileRef(tab.ref));
+  const blank = findTab(
+    workspace,
+    (tab) => tab.kind === "editor" && !parseFileRef(tab.ref) && untitledText(tab.id) === "",
+  );
   workspace.openTab("editor", { ref: fileRef(root, path), paneId: paneId ?? blank?.pane.id });
   if (blank) useWorkspace.getState().closeTab(blank.pane.id, blank.tab.id, true);
 }

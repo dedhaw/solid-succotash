@@ -1,19 +1,28 @@
 /**
- * What every agent tab shares: the providers, the daemon's chat sessions and
- * terminal agent sessions, which harness an empty chat was given, and whose
- * harness menu is open. One set of watchers serves all tabs; it runs while
+ * What every agent tab shares: the providers and their models, the daemon's
+ * chat sessions and terminal agent sessions, which harness and model an empty
+ * chat was given, and whose model menu is open. One set of watchers serves all tabs; it runs while
  * at least one of them is mounted (`useAgentFeed`).
  */
 import { useEffect } from "react";
 import { create } from "zustand";
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
-import { fetchProviders, fetchSessions } from "./api";
+import { fetchModels, fetchProviders, fetchSessions } from "./api";
 import { type ChatSession, providerSupportsChat, watchChats } from "./chat";
-import type { Provider, Session } from "./types";
+import type { Provider, ProviderModels, Session } from "./types";
 
 /** The harness picked last, offered first in the next empty chat. */
 const LAST_KEY = "agents.harness";
+/** The model picked with it. Absent: the harness's own default. */
+const LAST_MODEL_KEY = "agents.model";
+
+/** A model picked for a tab. It counts only while the tab's harness is `provider`. */
+export interface ModelPick {
+  provider: string;
+  /** Null: the harness's own default. */
+  model: string | null;
+}
 
 /** Names to show before the daemon has answered, or if it does not list the provider. */
 const KNOWN_NAMES: Record<string, string> = {
@@ -26,22 +35,35 @@ const KNOWN_NAMES: Record<string, string> = {
 interface AgentData {
   /** Null until the daemon has answered once. */
   providers: Provider[] | null;
+  /**
+   * The model menu's sections: the providers that are installed and not signed
+   * out, each with its models. Null until the daemon has answered once.
+   */
+  models: ProviderModels[] | null;
+  /** The daemon is from before models: `models` is made from `providers`. */
+  noModels: boolean;
   chats: ChatSession[] | null;
   sessions: Session[] | null;
   /** The harness picked for a tab's empty chat, by tab id. */
   picked: Record<string, string>;
+  /** The model picked with it, by tab id. */
+  pickedModel: Record<string, ModelPick>;
   /** Tab and worktree pairs (`freshKey`) that asked for a new chat: not given an older one. */
   fresh: Record<string, true>;
-  /** Id of the tab whose harness menu is open. */
+  /** Id of the tab whose model menu is open. */
   menu: string | null;
 
   loadProviders: () => Promise<void>;
+  loadModels: () => Promise<void>;
   loadSessions: () => Promise<void>;
   /** Adds or updates a chat ahead of its event, e.g. the answer of `startChat`. */
   noteChat: (chat: ChatSession) => void;
   /** Drops a chat the daemon no longer has. */
   dropChat: (id: string) => void;
-  pick: (tabId: string, providerId: string) => void;
+  /** The person's choice for a tab: kept for the tab, and as the last pick. */
+  pick: (tabId: string, providerId: string, model?: string | null) => void;
+  /** The model a tab's chat turned out to have. Not a choice: the last pick stays. */
+  noteModel: (tabId: string, providerId: string, model: string | null) => void;
   setFresh: (tabId: string, worktree: string, fresh: boolean) => void;
   toggleMenu: (tabId: string) => void;
   closeMenu: () => void;
@@ -61,27 +83,61 @@ function withNoted(chats: ChatSession[]): ChatSession[] {
 
 export const freshKey = (tabId: string, worktree: string) => `${tabId}\n${worktree}`;
 
-function lastPicked(): string | null {
+function stored(key: string): string | null {
   try {
-    return localStorage.getItem(LAST_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
+const lastPicked = () => stored(LAST_KEY);
+
+/**
+ * What a daemon from before models can say: one section for each provider
+ * that is installed and not signed out, with its default only.
+ */
+function sectionsOf(providers: Provider[]): ProviderModels[] {
+  return providers
+    .filter((provider) => provider.installed && provider.auth !== "signed_out")
+    .map((provider) => ({
+      provider: provider.id,
+      name: provider.name,
+      chat: providerSupportsChat(provider),
+      default_label: null,
+      models: [],
+    }));
+}
+
 export const useAgentData = create<AgentData>((set, get) => ({
   providers: null,
+  models: null,
+  noModels: false,
   chats: null,
   sessions: null,
   picked: {},
+  pickedModel: {},
   fresh: {},
   menu: null,
 
   loadProviders: async () => {
     try {
-      set({ providers: await fetchProviders() });
+      const providers = await fetchProviders();
+      set(get().noModels ? { providers, models: sectionsOf(providers) } : { providers });
     } catch {
       // Offline or an older daemon: keep what is known.
+    }
+  },
+  loadModels: async () => {
+    try {
+      set({ models: await fetchModels(), noModels: false });
+    } catch (error) {
+      // Offline: keep what is known. A daemon from before models answers 404:
+      // the providers are the sections, each with its default only.
+      if (!(error instanceof DaemonError) || error.status !== 404) return;
+      const { providers } = get();
+      set({ noModels: true, models: providers ? sectionsOf(providers) : null });
+      if (!providers) await get().loadProviders();
     }
   },
   loadSessions: async () => {
@@ -107,13 +163,23 @@ export const useAgentData = create<AgentData>((set, get) => ({
       set({ chats: chats.filter((chat) => chat.id !== id) });
     }
   },
-  pick: (tabId, providerId) => {
-    set({ picked: { ...get().picked, [tabId]: providerId } });
+  pick: (tabId, providerId, model = null) => {
+    set({
+      picked: { ...get().picked, [tabId]: providerId },
+      pickedModel: { ...get().pickedModel, [tabId]: { provider: providerId, model } },
+    });
     try {
       localStorage.setItem(LAST_KEY, providerId);
+      if (model === null) localStorage.removeItem(LAST_MODEL_KEY);
+      else localStorage.setItem(LAST_MODEL_KEY, model);
     } catch {
       // Private mode: the choice lasts for this window.
     }
+  },
+  noteModel: (tabId, providerId, model) => {
+    const known = get().pickedModel[tabId];
+    if (known?.provider === providerId && known.model === model) return;
+    set({ pickedModel: { ...get().pickedModel, [tabId]: { provider: providerId, model } } });
   },
   setFresh: (tabId, worktree, fresh) => {
     const key = freshKey(tabId, worktree);
@@ -134,9 +200,12 @@ export function resetAgentData(): void {
   noted.clear();
   useAgentData.setState({
     providers: null,
+    models: null,
+    noModels: false,
     chats: null,
     sessions: null,
     picked: {},
+    pickedModel: {},
     fresh: {},
     menu: null,
   });
@@ -148,29 +217,70 @@ export function providerName(providers: Provider[] | null, id: string): string {
 
 /**
  * The harness of a tab's empty chat: what was picked for the tab, else what
- * was picked last anywhere, else the first installed provider that can chat.
+ * was picked last anywhere if it can still be used, else the first provider
+ * of the model menu that can chat, else the first installed one that can.
  */
 export function harnessFor(
   tabId: string,
-  state: Pick<AgentData, "providers" | "picked">,
+  state: Pick<AgentData, "providers" | "picked"> & Partial<Pick<AgentData, "models">>,
   fallback?: string | null,
 ): string {
   const { providers } = state;
+  const models = state.models ?? null;
   const usable = (id: string | null | undefined): id is string =>
     !!id && (providers === null || providers.some((provider) => provider.id === id));
   const picked = state.picked[tabId];
   if (usable(picked)) return picked;
   const last = lastPicked();
-  if (usable(last) && (providers === null || providers.find((p) => p.id === last)?.installed)) {
-    return last;
-  }
+  // The last pick may have been removed or signed out since.
+  const offered =
+    models !== null
+      ? models.some((entry) => entry.provider === last)
+      : providers === null || providers.find((p) => p.id === last)?.installed;
+  if (usable(last) && offered) return last;
   const installed = (providers ?? []).filter((provider) => provider.installed);
   return (
+    models?.find((entry) => entry.chat && usable(entry.provider))?.provider ??
     installed.find(providerSupportsChat)?.id ??
     (usable(fallback) ? fallback : undefined) ??
     installed[0]?.id ??
     "claude"
   );
+}
+
+/**
+ * The model of a tab's next chat with `providerId`: what was picked for the
+ * tab with that harness, else what was picked last anywhere with it. Null is
+ * the harness's own default, which is also what a model the harness no longer
+ * lists becomes (`listed` false: the model of a chat that runs is kept as it is).
+ */
+export function modelFor(
+  tabId: string,
+  providerId: string,
+  state: Pick<AgentData, "models" | "picked" | "pickedModel">,
+  listed = true,
+): string | null {
+  const ofTab = state.pickedModel[tabId];
+  const model =
+    ofTab?.provider === providerId
+      ? ofTab.model
+      : // A harness given to the tab without a model (`showAgentTab`) is on its default.
+        state.picked[tabId] === undefined && lastPicked() === providerId
+        ? stored(LAST_MODEL_KEY)
+        : null;
+  if (model === null || !listed || state.models === null) return model;
+  const entry = state.models.find((candidate) => candidate.provider === providerId);
+  return entry?.models.some((candidate) => candidate.id === model) ? model : null;
+}
+
+/** The name to show for a model: the provider's name for it, else its id. */
+export function modelName(
+  models: ProviderModels[] | null,
+  providerId: string,
+  model: string,
+): string {
+  const entry = models?.find((candidate) => candidate.provider === providerId);
+  return entry?.models.find((candidate) => candidate.id === model)?.name ?? model;
 }
 
 let users = 0;
@@ -179,6 +289,7 @@ let stop: (() => void) | null = null;
 function start(): () => void {
   const data = useAgentData.getState();
   void data.loadProviders();
+  void data.loadModels();
   void data.loadSessions();
   const stopChats = watchChats(
     (chats) => useAgentData.setState({ chats: withNoted(chats) }),
@@ -201,10 +312,13 @@ function start(): () => void {
     if (event.topic === "agents") void now.loadSessions();
     else if (event.topic === "connection" && event.kind === "open") {
       void now.loadProviders();
+      void now.loadModels();
       void now.loadSessions();
     } else if (event.topic === "terminal" && event.kind === "exited") {
-      // A sign-in or sign-out runs in a terminal: its end may have changed a provider.
+      // A sign-in or sign-out runs in a terminal: its end may have changed a
+      // provider, and with it the models there are to choose from.
       void now.loadProviders();
+      void now.loadModels();
     }
   });
   return () => {

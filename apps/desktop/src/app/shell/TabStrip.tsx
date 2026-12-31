@@ -120,7 +120,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
         if (!leaving) armTabDrag(event.nativeEvent, event.currentTarget, pane.id, tab.id);
       }}
     >
-      {/* Not a <button>: a kind's Label may hold a button of its own (the agent tab's harness menu). */}
+      {/* Not a <button>: a kind's Label may hold a button of its own (the agent tab's model menu). */}
       <div
         role="tab"
         tabIndex={0}

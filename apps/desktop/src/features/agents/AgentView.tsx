@@ -1,6 +1,6 @@
 /**
  * One agent tab: one chat in one workspace. The transcript, the line of
- * status pills, the mode switch, the text bar and the harness selector; or,
+ * status pills, the mode switch, the text bar and the model selector; or,
  * for a provider that cannot chat, its terminal.
  *
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -33,7 +34,15 @@ import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
-import { freshKey, harnessFor, providerName, useAgentData, useAgentFeed } from "./agentData";
+import {
+  freshKey,
+  harnessFor,
+  modelFor,
+  modelName,
+  providerName,
+  useAgentData,
+  useAgentFeed,
+} from "./agentData";
 import {
   answerPermission,
   type ChatMode,
@@ -49,13 +58,24 @@ import {
   providerSupportsChat,
   sendChatMessage,
   setChatMode,
+  setChatModel,
   startChat,
+  stopChat,
   watchChat,
 } from "./chat";
-import { HarnessMenu } from "./HarnessMenu";
-import { TerminalAgent } from "./TerminalAgent";
+import {
+  appCommand,
+  matchCommands,
+  needsArguments,
+  type SlashCommand,
+  slashCommands,
+  slashQuery,
+} from "./commands";
+import { ModelMenu } from "./ModelMenu";
+import { SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { runningSession, TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
-import type { Provider } from "./types";
+import type { AgentModel, ProviderModels } from "./types";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -174,9 +194,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   });
   const updateTab = useWorkspace((state) => state.updateTab);
   const providers = useAgentData((state) => state.providers);
+  const models = useAgentData((state) => state.models);
+  const sessions = useAgentData((state) => state.sessions);
   const picked = useAgentData((state) => state.picked);
+  const pickedModel = useAgentData((state) => state.pickedModel);
   const menuOpen = useAgentData((state) => state.menu === tab.id);
-  const { toggleMenu, pick, setFresh, noteChat } = useAgentData.getState();
+  const { toggleMenu, pick, noteModel, setFresh, noteChat } = useAgentData.getState();
 
   const worktree = workspace?.path ?? null;
   /** What the tab shows the chat of: a draft shares its path with the main worktree. */
@@ -217,10 +240,30 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   }
 
   const providerId =
-    session?.provider ?? harnessFor(tab.id, { providers, picked }, workspace?.harness);
+    session?.provider ?? harnessFor(tab.id, { providers, models, picked }, workspace?.harness);
   const provider = providers?.find((candidate) => candidate.id === providerId);
   const name = providerName(providers, providerId);
   const chatMode = session !== null || !provider || providerSupportsChat(provider);
+  const alive = session?.running === true;
+
+  // The model. A chat's own is the daemon's (`requested_model`); it is kept
+  // for the tab too, so a pick shows at once and the tab's next chat starts
+  // with it. A terminal agent that runs has the one it started with.
+  const asked = session?.requested_model;
+  const chatId = session?.id;
+  const chatProvider = session?.provider;
+  useLayoutEffect(() => {
+    if (chatId && chatProvider && asked !== undefined) noteModel(tab.id, chatProvider, asked);
+  }, [chatId, chatProvider, asked, tab.id, noteModel]);
+  const inTerminal = chatMode ? undefined : runningSession(sessions, providerId, worktree);
+  const modelId = inTerminal
+    ? (inTerminal.model ?? null)
+    : alive && asked === undefined
+      ? // A daemon from before models: the chat is on its harness's default.
+        null
+      : modelFor(tab.id, providerId, { models, picked, pickedModel }, !alive);
+  /** What the selector says: the model, or the harness when the model is its default. */
+  const selected = modelId === null ? name : modelName(models, providerId, modelId);
 
   const items = transcript?.items ?? [];
   const userCount = useMemo(
@@ -235,7 +278,6 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // The mode switch. A running chat's mode is the daemon's; it is kept here
   // too, so a press shows at once and the next chat of this tab starts in it.
   const [mode, setMode] = useState<ChatMode>(DEFAULT_CHAT_MODE);
-  const alive = session?.running === true;
   const liveMode = alive ? session?.mode : undefined;
   useEffect(() => {
     if (liveMode) setMode(liveMode);
@@ -278,6 +320,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const ready = worktree !== null && !loading;
   const canSend = ready && !busy && text.trim() !== "";
+
+  // The slash menu: open while a command's name is being typed, until Escape.
+  const slashId = useId();
+  const slash = chatMode ? slashQuery(text) : null;
+  /** The text the menu was closed at with Escape: it stays closed until the text changes. */
+  const [slashClosed, setSlashClosed] = useState<string | null>(null);
+  const slashWanted = slash !== null && focus && slashClosed !== text;
+  const listed = useChatCommands(providerId, worktree, slashWanted);
+  const matches = useMemo(
+    () => (slashWanted ? matchCommands(slashCommands(listed), slash ?? "") : []),
+    [slashWanted, listed, slash],
+  );
+  const [slashAt, setSlashAt] = useState({ query: slash, index: 0 });
+  // Other letters, other rows: the highlight starts at the best one again.
+  if (slashAt.query !== slash) setSlashAt({ query: slash, index: 0 });
+  const slashIndex = Math.min(slashAt.index, Math.max(matches.length - 1, 0));
+  /** The highlighted command; none when the menu is closed. */
+  const chosen = matches[slashIndex];
 
   const fitInput = useCallback(() => {
     const node = input.current;
@@ -334,6 +394,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           prompt: value,
           ...(hasModes ? { mode } : {}),
           ...(draft ? { make_worktree: true } : {}),
+          ...(modelId ? { model: modelId } : {}),
         });
         // Before the tab is bound to it: in a draft only the draft's own chats show.
         if (draft) useWorkspace.getState().noteDraftChat(draft, started.id);
@@ -354,9 +415,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * message waits in the queue for the turn to end; `now` (Control+Enter)
    * puts it first and stops the turn, so it goes as soon as the agent lets go.
    */
-  const submit = async (now = false) => {
-    const value = text.trim();
+  const submit = async (now = false, typed?: string) => {
+    const value = (typed ?? text).trim();
     if (!ready || value === "") return;
+    // The app's own commands act on the tab at once and are never sent.
+    if (appCommand(value)) {
+      setText("");
+      newChat();
+      return;
+    }
     setHeld(false);
     if (!busy && queue.length === 0) {
       setText("");
@@ -384,12 +451,62 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     });
   }, [next, busy, ready, held]);
 
+  /**
+   * `/clear`: the tab is an empty chat again, with the same harness. The chat
+   * it showed stays on the daemon; its agent is stopped unless it is in the
+   * middle of a turn, which it finishes.
+   */
+  const newChat = () => {
+    setError(null);
+    setPending(null);
+    setQueue([]);
+    setHeld(false);
+    if (!session || !worktree) return;
+    // Already gone is as good as stopped.
+    if (session.running && !turn) stopChat(session.id).catch(() => {});
+    setFresh(tab.id, worktree, true);
+    updateTab(tab.id, { ref: undefined });
+  };
+
+  /**
+   * A row of the slash menu was chosen. `complete` (Tab) writes its name
+   * into the text bar for its arguments to follow; otherwise it runs, unless
+   * it cannot do without arguments.
+   */
+  const pickSlash = (command: SlashCommand, complete: boolean, now = false) => {
+    if (complete || needsArguments(command)) {
+      setText(`/${command.name} `);
+      input.current?.focus({ preventScroll: true });
+      return;
+    }
+    void submit(now, `/${command.name}`);
+  };
+
   const stopTurn = () => {
     if (!session) return;
     interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (chosen && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+      const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (step !== 0) {
+        event.preventDefault();
+        const index = (slashIndex + step + matches.length) % matches.length;
+        setSlashAt({ query: slash, index });
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashClosed(text);
+        return;
+      }
+      if ((event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
+        event.preventDefault();
+        pickSlash(chosen, event.key === "Tab", event.ctrlKey || event.metaKey);
+        return;
+      }
+    }
     if (event.key === "Tab" && event.shiftKey && hasModes) {
       event.preventDefault();
       cycleMode();
@@ -467,16 +584,32 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     [session],
   );
 
-  const pickHarness = (next: Provider) => {
-    pick(tab.id, next.id);
-    if (!session || !worktree) return;
-    // A chat keeps its harness: another one means a new, empty chat.
-    setFresh(tab.id, worktree, true);
-    updateTab(tab.id, { ref: undefined });
+  const pickModel = (next: ProviderModels, model: AgentModel | null) => {
+    const id = model?.id ?? null;
+    pick(tab.id, next.provider, id);
+    if (next.provider !== providerId) {
+      if (!session || !worktree) return;
+      // A chat keeps its harness: another one means a new, empty chat.
+      setFresh(tab.id, worktree, true);
+      updateTab(tab.id, { ref: undefined });
+      return;
+    }
+    // Another model of the same harness. A chat that has ended, or none: the
+    // next one starts with it. A chat that runs changes its model in place.
+    if (!session || !alive) return;
+    setError(null);
+    setChatModel(session.id, id)
+      .then(noteChat)
+      .catch((cause: unknown) => {
+        pick(tab.id, session.provider, session.requested_model ?? null);
+        setError(message(cause));
+      });
   };
 
   // The menu's item had the focus and goes away with it: typing goes on in the text bar.
   const focusInput = () => input.current?.focus({ preventScroll: true });
+
+  const current = { provider: providerId, model: modelId };
 
   const foot = useRef<HTMLDivElement>(null);
   const underTray = useUnderTray(foot);
@@ -509,6 +642,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : provider ? (
           <TerminalAgent
             provider={provider}
+            model={modelId}
             worktree={worktree}
             visible={visible}
             focused={focused}
@@ -541,22 +675,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               className="ag-sel"
               aria-haspopup="menu"
               aria-expanded={menuOpen && solo}
-              aria-label={`Agent harness: ${name}`}
+              aria-label={`Agent model: ${name}, ${modelId === null ? "Default" : selected}`}
               data-ag-menu={tab.id}
               tabIndex={solo ? undefined : -1}
               onClick={() => toggleMenu(tab.id)}
             >
               <span className="ag-sel-dot" data-status={status} />
-              <span className="ag-sel-name">{name}</span>
+              <span className="ag-sel-name">{selected}</span>
               <ChevronDown size={12} aria-hidden="true" />
             </button>
             {solo ? (
-              <HarnessMenu
+              <ModelMenu
                 tabId={tab.id}
                 placement="up"
-                current={providerId}
+                current={current}
                 canChange={!busy}
-                onPick={pickHarness}
+                onPick={pickModel}
                 onDone={focusInput}
               />
             ) : null}
@@ -608,6 +742,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               input.current?.focus();
             }}
           >
+            {chosen ? (
+              <SlashMenu
+                id={slashId}
+                commands={matches}
+                active={slashIndex}
+                onHover={(index) => setSlashAt({ query: slash, index })}
+                onPick={(command) => pickSlash(command, false)}
+              />
+            ) : null}
             <textarea
               ref={input}
               className="ag-input"
@@ -620,6 +763,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                   : undefined
               }
               aria-label="Message"
+              aria-autocomplete="list"
+              aria-controls={chosen ? slashId : undefined}
+              aria-activedescendant={chosen ? slashOptionId(slashId, slashIndex) : undefined}
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => setText(event.target.value)}
@@ -656,12 +802,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : null}
       </div>
       {solo ? null : (
-        <HarnessMenu
+        <ModelMenu
           tabId={tab.id}
           placement="down"
-          current={providerId}
+          current={current}
           canChange={!busy}
-          onPick={pickHarness}
+          onPick={pickModel}
           onDone={focusInput}
         />
       )}

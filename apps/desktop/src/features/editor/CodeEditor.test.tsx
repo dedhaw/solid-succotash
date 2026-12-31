@@ -16,6 +16,20 @@ describe("CodeEditor", () => {
     expect(container.querySelector(".cm-editor")).toBeNull();
   });
 
+  it("follows a language given by name, whatever the path says", () => {
+    const { container, rerender } = render(
+      <CodeEditor path="Untitled" language={null} initialValue="" onChange={vi.fn()} />,
+    );
+    const content = container.querySelector(".cm-content");
+    expect(content).not.toHaveAttribute("data-language");
+    rerender(<CodeEditor path="Untitled" language="py" initialValue="" onChange={vi.fn()} />);
+    expect(content).toHaveAttribute("data-language", "python");
+    rerender(<CodeEditor path="Untitled" language="json" initialValue="" onChange={vi.fn()} />);
+    expect(content).toHaveAttribute("data-language", "json");
+    rerender(<CodeEditor path="Untitled" language={null} initialValue="" onChange={vi.fn()} />);
+    expect(content).not.toHaveAttribute("data-language");
+  });
+
   it("takes new text in place when the revision changes, and flashes what changed", () => {
     const onChange = vi.fn();
     const before = "one\ntwo\nthree\n";

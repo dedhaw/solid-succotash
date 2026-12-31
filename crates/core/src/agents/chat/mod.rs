@@ -13,8 +13,8 @@
 //! Chats outlive the daemon: each is written to `data_dir/agents/chats/` (see
 //! [`store`]) and listed again under the same id when the service is built.
 //! One whose agent was alive is carried on: the CLI is started again with the
-//! adapter's [`ChatAdapter::resume_args`], and a turn that was cut short is
-//! picked up with [`CONTINUE_MESSAGE`].
+//! adapter's [`ChatAdapter::resume_args`], in the mode and with the model it
+//! had, and a turn that was cut short is picked up with [`CONTINUE_MESSAGE`].
 
 pub mod claude;
 mod store;
@@ -29,13 +29,15 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
-    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatRemoved,
-    ChatSession, ChatStatus, ChatTranscript, PendingPermission, PermissionDecision,
+    AnswerPermission, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode,
+    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, PendingPermission, PermissionDecision,
     PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
+use super::models::validate_model;
 use super::{
-    find_definition, locate_installed, now_ms, validate_title, validate_worktree, CommandRunner,
+    find_definition, locate_installed, now_ms, takes_model, validate_title, validate_worktree,
+    CommandRunner,
 };
 use crate::{Context, Error, EventBus, Result};
 use store::{Saved, Store};
@@ -80,6 +82,8 @@ pub struct ToolCall {
     pub tool: String,
     pub kind: ToolKind,
     pub target: Option<String>,
+    /// What the call is for, in the agent's own words. None if it did not say.
+    pub description: Option<String>,
 }
 
 /// What one line from an agent means. `key` is the provider's id for a text
@@ -87,6 +91,12 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Model(String),
+    /// The agent answered a change of model we asked for (`None`: back to its
+    /// default): it took it, or refused it.
+    ModelChange {
+        model: Option<String>,
+        accepted: bool,
+    },
     /// The mode the agent says it is in now.
     Mode(ChatMode),
     /// The provider's own id for this conversation: what
@@ -137,6 +147,9 @@ pub enum Update {
         duration_ms: Option<u64>,
         cost_usd: Option<f64>,
     },
+    /// The slash commands the agent takes, all of them: the list replaces
+    /// the one before.
+    Commands(Vec<ChatCommand>),
     /// A line to write back to the agent.
     Send(String),
     /// The line could not be understood. It is counted and skipped.
@@ -169,6 +182,11 @@ pub trait ChatAdapter: Send + Sync {
 /// Translates between one running agent's lines and ours. Must not panic on
 /// any input.
 pub trait ChatCodec: Send {
+    /// Lines written to the agent as soon as it has started, before any
+    /// message: what the provider needs to be asked once per process.
+    fn hello(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// What one line of the agent's output means.
     fn decode(&mut self, line: &str) -> Vec<Update>;
     /// The line that sends a user message.
@@ -178,6 +196,11 @@ pub trait ChatCodec: Send {
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
     fn set_mode(&mut self, _mode: ChatMode) -> Option<String> {
+        None
+    }
+    /// The line that changes the model of the running agent (`None`: back to
+    /// its default), if the provider can change it while it runs.
+    fn set_model(&mut self, _model: Option<&str>) -> Option<String> {
         None
     }
     /// The line that answers a permission request. `None` if the request is
@@ -204,6 +227,48 @@ pub struct Service {
     /// In start order.
     sessions: Arc<StdMutex<Vec<Arc<Entry>>>>,
     store: Arc<Store>,
+    commands: Arc<CommandLists>,
+}
+
+/// The slash commands each provider's CLI last listed, per worktree (a
+/// worktree has commands and skills of its own). Kept in memory: a chat tells
+/// them again each time its agent starts.
+#[derive(Default)]
+struct CommandLists(StdMutex<Vec<CommandList>>);
+
+struct CommandList {
+    provider: String,
+    worktree: String,
+    commands: Vec<ChatCommand>,
+}
+
+impl CommandLists {
+    /// Keeps `commands` as the newest list, in place of the one this
+    /// provider gave for this worktree before.
+    fn set(&self, provider: &str, worktree: &str, commands: Vec<ChatCommand>) {
+        let worktree = worktree.trim_end_matches('/');
+        let mut lists = self.0.lock().unwrap();
+        lists.retain(|list| !(list.provider == provider && list.worktree == worktree));
+        lists.push(CommandList {
+            provider: provider.to_string(),
+            worktree: worktree.to_string(),
+            commands,
+        });
+    }
+
+    /// The list for this worktree; else the newest one the provider gave for
+    /// any worktree, which has at least its built-in and personal commands;
+    /// else nothing.
+    fn get(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
+        let worktree = worktree.trim_end_matches('/');
+        let lists = self.0.lock().unwrap();
+        let of_provider = || lists.iter().rev().filter(|list| list.provider == provider);
+        of_provider()
+            .find(|list| list.worktree == worktree)
+            .or_else(|| of_provider().next())
+            .map(|list| list.commands.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// What it takes to start a provider's CLI. Shared with the tasks that carry
@@ -312,8 +377,12 @@ struct State {
     keys: HashMap<String, u64>,
     codec: Box<dyn ChatCodec>,
     store: Arc<Store>,
+    commands: Arc<CommandLists>,
     /// The provider's own id for the conversation, once it has said it.
     provider_session: Option<String>,
+    /// The model last asked for that the agent did not refuse: what
+    /// `requested_model` goes back to when it refuses another.
+    settled_model: Option<String>,
     /// When the agent last started something that creates a worktree.
     worktree_call_at_ms: Option<u64>,
     /// Something the app has to tell the agent: it goes with the next user
@@ -348,10 +417,11 @@ impl Service {
             runner,
             adapters,
         });
+        let commands = Arc::new(CommandLists::default());
         let mut entries = Vec::new();
         let mut resumes = Vec::new();
         for saved in store.load_all() {
-            let (entry, resume) = restore(saved, &ctx.events, &store, &launcher);
+            let (entry, resume) = restore(saved, &ctx.events, &store, &commands, &launcher);
             entries.push(entry);
             resumes.extend(resume);
         }
@@ -381,7 +451,17 @@ impl Service {
             launcher,
             sessions,
             store,
+            commands,
         }
+    }
+
+    /// The slash commands a chat of this provider takes in this worktree, as
+    /// its CLI last listed them: for this worktree if a chat has run there
+    /// since the daemon started, else for the worktree it listed them for
+    /// last. Empty until a chat of the provider has run, and for a provider
+    /// that lists none. Nothing is started to find out.
+    pub fn commands(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
+        self.commands.get(provider.trim(), worktree)
     }
 
     pub(super) fn chats(&self) -> Chats {
@@ -452,12 +532,14 @@ impl Service {
             _ => None,
         };
         let title = validate_title(request.title, prompt.as_deref(), &provider.name)?;
+        let model = validate_model(request.model)?;
         let Some(adapter) = self.adapter(&provider.id, provider.builtin) else {
             return Err(Error::Invalid(format!(
                 "{} cannot run as a chat; start it in a terminal instead",
                 provider.name
             )));
         };
+        takes_model(&provider, model.as_deref())?;
         let program = locate_installed(self.launcher.runner.as_ref(), &provider)?;
         let mode = adapter
             .default_mode()
@@ -476,7 +558,8 @@ impl Service {
                 .iter()
                 .cloned()
                 .chain(adapter.args())
-                .chain(mode_args),
+                .chain(mode_args)
+                .chain(provider.model_args(model.as_deref())),
             &worktree,
         )?;
 
@@ -499,6 +582,7 @@ impl Service {
                     status: ChatStatus::Idle,
                     running: true,
                     model: None,
+                    requested_model: model.clone(),
                     cost_usd: None,
                     mode,
                     pending: Vec::new(),
@@ -515,7 +599,9 @@ impl Service {
                 keys: HashMap::new(),
                 codec: adapter.codec(Path::new(&worktree)),
                 store: self.store.clone(),
+                commands: self.commands.clone(),
                 provider_session: None,
+                settled_model: model,
                 worktree_call_at_ms: None,
                 note: request.make_worktree.then(make_worktree_note),
                 quiet: false,
@@ -535,6 +621,7 @@ impl Service {
             let mut sessions = self.sessions.lock().unwrap();
             let mut state = entry.state.lock().unwrap();
             state.publish_session();
+            state.greet();
             if let Some(prompt) = &prompt {
                 state.say(prompt);
             }
@@ -626,6 +713,30 @@ impl Service {
         state.write(line);
         // Shown at once; the agent's own word on it follows and wins.
         state.session.mode = Some(mode);
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// Changes the model of a live chat, from its next turn on. `None` goes
+    /// back to the CLI's own default. The model is not checked here: if the
+    /// agent refuses it, `requested_model` goes back to what it was.
+    pub fn set_model(&self, id: &str, model: Option<String>) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let model = validate_model(model)?;
+        let mut state = entry.state.lock().unwrap();
+        if !state.session.running || state.stdin.is_none() {
+            return Err(Error::Invalid(
+                "this chat has ended; start a new one".into(),
+            ));
+        }
+        let Some(line) = state.codec.set_model(model.as_deref()) else {
+            return Err(Error::Invalid(format!(
+                "{} cannot change its model while it runs; start a new chat",
+                state.provider_name
+            )));
+        };
+        state.write(line);
+        state.session.requested_model = model;
         state.publish_session();
         Ok(state.session.clone())
     }
@@ -999,9 +1110,34 @@ impl State {
         self.items[index].clone()
     }
 
+    /// Writes what the provider is asked once per process. Called when the
+    /// agent has started, before anything is said to it.
+    fn greet(&mut self) {
+        for line in self.codec.hello() {
+            self.write(line);
+        }
+    }
+
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
+            Update::ModelChange {
+                model,
+                accepted: true,
+            } => self.settled_model = model,
+            Update::ModelChange {
+                model,
+                accepted: false,
+            } => {
+                // Unless another one has been asked for since.
+                if self.session.requested_model == model {
+                    self.session.requested_model = self.settled_model.clone();
+                }
+            }
+            Update::Commands(commands) => {
+                self.commands
+                    .set(&self.session.provider, &self.session.worktree, commands);
+            }
             Update::Mode(mode) => self.session.mode = Some(mode),
             Update::ProviderSession(id) => {
                 // It ends up on a command line: only what an id looks like.
@@ -1077,6 +1213,7 @@ impl State {
                     tool: call.tool,
                     kind: call.kind,
                     target: call.target,
+                    description: call.description,
                     status: ToolStatus::Running,
                     added: None,
                     removed: None,
@@ -1352,6 +1489,7 @@ fn restore(
     saved: Saved,
     events: &EventBus,
     store: &Arc<Store>,
+    commands: &Arc<CommandLists>,
     launcher: &Launcher,
 ) -> (Arc<Entry>, Option<Resume>) {
     let alive = saved.session.running;
@@ -1372,6 +1510,7 @@ fn restore(
     let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
     let id = saved.session.id.clone();
     let asked = next_item > 1;
+    let settled_model = saved.session.requested_model.clone();
     let mut state = State {
         events: events.clone(),
         provider_name: saved.provider_name,
@@ -1383,7 +1522,9 @@ fn restore(
         keys: HashMap::new(),
         codec,
         store: store.clone(),
+        commands: commands.clone(),
         provider_session: saved.provider_session,
+        settled_model,
         worktree_call_at_ms: None,
         note: None,
         quiet: true,
@@ -1440,13 +1581,14 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         mid_turn,
         asked,
     } = resume;
-    let (provider_id, worktree, provider_session, saved_mode) = {
+    let (provider_id, worktree, provider_session, saved_mode, saved_model) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
             state.session.worktree.clone(),
             state.provider_session.clone(),
             state.session.mode,
+            state.session.requested_model.clone(),
         )
     };
     {
@@ -1495,7 +1637,9 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             .cloned()
             .chain(adapter.args())
             .chain(resume_args)
-            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default());
+            .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
+            // The model that was asked for, as when it was first started.
+            .chain(provider.model_args(saved_model.as_deref()));
         launcher
             .spawn(&provider.name, &program, args, &worktree)
             .map(|agent| (agent, mode))
@@ -1518,6 +1662,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             return;
         }
     };
+    entry.state.lock().unwrap().greet();
     if mid_turn {
         let mut state = entry.state.lock().unwrap();
         state.turn_active = false;
