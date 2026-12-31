@@ -473,6 +473,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             visible={visible}
             sent={sent}
             entering={layer.count > 0}
+            root={session?.worktree ?? worktree}
             onAnswer={answer}
           />
         ) : provider ? (

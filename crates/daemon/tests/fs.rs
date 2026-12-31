@@ -455,3 +455,54 @@ async fn a_dropped_file_over_the_limit_or_empty_is_refused_as_json() {
     let (status, _) = h.drop_file("fine.bin", fine).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn an_image_is_served_as_an_image_and_nothing_else_is() {
+    let h = harness();
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2];
+    std::fs::write(h.root.join("shot.PNG"), png).unwrap();
+    std::fs::write(
+        h.root.join("logo.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+    )
+    .unwrap();
+
+    let fetch = |path: &'static str| {
+        let uri = format!("/api/fs/image?root={}&path={}", encode(h.root()), path);
+        let app = h.app.clone();
+        async move {
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, headers, bytes)
+        }
+    };
+
+    let (status, headers, bytes) = fetch("shot.PNG").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(&bytes[..], &png[..]);
+
+    // An SVG can hold script: opened as a page of its own it stays sandboxed.
+    let (status, headers, _) = fetch("logo.svg").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/svg+xml");
+    let policy = headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("sandbox") && policy.contains("default-src 'none'"));
+
+    // Not named like an image, outside the root, or missing: refused.
+    for (path, expected) in [
+        ("README.md", StatusCode::BAD_REQUEST),
+        ("src/main.rs", StatusCode::BAD_REQUEST),
+        ("..%2Fsecret.txt", StatusCode::BAD_REQUEST),
+        ("..%2Fsecret.png", StatusCode::BAD_REQUEST),
+        ("missing.png", StatusCode::NOT_FOUND),
+    ] {
+        let (status, headers, _) = fetch(path).await;
+        assert_eq!(status, expected, "{path}");
+        assert_eq!(headers["content-type"], "application/json", "{path}");
+    }
+}

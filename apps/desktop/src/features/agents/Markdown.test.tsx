@@ -1,6 +1,11 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Markdown, parseBlocks } from "./Markdown";
+
+const item = (text: string, checked: boolean | null = null) => ({
+  checked,
+  blocks: [{ type: "p", text }],
+});
 
 describe("parseBlocks", () => {
   it("splits paragraphs, headings, lists and fenced code", () => {
@@ -25,9 +30,9 @@ describe("parseBlocks", () => {
     expect(parseBlocks(text)).toEqual([
       { type: "h", level: 1, text: "Plan" },
       { type: "p", text: "First line\nsecond line" },
-      { type: "list", ordered: false, start: 1, items: ["one", "two\nmore of two"] },
-      { type: "list", ordered: true, start: 3, items: ["three", "four"] },
-      { type: "code", lang: "ts", text: "const a = 1;\n\n# not a heading" },
+      { type: "list", ordered: false, start: 1, items: [item("one"), item("two\nmore of two")] },
+      { type: "list", ordered: true, start: 3, items: [item("three"), item("four")] },
+      { type: "code", lang: "ts", text: "const a = 1;\n\n# not a heading", closed: true },
       { type: "p", text: "Done." },
     ]);
   });
@@ -35,41 +40,294 @@ describe("parseBlocks", () => {
   it("shows a fence that is still streaming as code to the end", () => {
     expect(parseBlocks("Look:\n```\nnpm te")).toEqual([
       { type: "p", text: "Look:" },
-      { type: "code", lang: "", text: "npm te" },
+      { type: "code", lang: "", text: "npm te", closed: false },
     ]);
+  });
+
+  it("nests lists, reads task boxes and keeps a list going over blank lines", () => {
+    const text = [
+      "- [x] done",
+      "- [ ] todo",
+      "  - inner one",
+      "  - inner two",
+      "",
+      "- last",
+      "",
+      "After.",
+    ].join("\n");
+    expect(parseBlocks(text)).toEqual([
+      {
+        type: "list",
+        ordered: false,
+        start: 1,
+        items: [
+          item("done", true),
+          {
+            checked: false,
+            blocks: [
+              { type: "p", text: "todo" },
+              {
+                type: "list",
+                ordered: false,
+                start: 1,
+                items: [item("inner one"), item("inner two")],
+              },
+            ],
+          },
+          item("last"),
+        ],
+      },
+      { type: "p", text: "After." },
+    ]);
+  });
+
+  it("reads tables, quotes and rules", () => {
+    const text = [
+      "| Name | Count |",
+      "|:-----|------:|",
+      "| a \\| b | 1 |",
+      "| `x|y` |",
+      "",
+      "> quoted",
+      "> - with a list",
+      "",
+      "---",
+    ].join("\n");
+    expect(parseBlocks(text)).toEqual([
+      {
+        type: "table",
+        align: ["left", "right"],
+        head: ["Name", "Count"],
+        rows: [
+          ["a | b", "1"],
+          ["`x|y`", ""],
+        ],
+      },
+      {
+        type: "quote",
+        blocks: [
+          { type: "p", text: "quoted" },
+          { type: "list", ordered: false, start: 1, items: [item("with a list")] },
+        ],
+      },
+      { type: "hr" },
+    ]);
+  });
+
+  it("keeps half a table as text until its rule line is there", () => {
+    expect(parseBlocks("| a | b |")).toEqual([{ type: "p", text: "| a | b |" }]);
+    expect(parseBlocks("| a | b |\n|--")).toEqual([{ type: "p", text: "| a | b |\n|--" }]);
+    expect(parseBlocks("| a | b |\n|---|---|")[0]).toMatchObject({ type: "table", rows: [] });
+  });
+
+  it("reads details with markdown inside, also while still open", () => {
+    const closed = parseBlocks(
+      "<details open>\n<summary>Notes</summary>\n\n- one\n\n</details>\nAfter",
+    );
+    expect(closed).toEqual([
+      {
+        type: "details",
+        summary: "Notes",
+        open: true,
+        blocks: [{ type: "list", ordered: false, start: 1, items: [item("one")] }],
+      },
+      { type: "p", text: "After" },
+    ]);
+    // Still streaming: everything so far is inside it.
+    expect(parseBlocks("<details>\n<summary>No")).toEqual([
+      { type: "details", summary: "No", open: false, blocks: [] },
+    ]);
+  });
+
+  it("takes a whole page and a block of tags as what they are, and drops comments", () => {
+    expect(
+      parseBlocks("<!-- note\nfor later -->\n<!doctype html>\n<html><body>x</body></html>\nEnd"),
+    ).toEqual([
+      { type: "page", text: "<!doctype html>\n<html><body>x</body></html>", closed: true },
+      { type: "p", text: "End" },
+    ]);
+    expect(parseBlocks("<div>\n\n<b>x</b>\n</div>\ntail")).toEqual([
+      { type: "html", text: "<div>\n\n<b>x</b>\n</div>" },
+      { type: "p", text: "tail" },
+    ]);
+  });
+
+  it("gives blocks for any text, however deeply nested", () => {
+    expect(() => parseBlocks(`${"> ".repeat(200)}deep`)).not.toThrow();
+    expect(() => parseBlocks(`${"  ".repeat(300)}- deep`)).not.toThrow();
+    expect(() => parseBlocks("<details>".repeat(100))).not.toThrow();
+    expect(parseBlocks("")).toEqual([]);
   });
 });
 
 describe("Markdown", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("draws inline code, emphasis and web links", () => {
     const { container } = render(
       <Markdown
-        text={"Use `npm test`, it is **fast** and *safe*: [docs](https://example.com/a)."}
+        text={"Use `npm test`, it is **fast** and *safe*, ~~slow~~: [docs](https://example.com/a)."}
       />,
     );
     expect(container.querySelector("code")).toHaveTextContent("npm test");
     expect(container.querySelector("strong")).toHaveTextContent("fast");
     expect(container.querySelector("em")).toHaveTextContent("safe");
+    expect(container.querySelector("del")).toHaveTextContent("slow");
     expect(screen.getByRole("link", { name: "docs" })).toHaveAttribute(
       "href",
       "https://example.com/a",
     );
   });
 
-  it("never turns the agent's text into markup", () => {
+  it("opens web links in the browser tab, bare addresses too", () => {
+    const opened: string[] = [];
+    const listen = (event: Event) => opened.push((event as CustomEvent).detail.url);
+    window.addEventListener("workspace:open-url", listen);
+    render(<Markdown text={"See http://localhost:3000/a_b. Or <https://example.com/x>"} />);
+    fireEvent.click(screen.getByRole("link", { name: "http://localhost:3000/a_b" }));
+    fireEvent.click(screen.getByRole("link", { name: "https://example.com/x" }));
+    window.removeEventListener("workspace:open-url", listen);
+    expect(opened).toEqual(["http://localhost:3000/a_b", "https://example.com/x"]);
+  });
+
+  it("shows markup it does not draw as the text it is", () => {
     const { container } = render(
       <Markdown
-        text={'<img src=x onerror="alert(1)"> <script>alert(2)</script> [x](javascript:alert(3))'}
+        text={
+          '<img src=x onerror="alert(1)"> <script>alert(2)</script> [x](javascript:alert(3)) Vec<String> a<b && c>d'
+        }
       />,
     );
-    expect(container.querySelector("img, script, a")).toBeNull();
-    expect(container).toHaveTextContent('<img src=x onerror="alert(1)">');
+    expect(container.querySelector("script, a, b, iframe")).toBeNull();
+    expect(container.querySelector("[onerror]")).toBeNull();
+    expect(container).toHaveTextContent("<script>alert(2)</script>");
     expect(container).toHaveTextContent("[x](javascript:alert(3))");
+    expect(container).toHaveTextContent("Vec<String> a<b && c>d");
   });
 
   it("leaves emphasis marks inside code alone", () => {
-    const { container } = render(<Markdown text={"Run `a **b** c` now"} />);
-    expect(container.querySelector("code")).toHaveTextContent("a **b** c");
-    expect(container.querySelector("strong")).toBeNull();
+    const { container } = render(<Markdown text={"Run `a **b** c &amp; <b>d</b>` now"} />);
+    expect(container.querySelector("code")).toHaveTextContent("a **b** c &amp; <b>d</b>");
+    expect(container.querySelector("strong, b")).toBeNull();
+  });
+
+  it("draws the tags agents mix into their text", () => {
+    const { container } = render(
+      <Markdown
+        text={
+          'Press <kbd>Ctrl</kbd>+<kbd>C</kbd>, H<sub>2</sub>O,<br>a&nbsp;b &#39;q&#39; &middot; <a href="https://example.com">site</a> <b>bold *both*</b>'
+        }
+      />,
+    );
+    expect(container.querySelectorAll("kbd")).toHaveLength(2);
+    expect(container.querySelector("sub")).toHaveTextContent("2");
+    expect(container.querySelector("br")).not.toBeNull();
+    expect(container.textContent).toContain("a\u00a0b 'q' ·");
+    expect(screen.getByRole("link", { name: "site" })).toHaveAttribute(
+      "href",
+      "https://example.com",
+    );
+    expect(container.querySelector("b em")).toHaveTextContent("both");
+  });
+
+  it("draws the SageOx header of a pull request", () => {
+    const text = [
+      "<!-- sageox:pr-header v2 -->",
+      '> guided&nbsp;by&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="https://i.example.com/dark.svg"><img alt="SageOx" height="21" align="middle" src="https://i.example.com/light.svg"></picture>&nbsp;/&nbsp;<b>Dev&#39;s&nbsp;Team</b>&nbsp;&middot;&nbsp;<a href="https://sageox.ai/c/ses_1">Session</a>',
+      "<!-- /sageox:pr-header -->",
+    ].join("\n");
+    const { container } = render(<Markdown text={text} />);
+    expect(container).not.toHaveTextContent("sageox:pr-header");
+    const quote = container.querySelector("blockquote");
+    expect(quote?.textContent).toContain("guided\u00a0by\u00a0");
+    expect(quote?.querySelector("picture source")).toHaveAttribute(
+      "srcset",
+      "https://i.example.com/dark.svg",
+    );
+    const image = screen.getByAltText("SageOx");
+    expect(image).toHaveAttribute("src", "https://i.example.com/light.svg");
+    expect(image).toHaveAttribute("height", "21");
+    expect(image).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(quote?.querySelector("b")?.textContent).toBe("Dev's\u00a0Team");
+    expect(screen.getByRole("link", { name: "Session" })).toBeInTheDocument();
+  });
+
+  it("draws tables, task lists, images and nested lists", () => {
+    const text = [
+      "| File | Lines |",
+      "|------|------:|",
+      "| `a.ts` | **12** |",
+      "",
+      "- [x] shipped",
+      "  1. nested",
+      "",
+      "![a chart](https://example.com/chart.png)",
+    ].join("\n");
+    const { container } = render(<Markdown text={text} />);
+    const cells = container.querySelectorAll("td");
+    expect(cells[0]?.querySelector("code")).toHaveTextContent("a.ts");
+    expect(cells[1]).toHaveStyle({ textAlign: "right" });
+    expect(cells[1]?.querySelector("strong")).toHaveTextContent("12");
+    expect(container.querySelector(".ag-table-wrap table")).not.toBeNull();
+    const box = container.querySelector("input[type=checkbox]") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    expect(container.querySelector("ul ol li")).toHaveTextContent("nested");
+    expect(screen.getByAltText("a chart")).toHaveAttribute("src", "https://example.com/chart.png");
+  });
+
+  it("does not show half a tag while the text is still arriving", () => {
+    const { container, rerender } = render(
+      <Markdown streaming text={'See <a href="https://exam'} />,
+    );
+    expect(container).toHaveTextContent("See");
+    expect(container).not.toHaveTextContent("href");
+    // A tag that is open is drawn to the end of what there is.
+    rerender(<Markdown streaming text={'See <a href="https://example.com">the si'} />);
+    expect(screen.getByRole("link", { name: "the si" })).toBeInTheDocument();
+    rerender(<Markdown text={'See <a href="https://example.com">the site</a>.'} />);
+    expect(screen.getByRole("link", { name: "the site" })).toBeInTheDocument();
+    expect(container).toHaveTextContent("See the site.");
+  });
+
+  it("shows a page in a frame once it is whole, and its source until then", () => {
+    const page = "```html\n<!doctype html>\n<html><body><h1>Plan</h1></body></html>";
+    const { container, rerender } = render(<Markdown streaming text={page} />);
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector("pre")).toHaveTextContent("<h1>Plan</h1>");
+    rerender(<Markdown text={`${page}\n\`\`\``} />);
+    const frame = container.querySelector("iframe");
+    expect(frame).toHaveAttribute("sandbox", "");
+    expect(frame?.getAttribute("srcdoc")).toContain("<h1>Plan</h1>");
+  });
+
+  it("opens a page the agent names as a preview, and other files in the editor", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe("/api/fs/file");
+      expect(url.searchParams.get("root")).toBe("/repo/wt");
+      expect(url.searchParams.get("path")).toBe("docs/plan.html");
+      return new Response(
+        JSON.stringify({ path: "docs/plan.html", content: "<html><body>The plan</body></html>" }),
+      );
+    });
+    const { container } = render(
+      <Markdown
+        root="/repo/wt"
+        text={"Saved to `docs/plan.html` and [the plan](./docs/plan.html)."}
+      />,
+    );
+    expect(container.querySelector("iframe")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "docs/plan.html" }));
+    await screen.findByRole("button", { name: "Source" });
+    const frame = container.querySelector("iframe");
+    expect(frame).toHaveAttribute("sandbox", "");
+    expect(frame?.getAttribute("srcdoc")).toContain("The plan");
+    // The same page again does not open twice.
+    fireEvent.click(screen.getByRole("button", { name: "the plan" }));
+    expect(container.querySelectorAll("iframe")).toHaveLength(1);
+    expect(fetched).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+    expect(container.querySelector("iframe")).toBeNull();
   });
 });

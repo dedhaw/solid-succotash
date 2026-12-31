@@ -1,26 +1,166 @@
 /**
- * The agent's text, drawn as modest markdown: paragraphs, headings, lists,
- * fenced and inline code, bold, italic and links. Everything becomes React
- * elements, so nothing the agent writes is ever parsed as HTML. Text that is
- * still streaming may end mid-construct (an open fence, an open `**`): what
- * is not closed yet is shown as it stands.
+ * The agent's text, drawn as markdown: paragraphs, headings, nested and task
+ * lists, tables, quotes, rules, fenced and inline code, emphasis, links and
+ * images, and the HTML agents mix into it (`<details>`, `<kbd>`, `<img>` …).
+ *
+ * Everything becomes React elements. The agent's HTML is never put into the
+ * page as markup: a short list of tags is rebuilt by `html.tsx`, the rest is
+ * shown as the text it is, and a whole page gets a sandboxed frame
+ * (`HtmlPreview.tsx`). Text that is still streaming may end mid-construct (an
+ * open fence, an open `**`, half a tag): what is not closed yet is shown as
+ * it stands.
  */
-import { memo, type ReactNode } from "react";
-import { useShell } from "../../app/store";
+import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { openFile } from "../editor/open";
+import { FilePreview, HtmlPreview } from "./HtmlPreview";
+import {
+  decodeEntity,
+  element,
+  headingTag,
+  INLINE_TAGS,
+  isHtmlPath,
+  localPath,
+  locateFile,
+  openLink,
+  type RichContext,
+  renderHtml,
+  safeUrl,
+  tagAttributes,
+  VOID_TAGS,
+} from "./html";
+
+export type Align = "left" | "center" | "right" | null;
+
+export interface ListItem {
+  /** A task's box: ticked or not. Null: not a task. */
+  checked: boolean | null;
+  blocks: Block[];
+}
 
 export type Block =
   | { type: "p"; text: string }
   | { type: "h"; level: number; text: string }
-  | { type: "code"; lang: string; text: string }
-  | { type: "list"; ordered: boolean; start: number; items: string[] };
+  /** `closed` is false while the fence is still open (the text is streaming). */
+  | { type: "code"; lang: string; text: string; closed: boolean }
+  | { type: "list"; ordered: boolean; start: number; items: ListItem[] }
+  | { type: "quote"; blocks: Block[] }
+  | { type: "hr" }
+  | { type: "table"; align: Align[]; head: string[]; rows: string[][] }
+  | { type: "details"; summary: string; open: boolean; blocks: Block[] }
+  /** A run of HTML tags, drawn through the allowlist. */
+  | { type: "html"; text: string }
+  /** A whole HTML page written straight into the text. */
+  | { type: "page"; text: string; closed: boolean };
 
 const FENCE = /^\s{0,3}(```+|~~~+)\s*([^\s`]*)\s*$/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*)$/;
-const BULLET = /^\s*[-*+]\s+(.*)$/;
-const NUMBER = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+const BULLET = /^(\s*)[-*+](\s+)(.*)$/;
+const NUMBER = /^(\s*)(\d{1,9})[.)](\s+)(.*)$/;
+const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const QUOTE = /^\s{0,3}>\s?(.*)$/;
+const TASK = /^\[([ xX])\]\s+(.*)$/;
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const PAGE = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
+const DETAILS = /^\s{0,3}<details(?:\s[^<>]*)?>/i;
+/** Tags that start a block of HTML when a line begins with one. */
+const HTML_BLOCK =
+  /^\s{0,3}<(div|p|table|center|h[1-6]|ul|ol|dl|blockquote|pre|hr|figure|section|article|header|footer|nav|aside|main)(?=[\s/>])/i;
+/** Deeper nesting (quotes in lists in quotes …) is shown as plain text. */
+const MAX_NESTING = 8;
+
+function indentOf(line: string): number {
+  let width = 0;
+  for (const char of line) {
+    if (char === " ") width += 1;
+    else if (char === "\t") width += 4;
+    else break;
+  }
+  return width;
+}
+
+interface Marker {
+  indent: number;
+  ordered: boolean;
+  start: number;
+  /** How far in the item's own text begins. */
+  offset: number;
+  text: string;
+}
+
+function marker(line: string): Marker | null {
+  const bullet = BULLET.exec(line);
+  if (bullet) {
+    const indent = indentOf(bullet[1] ?? "");
+    const gap = Math.min((bullet[2] ?? " ").length, 4);
+    return { indent, ordered: false, start: 1, offset: indent + 1 + gap, text: bullet[3] ?? "" };
+  }
+  const number = NUMBER.exec(line);
+  if (number) {
+    const indent = indentOf(number[1] ?? "");
+    const digits = (number[2] ?? "1").length;
+    const gap = Math.min((number[3] ?? " ").length, 4);
+    return {
+      indent,
+      ordered: true,
+      start: Number(number[2] ?? 1),
+      offset: indent + digits + 1 + gap,
+      text: number[4] ?? "",
+    };
+  }
+  return null;
+}
+
+/** The cells of one table row. A `|` in code or after a backslash is not a divider. */
+function cells(line: string): string[] {
+  const out: string[] = [];
+  let cell = "";
+  let inCode = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === "\\" && line[index + 1] === "|") {
+      cell += "|";
+      index += 1;
+    } else if (char === "|" && !inCode) {
+      out.push(cell.trim());
+      cell = "";
+    } else {
+      if (char === "`") inCode = !inCode;
+      cell += char;
+    }
+  }
+  out.push(cell.trim());
+  // The dividers at both edges are optional.
+  if (out[0] === "") out.shift();
+  if (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+function alignOf(cell: string): Align {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  if (left && right) return "center";
+  return right ? "right" : left ? "left" : null;
+}
+
+/**
+ * The index of the line that closes the tag opened on line `from`: the same
+ * tag may nest. The last line if it is never closed (still streaming).
+ */
+function closingLine(lines: string[], from: number, tag: string): number {
+  const tags = new RegExp(`<(/?)${tag}(?=[\\s/>])[^<>]*>`, "gi");
+  let depth = 0;
+  for (let index = from; index < lines.length; index += 1) {
+    for (const match of (lines[index] ?? "").matchAll(tags)) {
+      depth += match[1] ? -1 : 1;
+      if (depth <= 0) return index;
+    }
+  }
+  return lines.length - 1;
+}
 
 /** Splits text into blocks. Pure, and total: any string gives some blocks. */
-export function parseBlocks(source: string): Block[] {
+export function parseBlocks(source: string, nesting = 0): Block[] {
+  if (nesting > MAX_NESTING) return source.trim() ? [{ type: "p", text: source }] : [];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let paragraph: string[] = [];
@@ -34,16 +174,20 @@ export function parseBlocks(source: string): Block[] {
     const fence = FENCE.exec(line);
     if (fence) {
       flush();
-      const marker = fence[1] ?? "```";
+      const mark = fence[1] ?? "```";
       const body: string[] = [];
+      let closed = false;
       index += 1;
       // An unclosed fence (still streaming) runs to the end.
       for (; index < lines.length; index += 1) {
         const inner = lines[index] ?? "";
-        if (inner.trim().startsWith(marker) && inner.trim().replace(/[`~]/g, "") === "") break;
+        if (inner.trim().startsWith(mark) && inner.trim().replace(/[`~]/g, "") === "") {
+          closed = true;
+          break;
+        }
         body.push(inner);
       }
-      blocks.push({ type: "code", lang: fence[2] ?? "", text: body.join("\n") });
+      blocks.push({ type: "code", lang: fence[2] ?? "", text: body.join("\n"), closed });
       continue;
     }
     if (line.trim() === "") {
@@ -56,28 +200,146 @@ export function parseBlocks(source: string): Block[] {
       blocks.push({ type: "h", level: (heading[1] ?? "#").length, text: heading[2] ?? "" });
       continue;
     }
-    const bullet = BULLET.exec(line);
-    const number = bullet ? null : NUMBER.exec(line);
-    if (bullet || number) {
+    if (RULE.test(line)) {
       flush();
-      const ordered = !bullet;
-      const item = ordered ? NUMBER : BULLET;
-      const items: string[] = [];
+      blocks.push({ type: "hr" });
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      flush();
+      const inner: string[] = [];
+      for (; index < lines.length; index += 1) {
+        const quoted = QUOTE.exec(lines[index] ?? "");
+        if (!quoted) break;
+        inner.push(quoted[1] ?? "");
+      }
+      index -= 1;
+      blocks.push({ type: "quote", blocks: parseBlocks(inner.join("\n"), nesting + 1) });
+      continue;
+    }
+    if (line.trimStart().startsWith("<!--")) {
+      // A comment is for whoever reads the source, not for the reader here.
+      flush();
+      for (; index < lines.length; index += 1) {
+        if ((lines[index] ?? "").includes("-->")) break;
+      }
+      const after = (lines[index] ?? "").split("-->").slice(1).join("-->");
+      if (after.trim()) {
+        lines[index] = after;
+        index -= 1;
+      }
+      continue;
+    }
+    if (PAGE.test(line)) {
+      flush();
+      const body: string[] = [];
+      let closed = false;
+      for (; index < lines.length; index += 1) {
+        const inner = lines[index] ?? "";
+        body.push(inner);
+        if (/<\/html\s*>/i.test(inner)) {
+          closed = true;
+          break;
+        }
+      }
+      blocks.push({ type: "page", text: body.join("\n"), closed });
+      continue;
+    }
+    if (DETAILS.test(line)) {
+      flush();
+      const end = closingLine(lines, index, "details");
+      const whole = lines.slice(index, end + 1).join("\n");
+      index = end;
+      const opening = DETAILS.exec(whole)?.[0] ?? "";
+      let body = whole.slice(opening.length);
+      const close = body.toLowerCase().lastIndexOf("</details");
+      // What follows the closing tag on its line is dropped with it.
+      if (close >= 0 && closingTagEnds(body, close)) body = body.slice(0, close);
+      const summary = /^\s*<summary(?:\s[^<>]*)?>([\s\S]*?)(?:<\/summary\s*>|$)/i.exec(body);
+      if (summary) body = body.slice(summary[0].length);
+      blocks.push({
+        type: "details",
+        summary: (summary?.[1] ?? "").trim(),
+        open: tagAttributes("details", opening)("open") !== null,
+        blocks: parseBlocks(body, nesting + 1),
+      });
+      continue;
+    }
+    const html = HTML_BLOCK.exec(line);
+    if (html) {
+      flush();
+      const tag = (html[1] ?? "").toLowerCase();
+      const end = tag === "hr" ? index : closingLine(lines, index, tag);
+      blocks.push({ type: "html", text: lines.slice(index, end + 1).join("\n") });
+      index = end;
+      continue;
+    }
+    const first = marker(line);
+    if (first) {
+      flush();
+      const items: string[][] = [];
+      let offset = first.offset;
       for (; index < lines.length; index += 1) {
         const current = lines[index] ?? "";
-        const match = item.exec(current);
-        if (match) {
-          items.push(match[ordered ? 2 : 1] ?? "");
-        } else if (/^\s+\S/.test(current) && items.length > 0) {
-          // An indented line continues the item above it.
-          items[items.length - 1] += `\n${current.trim()}`;
+        const next = marker(current);
+        if (next && next.ordered === first.ordered && next.indent <= first.indent + 1) {
+          offset = next.offset;
+          items.push([next.text]);
+        } else if (current.trim() === "") {
+          // A blank line stays in the list only if the list goes on after it.
+          let ahead = index + 1;
+          while (ahead < lines.length && (lines[ahead] ?? "").trim() === "") ahead += 1;
+          const after = lines[ahead];
+          const following = after === undefined ? null : marker(after);
+          const goesOn =
+            after !== undefined &&
+            (indentOf(after) > first.indent + 1 ||
+              (following !== null &&
+                following.ordered === first.ordered &&
+                following.indent <= first.indent + 1));
+          if (!goesOn) break;
+          items[items.length - 1]?.push("");
+        } else if (indentOf(current) > first.indent) {
+          // An indented line belongs to the item above it: more of its text, or a list inside it.
+          items[items.length - 1]?.push(current.replace(new RegExp(`^\\s{0,${offset}}`), ""));
         } else {
           break;
         }
       }
       index -= 1;
-      blocks.push({ type: "list", ordered, start: Number(number?.[1] ?? 1), items });
+      blocks.push({
+        type: "list",
+        ordered: first.ordered,
+        start: first.start,
+        items: items.map((itemLines) => {
+          const task = TASK.exec(itemLines[0] ?? "");
+          if (task) itemLines[0] = task[2] ?? "";
+          return {
+            checked: task ? task[1] !== " " : null,
+            blocks: parseBlocks(itemLines.join("\n"), nesting + 1),
+          };
+        }),
+      });
       continue;
+    }
+    const rule = lines[index + 1];
+    if (line.includes("|") && rule?.includes("-") && TABLE_RULE.test(rule)) {
+      const head = cells(line);
+      const align = cells(rule).map(alignOf);
+      if (head.length > 0 && head.length === align.length) {
+        flush();
+        const rows: string[][] = [];
+        for (index += 2; index < lines.length; index += 1) {
+          const row = lines[index] ?? "";
+          if (row.trim() === "" || !row.includes("|")) break;
+          const found = cells(row);
+          // Every row is as wide as the head.
+          rows.push(head.map((_, column) => found[column] ?? ""));
+        }
+        index -= 1;
+        blocks.push({ type: "table", align, head, rows });
+        continue;
+      }
     }
     paragraph.push(line);
   }
@@ -85,47 +347,145 @@ export function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-/** Only web links are followed; anything else stays plain text. */
-function safeUrl(url: string): string | null {
-  return /^https?:\/\/[^\s<>"]+$/i.test(url) ? url : null;
+/** True if the `</details` at `at` is a whole closing tag. */
+function closingTagEnds(text: string, at: number): boolean {
+  return /^<\/details\s*>/i.test(text.slice(at));
 }
 
-function openLink(url: string) {
-  // The browser feature listens for this, as it does for links in a terminal.
-  window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
-  useShell.getState().setActiveMain("browser");
+// Code first, so nothing inside backticks is read as anything else.
+const INLINE = [
+  /(?<tick>`+)(?<code>[^`]|[^`][\s\S]*?[^`])\k<tick>(?!`)/,
+  /!\[(?<alt>[^\]]*)\]\((?<src>[^)\s]+)(?:\s+"[^"]*")?\)/,
+  /\[(?<label>(?:!\[[^\]]*\]\([^)]*\)|[^\]])+)\]\((?<href>[^)\s]+)(?:\s+"[^"]*")?\)/,
+  /\*\*(?<bold>(?:[^*]|\*(?!\*))+?)\*\*/,
+  /\*(?<em>[^*\s][^*]*?)\*/,
+  /~~(?<strike>[^~]+?)~~/,
+  /(?<comment><!--[\s\S]*?(?:-->|$))/,
+  /<(?<auto>https?:\/\/[^\s<>]+)>/,
+  /(?<url>\bhttps?:\/\/[^\s<>`"']+)/,
+  /<(?<close>\/)?(?<tag>[a-zA-Z][a-zA-Z0-9]*)(?<attrs>(?:\s[^<>]*)?)>/,
+  /(?<entity>&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});)/,
+  /\\(?<escaped>[!-/:-@[-`{-~])/,
+  /(?<file>(?:\.{0,2}\/)?(?:[\w@+.-]+\/)+[\w@+.-]+\.html?)(?![\w/])/,
+]
+  .map((part) => part.source)
+  .join("|");
+
+/** What a real tag's attributes look like. `a<b && c>d` is not a tag. */
+const ATTRIBUTES = /^(?:\s+[a-zA-Z_:][-\w:.]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?$/;
+/** Deeper nesting of emphasis and tags is shown as plain text. */
+const MAX_INLINE_DEPTH = 16;
+
+/** Where the tag opened just before `from` is closed: the same tag may nest. */
+function closingTag(text: string, from: number, tag: string): { start: number; end: number } {
+  const tags = new RegExp(`<(/?)${tag}(?=[\\s/>])[^<>]*>`, "gi");
+  tags.lastIndex = from;
+  let depth = 1;
+  for (let match = tags.exec(text); match; match = tags.exec(text)) {
+    depth += match[1] ? -1 : 1;
+    if (depth === 0) return { start: match.index, end: match.index + match[0].length };
+  }
+  // Never closed (still streaming): it runs to the end.
+  return { start: text.length, end: text.length };
 }
 
-// Code first, so nothing inside backticks is read as emphasis.
-const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*([^*]+?)\*\*|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\(([^)\s]+)\)/;
+/** A bare address ends before the punctuation of the sentence around it. */
+function trimUrl(url: string): string {
+  let end = url.length;
+  while (end > 0) {
+    const last = url[end - 1] ?? "";
+    if (/[.,;:!?*_~\]}]/.test(last)) end -= 1;
+    else if (last === ")" && !url.slice(0, end).includes("(")) end -= 1;
+    else break;
+  }
+  return url.slice(0, end);
+}
 
-function inline(text: string, keyBase: string): ReactNode[] {
+function fileLink(path: string, children: ReactNode, context: RichContext, key: string) {
+  return (
+    <button
+      key={key}
+      type="button"
+      className="ag-link ag-file"
+      onClick={() => context.openFile(path)}
+    >
+      {children}
+    </button>
+  );
+}
+
+function inline(text: string, keyBase: string, context: RichContext, depth = 0): ReactNode[] {
+  if (depth > MAX_INLINE_DEPTH) return [text];
   const out: ReactNode[] = [];
-  let rest = text;
+  const pattern = new RegExp(INLINE, "g");
+  let at = 0;
   let count = 0;
-  while (rest.length > 0) {
-    const match = INLINE.exec(rest);
-    if (!match) {
-      out.push(rest);
-      break;
-    }
-    if (match.index > 0) out.push(rest.slice(0, match.index));
+  const nested = (inner: string, key: string) => inline(inner, key, context, depth + 1);
+
+  while (at < text.length) {
+    pattern.lastIndex = at;
+    const match = pattern.exec(text);
+    if (!match) break;
+    const groups = match.groups ?? {};
     const key = `${keyBase}.${count}`;
     count += 1;
-    if (match[2] !== undefined) {
-      out.push(
+    if (match.index > at) out.push(text.slice(at, match.index));
+    let end = match.index + match[0].length;
+
+    if (groups.code !== undefined) {
+      const code = (
         <code key={key} className="ag-code">
-          {match[2]}
-        </code>,
+          {groups.code}
+        </code>
       );
-    } else if (match[3] !== undefined) {
-      out.push(<strong key={key}>{inline(match[3], key)}</strong>);
-    } else if (match[4] !== undefined) {
-      out.push(<em key={key}>{inline(match[4], key)}</em>);
-    } else {
-      const url = safeUrl(match[6] ?? "");
-      const label = match[5] ?? "";
+      // A page the agent names in backticks can be opened from there.
+      const path = isHtmlPath(groups.code) ? localPath(groups.code) : null;
+      out.push(path ? fileLink(path, code, context, key) : code);
+    } else if (groups.src !== undefined) {
+      const src = groups.src;
+      const drawn = element(
+        "img",
+        (name) => (name === "src" ? src : name === "alt" ? (groups.alt ?? "") : null),
+        null,
+        context,
+        key,
+      );
+      out.push(drawn ?? match[0]);
+    } else if (groups.href !== undefined) {
+      const label = nested(groups.label ?? "", key);
+      const url = safeUrl(groups.href);
+      const path = url ? null : localPath(groups.href);
+      if (url) {
+        out.push(
+          <a
+            key={key}
+            href={url}
+            className="ag-link"
+            onClick={(event) => {
+              event.preventDefault();
+              openLink(url);
+            }}
+          >
+            {label}
+          </a>,
+        );
+      } else if (path) {
+        out.push(fileLink(path, label, context, key));
+      } else {
+        out.push(match[0]);
+      }
+    } else if (groups.bold !== undefined) {
+      out.push(<strong key={key}>{nested(groups.bold, key)}</strong>);
+    } else if (groups.em !== undefined) {
+      out.push(<em key={key}>{nested(groups.em, key)}</em>);
+    } else if (groups.strike !== undefined) {
+      out.push(<del key={key}>{nested(groups.strike, key)}</del>);
+    } else if (groups.comment !== undefined) {
+      // Not for the reader.
+    } else if (groups.auto !== undefined || groups.url !== undefined) {
+      const raw = groups.auto ?? trimUrl(groups.url ?? "");
+      if (groups.auto === undefined) end = match.index + raw.length;
+      const url = safeUrl(raw);
       out.push(
         url ? (
           <a
@@ -137,43 +497,150 @@ function inline(text: string, keyBase: string): ReactNode[] {
               openLink(url);
             }}
           >
-            {label}
+            {raw}
           </a>
         ) : (
-          match[0]
+          text.slice(match.index, end)
         ),
       );
+    } else if (groups.tag !== undefined) {
+      const tag = groups.tag.toLowerCase();
+      const attrs = groups.attrs ?? "";
+      if (!INLINE_TAGS.has(tag) || !ATTRIBUTES.test(attrs)) {
+        // Not a tag we draw (`Vec<String>`, `<script>`): the text it is.
+        out.push(match[0]);
+      } else if (groups.close) {
+        // A closing tag with nothing open: nothing to show.
+      } else {
+        const attr = tagAttributes(tag, `<${tag}${attrs.replace(/\/\s*$/, "")}>`);
+        if (VOID_TAGS.has(tag)) {
+          out.push(element(tag, attr, null, context, key));
+        } else {
+          const close = closingTag(text, end, tag);
+          out.push(element(tag, attr, nested(text.slice(end, close.start), key), context, key));
+          end = close.end;
+        }
+      }
+    } else if (groups.entity !== undefined) {
+      out.push(decodeEntity(groups.entity));
+    } else if (groups.escaped !== undefined) {
+      out.push(groups.escaped);
+    } else if (groups.file !== undefined) {
+      const before = match.index > 0 ? (text[match.index - 1] ?? "") : "";
+      const path = /[\w/.:@~-]/.test(before) ? null : localPath(groups.file);
+      out.push(path ? fileLink(path, groups.file, context, key) : match[0]);
     }
-    rest = rest.slice(match.index + match[0].length);
+    at = end;
   }
+  if (at < text.length) out.push(text.slice(at));
   return out;
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return parseBlocks(text).map((block, index) => {
+/** While text streams in, half a tag at its end (`<a href="htt`) is not shown yet. */
+function withoutOpenTag(text: string): string {
+  const open = /<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^<>]*)?$/.exec(text);
+  return open && INLINE_TAGS.has((open[1] ?? "").toLowerCase()) ? text.slice(0, open.index) : text;
+}
+
+function blocksOf(blocks: Block[], keyBase: string, context: RichContext): ReactNode[] {
+  return blocks.map((block, index) => {
     // Blocks only ever grow at the end while text streams in, so the index is a stable key.
-    const key = String(index);
+    const key = `${keyBase}${index}`;
     switch (block.type) {
       case "code":
+        // A page is shown as one once it is all there; until then, and for a snippet, its source.
+        if (block.closed && /^html?$/i.test(block.lang) && block.text.trim() !== "") {
+          return <HtmlPreview key={key} html={block.text} label="HTML" />;
+        }
+        return (
+          <pre key={key} className="ag-pre">
+            <code>{block.text}</code>
+          </pre>
+        );
+      case "page":
+        if (block.closed) return <HtmlPreview key={key} html={block.text} label="HTML" />;
         return (
           <pre key={key} className="ag-pre">
             <code>{block.text}</code>
           </pre>
         );
       case "h": {
-        // Never above the app's own headings.
-        const Heading = (["h3", "h4", "h5", "h6"] as const)[Math.min(block.level, 4) - 1] ?? "h6";
+        const Heading = headingTag(block.level);
         return (
           <Heading key={key} className="ag-h">
-            {inline(block.text, key)}
+            {inline(block.text, key, context)}
           </Heading>
         );
       }
+      case "hr":
+        return <hr key={key} className="ag-hr" />;
+      case "quote":
+        return (
+          <blockquote key={key} className="ag-quote">
+            {blocksOf(block.blocks, `${key}.`, context)}
+          </blockquote>
+        );
+      case "details":
+        return (
+          <details key={key} className="ag-details" open={block.open || undefined}>
+            <summary>{inline(block.summary || "Details", `${key}.s`, context)}</summary>
+            {blocksOf(block.blocks, `${key}.`, context)}
+          </details>
+        );
+      case "html":
+        return (
+          <div key={key} className="ag-rich">
+            {renderHtml(block.text, context, key)}
+          </div>
+        );
+      case "table":
+        return (
+          <div key={key} className="ag-table-wrap">
+            <table className="ag-table">
+              <thead>
+                <tr>
+                  {block.head.map((cell, column) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: columns do not move
+                    <th key={column} style={alignStyle(block.align[column])}>
+                      {inline(cell, `${key}.h${column}`, context)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rowIndex) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: rows only grow at the end
+                  <tr key={rowIndex}>
+                    {row.map((cell, column) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: columns do not move
+                      <td key={column} style={alignStyle(block.align[column])}>
+                        {inline(cell, `${key}.${rowIndex}.${column}`, context)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
       case "list": {
-        const items = block.items.map((item, itemIndex) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: list items only grow at the end
-          <li key={itemIndex}>{inline(item, `${key}.${itemIndex}`)}</li>
-        ));
+        const items = block.items.map((item, itemIndex) => {
+          const [first, ...rest] = item.blocks;
+          const itemKey = `${key}.${itemIndex}`;
+          // The item's own line is not a paragraph of its own.
+          const lead = first?.type === "p" ? inline(first.text, itemKey, context) : null;
+          const below = blocksOf(lead ? rest : item.blocks, `${itemKey}.`, context);
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: list items only grow at the end
+            <li key={itemIndex} className={item.checked === null ? undefined : "ag-task"}>
+              {item.checked === null ? null : (
+                <input type="checkbox" checked={item.checked} disabled readOnly />
+              )}
+              {lead}
+              {below}
+            </li>
+          );
+        });
         return block.ordered ? (
           <ol key={key} className="ag-list" start={block.start}>
             {items}
@@ -187,9 +654,66 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
       default:
         return (
           <p key={key} className="ag-p">
-            {inline(block.text, key)}
+            {inline(block.text, key, context)}
           </p>
         );
     }
   });
+}
+
+function alignStyle(align: Align | undefined) {
+  return align ? { textAlign: align } : undefined;
+}
+
+export interface MarkdownProps {
+  text: string;
+  /** More text is still arriving. */
+  streaming?: boolean;
+  /** The chat's worktree: where the files and images the text names are. */
+  root?: string | null;
+}
+
+export const Markdown = memo(function Markdown({
+  text,
+  streaming = false,
+  root = null,
+}: MarkdownProps) {
+  /** The pages the reader opened from this message, shown under it. */
+  const [previews, setPreviews] = useState<{ root: string; path: string }[]>([]);
+  const openLocal = useCallback(
+    (path: string) => {
+      const file = locateFile(path, root);
+      if (!file) return;
+      if (!isHtmlPath(file.path)) {
+        openFile(file.root, file.path);
+        return;
+      }
+      setPreviews((open) =>
+        open.some((other) => other.root === file.root && other.path === file.path)
+          ? open
+          : [...open, file],
+      );
+    },
+    [root],
+  );
+  const context = useMemo<RichContext>(() => ({ root, openFile: openLocal }), [root, openLocal]);
+  const blocks = useMemo(() => {
+    const parsed = parseBlocks(text);
+    const last = parsed[parsed.length - 1];
+    if (streaming && last?.type === "p") last.text = withoutOpenTag(last.text);
+    return parsed;
+  }, [text, streaming]);
+  return (
+    <>
+      {blocksOf(blocks, "", context)}
+      {previews.map((file) => (
+        <FilePreview
+          key={`preview:${file.root}:${file.path}`}
+          root={file.root}
+          path={file.path}
+          onClose={() => setPreviews((open) => open.filter((other) => other !== file))}
+        />
+      ))}
+    </>
+  );
 });

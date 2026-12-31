@@ -29,6 +29,8 @@ use crate::{Context, Error, Result};
 
 /// Largest file the editor reads or writes.
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// Largest image read to be drawn.
+pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// Most entries returned for one directory.
 pub const MAX_ENTRIES: usize = 5000;
 /// Most paths returned by the whole-worktree file list.
@@ -46,6 +48,14 @@ pub enum WriteOutcome {
     Conflict {
         modified_ms: Option<u64>,
     },
+}
+
+/// An image file as it is on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageFile {
+    pub bytes: Vec<u8>,
+    /// From the file's extension, e.g. `image/png`.
+    pub media_type: &'static str,
 }
 
 pub struct Service {
@@ -77,6 +87,12 @@ impl Service {
     /// Reads a UTF-8 text file. Binary and oversized files are refused.
     pub async fn read(&self, root: String, path: String) -> Result<FileContent> {
         blocking(move || read(&root, &path)).await
+    }
+
+    /// Reads an image file, to be drawn. Anything that is not named like an
+    /// image is refused.
+    pub async fn image(&self, root: String, path: String) -> Result<ImageFile> {
+        blocking(move || image(&root, &path)).await
     }
 
     /// Writes a file atomically, creating it if needed.
@@ -263,6 +279,50 @@ fn read(root: &str, path: &str) -> Result<FileContent> {
         size,
         modified_ms: modified_ms(&meta),
     })
+}
+
+/// The media type of an image, by the file's extension.
+fn image_type(rel: &Path) -> Option<&'static str> {
+    let extension = rel.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+fn image(root: &str, path: &str) -> Result<ImageFile> {
+    let root = paths::canonical_root(root)?;
+    let rel = paths::clean_relative(path)?;
+    let shown = paths::display(&rel);
+    let Some(media_type) = image_type(&rel) else {
+        return Err(Error::Invalid(format!("{shown} is not an image")));
+    };
+    let file = paths::resolve_existing(&root, &rel)?;
+    let meta = fs::metadata(&file)?;
+    require_regular_file(&meta, &shown)?;
+    let too_large = |size: u64| {
+        Error::Invalid(format!(
+            "{shown} is too large to show ({}); images up to {} are shown",
+            megabytes(size),
+            megabytes(MAX_IMAGE_BYTES)
+        ))
+    };
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(too_large(meta.len()));
+    }
+    let bytes = fs::read(&file)?;
+    // It may have grown between the check and the read.
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(too_large(bytes.len() as u64));
+    }
+    Ok(ImageFile { bytes, media_type })
 }
 
 fn write(request: &WriteRequest) -> Result<WriteOutcome> {

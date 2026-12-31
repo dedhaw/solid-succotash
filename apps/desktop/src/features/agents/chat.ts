@@ -9,7 +9,7 @@
  *     const session = await startChat({ provider: "claude", worktree, prompt });
  *     const stop = watchChat(session.id, (transcript) => render(transcript));
  *     // transcript.session.status: "idle" | "working" | "needs" | "done" | "failed"
- *     // transcript.items: user, assistant, tool, subagent, permission, result, error
+ *     // transcript.items: user, assistant, tool, subagent, permission, result, error, notice
  *     await answerPermission(session.id, requestId, "allow");
  *
  * and for anything that lists agents across worktrees: `watchChats`.
@@ -111,8 +111,26 @@ export interface ErrorItem extends ItemBase {
   message: string;
 }
 
+/**
+ * Something the harness or one of its hooks says to the person: a hook's
+ * message, a prompt a hook blocked, a compacted conversation. Plain text.
+ */
+export interface NoticeItem extends ItemBase {
+  type: "notice";
+  text: string;
+  /** `warning`: something was stopped or went wrong. */
+  level: "info" | "warning";
+}
+
 export type ChatItem =
-  UserItem | AssistantItem | ToolItem | SubagentItem | PermissionItem | ResultItem | ErrorItem;
+  | UserItem
+  | AssistantItem
+  | ToolItem
+  | SubagentItem
+  | PermissionItem
+  | ResultItem
+  | ErrorItem
+  | NoticeItem;
 
 export interface PendingPermission {
   request_id: string;
