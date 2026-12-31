@@ -649,6 +649,29 @@ fn a_cli_that_does_not_take_the_rule_to_ask_is_no_secret() {
 }
 
 #[test]
+fn a_cli_that_says_nothing_about_the_rule_to_ask_is_no_secret_either() {
+    let hi = json!({ "type": "assistant", "message": {
+        "content": [{ "type": "text", "text": "Hi" }] } });
+    let warned = |updates: &[Update]| {
+        let about = |update: &&Update| matches!(update, Update::Notice { text, .. } if text.contains("may run without a request"));
+        updates.iter().filter(about).count()
+    };
+    // Its first message comes before an answer: there will be none.
+    let mut silent = codec();
+    silent.hello();
+    assert_eq!(warned(&decode(&mut silent, hi.clone())), 1);
+    assert_eq!(warned(&decode(&mut silent, hi.clone())), 0, "said once");
+
+    let mut answers = codec();
+    let [_, rule] = answers.hello().try_into().unwrap();
+    let rule: Value = serde_json::from_str(&rule).unwrap();
+    let taken = json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": rule["request_id"] } });
+    assert_eq!(decode(&mut answers, taken), vec![]);
+    assert_eq!(warned(&decode(&mut answers, hi)), 0);
+}
+
+#[test]
 fn a_request_names_every_field_that_is_not_shown() {
     let all = |tool: &str, input: Value| notes_of(tool, input);
     let none: Vec<String> = vec![];

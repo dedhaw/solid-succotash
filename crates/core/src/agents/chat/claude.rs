@@ -318,6 +318,8 @@ fn chat_args(questions: bool) -> Vec<String> {
 }
 
 pub struct ClaudeCodec {
+    /// The rule to ask was sent and the CLI has not answered yet.
+    rule_open: bool,
     /// The worktree as given and as the file system names it, to shorten paths.
     roots: Vec<PathBuf>,
     next_key: u64,
@@ -386,6 +388,7 @@ impl ClaudeCodec {
             }
         }
         Self {
+            rule_open: false,
             roots,
             next_key: 0,
             open_text: None,
@@ -497,14 +500,9 @@ impl ClaudeCodec {
         };
         let refused = response["subtype"] == "error";
         if request_id == RULE_REQUEST {
+            self.rule_open = false;
             if refused {
-                updates.push(Update::Notice {
-                    text: "This Claude Code did not take the app's rule to ask before a command \
-                           leaves its sandbox. Such a command may run without a request."
-                        .into(),
-                    level: NoticeLevel::Warning,
-                    once: true,
-                });
+                updates.push(no_rule());
             }
             return;
         }
@@ -1702,7 +1700,14 @@ impl ChatCodec for ClaudeCodec {
         };
         match kind {
             "stream_event" => self.on_stream_event(&message, &mut updates),
-            "assistant" => self.on_assistant(&message, &mut updates),
+            "assistant" => {
+                // It reads what it is sent in order, so the answer about the
+                // rule is due before the first message.
+                if std::mem::take(&mut self.rule_open) {
+                    updates.push(no_rule());
+                }
+                self.on_assistant(&message, &mut updates);
+            }
             "user" => self.on_user(&message, &mut updates),
             "system" => self.on_system(&message, &mut updates),
             "control_request" => self.on_control_request(&message, &mut updates),
@@ -1740,6 +1745,7 @@ impl ChatCodec for ClaudeCodec {
         // it run outside the sandbox too, unasked. A rule to ask wins over
         // all of them. It holds as long as the process, so each one gets it.
         let rule = format!("Bash({OUTSIDE_SANDBOX}:true)");
+        self.rule_open = true;
         vec![
             ask(HELLO_REQUEST, json!({ "subtype": "initialize" })),
             ask(
@@ -2405,6 +2411,17 @@ fn outside_sandbox(input: &Value) -> Option<PermissionNote> {
         text: "Runs outside the sandbox: its limits on files and the network do not apply.".into(),
         warning: true,
     })
+}
+
+/// Said when the CLI refused the rule to ask, or never answered about it.
+fn no_rule() -> Update {
+    Update::Notice {
+        text: "This Claude Code did not take the app's rule to ask before a command leaves its \
+               sandbox. Such a command may run without a request."
+            .into(),
+        level: NoticeLevel::Warning,
+        once: true,
+    }
 }
 
 /// Goes through every field of a call: one that is neither shown elsewhere
