@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PING_TIMEOUT_MS, resetDaemon, setDaemon } from "../lib/daemon";
 import { App } from "./App";
-import { runCommand } from "./commands";
+import { runCommand, useCommandStore } from "./commands";
 import { useShell } from "./store";
 import { resetWorkspace, useWorkspace } from "./workspace/store";
 import { useRepoPrompt } from "./workspace/sync";
@@ -253,6 +253,23 @@ describe("App shell", () => {
     // Managing repositories and worktrees lives here now.
     expect(within(dialog).getByRole("button", { name: "Worktrees" })).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Close settings" }));
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("closes settings on Escape, but not while the palette is open over it", async () => {
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+    act(() => useCommandStore.getState().setPaletteOpen(true));
+    expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Command palette" })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
   });
 

@@ -63,6 +63,8 @@ export interface Workspace {
    * is working or waiting for a person; otherwise null. For "working 2m".
    */
   since?: number | null;
+  /** Provider id of the agent that created this worktree, if one did. */
+  opener?: string | null;
 }
 
 export interface RepoRef {
@@ -241,10 +243,27 @@ const CHAT_STATUS: Record<ChatSession["status"], WorkspaceStatus> = {
   failed: "done",
 };
 
+/** The agent runs in this worktree: it started here, or it created the worktree. */
+function worksIn(agent: { worktree: string; spawned?: string[] }, path: string): boolean {
+  return samePath(agent.worktree, path) || madeBy(agent, path);
+}
+
+function madeBy(agent: { spawned?: string[] }, path: string): boolean {
+  return agent.spawned?.some((made) => samePath(made, path)) ?? false;
+}
+
+/** Provider id of the newest agent that created this worktree, or null. */
+function openerOf(path: string): string | null {
+  const makers = [...sessions, ...chats]
+    .filter((agent) => madeBy(agent, path))
+    .sort((a, b) => b.started_at_ms - a.started_at_ms);
+  return makers[0]?.provider ?? null;
+}
+
 /** Every agent the daemon reported in a worktree, newest first. */
 function runsIn(path: string): Run[] {
   const terminal = sessions
-    .filter((session) => samePath(session.worktree, path))
+    .filter((session) => worksIn(session, path))
     .map(
       (session): Run => ({
         provider: session.provider,
@@ -254,7 +273,7 @@ function runsIn(path: string): Run[] {
       }),
     );
   const chat = chats
-    .filter((session) => samePath(session.worktree, path))
+    .filter((session) => worksIn(session, path))
     .map(
       (session): Run => ({
         provider: session.provider,
@@ -292,6 +311,7 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
         status: statusOverrides[worktree.path] ?? status,
         main: worktree.main,
         since: active ? active.since : null,
+        opener: openerOf(worktree.path),
       };
     })
     .sort((a, b) => Number(b.main) - Number(a.main));
@@ -313,6 +333,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.harness === other.harness &&
         workspace.status === other.status &&
         (workspace.since ?? null) === (other.since ?? null) &&
+        (workspace.opener ?? null) === (other.opener ?? null) &&
         workspace.main === other.main
       );
     })

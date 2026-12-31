@@ -217,6 +217,38 @@ function ApprovalRow({
   );
 }
 
+/**
+ * The items in the order they are drawn. The daemon lists a tool call before
+ * the request to allow it, which would read "Running npm install" above a
+ * card that asks whether it may run. So a request comes before its call, and
+ * the call shows only once it was allowed: a pending, denied or withdrawn
+ * request already says everything its call would.
+ */
+export function arrange(items: ChatItem[]): ChatItem[] {
+  const out: ChatItem[] = [];
+  for (const item of items) {
+    if (item.type !== "permission") {
+      out.push(item);
+      continue;
+    }
+    // Its call: the nearest one before it in this turn, for the same thing.
+    let at = -1;
+    for (let index = out.length - 1; index >= 0; index -= 1) {
+      const other = out[index];
+      if (!other || other.type === "user" || other.type === "result") break;
+      if (other.type === "permission") continue;
+      if (other.type === "tool" && other.tool === item.tool && other.target === item.target) {
+        at = index;
+        break;
+      }
+    }
+    if (at < 0) out.push(item);
+    else if (item.status === "allowed") out.splice(at, 0, item);
+    else out.splice(at, 1, item);
+  }
+  return out;
+}
+
 function row(
   item: ChatItem,
   fresh: boolean,
@@ -391,7 +423,9 @@ export function Transcript({
       }}
     >
       <div className="ag-chat" role="log" aria-live="polite" aria-label="Chat">
-        {items.map((item) => row(item, fresh.current.get(item.id) ?? false, harness, onAnswer))}
+        {arrange(items).map((item) =>
+          row(item, fresh.current.get(item.id) ?? false, harness, onAnswer),
+        )}
         {pending !== null ? <div className="ag-msg ag-user ag-new">{pending}</div> : null}
         {error ? (
           <div className="ag-msg ag-error" role="alert">

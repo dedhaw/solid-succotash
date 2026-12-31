@@ -3,11 +3,11 @@
  * rest is the top bar feature's (features/topbar): the repository switcher in
  * the centre, the bell on the right.
  */
-import { PanelLeft } from "lucide-react";
 import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
 import { formatShortcut } from "../commands";
+import { SidebarIcon } from "../icons/ws";
 import { useShell } from "../store";
 import { useWorkspace } from "../workspace/store";
 import "./topbar.css";
@@ -43,7 +43,7 @@ function SidebarToggle({ hasRepo }: { hasRepo: boolean }) {
       inert={!hasRepo}
       onClick={toggle}
     >
-      <PanelLeft size={15} aria-hidden="true" />
+      <SidebarIcon size={15} />
     </button>
   );
 }

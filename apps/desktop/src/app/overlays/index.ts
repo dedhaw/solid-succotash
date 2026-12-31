@@ -2,15 +2,23 @@
  * Window-level overlays any feature can raise: toasts and one confirm dialog.
  *
  *   toast("Deleted ~/code/app-feature");
+ *   toast("Claude Code opened feat/login", { action: { label: "Show", run: show } });
  *   if (await confirm({ title: "Close feat/x?", body: "…", confirmLabel: "Close", danger: true })) …
  *
  * `<Overlays />` (mounted once by the shell) draws them.
  */
 import { create } from "zustand";
 
+/** A button on a toast, e.g. "Show". Pressing it also sends the toast away. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: number;
   text: string;
+  action?: ToastAction;
   /** Dismissed and animating out; removed `TOAST_LEAVE_MS` later. */
   leaving?: boolean;
 }
@@ -18,6 +26,8 @@ export interface Toast {
 export interface ToastOptions {
   /** How long it stays, in ms. Default `TOAST_MS`. */
   duration?: number;
+  /** A button beside the text. */
+  action?: ToastAction;
 }
 
 export interface ConfirmOptions {
@@ -83,7 +93,9 @@ export function dismissToast(id: number): void {
  */
 export function toast(text: string, options: ToastOptions = {}): number {
   const id = ++nextToast;
-  useOverlays.setState((state) => ({ toasts: [...state.toasts, { id, text }] }));
+  useOverlays.setState((state) => ({
+    toasts: [...state.toasts, { id, text, action: options.action }],
+  }));
   const staying = useOverlays.getState().toasts.filter((each) => !each.leaving);
   for (const extra of staying.slice(0, Math.max(0, staying.length - MAX_TOASTS))) {
     dismissToast(extra.id);

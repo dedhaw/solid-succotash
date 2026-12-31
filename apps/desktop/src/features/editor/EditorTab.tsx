@@ -3,8 +3,9 @@
  * whether it is saved; the body is the code. The file tree is not here: it is
  * the Environment tray's Files tab. After `design/prototype/js/editor.js`.
  */
-import { FileCode } from "lucide-react";
+
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { CodeIcon } from "../../app/icons/ws";
 import { confirm } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
@@ -21,6 +22,8 @@ import "./editor.css";
 
 /** How long "Updated from disk" shows before the header settles. */
 const UPDATED_MS = 2200;
+/** How often a visible file with unsaved edits is compared with the one on disk. */
+const DISK_CHECK_MS = 4000;
 /** The header's word fades out, changes, and fades back in. */
 const WORD_SWAP_MS = 130;
 /** Sent to a file's view when a save was refused because of an open conflict. */
@@ -311,6 +314,23 @@ function FileView({
     return () => window.removeEventListener("focus", catchUp);
   }, [visible, id]);
 
+  // The strip's unsaved dot (docs/ui-shell.md). Set from the view, which is
+  // there for as long as the tab is; its label is not when the tab is alone.
+  const dirty = doc ? isDirty(doc) : false;
+  useEffect(() => {
+    useWorkspace.getState().setTabDirty(tab.id, dirty);
+  }, [tab.id, dirty]);
+
+  // With unsaved edits on screen, a change on disk is worth knowing about
+  // before saving: look now and then while the tab shows.
+  useEffect(() => {
+    if (!visible || !dirty) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "hidden") useEditor.getState().revalidate(id);
+    }, DISK_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [visible, dirty, id]);
+
   const refreshed = doc?.refreshed ?? 0;
   const [updated, setUpdated] = useState(false);
   const lastRefresh = useRef(refreshed);
@@ -489,22 +509,16 @@ export function EditorTabLabel({ tab }: TabLabelProps) {
   const file = parseFileRef(tab.ref);
   const doc = useDoc(tab.ref);
   const worktree = useShell((state) => state.activeWorktree);
-  const dirty = doc ? isDirty(doc) : false;
   const foreign = file !== null && (doc?.gone != null || !sameRoot(file.root, worktree));
   const name = file ? file.path.split("/").pop() || file.path : "Editor";
   return (
     <>
       <span className="st-tab-icon">
-        <FileCode size={13} />
+        <CodeIcon size={13} />
       </span>
-      <span
-        className="st-tab-title ed-tab"
-        data-dirty={dirty}
-        title={file ? `${file.root}/${file.path}` : undefined}
-      >
+      <span className="st-tab-title ed-tab" title={file ? `${file.root}/${file.path}` : undefined}>
         {name}
         {file && foreign ? <span className="ed-tab-root">{rootName(file.root)}</span> : null}
-        {dirty ? <span className="sr-only">, unsaved changes</span> : null}
       </span>
     </>
   );

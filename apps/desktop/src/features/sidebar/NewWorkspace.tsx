@@ -4,10 +4,10 @@
  * a field where the palette was, creates a worktree for that branch, and
  * selects it; the new row then grows into the Workspaces list.
  */
-import { GitBranch } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type Command, useCommands } from "../../app/commands";
+import { BranchIcon } from "../../app/icons/ws";
 import { useWorkspace } from "../../app/workspace/store";
 import { refreshWorktrees } from "../../app/workspace/sync";
 import { createWorktree } from "../worktrees/api";
@@ -102,7 +102,7 @@ function BranchPrompt({ repoId, onClose }: { repoId: string; onClose: () => void
         }}
       >
         <div className="sb-new-row">
-          <GitBranch size={15} aria-hidden="true" />
+          <BranchIcon size={15} />
           <input
             ref={input}
             className="sb-new-input"

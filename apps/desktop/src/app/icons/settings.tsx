@@ -15,7 +15,7 @@ export function SettingsIcon({ size = 18, active = false }: { size?: number; act
       stroke="currentColor"
       strokeLinecap="round"
       strokeLinejoin="round"
-      strokeWidth="2"
+      strokeWidth="1.7"
       transition={{ type: "spring", stiffness: 50, damping: 10 }}
       viewBox="0 0 24 24"
       width={size}

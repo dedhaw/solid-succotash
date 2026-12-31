@@ -7,7 +7,7 @@
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
  * hover actions slide in over the row's right edge.
  */
-import { Folder, GitBranch, Plus, X } from "lucide-react";
+import { GitBranchPlus } from "lucide-react";
 import {
   type CSSProperties,
   useCallback,
@@ -19,6 +19,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { formatShortcut } from "../../app/commands";
+import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
@@ -108,6 +109,7 @@ function WorkspaceRow({
   index,
   at,
   harness,
+  opener,
   now,
   reveal,
   rowRef,
@@ -117,6 +119,8 @@ function WorkspaceRow({
   index: number;
   at: number;
   harness: string | null;
+  /** Name of the agent that created this worktree, if one did. */
+  opener: string | null;
   now: number;
   reveal: boolean;
   rowRef: (element: HTMLLIElement | null) => void;
@@ -138,14 +142,19 @@ function WorkspaceRow({
         type="button"
         className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
         aria-current={selected ? "true" : undefined}
-        title={workspace.path}
+        title={opener ? `${workspace.path}\nOpened by ${opener}` : workspace.path}
         onClick={() => selectWorkspace(workspace.id)}
       >
-        <span className="sb-ico">
-          <GitBranch size={14} aria-hidden="true" />
+        <span className={opener ? "sb-ico sb-ico-opened" : "sb-ico"}>
+          {opener ? (
+            <GitBranchPlus size={14} strokeWidth={1.6} aria-hidden="true" />
+          ) : (
+            <BranchIcon size={14} />
+          )}
         </span>
         <span className="sb-text">
           <span className="sb-branch">{workspace.branch}</span>
+          {opener ? <span className="sr-only">, opened by {opener}</span> : null}
           <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
         </span>
         <span className="sb-meta">
@@ -165,7 +174,7 @@ function WorkspaceRow({
               title={`Reveal in ${fileManagerName()}`}
               onClick={() => void revealWorkspace(workspace)}
             >
-              <Folder size={13} aria-hidden="true" />
+              <FolderIcon size={13} />
             </button>
           ) : null}
           {closable ? (
@@ -176,7 +185,7 @@ function WorkspaceRow({
               title="Close workspace"
               onClick={() => void closeWorkspace(workspace)}
             >
-              <X size={13} aria-hidden="true" />
+              <XIcon size={13} />
             </button>
           ) : null}
         </div>
@@ -189,7 +198,9 @@ function WorkspaceRow({
 function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
   const workspaceId = useWorkspace((state) => state.workspaceId);
   const reveal = useCanReveal();
-  const names = useHarnessNames(rows.some((row) => row.item.harness !== null));
+  const names = useHarnessNames(
+    rows.some((row) => row.item.harness !== null || (row.item.opener ?? null) !== null),
+  );
   const now = useNow(
     rows.some((row) => row.item.status === "working" && typeof row.item.since === "number"),
   );
@@ -287,6 +298,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
             index={index}
             at={1 + position}
             harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+            opener={workspace.opener ? (names[workspace.opener] ?? workspace.opener) : null}
             now={now}
             reveal={reveal}
             rowRef={(element) => {
@@ -337,7 +349,7 @@ function ToolList({
           title={add}
           onClick={() => (kind === "term" ? newTerminalTab() : openTab(kind, { fresh: true }))}
         >
-          <Plus size={14} aria-hidden="true" />
+          <PlusIcon size={14} />
         </button>
       </div>
       <ul className="sb-list">
