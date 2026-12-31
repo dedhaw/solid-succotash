@@ -24,11 +24,11 @@ written; works with that pull request. **no**: broken or missing in the app.
 | Lists models | yes | yes | yes | fixed by #251 | yes |
 | Starts with a chosen model | yes | yes | yes | fixed by #251 | yes |
 | Switches model in a session | yes | not tested | not tested | not tested | not tested |
-| Effort chosen in the app | yes | no, #210 | no, #210 | no, #210 | no, #210 |
+| Effort chosen in the app | yes | the API only, with #346 | fixed by #346 | CLI: no | with the model: each level is one of its models |
 | Message, streamed answer | yes | yes | yes | yes | yes |
 | Shows tool calls | yes | yes | yes | yes | yes |
-| Asks, approve | yes | not tested [^auto] | yes | yes | yes |
-| Asks, deny | yes | not tested [^auto] | yes | yes | yes |
+| Asks, approve | yes | yes [^auto] | yes | yes | yes |
+| Asks, deny | yes | yes [^auto] | yes | yes | yes |
 | Interrupt a turn | yes | yes | yes [^bg] | yes | yes |
 | Stop leaves nothing running | yes | yes | fixed by #227 and #251 [^server] | fixed by #251 | yes |
 | Message during a turn | daemon refuses it (400); the app's queue was not tested | yes | yes | yes | yes |
@@ -38,10 +38,11 @@ written; works with that pull request. **no**: broken or missing in the app.
 | The same, started but never used | not tested | fixed by #286 | yes | yes | fixed by #255 |
 | Usage and limits | yes, in the app | not tested | in the CLI (`/status`) | in the CLI, context only | in the CLI (`/usage`) |
 | Notification when it ends | not tested | name fixed by #267 | name fixed by #267 | yes | name fixed by #267 |
-| "Needs you" while it asks | yes, from the daemon | no, #184 | no, #184 | no, #184 | no, #184 |
+| "Needs you" while it asks | yes, from the daemon | fixed by #322 [^says] | fixed by #322 [^says] | fixed by #322 [^says] | fixed by #322 [^says] |
+| Says when it is done | yes, from the daemon | fixed by #322 | fixed by #322 | CLI: no, it only says it is idle | fixed by #322 |
 | Error when not installed | not tested | not tested | not tested | not tested | yes, names the program |
 | When signed out | yes, says so in the chat | the CLI's own screen | the CLI's own screen | not tested | not tested |
-| Process killed from outside | yes, can go on; the command it ran stays, #209 | not tested | announced since #293 | announced since #293 | announced since #293 |
+| Process killed from outside | yes, can go on; ending the command it ran is fixed by #309 | session says failed; notification not tested | announced since #293 | announced since #293 | announced since #293 |
 | Quits cleanly by itself | not tested | yes | yes | yes | yes |
 
 Not looked at for any of them: how the sidebar shows these states. The daemon's
@@ -52,7 +53,12 @@ session status was right in every row above unless it says otherwise.
 [^update]: When a new version is out, Codex shows its update question first and
     the prompt waits behind it: #211. All but opencode also ask whether to
     trust a folder they do not know.
-[^auto]: It was in the owner's "auto" mode, which did not ask.
+[^auto]: Started with `--permission-mode manual`. In the owner's "auto" mode it
+    did not ask.
+[^says]: From the CLI's own reports over OSC 7501, see
+    "What a terminal agent says it is doing" in agents.md once #322 is merged.
+    Seen in the daemon's answers, for a permission and for a question. Codex
+    does not say what it waits for.
 [^bg]: Codex keeps a command it had put in the background; its `/stop` ends
     it. That is its own design.
 [^server]: Seen with a private app server, not with the shared one.
