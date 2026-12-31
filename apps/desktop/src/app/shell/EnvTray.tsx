@@ -13,6 +13,7 @@
  */
 import { type CSSProperties, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { trayTabs, useEnvFeed } from "../../features/environment";
+import { topCover, useCover } from "../covers";
 import { useWorkspace } from "../workspace/store";
 import { type Box, boxOf, flyTray, greetTray } from "./trayFlight";
 import "./tray.css";
@@ -41,7 +42,7 @@ export const ENV_MENU_BUTTON = "env-menu-button";
  */
 const MENU_KEEPS = `#tray, #${ENV_MENU_BUTTON}, [role="menu"], .ov-scrim, .ov-layer, .palette`;
 /** Something over the window that takes Escape itself. */
-const OVER_MENU = '.palette, .ov-scrim.ov-open, [role="menu"]:not([inert]), [role="listbox"]';
+const OVER_MENU = '[role="menu"]:not([inert]), [role="listbox"]:not(.palette *)';
 
 export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
   const trayTab = useWorkspace((state) => state.trayTab);
@@ -169,6 +170,7 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
   // As a menu: Escape, or a press outside it, closes it. Inside, anything can
   // be clicked and it stays.
   const dropped = menu && shown;
+  useCover("menu", dropped, card);
   const close = useRef(onToggle);
   close.current = onToggle;
   useEffect(() => {
@@ -180,11 +182,8 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
     };
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (document.querySelector(OVER_MENU)) return;
-      // The keyboard goes back to the button when it was in the menu.
-      const within = document.getElementById("tray")?.contains(document.activeElement);
+      if (topCover() !== "menu" || document.querySelector(OVER_MENU)) return;
       close.current?.();
-      if (within) document.getElementById(ENV_MENU_BUTTON)?.focus();
     };
     window.addEventListener("pointerdown", away, true);
     window.addEventListener("keydown", onKey);
@@ -211,6 +210,7 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
         id="env-tray"
         className="env-tray"
         aria-label="Environment"
+        tabIndex={-1}
         inert={!shown}
         aria-hidden={!shown}
       >

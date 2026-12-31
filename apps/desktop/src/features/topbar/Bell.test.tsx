@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { listCommands, runCommand } from "../../app/commands";
+import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
@@ -216,7 +216,13 @@ describe("Bell", () => {
   });
 
   it("closes on Escape and on a press outside, and gives the focus back", () => {
-    render(<Bell />);
+    render(
+      <>
+        <Bell />
+        <CommandLayer />
+      </>,
+    );
+    bell().focus();
     fireEvent.click(bell());
     expect(list()).toHaveFocus();
     fireEvent.keyDown(window, { key: "Escape" });

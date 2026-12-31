@@ -7,6 +7,7 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type Command, useCommands } from "../../app/commands";
+import { useCover } from "../../app/covers";
 import { BranchIcon } from "../../app/icons/ws";
 import { LoaderMark } from "../../app/ui/Loader";
 import { selectWorktree, useWorkspace, workspaceOfPath } from "../../app/workspace/store";
@@ -61,6 +62,8 @@ function BranchPrompt({ repoId, onClose }: { repoId: string; onClose: () => void
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const errorId = useId();
+  const dialog = useRef<HTMLFormElement>(null);
+  useCover("dialog", true, dialog);
 
   useEffect(() => input.current?.focus(), []);
 
@@ -90,6 +93,8 @@ function BranchPrompt({ repoId, onClose }: { repoId: string; onClose: () => void
     >
       <form
         className="sb-new"
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="New workspace"

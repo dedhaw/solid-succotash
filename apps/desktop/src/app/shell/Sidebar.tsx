@@ -6,8 +6,9 @@
  *
  * What the tray lists is the sidebar feature's: features/sidebar.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SidebarContents } from "../../features/sidebar/SidebarContents";
+import { useCover } from "../covers";
 import { SettingsIcon } from "../icons/settings";
 import { UserIcon } from "../icons/ws";
 import { useShell } from "../store";
@@ -15,16 +16,34 @@ import "./sidebar.css";
 
 /**
  * `open`: drawn as the tray. `drawer`: on a narrow screen the tray is a
- * slide-over drawer instead, open or closed (see mobile.css).
+ * slide-over drawer instead, open or closed (see mobile.css). `covered`:
+ * Settings is over it.
  */
-export function Sidebar({ open, drawer }: { open: boolean; drawer?: "open" | "closed" }) {
+export function Sidebar({
+  open,
+  drawer,
+  covered = false,
+}: {
+  open: boolean;
+  drawer?: "open" | "closed";
+  covered?: boolean;
+}) {
   const openSettings = useShell((state) => state.openSettings);
   const settingsOpen = useShell((state) => state.settings !== null);
   const [hovered, setHovered] = useState(false);
+  const box = useRef<HTMLElement>(null);
+  useCover("drawer", drawer === "open", box);
   const contentsShown = drawer ? drawer === "open" : open;
 
   return (
-    <aside className="sb-box" id="sidebar" aria-label="Sidebar" inert={drawer === "closed"}>
+    <aside
+      className="sb-box"
+      id="sidebar"
+      aria-label="Sidebar"
+      ref={box}
+      tabIndex={-1}
+      inert={drawer === "closed" || covered}
+    >
       <div className="sb-content" inert={!contentsShown} aria-hidden={!contentsShown}>
         <SidebarContents />
       </div>

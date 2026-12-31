@@ -6,6 +6,7 @@
 import { ImageOff, X } from "lucide-react";
 import { type CSSProperties, memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useCover } from "../../app/covers";
 import { readImage } from "./files";
 import type { MessageImage } from "./messageImages";
 import "./pictures.css";
@@ -47,8 +48,9 @@ function PictureView({ url, name, onClose }: { url: string; name: string; onClos
   const button = useRef<HTMLButtonElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const view = useRef<HTMLDivElement>(null);
+  useCover("dialog", true, view);
   useEffect(() => {
-    const before = document.activeElement;
     button.current?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       // Escape here does not also stop the agent. Tab has nowhere else to go.
@@ -58,17 +60,12 @@ function PictureView({ url, name, onClose }: { url: string; name: string; onClos
       if (event.key === "Escape") close.current();
     };
     window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      if (before instanceof HTMLElement && before.isConnected) {
-        before.focus({ preventScroll: true });
-      }
-    };
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: a press beside the picture closes it, as Escape and the button do
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape is handled on the window
-    <div className="ag-pic-view" onClick={onClose}>
+    <div className="ag-pic-view" ref={view} tabIndex={-1} onClick={onClose}>
       <div className="ag-pic-large" role="dialog" aria-modal="true" aria-label={name}>
         <img src={url} alt={name} />
       </div>
