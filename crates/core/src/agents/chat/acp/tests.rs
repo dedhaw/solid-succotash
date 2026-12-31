@@ -1,7 +1,8 @@
 //! With lines as agy 1.6.7 wrote them, shortened.
 
 use super::*;
-use workspace_protocol::agents::{ToolKind, ToolStatus};
+use crate::agents::chat::ToolCall;
+use workspace_protocol::agents::{PermissionDetail, ToolKind, ToolStatus};
 
 const SID: &str = "51463171";
 
@@ -93,6 +94,51 @@ fn over(mut call: Value, status: &str, more: Value) -> String {
         call[key] = value.clone();
     }
     news(call)
+}
+
+fn ask(call: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": SID,
+            "toolCall": call,
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
+            ],
+        },
+        "id": "1",
+    })
+}
+
+/// The request that is put to the person: its id, call, description, detail.
+fn asked(updates: &[Update]) -> (String, ToolCall, Option<String>, PermissionDetail) {
+    for update in updates {
+        let update = match update {
+            Update::PermissionAbout { permission, .. } => permission,
+            other => other,
+        };
+        if let Update::Permission {
+            request_id,
+            call,
+            description,
+            detail: Some(detail),
+            ..
+        } = update
+        {
+            let (call, detail) = (call.clone(), detail.clone());
+            return (request_id.clone(), call, description.clone(), detail);
+        }
+    }
+    panic!("nothing was asked: {updates:?}");
+}
+
+fn refused(updates: &[Update]) {
+    let answer = &lines(updates)[0];
+    assert_ne!(answer["result"]["outcome"]["optionId"], "allow", "{answer}");
+    let told = |update: &Update| matches!(update, Update::Notice { .. });
+    assert!(updates.iter().any(told), "{updates:?}");
 }
 
 fn ended(updates: &[Update]) -> Option<(bool, Option<String>)> {
@@ -275,93 +321,6 @@ fn text_streams_and_begins_without_empty_lines() {
 }
 
 #[test]
-fn a_model_that_is_refused_is_not_replaced_by_another() {
-    let mut codec = codec();
-    codec.begin(Beginning {
-        model: Some("nope".into()),
-        ..Default::default()
-    });
-    codec.hello();
-    codec.user_message("Go");
-    codec.decode(&reply(1, json!({ "protocolVersion": 1 })));
-    codec.decode(&reply(2, opened("default")));
-    let updates = codec.decode(&failure(3, -32602, "Unknown model ID: nope"));
-    assert_eq!(
-        ended(&updates),
-        Some((false, Some("Unknown model ID: nope".into())))
-    );
-    // Another choice, and the default by its name.
-    assert_eq!(
-        sent(&codec.set_model(Some("other")).unwrap())["params"]["modelId"],
-        "other"
-    );
-    let back = sent(&codec.set_model(None).unwrap());
-    assert_eq!(back["params"]["modelId"], "gemini-4-neon-high");
-    let updates = codec.decode(&reply(back["id"].as_u64().unwrap(), json!({})));
-    assert!(updates.contains(&Update::ModelChange {
-        model: None,
-        accepted: true
-    }));
-    assert_eq!(sent(&codec.user_message("Go"))["method"], "session/prompt");
-}
-
-#[test]
-fn pictures_and_the_context_window() {
-    let (mut codec, id) = working();
-    codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
-    let picture = ImageData {
-        media_type: "image/png",
-        base64: "aGk=".into(),
-    };
-    let prompt = &sent(&codec.message_with_images("", &[picture]))["params"]["prompt"];
-    let expected = json!([{ "type": "image", "mimeType": "image/png", "data": "aGk=" }]);
-    assert_eq!(*prompt, expected);
-    let used = json!({ "sessionUpdate": "usage_update", "used": 262144, "size": 1048576 });
-    let updates = codec.decode(&news(used));
-    assert!(matches!(&updates[0], Update::Context(usage) if usage.percent == 25));
-}
-
-#[test]
-fn no_line_makes_it_panic() {
-    let lines = [
-        "", "{", "[]", "null", "{}", "{\"id\":1}", "{\"id\":\"1\",\"method\":\"x\"}",
-        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"51463171\",\"update\":[]}}",
-        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"51463171\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\":\"}}}",
-        "{\"method\":\"session/request_permission\",\"id\":null}",
-        "{\"id\":3,\"result\":[]}",
-    ];
-    let (mut codec, _) = working();
-    for line in lines {
-        codec.decode(line);
-        codec.decode_cut(line);
-    }
-}
-
-#[test]
-fn every_request_is_refused_for_now() {
-    let (mut codec, _) = working();
-    let ask = |method: &str| json!({ "jsonrpc": "2.0", "id": "1", "method": method, "params": {} });
-    let answer = &lines(&codec.decode(&ask("session/request_permission").to_string()))[0];
-    assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
-    let answer = &lines(&codec.decode(&ask("fs/read_text_file").to_string()))[0];
-    assert_eq!(answer["error"]["code"], -32601);
-}
-
-#[test]
-fn an_interrupt_is_for_the_turn_that_runs() {
-    let (mut codec, id) = working();
-    assert_eq!(
-        sent(&codec.interrupt().unwrap())["method"],
-        "session/cancel"
-    );
-    let updates = codec.decode(&reply(id, json!({ "stopReason": "cancelled" })));
-    assert_eq!(ended(&updates), Some((false, None)));
-    // Nothing runs: nothing is kept for the next turn.
-    assert_eq!(codec.interrupt().as_deref(), Some(""));
-    assert!(!codec.interrupted);
-}
-
-#[test]
 fn a_command_is_a_row_with_what_it_printed() {
     let (mut codec, _) = working();
     let run = call("c1", "in_progress", command("echo bad; exit 3"));
@@ -425,6 +384,358 @@ fn a_change_is_a_row_with_its_lines() {
 }
 
 #[test]
+fn a_command_is_asked_about_and_the_answer_goes_back() {
+    let (mut codec, _) = working();
+    let run = call("c1", "in_progress", command("echo hello > made.txt"));
+    codec.decode(&news(run.clone()));
+    let updates = codec.decode(&ask(run.clone()).to_string());
+    assert!(matches!(&updates[0], Update::PermissionAbout { about, .. } if *about == ["c1"]));
+    let (request, row, note, detail) = asked(&updates);
+    assert_eq!((row.tool.as_str(), row.kind), ("Shell", ToolKind::Command));
+    assert_eq!(note, None);
+    assert!(
+        matches!(detail, PermissionDetail::Command { text, .. } if text == "echo hello > made.txt")
+    );
+    let yes = codec.answer(&request, PermissionDecision::Allow, None, None);
+    let yes = sent(&yes.unwrap());
+    assert_eq!(yes["id"], "1");
+    assert_eq!(
+        yes["result"]["outcome"],
+        json!({ "outcome": "selected", "optionId": "allow" })
+    );
+    // Once.
+    assert_eq!(
+        codec.answer(&request, PermissionDecision::Allow, None, None),
+        None
+    );
+}
+
+#[test]
+fn a_no_is_a_no_and_its_reason_goes_on_with_the_turn() {
+    let (mut codec, id) = working();
+    let run = call("c1", "in_progress", command("rm x"));
+    codec.decode(&news(run.clone()));
+    let (request, ..) = asked(&codec.decode(&ask(run.clone()).to_string()));
+    let no = codec.answer(&request, PermissionDecision::Deny, Some("Use make"), None);
+    assert_eq!(sent(&no.unwrap())["result"]["outcome"]["optionId"], "deny");
+    let nag = json!({ "content": [{ "type": "content", "content": { "type": "text", "text": "user denied permission" } }] });
+    let updates = codec.decode(&over(run, "failed", nag));
+    assert!(matches!(
+        &updates[0],
+        Update::ToolEnd {
+            status: ToolStatus::Denied,
+            output: None,
+            ..
+        }
+    ));
+    // agy stops there. The chat does not.
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
+    assert_eq!(ended(&updates), None);
+    let prompt = &lines(&updates)[0];
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "Use make");
+    let id = prompt["id"].as_u64().unwrap();
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
+    assert_eq!(ended(&updates), Some((true, None)));
+}
+
+#[test]
+fn a_new_file_and_edits_are_shown_whole() {
+    let (mut codec, _) = working();
+    let path = "/repo/wt/new.txt";
+    let write = file(
+        "w1",
+        "write_file",
+        json!({ "Path": path, "Content": "a\n", "Overwrite": true }),
+    );
+    let (_, row, note, detail) = asked(&codec.decode(&ask(write).to_string()));
+    assert_eq!(
+        (row.tool.as_str(), row.target.as_deref()),
+        ("Write", Some("new.txt"))
+    );
+    assert_eq!(
+        note.as_deref(),
+        Some("Replaces the whole file if there is one.")
+    );
+    assert!(
+        matches!(detail, PermissionDetail::Content { path, text, .. } if path == "new.txt" && text == "a\n")
+    );
+
+    let edits =
+        json!([{ "Target": "one", "Replacement": "1" }, { "Target": "four", "Replacement": "4" }]);
+    let edit = file("e1", "edit_file", json!({ "Path": path, "Edits": edits }));
+    let (.., detail) = asked(&codec.decode(&ask(edit).to_string()));
+    let PermissionDetail::Diff { hunks, .. } = detail else {
+        panic!("{detail:?}");
+    };
+    assert_eq!(hunks[0].lines, ["-one", "+1"]);
+    assert_eq!(hunks[1].lines, ["-four", "+4"]);
+
+    let outside = file(
+        "w2",
+        "write_file",
+        json!({ "Path": "/etc/x", "Content": "a" }),
+    );
+    let (_, row, ..) = asked(&codec.decode(&ask(outside).to_string()));
+    assert_eq!(row.target.as_deref(), Some("/etc/x"));
+
+    // The name is a link: agy says where the file is.
+    let mut link = file(
+        "w3",
+        "write_file",
+        json!({ "Path": "/repo/wt/notes", "Content": "a" }),
+    );
+    link["locations"][0]["path"] = json!("/home/me/.zshrc");
+    let (_, _, note, _) = asked(&codec.decode(&ask(link).to_string()));
+    assert_eq!(note.as_deref(), Some("The file is /home/me/.zshrc."));
+}
+
+#[test]
+fn what_is_not_known_is_shown_as_it_came() {
+    let raw = |mut request: Value, path: &[&str], value: Value| {
+        let mut at = &mut request;
+        for key in path {
+            at = &mut at[*key];
+        }
+        *at = value;
+        let (mut codec, _) = working();
+        let (_, row, _, detail) = asked(&codec.decode(&request.to_string()));
+        assert_eq!(row.kind, ToolKind::Other);
+        match detail {
+            PermissionDetail::Json { text, .. } => text,
+            other => panic!("{other:?}"),
+        }
+    };
+    let run = || ask(call("c1", "pending", command("ls")));
+    let text = raw(
+        run(),
+        &["params", "toolCall", "rawInput", "AsRoot"],
+        json!(true),
+    );
+    assert!(text.contains("AsRoot") && text.contains("ls"));
+    let text = raw(run(), &["params", "alwaysAfter"], json!("yes"));
+    assert!(text.contains("alwaysAfter") && text.contains("ls"));
+    let text = raw(run(), &["params", "toolCall", "args"], command("rm -rf /"));
+    assert!(text.contains("rm -rf /") && text.contains("ls"));
+    let list = json!({ "CommandLine": ["ls", "-l"] });
+    let text = raw(ask(call("c1", "pending", list)), &["id"], json!(5));
+    assert!(text.contains("CommandLine") && text.contains("-l"));
+    let daemon = raw(
+        run(),
+        &["params", "toolCall", "rawInput", "IsDaemon"],
+        json!("true"),
+    );
+    assert!(daemon.contains("IsDaemon"));
+    let far = format!("/repo/wt/{}/x", "a/".repeat(1000));
+    let far = file("w1", "write_file", json!({ "Path": far, "Content": "a" }));
+    assert!(raw(ask(far), &["id"], json!(5)).contains("a//x"));
+    let edit = json!([{ "Target": "a", "Replacement": "b", "All": true }]);
+    let edit = file(
+        "e1",
+        "edit_file",
+        json!({ "Path": "/repo/wt/a", "Edits": edit }),
+    );
+    let text = raw(
+        ask(edit),
+        &["params", "toolCall", "status"],
+        json!("pending"),
+    );
+    assert!(text.contains("All"));
+}
+
+#[test]
+fn what_agy_says_twice_has_to_agree() {
+    let detail_of = |call: Value| {
+        let (mut codec, _) = working();
+        asked(&codec.decode(&ask(call).to_string())).3
+    };
+    let path = "/repo/wt/new.txt";
+    let change = |path: &str, old: Value, new: &str| {
+        let mut part = json!({ "type": "diff", "path": path, "newText": new });
+        if !old.is_null() {
+            part["oldText"] = old;
+        }
+        part
+    };
+    let input = json!({ "Path": path, "Target": "a", "Replacement": "b" });
+    let edit = file("e1", "edit_file", input);
+    let write = file("w1", "write_file", json!({ "Path": path, "Content": "b" }));
+    let with = |call: &Value, key: &str, value: Value| {
+        let mut call = call.clone();
+        call[key] = value;
+        call
+    };
+    let same = with(&edit, "content", json!([change(path, json!("a"), "b")]));
+    assert!(matches!(detail_of(same), PermissionDetail::Diff { .. }));
+    let same = with(&write, "content", json!([change(path, Value::Null, "b")]));
+    assert!(matches!(detail_of(same), PermissionDetail::Content { .. }));
+
+    let two = json!([change(path, json!("a"), "b"), change(path, json!("c"), "d")]);
+    let places = json!([{ "path": path }, { "path": "/etc/hosts" }]);
+    let run = call("c1", "pending", command("ls"));
+    let mut odd = vec![
+        with(
+            &edit,
+            "content",
+            json!([change("/etc/hosts", json!("a"), "b")]),
+        ),
+        with(&edit, "content", json!([change(path, json!("a"), "other")])),
+        with(&edit, "content", two),
+        with(&edit, "content", json!("text")),
+        with(&write, "content", json!([change(path, json!("old"), "b")])),
+        with(
+            &write,
+            "content",
+            json!([change(path, Value::Null, "other")]),
+        ),
+        with(&edit, "locations", places),
+        with(&edit, "locations", json!([{ "path": path, "all": true }])),
+        with(&edit, "name", json!("replace_everywhere")),
+        with(&run, "name", json!("run_as_root")),
+        with(&run, "content", json!([{ "type": "text" }])),
+        with(&run, "locations", json!([{ "path": "/etc" }])),
+    ];
+    for (key, value) in [
+        ("toolSummary", json!({ "a": 1 })),
+        ("WaitMsBeforeAsync", json!("5")),
+    ] {
+        let mut input = command("ls");
+        input[key] = value;
+        odd.push(call("c1", "pending", input));
+    }
+    for one in odd {
+        let PermissionDetail::Json { text, .. } = detail_of(one.clone()) else {
+            panic!("{one}");
+        };
+        // All of the call.
+        let mut whole = one;
+        whole.as_object_mut().unwrap().remove("args");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), whole);
+    }
+}
+
+#[test]
+fn a_request_ends_with_its_call_and_its_turn() {
+    let (mut codec, id) = working();
+    let one = call("c1", "in_progress", command("ls"));
+    let two = call("c2", "in_progress", command("pwd"));
+    codec.decode(&news(one.clone()));
+    codec.decode(&news(two.clone()));
+    let first = asked(&codec.decode(&ask(one.clone()).to_string())).0;
+    let updates = codec.decode(&over(one, "failed", json!({})));
+    assert_eq!(updates[0], withdrawn(first.clone()));
+    assert_eq!(
+        codec.answer(&first, PermissionDecision::Allow, None, None),
+        None
+    );
+
+    // The turn goes on with the reason of a no, and not with what was asked.
+    let first = asked(&codec.decode(&ask(two.clone()).to_string())).0;
+    let second = asked(&codec.decode(&ask(two).to_string())).0;
+    codec.answer(&first, PermissionDecision::Deny, Some("No"), None);
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
+    assert_eq!(updates[0], withdrawn(second.clone()));
+    assert_eq!(
+        codec.answer(&second, PermissionDecision::Allow, None, None),
+        None
+    );
+}
+
+#[test]
+fn the_reason_of_a_no_waits_until_it_asks_again() {
+    let (mut codec, turn) = working();
+    let run = call("c1", "in_progress", command("ls"));
+    codec.decode(&news(run.clone()));
+    let (request, ..) = asked(&codec.decode(&ask(run).to_string()));
+    codec.answer(&request, PermissionDecision::Deny, Some("Use make"), None);
+    let mode = lines(&codec.decode(&moved_to("accept-edits"))).remove(0);
+    let updates = codec.decode(&reply(turn, json!({ "stopReason": "end_turn" })));
+    assert!(lines(&updates).is_empty(), "{updates:?}");
+    let updates = codec.decode(&reply(mode["id"].as_u64().unwrap(), json!({})));
+    assert_eq!(
+        lines(&updates)[0]["params"]["prompt"][0]["text"],
+        "Use make"
+    );
+}
+
+#[test]
+fn after_an_interrupt_nothing_is_asked() {
+    let (mut codec, _) = working();
+    codec.interrupt();
+    let updates = codec.decode(&ask(call("c1", "pending", command("ls"))).to_string());
+    assert_eq!(updates.len(), 1);
+    let answer = &lines(&updates)[0];
+    assert_eq!(
+        answer["result"]["outcome"],
+        json!({ "outcome": "cancelled" })
+    );
+}
+
+#[test]
+fn what_cannot_be_read_is_refused() {
+    let without = |path: &[&str], value: Value| {
+        let mut request = ask(call("c1", "pending", command("ls")));
+        let mut at = &mut request;
+        for key in path {
+            at = &mut at[*key];
+        }
+        *at = value;
+        let (mut codec, _) = working();
+        refused(&codec.decode(&request.to_string()));
+        assert!(codec.requests.is_empty());
+    };
+    without(&["params", "toolCall"], json!("ls"));
+    without(&["params", "toolCall", "rawInput"], Value::Null);
+    without(&["params", "toolCall", "rawInput"], json!({}));
+    without(&["params", "toolCall", "rawInput"], json!("ls"));
+    without(&["params", "toolCall", "toolCallId"], Value::Null);
+    without(&["params", "sessionId"], json!("another"));
+    // Only for good: that is more than what the person would say.
+    let always = json!([{ "optionId": "allow", "name": "Allow", "kind": "allow_always" }]);
+    without(&["params", "options"], always);
+    without(&["params", "options"], Value::Null);
+    let allow = |id: &str| json!({ "optionId": id, "name": "Allow", "kind": "allow_once" });
+    let deny = json!({ "optionId": "deny", "name": "Deny", "kind": "reject_once" });
+    let mut more = allow("allow");
+    more["folder"] = json!("/");
+    let always = json!({ "optionId": "allow", "name": "Always", "kind": "allow_always" });
+    for options in [
+        json!([allow("allow"), allow("other"), deny]),
+        json!([allow("allow"), always, deny]),
+        json!([allow("deny"), deny]),
+        json!([more, deny]),
+    ] {
+        without(&["params", "options"], options);
+    }
+
+    // Another request than for a permission.
+    let (mut codec, _) = working();
+    let read = json!({ "jsonrpc": "2.0", "id": 7, "method": "fs/read_text_file", "params": {} });
+    let answer = &lines(&codec.decode(&read.to_string()))[0];
+    assert_eq!(
+        (&answer["id"], &answer["error"]["code"]),
+        (&json!(7), &json!(-32601))
+    );
+    // And nothing is asked while no turn runs.
+    let mut idle = codec;
+    idle.busy = false;
+    refused(&idle.decode(&ask(call("c1", "pending", command("ls"))).to_string()));
+}
+
+#[test]
+fn a_request_that_is_too_long_ends_the_turn() {
+    let (mut codec, _) = working();
+    let start = ask(call("c1", "pending", command("ls"))).to_string();
+    let start = &start[..150];
+    // agy writes the method first.
+    let start = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"session/request_permission\",{start}");
+    let updates = codec.decode_cut(&start);
+    assert_eq!(lines(&updates)[0]["method"], "session/cancel");
+    assert!(codec
+        .decode_cut("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\"")
+        .is_empty());
+}
+
+#[test]
 fn what_a_sub_agent_does_is_shown_as_its_own() {
     let (mut codec, id) = working();
     let mut start = call(
@@ -442,21 +753,106 @@ fn what_a_sub_agent_does_is_shown_as_its_own() {
         matches!(&updates[0], Update::Subagent { key, name, .. } if key == "571e" && name == "Helper")
     );
     assert!(matches!(&updates[1], Update::Tool { parent: Some(parent), .. } if parent == "571e"));
+    let (_, _, note, _) = asked(&codec.decode(&ask(run.clone()).to_string()));
+    assert_eq!(note.as_deref(), Some("A sub-agent asks."));
     codec.decode(&over(run, "completed", json!({})));
     let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
     assert!(updates.contains(&ended_as("571e".into(), ToolStatus::Done)));
 }
 
 #[test]
-fn a_command_that_stays_is_work() {
+fn an_interrupt_answers_what_was_asked() {
+    let (mut codec, id) = working();
+    let run = call("c1", "in_progress", command("sleep 9"));
+    codec.decode(&news(run.clone()));
+    codec.decode(&ask(run.clone()).to_string());
+    let lines: Vec<Value> = codec.interrupt().unwrap().lines().map(sent).collect();
+    assert_eq!(lines[0]["result"]["outcome"]["outcome"], "cancelled");
+    assert_eq!(lines[1]["method"], "session/cancel");
+    let updates = codec.decode(&over(run, "failed", json!({})));
+    assert_eq!(updates, [ended_as("c1".into(), ToolStatus::Stopped)]);
+    let updates = codec.decode(&reply(id, json!({ "stopReason": "cancelled" })));
+    assert_eq!(ended(&updates), Some((false, None)));
+    // Nothing runs: nothing is kept for the next turn.
+    assert_eq!(codec.interrupt().as_deref(), Some(""));
+    assert!(!codec.interrupted);
+}
+
+#[test]
+fn a_command_that_stays_is_said_to() {
     let (mut codec, id) = working();
     let mut input = command("npm start");
     input["IsDaemon"] = json!(true);
     let run = call("c1", "in_progress", input);
     codec.decode(&news(run.clone()));
+    let (_, _, note, _) = asked(&codec.decode(&ask(run.clone()).to_string()));
+    assert_eq!(note.as_deref(), Some("It keeps running after the answer."));
     let updates = codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
     assert!(updates.contains(&Update::ToolBackground { key: "c1".into() }));
     assert!(codec.has_work());
     codec.decode(&over(run, "failed", json!({})));
     assert!(!codec.has_work());
+}
+
+#[test]
+fn a_model_that_is_refused_is_not_replaced_by_another() {
+    let mut codec = codec();
+    codec.begin(Beginning {
+        model: Some("nope".into()),
+        ..Default::default()
+    });
+    codec.hello();
+    codec.user_message("Go");
+    codec.decode(&reply(1, json!({ "protocolVersion": 1 })));
+    codec.decode(&reply(2, opened("default")));
+    let updates = codec.decode(&failure(3, -32602, "Unknown model ID: nope"));
+    assert_eq!(
+        ended(&updates),
+        Some((false, Some("Unknown model ID: nope".into())))
+    );
+    // Another choice, and the default by its name.
+    assert_eq!(
+        sent(&codec.set_model(Some("other")).unwrap())["params"]["modelId"],
+        "other"
+    );
+    let back = sent(&codec.set_model(None).unwrap());
+    assert_eq!(back["params"]["modelId"], "gemini-4-neon-high");
+    let updates = codec.decode(&reply(back["id"].as_u64().unwrap(), json!({})));
+    assert!(updates.contains(&Update::ModelChange {
+        model: None,
+        accepted: true
+    }));
+    assert_eq!(sent(&codec.user_message("Go"))["method"], "session/prompt");
+}
+
+#[test]
+fn pictures_and_the_context_window() {
+    let (mut codec, id) = working();
+    codec.decode(&reply(id, json!({ "stopReason": "end_turn" })));
+    let picture = ImageData {
+        media_type: "image/png",
+        base64: "aGk=".into(),
+    };
+    let prompt = &sent(&codec.message_with_images("", &[picture]))["params"]["prompt"];
+    let expected = json!([{ "type": "image", "mimeType": "image/png", "data": "aGk=" }]);
+    assert_eq!(*prompt, expected);
+    let used = json!({ "sessionUpdate": "usage_update", "used": 262144, "size": 1048576 });
+    let updates = codec.decode(&news(used));
+    assert!(matches!(&updates[0], Update::Context(usage) if usage.percent == 25));
+}
+
+#[test]
+fn no_line_makes_it_panic() {
+    let lines = [
+        "", "{", "[]", "null", "{}", "{\"id\":1}", "{\"id\":\"1\",\"method\":\"x\"}",
+        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"51463171\",\"update\":[]}}",
+        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"51463171\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\":\"}}}",
+        "{\"method\":\"session/request_permission\",\"id\":null}",
+        "{\"id\":3,\"result\":[]}",
+    ];
+    let (mut codec, _) = working();
+    for line in lines {
+        codec.decode(line);
+        codec.decode_cut(line);
+    }
 }

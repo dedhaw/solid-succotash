@@ -9,7 +9,7 @@ use super::super::claude::{
     adds_worktree, bounded_hunks, bounded_output, bounded_target, one_line,
 };
 use super::super::{line_diff, ToolCall, Update};
-use super::{ended_as, AcpCodec};
+use super::{ended_as, withdrawn, AcpCodec, Waiting};
 use workspace_protocol::agents::{ToolKind, ToolStatus};
 
 impl AcpCodec {
@@ -20,6 +20,16 @@ impl AcpCodec {
         };
         let mut updates = Vec::new();
         let ended = matches!(tool["status"].as_str(), Some("completed" | "failed"));
+        if ended {
+            // Nobody can answer any more what was asked about it.
+            let about = |(_, waiting): &(&String, &Waiting)| waiting.call == id;
+            let requests = self.requests.iter().filter(about);
+            let requests: Vec<String> = requests.map(|(id, _)| id.clone()).collect();
+            for request in requests {
+                self.requests.remove(&request);
+                updates.push(withdrawn(request));
+            }
+        }
         if !self.calls.contains_key(id) {
             // One of an earlier turn, which has its end already.
             if tool["sessionUpdate"] != "tool_call" {
@@ -34,7 +44,7 @@ impl AcpCodec {
         updates
     }
 
-    fn call_begins(&mut self, id: &str, tool: &Value) -> Vec<Update> {
+    pub(super) fn call_begins(&mut self, id: &str, tool: &Value) -> Vec<Update> {
         let mut updates = Vec::new();
         let parent = id.split_once(':').map(|(subagent, _)| subagent.to_string());
         if let Some(key) = &parent {
@@ -76,12 +86,14 @@ impl AcpCodec {
         updates
     }
 
-    fn call_ends(&mut self, id: &str, tool: &Value) -> Vec<Update> {
+    pub(super) fn call_ends(&mut self, id: &str, tool: &Value) -> Vec<Update> {
         let Some(kind) = self.calls.remove(id) else {
             return Vec::new();
         };
         let code = tool["rawOutput"]["exit_code"].as_i64().unwrap_or(0);
-        let status = if self.interrupted && tool["status"] == "failed" {
+        let status = if self.denied.remove(id) {
+            ToolStatus::Denied
+        } else if self.interrupted && tool["status"] == "failed" {
             ToolStatus::Stopped
         } else if tool["status"] == "failed" || code != 0 {
             ToolStatus::Failed
@@ -100,6 +112,8 @@ impl AcpCodec {
         {
             let files = matches!(kind, ToolKind::Edit | ToolKind::Write | ToolKind::Read);
             match status {
+                // What it says then is for the model.
+                ToolStatus::Denied => {}
                 ToolStatus::Done if files => {
                     if let Some((hunks, more, fewer)) = changed(tool) {
                         let (hunks, cut) = bounded_hunks(hunks.iter().map(borrowed), false);
@@ -115,7 +129,7 @@ impl AcpCodec {
     }
 
     /// The row of a call.
-    fn row(&self, tool: &Value) -> ToolCall {
+    pub(super) fn row(&self, tool: &Value) -> ToolCall {
         let name = tool["name"].as_str();
         let title = tool["title"].as_str().map(bounded_target);
         let file = tool["locations"][0]["path"].as_str();
@@ -153,7 +167,7 @@ impl AcpCodec {
     }
 
     /// A path as seen from the worktree.
-    fn relative(&self, path: &str) -> String {
+    pub(super) fn relative(&self, path: &str) -> String {
         let inside = self
             .roots
             .iter()
@@ -167,7 +181,7 @@ fn command_of(input: &Value) -> Option<&str> {
     input["CommandLine"].as_str()
 }
 
-fn borrowed((old, new, lines): &line_diff::Hunk) -> (u32, u32, Vec<&str>) {
+pub(super) fn borrowed((old, new, lines): &line_diff::Hunk) -> (u32, u32, Vec<&str>) {
     (*old, *new, lines.iter().map(String::as_str).collect())
 }
 

@@ -8,11 +8,16 @@
 //!   and set up. Until then messages wait here.
 //! - The answer to `session/prompt` is the end of the turn. It comes when all
 //!   is done: sub-agents, and commands in the background.
+//! - After a "no" agy ends the turn. A reason for it goes as the next prompt,
+//!   and the chat's turn goes on with that.
 //! - What a sub-agent does comes in the same conversation. The id of a call
 //!   then has the sub-agent's in front: `<sub-agent>:<call>`.
 //!
-//! What agy asks comes with a later change: until then every request is
-//! refused, and the chat is not offered.
+//! A request for permission is shown with all that its call is given. What
+//! this file does not know is shown as it came, and what cannot be read is
+//! refused.
+//!
+//! The chat is offered with a later change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,14 +26,17 @@ use serde_json::{json, Value};
 
 use super::super::antigravity;
 use super::{Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, Update};
-use workspace_protocol::agents::{ContextUsage, PermissionDecision, ToolKind, ToolStatus};
+use workspace_protocol::agents::{
+    ContextUsage, PermissionDecision, PermissionDetail, ToolKind, ToolStatus,
+};
 
+mod requests;
 mod rows;
+
+use requests::Waiting;
 
 const PROTOCOL: u64 = 1;
 const MAX_ERROR_CHARS: usize = 2000;
-/// The error for a request that is not known.
-const METHOD_NOT_FOUND: i64 = -32601;
 /// The error that says nobody is signed in.
 const SIGNED_OUT: i64 = -32000;
 /// The mode in which agy asks before it changes a file or runs a command.
@@ -112,10 +120,16 @@ struct AcpCodec {
     said: bool,
     /// The calls that have not ended.
     calls: HashMap<String, ToolKind>,
+    /// The calls the person said no to.
+    denied: HashSet<String>,
     /// The sub-agents that have a row in this turn, by their id.
     subagents: HashSet<String>,
     /// The roles of the sub-agents that were started and have no row yet.
     roles: VecDeque<String>,
+    /// By the id the chat knows them by.
+    requests: HashMap<String, Waiting>,
+    /// Why the person said no, to be told when the turn is over.
+    reasons: Vec<String>,
 }
 
 impl AcpCodec {
@@ -142,8 +156,11 @@ impl AcpCodec {
             text: None,
             said: false,
             calls: HashMap::new(),
+            denied: HashSet::new(),
             subagents: HashSet::new(),
             roles: VecDeque::new(),
+            requests: HashMap::new(),
+            reasons: Vec::new(),
         }
     }
 
@@ -357,6 +374,18 @@ impl AcpCodec {
     }
 
     fn turn_over(&mut self, why: Option<&str>) -> Vec<Update> {
+        let reasons = std::mem::take(&mut self.reasons);
+        if why == Some("end_turn") && !self.interrupted && !reasons.is_empty() {
+            let text = json!({ "type": "text", "text": reasons.join("\n") });
+            let mut updates = self.end_text();
+            // agy's turn is over, and so is what it asked in it.
+            let requests: Vec<String> = self.requests.drain().map(|(id, _)| id).collect();
+            updates.extend(requests.into_iter().map(withdrawn));
+            self.busy = false;
+            self.waiting.push_front(vec![text]);
+            updates.extend(self.next_turn().map(Update::Send));
+            return updates;
+        }
         self.turn_ends(match why {
             Some("cancelled") if self.interrupted => turn_end(false, None),
             Some("cancelled") => turn_end(false, Some(format!("{} stopped.", self.name))),
@@ -393,6 +422,10 @@ impl AcpCodec {
         self.busy = false;
         self.interrupted = false;
         self.roles.clear();
+        self.reasons.clear();
+        self.denied.clear();
+        // The end of a turn closes every request in the chat.
+        self.requests.clear();
         updates.extend(self.next_turn().map(Update::Send));
         updates
     }
@@ -456,16 +489,6 @@ impl AcpCodec {
     }
 }
 
-/// The answer that allows nothing, to anything that can be asked.
-fn refusal(id: &Value, method: &str) -> String {
-    if method == "session/request_permission" {
-        let result = json!({ "outcome": { "outcome": "cancelled" } });
-        return json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
-    }
-    let error = json!({ "code": METHOD_NOT_FOUND, "message": "not supported" });
-    json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()
-}
-
 /// How full the context window is.
 fn context(update: &Value) -> Option<Update> {
     let used = update["used"].as_u64().filter(|used| *used > 0)?;
@@ -488,6 +511,10 @@ fn ended_as(key: String, status: ToolStatus) -> Update {
         diff: None,
         diff_truncated: false,
     }
+}
+
+fn withdrawn(request_id: String) -> Update {
+    Update::PermissionCancelled { request_id }
 }
 
 fn turn_end(ok: bool, error: Option<String>) -> Update {
@@ -520,7 +547,7 @@ impl ChatCodec for AcpCodec {
             return vec![Update::Malformed];
         };
         match (message["method"].as_str(), message.get("id")) {
-            (Some(method), Some(id)) => vec![Update::Send(refusal(id, method))],
+            (Some(method), Some(id)) => self.asked_of_person(id, method, &message["params"]),
             (Some(method), None) => self.told(method, &message["params"]),
             (None, Some(id)) => match id.as_u64().and_then(|id| self.asked.remove(&id)) {
                 Some(asked) => self.answered(asked, &message),
@@ -573,9 +600,16 @@ impl ChatCodec for AcpCodec {
         if !self.busy {
             return Some(String::new());
         }
+        // Whoever cancels a turn also answers what it asked.
+        let mut lines: Vec<String> = self
+            .requests
+            .drain()
+            .map(|(_, waiting)| waiting.cancelled())
+            .collect();
         let params = json!({ "sessionId": self.session });
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params });
-        Some(cancel.to_string())
+        lines.push(cancel.to_string());
+        Some(lines.join("\n"))
     }
 
     fn set_model(&mut self, model: Option<&str>) -> Option<String> {
@@ -589,15 +623,24 @@ impl ChatCodec for AcpCodec {
         self.ask_model(model, false)
     }
 
-    /// Nothing is put to the person yet: see `refusal`.
     fn answer(
         &mut self,
-        _request_id: &str,
-        _decision: PermissionDecision,
-        _message: Option<&str>,
+        request_id: &str,
+        decision: PermissionDecision,
+        message: Option<&str>,
         _suggestion: Option<&str>,
     ) -> Option<String> {
-        None
+        let waiting = self.requests.remove(request_id)?;
+        if decision == PermissionDecision::Allow {
+            return Some(waiting.allowed());
+        }
+        self.denied.insert(waiting.call.clone());
+        self.reasons.extend(message.map(str::to_string));
+        Some(waiting.denied())
+    }
+
+    fn whole_request(&self, request_id: &str, _tool: &str) -> Option<PermissionDetail> {
+        Some(self.requests.get(request_id)?.whole())
     }
 
     /// A command that was started to stay.
