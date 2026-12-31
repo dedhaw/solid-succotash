@@ -145,6 +145,75 @@ fn an_interrupted_turn_takes_its_commands_along() {
     ));
 }
 
+/// What Codex says about the conversation of a sub-agent.
+fn sub_said(thread: &str, method: &str, mut params: Value) -> String {
+    params["threadId"] = json!(thread);
+    json!({ "method": method, "params": params }).to_string()
+}
+
+#[test]
+fn an_interrupted_turn_takes_its_sub_agents_along() {
+    let mut codec = working();
+    let turn = |id: &str, status: &str| json!({ "turn": { "id": id, "status": status } });
+    // One at work, and one that is done but left a command running.
+    codec.decode(&sub_said(
+        "sub-a",
+        "turn/started",
+        turn("t-a", "inProgress"),
+    ));
+    codec.decode(&sub_said(
+        "sub-b",
+        "turn/started",
+        turn("t-b", "inProgress"),
+    ));
+    assert_eq!(
+        codec.decode(&sub_said(
+            "sub-b",
+            "turn/completed",
+            turn("t-b", "completed")
+        )),
+        []
+    );
+    codec.interrupt();
+    let lines = sent(&codec.decode(&over("interrupted")));
+    let about = |thread: &str| {
+        let line = lines
+            .iter()
+            .find(|line| line["params"]["threadId"] == thread);
+        line.unwrap_or_else(|| panic!("nothing for {thread}"))
+    };
+    assert_eq!(about("sub-a")["method"], "turn/interrupt");
+    assert_eq!(about("sub-a")["params"]["turnId"], "t-a");
+    assert_eq!(about("sub-b")["method"], "thread/backgroundTerminals/clean");
+    assert!(codec.has_work());
+
+    // As with the chat's own turn, its commands outlive the interrupt.
+    let ended = sub_said("sub-a", "turn/completed", turn("t-a", "interrupted"));
+    let lines = sent(&codec.decode(&ended));
+    assert_eq!(lines[0]["method"], "thread/backgroundTerminals/clean");
+    assert_eq!(lines[0]["params"]["threadId"], "sub-a");
+    assert!(!codec.has_work());
+
+    // One that was being started comes too late.
+    let late = sub_said("sub-c", "turn/started", turn("t-c", "inProgress"));
+    assert_eq!(sent(&codec.decode(&late))[0]["method"], "turn/interrupt");
+    // Those of the next turn are wanted.
+    codec.user_message("next");
+    let wanted = sub_said("sub-d", "turn/started", turn("t-d", "inProgress"));
+    assert_eq!(codec.decode(&wanted), []);
+}
+
+#[test]
+fn a_sub_agent_that_outlives_its_turn_keeps_the_agent_awake() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "completed" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn.clone()));
+    assert_eq!(sent(&codec.decode(&over("completed"))), Vec::<Value>::new());
+    assert!(codec.has_work());
+    codec.decode(&sub_said("sub-a", "turn/completed", turn));
+    assert!(!codec.has_work());
+}
+
 #[test]
 fn an_interrupt_before_the_turn_has_an_id_is_not_lost() {
     let mut codec = opened();
@@ -578,6 +647,48 @@ fn a_tool_of_an_mcp_server_is_asked_about_with_its_input() {
         let updates = codec.decode(&form(about, fields));
         assert_eq!(sent(&updates)[0]["result"]["action"], "decline");
     }
+}
+
+#[test]
+fn a_sub_agents_request_outlives_the_turn_that_started_it() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    let asks = asks_command(json!({ "threadId": "sub-a", "turnId": "t-a" }));
+    let first = shown(codec.decode(&asks));
+
+    // The chat closes the first one with the turn, so it is asked anew.
+    let updates = codec.decode(&over("completed"));
+    let end = |update: &Update| matches!(update, Update::TurnEnd { ok: true, .. });
+    let position = updates.iter().position(end).unwrap();
+    let again = shown(updates[position + 1..].to_vec());
+    assert_ne!(again.request_id, first.request_id);
+    let deny = PermissionDecision::Deny;
+    assert_eq!(codec.answer(&first.request_id, deny, None, None), None);
+    let no = codec.answer(&again.request_id, deny, Some("wrong name"), None);
+    let no: Value = serde_json::from_str(&no.unwrap()).unwrap();
+    assert_eq!(no["result"]["decision"], "decline");
+
+    // It is the sub-agent that hears why.
+    let resolved = sub_said("sub-a", "serverRequest/resolved", json!({ "requestId": 0 }));
+    let steer = &sent(&codec.decode(&resolved))[0];
+    assert_eq!(steer["params"]["threadId"], "sub-a");
+    assert_eq!(steer["params"]["expectedTurnId"], "t-a");
+    assert_eq!(steer["params"]["input"][0]["text"], "wrong name");
+}
+
+#[test]
+fn a_sub_agents_request_ends_with_an_interrupted_turn() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    let asks = asks_command(json!({ "threadId": "sub-a", "turnId": "t-a" }));
+    let ask = shown(codec.decode(&asks));
+    let updates = codec.decode(&over("interrupted"));
+    let asked = |update: &Update| matches!(update, Update::Permission { .. });
+    assert!(!updates.iter().any(asked));
+    let allow = PermissionDecision::Allow;
+    assert_eq!(codec.answer(&ask.request_id, allow, None, None), None);
 }
 
 #[test]

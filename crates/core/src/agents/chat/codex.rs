@@ -68,6 +68,17 @@ struct Waiting {
     /// Codex's id for it, given back with the answer.
     id: Value,
     ask: Ask,
+    /// Why Codex asks, in its words.
+    why: Option<String>,
+    from: Asker,
+}
+
+/// The conversation and the turn a request comes from: the chat's own, or
+/// those of a sub-agent.
+#[derive(Clone)]
+struct Asker {
+    thread: Option<String>,
+    turn: Option<String>,
 }
 
 /// What a permission request is about.
@@ -115,8 +126,13 @@ struct CodexCodec {
     /// By the id the chat knows them by.
     requests: HashMap<String, Waiting>,
     /// Why the person said no, by Codex's id for the request, until Codex
-    /// has taken the answer.
-    reasons: HashMap<String, String>,
+    /// has taken the answer, and who is to be told.
+    reasons: HashMap<String, (Asker, String)>,
+    /// The conversations of sub-agents, each with the turn that runs in it.
+    subagents: HashMap<String, Option<String>>,
+    /// The last turn was cut short and nothing new was started: a sub-agent
+    /// that starts now is a late one of that turn.
+    cut_short: bool,
 }
 
 impl CodexCodec {
@@ -140,6 +156,8 @@ impl CodexCodec {
             changes: HashMap::new(),
             requests: HashMap::new(),
             reasons: HashMap::new(),
+            subagents: HashMap::new(),
+            cut_short: false,
         }
     }
 
@@ -191,6 +209,7 @@ impl CodexCodec {
         let text = self.waiting.pop_front()?;
         self.busy = true;
         self.ours = true;
+        self.cut_short = false;
         let params = json!({
             "threadId": thread,
             "input": [{ "type": "text", "text": text }],
@@ -212,6 +231,48 @@ impl CodexCodec {
         self.interrupt_wanted = false;
         let params = json!({ "threadId": self.thread, "turnId": turn });
         self.request(Asked::Interrupt, "turn/interrupt", params)
+    }
+
+    /// Ends the commands a conversation has left running.
+    fn clean(&mut self, thread: &str) -> Update {
+        let params = json!({ "threadId": thread });
+        Update::Send(self.request(Asked::Clean, "thread/backgroundTerminals/clean", params))
+    }
+
+    /// Ends what a sub-agent does: its turn, whose end then ends its
+    /// commands, or only the commands if it has no turn.
+    fn end_subagent(&mut self, thread: &str, turn: Option<&str>) -> Update {
+        let Some(turn) = turn else {
+            return self.clean(thread);
+        };
+        let params = json!({ "threadId": thread, "turnId": turn });
+        Update::Send(self.request(Asked::Interrupt, "turn/interrupt", params))
+    }
+
+    /// Codex says something about the conversation of a sub-agent. What it
+    /// writes and does is not shown, but it must end with the turn.
+    fn subagent_told(&mut self, method: &str, params: &Value) -> Vec<Update> {
+        let Some(thread) = params["threadId"].as_str() else {
+            return Vec::new();
+        };
+        let turn = params["turn"]["id"].as_str();
+        match method {
+            "turn/started" => {
+                self.subagents
+                    .insert(thread.into(), turn.map(str::to_string));
+                if self.cut_short {
+                    return vec![self.end_subagent(thread, turn)];
+                }
+            }
+            "turn/completed" => {
+                let known = self.subagents.insert(thread.into(), None).is_some();
+                if known && params["turn"]["status"].as_str() != Some("completed") {
+                    return vec![self.clean(thread)];
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     /// An answer to a request of ours.
@@ -314,15 +375,15 @@ impl CodexCodec {
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
             _ => {}
         }
-        // The conversations of sub-agents are told about too.
         if params["threadId"].as_str() != self.thread.as_deref() {
-            return Vec::new();
+            return self.subagent_told(method, params);
         }
         match method {
             "turn/started" => {
                 if !self.busy {
                     self.busy = true;
                     self.ours = false;
+                    self.cut_short = false;
                 }
                 let mut updates = vec![Update::TurnStart];
                 updates.extend(self.turn_is(params["turn"]["id"].as_str()));
@@ -369,12 +430,13 @@ impl CodexCodec {
         } else {
             self.items.clear();
             // Before anything new is started, so that it ends nothing else.
-            let params = json!({ "threadId": self.thread });
-            updates.push(Update::Send(self.request(
-                Asked::Clean,
-                "thread/backgroundTerminals/clean",
-                params,
-            )));
+            let thread = self.thread.clone().unwrap_or_default();
+            updates.push(self.clean(&thread));
+            // Codex lets sub-agents go on.
+            self.cut_short = true;
+            for (thread, turn) in self.subagents.clone() {
+                updates.push(self.end_subagent(&thread, turn.as_deref()));
+            }
         }
         updates.push(Update::TurnEnd {
             ok,
@@ -389,8 +451,16 @@ impl CodexCodec {
         self.busy = false;
         self.turn = None;
         self.interrupt_wanted = false;
-        self.requests.clear();
-        self.reasons.clear();
+        // The end of a turn closes every request in the chat. A sub-agent
+        // that goes on still waits for its answer, so it asks anew.
+        let (thread, waiting) = (self.thread.clone(), std::mem::take(&mut self.requests));
+        for waiting in waiting.into_values() {
+            if ok && waiting.from.thread != thread {
+                updates.push(self.put_to_person(waiting));
+            }
+        }
+        self.reasons
+            .retain(|_, (from, _)| ok && from.thread != thread);
         updates.extend(self.next_turn().map(Update::Send));
         updates
     }
@@ -570,12 +640,12 @@ impl CodexCodec {
 
     /// Codex has an answer to a request, or takes the request back.
     fn settled(&mut self, id: &Value) -> Vec<Update> {
-        if let Some(reason) = self.reasons.remove(&id.to_string()) {
-            let Some(turn) = self.turn.clone() else {
+        if let Some((from, reason)) = self.reasons.remove(&id.to_string()) {
+            let Some(turn) = from.turn else {
                 return Vec::new();
             };
             let params = json!({
-                "threadId": self.thread,
+                "threadId": from.thread,
                 "expectedTurnId": turn,
                 "input": [{ "type": "text", "text": reason }],
             });
@@ -623,21 +693,33 @@ impl CodexCodec {
                 },
             ];
         };
+        let text = |key: &str| params[key].as_str().map(str::to_string);
+        vec![self.put_to_person(Waiting {
+            id: id.clone(),
+            ask,
+            why: params["reason"]
+                .as_str()
+                .map(|why| why.chars().take(MAX_PERMISSION_DESCRIPTION_CHARS).collect()),
+            from: Asker {
+                thread: text("threadId"),
+                turn: text("turnId"),
+            },
+        })]
+    }
+
+    fn put_to_person(&mut self, waiting: Waiting) -> Update {
         let request_id = uuid::Uuid::new_v4().to_string();
         let update = Update::Permission {
             request_id: request_id.clone(),
-            call: self.asked_call(&ask),
-            description: params["reason"]
-                .as_str()
-                .map(|why| why.chars().take(MAX_PERMISSION_DESCRIPTION_CHARS).collect()),
-            detail: self.detail(&ask, false),
+            call: self.asked_call(&waiting.ask),
+            description: waiting.why.clone(),
+            detail: self.detail(&waiting.ask, false),
             // What Codex offers as "always" is a rule that reaches further
             // than this chat.
             suggestions: Vec::new(),
         };
-        let id = id.clone();
-        self.requests.insert(request_id, Waiting { id, ask });
-        vec![update]
+        self.requests.insert(request_id, waiting);
+        update
     }
 
     fn change_asked(&self, params: &Value) -> Option<Ask> {
@@ -821,7 +903,7 @@ impl ChatCodec for CodexCodec {
         message: Option<&str>,
         _suggestion: Option<&str>,
     ) -> Option<String> {
-        let Waiting { id, ask } = self.requests.remove(request_id)?;
+        let Waiting { id, ask, from, .. } = self.requests.remove(request_id)?;
         let allow = decision == PermissionDecision::Allow;
         let result = match (ask, allow) {
             (Ask::Tool { .. }, true) => json!({ "action": "accept", "content": {}, "_meta": null }),
@@ -834,7 +916,8 @@ impl ChatCodec for CodexCodec {
         // The answer has no room for a reason: it is added to the turn when
         // Codex has read the answer.
         if let Some(message) = message.filter(|_| !allow) {
-            self.reasons.insert(id.to_string(), message.to_string());
+            self.reasons
+                .insert(id.to_string(), (from, message.to_string()));
         }
         Some(json!({ "id": id, "result": result }).to_string())
     }
@@ -844,7 +927,7 @@ impl ChatCodec for CodexCodec {
     }
 
     fn has_work(&self) -> bool {
-        self.items.values().any(|item| item.command)
+        self.items.values().any(|item| item.command) || self.subagents.values().any(Option::is_some)
     }
 }
 
