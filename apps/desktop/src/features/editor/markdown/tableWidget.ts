@@ -14,7 +14,7 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { isMac } from "../../../app/commands";
+import { isComposing, isMac } from "../../../app/commands";
 import { codeMarks, type InlineMark } from "./commands";
 import { frontMatterEnd } from "./frontMatter";
 import { codeAround, renderInline } from "./inline";
@@ -315,7 +315,7 @@ function listen(box: HTMLElement, view: EditorView): void {
 
   box.addEventListener("keydown", (event) => {
     const cell = cellOf(event.target);
-    if (!cell || event.isComposing) return;
+    if (!cell || isComposing(event)) return;
     const at = place(cell);
     const range = tableAt(view.state, at.table);
     if (!range) return;

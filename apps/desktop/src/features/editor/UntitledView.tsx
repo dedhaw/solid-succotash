@@ -5,7 +5,7 @@
  * the file, and the tab becomes that file's tab.
  */
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { formatShortcut } from "../../app/commands";
+import { formatShortcut, isComposing } from "../../app/commands";
 import { confirm } from "../../app/overlays";
 import { findTab } from "../../app/workspace/model";
 import { findTabAnywhere, useWorkspace } from "../../app/workspace/store";
@@ -126,7 +126,7 @@ function SaveField({
     if (!busy) onSave(path);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     event.stopPropagation();
     cancelSave();

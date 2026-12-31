@@ -263,6 +263,7 @@ describe("keys in a table", () => {
     const { enterCell } = openMarkdown(TEXT);
     await enterCell(1, 0);
     press("Enter", { isComposing: true });
+    press("Enter", { keyCode: 229 });
     expect(focused()).toEqual([1, 0]);
   });
 });

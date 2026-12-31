@@ -8,7 +8,9 @@
  * Choosing a message goes on in a new chat that ends just before it; the
  * view does that (`onPick`).
  */
+
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { isComposing } from "../../app/commands";
 import { ago } from "../attention/store";
 import type { UserItem } from "./chat";
 import { FILES_STAY } from "./fork";
@@ -87,7 +89,7 @@ export function RewindList({ id, messages, onPick, onClose }: RewindListProps) {
       aria-label="Rewind chat"
       aria-describedby={`${id}-rewind-note`}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
+        if (event.key !== "Escape" || isComposing(event)) return;
         // This Escape is the list's: it does not stop the agent's turn too.
         event.preventDefault();
         event.stopPropagation();
