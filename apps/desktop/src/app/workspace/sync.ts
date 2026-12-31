@@ -6,7 +6,12 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { useAgentData } from "../../features/agents/agentData";
 import { fetchProviders, fetchSessions, fetchSpawned } from "../../features/agents/api";
-import { agentInFront, showAgentTab, takeAgentTabsAlong } from "../../features/agents/show";
+import {
+  agentInFront,
+  followAgentHome,
+  showAgentTab,
+  takeAgentTabsAlong,
+} from "../../features/agents/show";
 import { harnessName, knowsHarness, useAttention } from "../../features/attention/store";
 import type { RepoWorktrees } from "../../features/worktrees/api";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
@@ -27,6 +32,7 @@ import {
   selectWorktree,
   trimSlash,
   useWorkspace,
+  type Workspace,
   workspaceOfPath,
 } from "./store";
 
@@ -145,6 +151,12 @@ interface WorktreeSpawned {
   moved: boolean;
   /** The agent's home just before this: the workspace it leaves if it moved. */
   from: string;
+  /**
+   * Id of the workspace the new worktree joined: the one holding the agent's
+   * home, or for an agent in main the one its first worktree started. Empty
+   * when the daemon does not say (an older one): the lists tell.
+   */
+  workspace: string;
 }
 
 /** Payload of `agents`/`moved`: a terminal agent's home changed. */
@@ -260,20 +272,61 @@ async function nameOf(provider: string): Promise<string> {
   }
 }
 
+/** What the toasts call the new worktree: its branch, else its folder's name. */
+function branchOf(made: WorktreeSpawned): string {
+  return made.branch || trimSlash(made.path).split(/[\\/]/).pop() || made.path;
+}
+
+/** Says something with the agent's harness name in it. */
+function withHarness(provider: string, say: (name: string) => void): void {
+  const { names } = useAttention.getState();
+  // A name that is known is said at once; only an unknown one waits for the daemon.
+  if (knowsHarness(provider, names)) say(harnessName(provider, names));
+  else void nameOf(provider).then(say);
+}
+
 function sayOpened(made: WorktreeSpawned, show: boolean): void {
-  const branch = made.branch || trimSlash(made.path).split(/[\\/]/).pop() || made.path;
+  const branch = branchOf(made);
   const run = async () => {
     if (!(await showWorktree(made))) toast("That workspace is gone.");
   };
-  const say = (name: string) =>
+  withHarness(made.agent.provider, (name) =>
     toast(`${name} opened ${branch}`, {
       duration: SPAWNED_TOAST_MS,
       ...(show ? { action: { label: "Show", run: () => void run() } } : {}),
-    });
-  const { names } = useAttention.getState();
-  // A name that is known is said at once; only an unknown one waits for the daemon.
-  if (knowsHarness(made.agent.provider, names)) say(harnessName(made.agent.provider, names));
-  else void nameOf(made.agent.provider).then(say);
+    }),
+  );
+}
+
+/**
+ * The selected workspace, when the new worktree joined it (the daemon's
+ * `workspace`, else the workspace the lists put it in): it is on screen
+ * already, so there is nothing to show. Never a draft.
+ */
+function joinedSelected(made: WorktreeSpawned): Workspace | undefined {
+  const selected = selectWorkspace(useWorkspace.getState());
+  if (!selected || selected.draft) return undefined;
+  const joined = made.workspace !== "" ? made.workspace : workspaceAt(made.path);
+  return joined === selected.id ? selected : undefined;
+}
+
+/**
+ * The toast for a worktree the window does not go to. One that joined the
+ * selected workspace says so, with no Show: "Claude Code added feat/x to
+ * auth-rework". One elsewhere (a new workspace, another that is not
+ * selected): "Claude Code opened feat/x", with Show.
+ */
+function sayMade(made: WorktreeSpawned): void {
+  const here = joinedSelected(made);
+  if (!here) {
+    sayOpened(made, true);
+    return;
+  }
+  const branch = branchOf(made);
+  const into = here.name;
+  withHarness(made.agent.provider, (name) =>
+    toast(`${name} added ${branch} to ${into}`, { duration: SPAWNED_TOAST_MS }),
+  );
 }
 
 /** The workspace (not a draft) that holds a worktree, in the open repository. */
@@ -297,13 +350,21 @@ const settling = new Map<
 >();
 
 /**
- * The wait is over. One worktree, and the agent still lives there: every tab
- * bound to it in the workspace it left moves to the new workspace's stage
- * (`takeAgentTabsAlong`). If the person was focused on the agent and still
- * is (the same workspace selected, the agent's tab in front), the window
- * follows with that tab in front and the toast has no button; otherwise the
- * toast offers Show. Several worktrees (a swarm, which the daemon answers by
- * taking the agent back home): nothing moves, and each gets its toast.
+ * The wait is over. One worktree, and the agent still lives there:
+ *
+ * - It joined the workspace the agent was in (the daemon's rule for an agent
+ *   outside main): the agent's tabs stay on that stage and work in the new
+ *   worktree (`followAgentHome`). If the person was focused on the agent and
+ *   still is, the new worktree becomes the workspace's current one.
+ * - It is in another workspace: every tab bound to the agent in the
+ *   workspace it left moves to the new workspace's stage
+ *   (`takeAgentTabsAlong`). If the person was focused on the agent and still
+ *   is (the same workspace selected, the agent's tab in front), the window
+ *   follows with that tab in front and the toast has no button.
+ *
+ * Otherwise the toast is `sayMade`'s. Several worktrees (a swarm, which the
+ * daemon answers by taking the agent back home): nothing moves, and each
+ * gets its toast.
  */
 async function settle(agentId: string): Promise<void> {
   const batch = settling.get(agentId);
@@ -317,17 +378,25 @@ async function settle(agentId: string): Promise<void> {
       batch.focused && useWorkspace.getState().workspaceId === batch.selected && focusedOn(only);
     const from = workspaceAt(only.from);
     const to = workspaceAt(only.path);
+    if (from !== undefined && from === to) {
+      followAgentHome(agentId, to, only.path);
+      letGo(only);
+      if (follow) useWorkspace.getState().setCurrentWorktree(to, only.path);
+      sayMade(only);
+      return;
+    }
     const moved =
       from !== undefined && to !== undefined ? takeAgentTabsAlong(agentId, from, to) : [];
+    if (to !== undefined) followAgentHome(agentId, to, only.path);
     letGo(only);
     if (follow && moved.length > 0 && (await showWorktree(only))) {
       sayOpened(only, false);
       return;
     }
-    sayOpened(only, true);
+    sayMade(only);
     return;
   }
-  for (const made of batch.made) sayOpened(made, true);
+  for (const made of batch.made) sayMade(made);
   if (only) letGo(only);
 }
 
@@ -406,6 +475,7 @@ function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
     },
     moved: payload?.moved === true,
     from: "",
+    workspace: typeof payload?.workspace === "string" ? payload.workspace : "",
   };
   // Where the agent was: the daemon says. One that does not: what the lists
   // knew before the move, else where the agent was started.
@@ -440,7 +510,7 @@ function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
   }
   // A pop-out follows the first window: it never picks a workspace, nor moves tabs.
   if (windowRole() === "pop-out" || !moving) {
-    sayOpened(made, true);
+    sayMade(made);
     letGo(made, moving);
     return;
   }

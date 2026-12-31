@@ -2,6 +2,8 @@
 
 The daemon is the product; windows are views of it.
 
+Why it is built this way, decision by decision: [adr/](adr/README.md).
+
     desktop app ─┐
     mobile app  ─┼─ HTTP + WebSocket, token auth ─→ daemon (workspaced) ─→ core services
     cloud agent ─┘   (direct, over a mesh VPN,

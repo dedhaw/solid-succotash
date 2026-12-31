@@ -3,6 +3,10 @@
  * Environment button. The rest is the top bar feature's
  * (features/topbar): the repository switcher in the centre, the bell on the
  * right.
+ *
+ * While Settings is on screen the bar belongs to it: the centre says
+ * "Settings", and what acts on the workspace behind it (the sidebar toggle,
+ * the drawer button, the repository switcher, Environment) is away.
  */
 import { ChevronDown } from "lucide-react";
 import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
@@ -43,6 +47,8 @@ function EnvironmentButton() {
   const tray = useTray();
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const dismissed = useShell((state) => state.welcomeDismissed);
+  const inSettings = useShell((state) => state.settings !== null);
+  if (inSettings) return null;
   // The welcome screen covers the stage: there is no tray to open.
   if (tray.place === null || (!hasRepo && !dismissed)) return null;
   // Over a full agent view the tray is simply there: no button beside it. Pushed
@@ -66,7 +72,7 @@ function EnvironmentButton() {
 }
 
 /** Opens and closes the sidebar by mouse. A narrow screen has the drawer button instead. */
-function SidebarToggle({ hasRepo }: { hasRepo: boolean }) {
+function SidebarToggle({ hasRepo, away }: { hasRepo: boolean; away: boolean }) {
   const open = useWorkspace((state) => state.sidebarOpen);
   const toggle = useWorkspace((state) => state.toggleSidebar);
   const narrow = useNarrow();
@@ -79,7 +85,7 @@ function SidebarToggle({ hasRepo }: { hasRepo: boolean }) {
       aria-pressed={hasRepo && open}
       aria-controls="sidebar"
       title={`Toggle sidebar (${formatShortcut("Mod+B")})`}
-      inert={!hasRepo}
+      inert={!hasRepo || away}
       onClick={toggle}
     >
       <SidebarIcon size={15} />
@@ -89,8 +95,15 @@ function SidebarToggle({ hasRepo }: { hasRepo: boolean }) {
 
 export function TopBar() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
+  const inSettings = useShell((state) => state.settings !== null);
   const fullscreen = useFullscreen();
-  const className = ["topbar", "tb-bar", hasRepo && "tb-has-repo", fullscreen && "tb-fullscreen"]
+  const className = [
+    "topbar",
+    "tb-bar",
+    hasRepo && "tb-has-repo",
+    inSettings && "tb-in-settings",
+    fullscreen && "tb-fullscreen",
+  ]
     .filter(Boolean)
     .join(" ");
   return (
@@ -99,11 +112,14 @@ export function TopBar() {
     // count for clicks on the bar's own background. Buttons still click.
     <header className={className} data-tauri-drag-region="deep">
       <div className="tb-left">
-        <DrawerButton />
-        <SidebarToggle hasRepo={hasRepo} />
+        {inSettings ? null : <DrawerButton />}
+        <SidebarToggle hasRepo={hasRepo} away={inSettings} />
       </div>
       <div className="tb-centre">
         <RepoSwitcher />
+        <span className="tb-label tb-settings-title" aria-hidden={!inSettings}>
+          Settings
+        </span>
       </div>
       <div className="tb-right">
         <Status />

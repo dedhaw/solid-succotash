@@ -174,12 +174,11 @@
     background: color-mix(in srgb, var(--bg-sunken) 65%, transparent);
   }
 
-  /* Settings takes the whole screen: sections across the top, panel below. */
+  /* Settings takes all but the top bar: sections across the top, panel below. */
   .settings {
-    inset: 0;
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
     gap: 0;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   }
 
   .settings-nav,
@@ -214,7 +213,7 @@
 
   .settings-close {
     position: fixed;
-    top: calc(var(--space-1) + env(safe-area-inset-top));
+    top: calc(var(--space-1) + var(--topbar-h));
     right: max(var(--space-1), env(safe-area-inset-right));
     background: var(--bg-raised);
   }

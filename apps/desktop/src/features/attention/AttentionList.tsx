@@ -55,6 +55,24 @@ export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): bool
 }
 
 /**
+ * Where a row says the chat is: its repository and the branch of its home
+ * worktree ("app · fix/login"). When that worktree is one of several in a
+ * workspace called something else, the workspace too ("app · Auth ·
+ * swarm-1"), so two agents of one workspace, or a branch in another
+ * workspace than its name suggests, can be told apart.
+ */
+export function placeOf(home: string): string {
+  const where = describeWorktree(home);
+  if (!where) return baseName(home);
+  const group = workspaceOfPath(home);
+  const named =
+    group !== undefined && group.worktrees.length > 1 && group.name !== where.branch
+      ? `${group.name} · `
+      : "";
+  return `${where.repo.name} · ${named}${where.branch}`;
+}
+
+/**
  * The items to draw: the ones waiting, plus the ones that just went, which
  * stay in their place for `LEAVE_MS` so they can collapse.
  */
@@ -135,8 +153,7 @@ function Row({
   };
 
   // The workspace the chat belongs in, which is not always where it started.
-  const where = describeWorktree(item.home);
-  const place = where ? `${where.repo.name} · ${where.branch}` : baseName(item.home);
+  const place = placeOf(item.home);
   const harness = harnessName(item.provider, names);
 
   return (
