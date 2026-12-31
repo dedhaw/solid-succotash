@@ -1,0 +1,216 @@
+/* The pictures of a message (Pictures.tsx). */
+.ag-pics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.ag-pic {
+  position: relative;
+  display: block;
+  max-width: 100%;
+}
+
+.ag-pic-show {
+  display: block;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-sunken);
+  cursor: zoom-in;
+}
+
+.ag-pic-show:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-pic-show:disabled {
+  cursor: default;
+}
+
+.ag-pic-show:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.ag-pic-show img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* In a bubble: its own shape, up to this size. */
+.ag-pics[data-look="said"] {
+  justify-content: flex-end;
+}
+
+.ag-pics[data-look="said"] .ag-pic-show {
+  height: 140px;
+  min-width: 40px;
+  max-width: min(100%, 320px);
+}
+
+.ag-user-box > .ag-pics + .ag-user {
+  margin-top: 6px;
+}
+
+/* In the text bar: small squares on a line of their own over the text. */
+.ag-pics[data-look="bar"] {
+  flex: 0 0 100%;
+  padding: 10px 0 0;
+}
+
+.ag-pics[data-look="bar"] .ag-pic-show {
+  width: 48px;
+  height: 48px;
+  /* biome-ignore lint/complexity/noImportantStyles: over the shape written on the element. */
+  aspect-ratio: auto !important;
+}
+
+.ag-pic-gone {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 48px;
+  padding: 0 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--text-faint);
+  font: 11.5px / 18px var(--font-ui);
+}
+
+.ag-pic-gone svg {
+  flex: none;
+}
+
+.ag-pic-gone > span:not(.ag-pic-hidden) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Said by a screen reader only. */
+.ag-pic-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.ag-pic-x {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ag-pic-x:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-pic-x:hover {
+  color: var(--text);
+}
+
+/* The button that opens the file picker, beside Send. */
+.ag-attach {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  margin: 0 -4px 8px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--fast) ease;
+}
+
+.ag-attach:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.ag-attach:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.ag-attach:hover:not(:disabled) {
+  color: var(--text);
+}
+
+/* One picture, large, over the whole window. */
+.ag-pic-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 40px;
+  background: rgba(5, 4, 3, 0.78);
+  cursor: zoom-out;
+  animation: ag-pic-in var(--fast) ease;
+}
+
+.ag-pic-large {
+  display: contents;
+}
+
+.ag-pic-large img {
+  max-width: 100%;
+  max-height: calc(100vh - 80px);
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.ag-pic-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(5, 4, 3, 0.6);
+  color: #fff;
+  cursor: pointer;
+}
+
+@keyframes ag-pic-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-pic-view {
+    animation: none;
+  }
+}

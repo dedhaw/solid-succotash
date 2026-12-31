@@ -32,6 +32,27 @@ describe("drafts over a reload", () => {
     expect(after.queuedMessage("More").id).toBeGreaterThan(entry.id);
   });
 
+  it("brings back the pictures, and not a draft whose pictures are damaged", async () => {
+    const image = { path: "/data/drops/1/a.png", name: "a.png", width: 4, height: 3 };
+    const before = await reload();
+    const key = before.draftKey("t1", "/code/app");
+    const entry = before.queuedMessage("", [image]);
+    // Pictures alone are a draft too.
+    before.editDraft(key, (now) => ({ ...now, images: [image], queue: [entry] }));
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ ...saved, "t2\n/a": { ...draft("x"), images: [{ path: 1 }] } }),
+    );
+
+    const after = await reload();
+    expect(after.useDrafts.getState().drafts).toEqual({
+      [key]: { ...draft("", [entry]), images: [image] },
+    });
+    after.editDraft(key, (now) => ({ ...now, images: [], queue: [] }));
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
   it("keeps the good drafts when others in storage are damaged", async () => {
     localStorage.setItem(
       KEY,

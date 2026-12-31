@@ -17,6 +17,7 @@
 import { create } from "zustand";
 import { windowRole } from "../../app/store";
 import { draftBecame, everyTab, isDraftId, useWorkspace } from "../../app/workspace/store";
+import type { MessageImage } from "./messageImages";
 
 const STORAGE_KEY = "agents.drafts";
 
@@ -25,11 +26,15 @@ export interface QueuedMessage {
   /** Unique among every queued message of this window. */
   id: number;
   text: string;
+  /** Missing: none. With pictures `text` may be empty. */
+  images?: MessageImage[] | undefined;
 }
 
 export interface Draft {
   /** What is in the text bar. */
   text: string;
+  /** The pictures in the text bar: they go with `text`. Missing: none. */
+  images?: MessageImage[] | undefined;
   /** Oldest first: each is sent when the turn before it ends. */
   queue: QueuedMessage[];
   /**
@@ -40,10 +45,10 @@ export interface Draft {
   /**
    * A queued message is in the text bar to be changed (Up, or a press on
    * it). It keeps its place in the queue, and is not sent, until the change
-   * is saved (Enter) or dropped (Escape). `typed`: what was in the text bar
-   * before, which is back once the change is done.
+   * is saved (Enter) or dropped (Escape). `typed` and `images`: what was in
+   * the text bar before, which is back once the change is done.
    */
-  editing?: { id: number; typed: string } | null;
+  editing?: { id: number; typed: string; images?: MessageImage[] | undefined } | null;
 }
 
 export const EMPTY_DRAFT: Draft = Object.freeze({ text: "", queue: [], held: false });
@@ -57,6 +62,11 @@ const partsOf = (key: string): [tabId: string, workspaceId: string] => {
   return at < 0 ? [key, ""] : [key.slice(0, at), key.slice(at + 1)];
 };
 
+const isImages = (value: unknown): boolean =>
+  value === undefined ||
+  (Array.isArray(value) &&
+    value.every((image) => typeof image?.path === "string" && typeof image.name === "string"));
+
 function isDraft(value: unknown): value is Draft {
   const draft = value as Partial<Draft> | null;
   return (
@@ -65,9 +75,15 @@ function isDraft(value: unknown): value is Draft {
     typeof draft.text === "string" &&
     typeof draft.held === "boolean" &&
     Array.isArray(draft.queue) &&
-    draft.queue.every((entry) => typeof entry?.id === "number" && typeof entry.text === "string") &&
+    isImages(draft.images) &&
+    draft.queue.every(
+      (entry) =>
+        typeof entry?.id === "number" && typeof entry.text === "string" && isImages(entry.images),
+    ) &&
     (draft.editing == null ||
-      (typeof draft.editing.id === "number" && typeof draft.editing.typed === "string"))
+      (typeof draft.editing.id === "number" &&
+        typeof draft.editing.typed === "string" &&
+        isImages(draft.editing.images)))
   );
 }
 
@@ -99,7 +115,7 @@ function save(drafts: Record<string, Draft>): void {
 }
 
 interface Drafts {
-  /** By `draftKey`. A draft with no text and no queue is not kept. */
+  /** By `draftKey`. A draft with no text, no pictures and no queue is not kept. */
   drafts: Record<string, Draft>;
 }
 
@@ -118,9 +134,9 @@ let lastId = Math.max(
 );
 
 /** A message for a queue, with an id of its own. */
-export function queuedMessage(text: string): QueuedMessage {
+export function queuedMessage(text: string, images: MessageImage[] = []): QueuedMessage {
   lastId += 1;
-  return { id: lastId, text };
+  return images.length > 0 ? { id: lastId, text, images } : { id: lastId, text };
 }
 
 /** The draft as it is now, not as the last render saw it. */
@@ -131,7 +147,7 @@ export function draftOf(key: string): Draft {
 /**
  * Changes one draft. An empty queue is never paused; an empty draft is
  * dropped. A message being changed that has left the queue (removed, the
- * queue cleared) takes the change with it: the text bar has what was typed
+ * queue cleared) takes the change with it: the text bar has what was there
  * before it again.
  */
 export function editDraft(key: string, change: (draft: Draft) => Draft): void {
@@ -141,7 +157,7 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   if (changed === before) return;
   const { editing } = changed;
   if (editing && !changed.queue.some((entry) => entry.id === editing.id)) {
-    changed = { ...changed, text: editing.typed, editing: null };
+    changed = { ...changed, text: editing.typed, images: editing.images, editing: null };
   }
   if (changed.editing === null) {
     const { editing: _gone, ...rest } = changed;
@@ -149,10 +165,13 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   }
   const after = changed.queue.length === 0 && changed.held ? { ...changed, held: false } : changed;
   const next = { ...all };
-  if (after.text === "" && after.queue.length === 0) delete next[key];
+  if (isEmpty(after) && after.queue.length === 0) delete next[key];
   else next[key] = after;
   put(next);
 }
+
+/** True when there is nothing in the text bar: no words and no pictures. */
+const isEmpty = (draft: Draft): boolean => draft.text === "" && !draft.images?.length;
 
 /** Forgets every draft of a tab: the tab was closed. */
 export function dropTabDrafts(tabId: string): void {
@@ -198,7 +217,7 @@ useWorkspace.subscribe((state, before) => {
 
 /**
  * The draft with the change to the queued message in the text bar saved:
- * the message has the text bar's text (an emptied one leaves the queue),
+ * the message has the text bar's text and pictures (an emptied one leaves the queue),
  * and the text bar has what was typed before. Unchanged when none is.
  */
 export function saveEdit(draft: Draft): Draft {
@@ -208,19 +227,21 @@ export function saveEdit(draft: Draft): Draft {
   return {
     ...draft,
     text: editing.typed,
+    images: editing.images,
     editing: null,
     queue:
-      changed === ""
+      changed === "" && !draft.images?.length
         ? draft.queue.filter((entry) => entry.id !== editing.id)
         : draft.queue.map((entry) =>
-            entry.id === editing.id ? { ...entry, text: changed } : entry,
+            entry.id === editing.id ? { ...entry, text: changed, images: draft.images } : entry,
           ),
   };
 }
 
 /** The draft with the change to the queued message in the text bar dropped. */
 export function dropEdit(draft: Draft): Draft {
-  return draft.editing ? { ...draft, text: draft.editing.typed, editing: null } : draft;
+  const { editing } = draft;
+  return editing ? { ...draft, text: editing.typed, images: editing.images, editing: null } : draft;
 }
 
 /** For tests. */
