@@ -73,9 +73,22 @@ impl Harness {
                 prompt: prompt.map(str::to_string),
                 title: None,
                 mode: None,
+                model: None,
             })
             .await
             .unwrap()
+    }
+
+    async fn start_with_model(&self, model: &str) -> ChatSession {
+        let request = StartChat {
+            provider: "claude".into(),
+            worktree: self.worktree(),
+            prompt: None,
+            title: None,
+            mode: None,
+            model: Some(model.into()),
+        };
+        self.agents.chat.start(request).await.unwrap()
     }
 
     /// Polls until the session looks like `wanted`. The limit only stops a
@@ -626,6 +639,7 @@ async fn bad_requests_are_refused_with_a_reason() {
         prompt: None,
         title: None,
         mode: None,
+        model: None,
     };
     let unknown = h.agents.chat.start(start("nope", h.worktree())).await;
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
@@ -719,6 +733,7 @@ impl Harness {
             prompt: prompt.map(str::to_string),
             title: None,
             mode: None,
+            model: None,
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -768,6 +783,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
         worktree: h.dir("a"),
         prompt: None,
         title: None,
+        model: None,
     };
     h.agents.start(terminal).await.unwrap();
     h.drain();
@@ -1398,6 +1414,7 @@ async fn a_chat_starts_in_auto_mode_unless_another_is_asked_for() {
         prompt: Some("mode".into()),
         title: None,
         mode: Some(ChatMode::Plan),
+        model: None,
     };
     let session = h.agents.chat.start(request).await.unwrap();
     assert_eq!(session.mode, Some(ChatMode::Plan));
@@ -1446,4 +1463,200 @@ async fn the_mode_of_an_ended_chat_cannot_be_changed() {
     assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
     let unknown = h.agents.chat.set_mode("nope", ChatMode::Plan);
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Models.
+
+#[tokio::test]
+async fn a_chat_is_started_with_the_model_asked_for_and_again_after_a_restart() {
+    let h = Harness::new();
+    let plain = h.start(None).await;
+    assert_eq!(plain.requested_model, None);
+    h.agents.chat.stop(&plain.id).await.unwrap();
+    h.agents.chat.remove(&plain.id).await.unwrap();
+
+    let session = h.start_with_model("  sonnet ").await;
+    assert_eq!(session.requested_model.as_deref(), Some("sonnet"));
+    // Not what the agent uses until the agent says so.
+    assert_eq!(session.model, None);
+    h.agents.chat.send(&session.id, "hello").unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    // The fake reports the model after `--model` in its arguments.
+    assert_eq!(transcript.session.model.as_deref(), Some("sonnet"));
+    assert_eq!(
+        transcript.session.requested_model.as_deref(),
+        Some("sonnet")
+    );
+    h.agents.chat.flush();
+    assert_eq!(h.saved(&session.id)["session"]["requested_model"], "sonnet");
+
+    // Carried on with the same model. Had it been started without, the fake
+    // would report its own.
+    h.edit_saved(&session.id, |saved| {
+        saved["session"]["model"] = "stale".into()
+    });
+    let again = h.restarted();
+    assert_eq!(
+        again.only_session().requested_model.as_deref(),
+        Some("sonnet")
+    );
+    again.agents.chat.send(&session.id, "which one").unwrap();
+    let transcript = again
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done && texts(transcript).len() == 2
+        })
+        .await;
+    assert_eq!(texts(&transcript), vec!["Hello", "resumed fake-session-1"]);
+    assert_eq!(transcript.session.model.as_deref(), Some("sonnet"));
+    assert_eq!(
+        transcript.session.requested_model.as_deref(),
+        Some("sonnet")
+    );
+}
+
+#[tokio::test]
+async fn the_model_of_a_running_chat_can_be_changed_and_survives_a_restart() {
+    let mut h = Harness::new();
+    let session = h.start(None).await;
+    h.drain();
+    let set = |model: Option<&str>| {
+        h.agents
+            .chat
+            .set_model(&session.id, model.map(str::to_string))
+    };
+
+    let changed = set(Some(" opus ")).unwrap();
+    assert_eq!(changed.requested_model.as_deref(), Some("opus"));
+    // The agent answers with the model's full name.
+    let transcript = h
+        .until(&session.id, |transcript| transcript.session.model.is_some())
+        .await;
+    assert_eq!(transcript.session.model.as_deref(), Some("full-opus"));
+    assert_eq!(transcript.session.requested_model.as_deref(), Some("opus"));
+    assert!(transcript.session.running);
+    assert_eq!(transcript.session.status, ChatStatus::Idle);
+    assert!(
+        transcript.items.is_empty(),
+        "changing the model says nothing"
+    );
+
+    // A model the agent does not know: what was asked for goes back to what
+    // it was, and the chat goes on.
+    let refused = set(Some("no-such-model")).unwrap();
+    assert_eq!(refused.requested_model.as_deref(), Some("no-such-model"));
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.requested_model.as_deref() == Some("opus")
+        })
+        .await;
+    assert_eq!(transcript.session.model.as_deref(), Some("full-opus"));
+    assert!(transcript.session.running);
+
+    // No model: back to the agent's own default.
+    let cleared = set(None).unwrap();
+    assert_eq!(cleared.requested_model, None);
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.model.as_deref() == Some("claude-test-1")
+        })
+        .await;
+    assert_eq!(transcript.session.requested_model, None);
+    assert_eq!(set(Some("  ")).unwrap().requested_model, None);
+
+    let changed = set(Some("haiku")).unwrap();
+    assert_eq!(changed.requested_model.as_deref(), Some("haiku"));
+    h.agents.chat.send(&session.id, "hello").unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(transcript.session.model.as_deref(), Some("full-haiku"));
+
+    // Every change was announced as a `session` event.
+    let events = h.drain();
+    for model in ["opus", "no-such-model", "haiku"] {
+        assert!(
+            events
+                .iter()
+                .any(|event| event.kind == "session" && event.payload["requested_model"] == model),
+            "{model}: {events:?}"
+        );
+    }
+    assert!(events.iter().any(|event| event.kind == "session"
+        && event.payload["requested_model"].is_null()
+        && event.payload["model"] == "claude-test-1"));
+
+    h.agents.chat.flush();
+    let again = h.restarted();
+    again.agents.chat.send(&session.id, "hello").unwrap();
+    let transcript = again
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done && texts(transcript).len() == 2
+        })
+        .await;
+    // Started again with `--model haiku`, which the fake reports as it is.
+    assert_eq!(transcript.session.model.as_deref(), Some("haiku"));
+    assert_eq!(transcript.session.requested_model.as_deref(), Some("haiku"));
+}
+
+#[tokio::test]
+async fn a_change_of_model_is_refused_for_a_bad_model_or_an_ended_chat() {
+    let h = Harness::new();
+    let session = h.start(None).await;
+    let set = |id: &str, model: &str| h.agents.chat.set_model(id, Some(model.to_string()));
+    for bad in ["--yolo", "a\0b", &"x".repeat(201)] {
+        let refused = set(&session.id, bad);
+        assert!(
+            matches!(refused, Err(Error::Invalid(_))),
+            "{bad:?}: {refused:?}"
+        );
+    }
+    assert_eq!(h.only_session().requested_model, None);
+    let unknown = set("nope", "opus");
+    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+
+    h.agents.chat.stop(&session.id).await.unwrap();
+    let refused = set(&session.id, "opus");
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    let refused = h.agents.chat.set_model(&session.id, None);
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    assert_eq!(h.only_session().requested_model, None);
+
+    // A model that cannot go on a command line starts no chat either.
+    let request = StartChat {
+        provider: "claude".into(),
+        worktree: h.worktree(),
+        prompt: None,
+        title: None,
+        mode: None,
+        model: Some("--dangerously-skip-permissions".into()),
+    };
+    let refused = h.agents.chat.start(request).await;
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    assert_eq!(h.agents.chat.sessions().len(), 1);
+}
+
+#[tokio::test]
+async fn a_chat_saved_before_there_were_models_comes_back_without_one() {
+    let h = Harness::new();
+    let session = h.start(Some("hello")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    h.agents.chat.flush();
+    h.edit_saved(&session.id, |saved| {
+        let removed = saved["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requested_model");
+        assert_eq!(removed, Some(serde_json::Value::Null));
+    });
+
+    let again = h.restarted();
+    let restored = again.only_session();
+    assert_eq!(restored.requested_model, None);
+    assert!(restored.running);
+    again.agents.chat.send(&session.id, "which one").unwrap();
+    let transcript = again
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done && texts(transcript).len() == 2
+        })
+        .await;
+    assert_eq!(transcript.session.model.as_deref(), Some("claude-test-1"));
 }

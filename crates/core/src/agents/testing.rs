@@ -9,26 +9,45 @@ use async_trait::async_trait;
 use workspace_protocol::agents::ChatMode;
 
 use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
+use super::runner::Limits;
 use super::CommandRunner;
 use crate::{Error, EventBus, Result, SpawnRequest, Spawner};
+
+/// An installed program: its version line, and the exit code of any status
+/// command.
+type Installed = (Option<String>, Option<i32>);
 
 /// Pretends some programs are installed under `/fake/bin`.
 #[derive(Default)]
 pub struct FakeRunner {
-    /// program name -> (version line, exit code of any status command)
-    installed: HashMap<String, (Option<String>, Option<i32>)>,
+    /// program name -> what is known of it
+    installed: StdMutex<HashMap<String, Installed>>,
     /// program name -> where it "is", for programs that really get started.
     paths: HashMap<String, PathBuf>,
+    /// program name -> what a command of it that is read prints.
+    printed: StdMutex<HashMap<String, String>>,
     calls: StdMutex<Vec<String>>,
+    /// Where each command whose output is read was run, in order.
+    directories: StdMutex<Vec<PathBuf>>,
 }
 
 impl FakeRunner {
     /// Marks `program` as installed. `version` is what its version command
     /// prints; `status` is the exit code of its sign-in status command.
-    pub fn with(mut self, program: &str, version: Option<&str>, status: Option<i32>) -> Self {
+    pub fn with(self, program: &str, version: Option<&str>, status: Option<i32>) -> Self {
         self.installed
+            .lock()
+            .unwrap()
             .insert(program.to_string(), (version.map(str::to_string), status));
         self
+    }
+
+    /// Changes the exit code of an installed program's sign-in status
+    /// command, on a runner already in use: the user signed in or out.
+    pub fn sign(&self, program: &str, status: Option<i32>) {
+        if let Some(entry) = self.installed.lock().unwrap().get_mut(program) {
+            entry.1 = status;
+        }
     }
 
     /// Makes `program` resolve to the real file `path` instead of a made-up
@@ -38,16 +57,53 @@ impl FakeRunner {
         self
     }
 
-    fn entry(&self, program: &Path) -> &(Option<String>, Option<i32>) {
+    /// Makes every command of `program` whose output is read (the ones that
+    /// list its models) print `output`. Until this is called such a command
+    /// fails. For a program that is asked ([`CommandRunner::ask`]), `output`
+    /// is the lines it answers with.
+    pub fn printing(self, program: &str, output: &str) -> Self {
+        self.print(program, Some(output));
+        self
+    }
+
+    /// Changes what [`FakeRunner::printing`] set, on a runner already in
+    /// use. `None`: the command fails from now on.
+    pub fn print(&self, program: &str, output: Option<&str>) {
+        let mut printed = self.printed.lock().unwrap();
+        match output {
+            Some(output) => printed.insert(program.to_string(), output.to_string()),
+            None => printed.remove(program),
+        };
+    }
+
+    /// Where each command whose output is read was run, in order.
+    pub fn directories(&self) -> Vec<PathBuf> {
+        self.directories.lock().unwrap().clone()
+    }
+
+    fn name<'a>(&'a self, program: &'a Path) -> &'a str {
         let placed = self
             .paths
             .iter()
             .find(|(_, path)| path.as_path() == program);
-        let name = match placed {
+        match placed {
             Some((name, _)) => name.as_str(),
             None => program.file_name().unwrap().to_str().unwrap(),
-        };
-        &self.installed[name]
+        }
+    }
+
+    fn entry(&self, program: &Path) -> Installed {
+        self.installed.lock().unwrap()[self.name(program)].clone()
+    }
+
+    fn read(&self, program: &Path, args: &[String], cwd: &Path) -> Option<String> {
+        self.record(program, args);
+        self.directories.lock().unwrap().push(cwd.to_path_buf());
+        self.printed
+            .lock()
+            .unwrap()
+            .get(self.name(program))
+            .cloned()
     }
 
     fn record(&self, program: &Path, args: &[String]) {
@@ -70,18 +126,45 @@ impl CommandRunner for FakeRunner {
             return Some(path.clone());
         }
         self.installed
+            .lock()
+            .unwrap()
             .contains_key(program)
             .then(|| PathBuf::from("/fake/bin").join(program))
     }
 
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
         self.record(program, args);
-        self.entry(program).0.clone()
+        self.entry(program).0
     }
 
     async fn exit_code(&self, program: &Path, args: &[String]) -> Option<i32> {
         self.record(program, args);
         self.entry(program).1
+    }
+
+    async fn stdout(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        limits: Limits,
+    ) -> Option<Vec<u8>> {
+        let output = self.read(program, args, cwd)?;
+        (output.len() <= limits.bytes).then(|| output.into_bytes())
+    }
+
+    async fn ask(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        _request: &str,
+        wanted: &(dyn Fn(&str) -> bool + Send + Sync),
+        _limits: Limits,
+    ) -> Option<String> {
+        let output = self.read(program, args, cwd)?;
+        let line = output.lines().find(|line| wanted(line))?;
+        Some(line.to_string())
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -207,7 +290,8 @@ impl ChatAdapter for ScriptedClaude {
         ClaudeAdapter.default_mode()
     }
 
-    /// The script looks for these among all its arguments.
+    /// The script looks for these among all its arguments, as it does for
+    /// `--model <id>`.
     fn mode_args(&self, mode: ChatMode) -> Vec<String> {
         ClaudeAdapter.mode_args(mode)
     }
@@ -248,18 +332,25 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// until a `set_permission_mode` request changes it; it answers such a
 /// request, between turns, the way the CLI does.
 ///
+/// Its model is `claude-test-1`, or the one after `--model` in its arguments,
+/// until a `set_model` request changes it. It answers such a request the way
+/// the CLI does: with the model's full name (`full-<id>` here), with its
+/// first model again for a request that names none, and with an error for the
+/// model `no-such-model`.
+///
 /// It uses shell built-ins only, so it runs with any `PATH`. The lines are
 /// shortened copies of what Claude Code 2.1.352 printed.
 pub const FAKE_CLAUDE_SCRIPT: &str = r#"
 say() { printf '%s\n' "$1"; }
 session='fake-session-1'; started='fresh'
 if [ "$0" = '--resume' ]; then session="$1"; started="resumed $1"; fi
-mode=''; prev="$0"
+mode=''; model='claude-test-1'; prev="$0"
 for arg in "$@"; do
   if [ "$prev" = '--permission-mode' ]; then mode="$arg"; fi
+  if [ "$prev" = '--model' ]; then model="$arg"; fi
   prev="$arg"
 done
-init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"claude-test-1","permissionMode":"'"$mode"'","apiKeySource":"must never be kept"}'; }
+init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","apiKeySource":"must never be kept"}'; }
 text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
 delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
 text_end() {
@@ -275,6 +366,17 @@ while IFS= read -r line; do
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
       say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"mode":"'"$mode"'"}}}'
       say '{"type":"system","subtype":"status","status":null,"permissionMode":"'"$mode"'"}'
+      continue ;;
+    *'"subtype":"set_model"'*)
+      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
+      case "$line" in
+        *'"model":"no-such-model"'*)
+          say '{"type":"control_response","response":{"subtype":"error","request_id":"'"$request"'","error":"Model '"'no-such-model'"' not found"}}'
+          continue ;;
+        *'"model":"'*) model="${line##*\"model\":\"}"; model="full-${model%%\"*}" ;;
+        *) model='claude-test-1' ;;
+      esac
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"model":"'"$model"'"}}}'
       continue ;;
     *) continue ;;
   esac

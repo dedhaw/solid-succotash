@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::path::search_path;
 
@@ -14,6 +15,17 @@ use crate::path::search_path;
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest version string we keep.
 const MAX_VERSION_CHARS: usize = 80;
+/// How long a process that was asked something gets to leave by itself, once
+/// it has answered and its input is closed, before it is killed.
+const LEAVE_GRACE: Duration = Duration::from_secs(2);
+
+/// How much a command whose output is read may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub time: Duration,
+    /// Of standard output.
+    pub bytes: usize,
+}
 
 /// The few things the agents service needs from the operating system.
 #[async_trait]
@@ -32,6 +44,39 @@ pub trait CommandRunner: Send + Sync {
     /// Sign-in checks go through here: the output of a status command can
     /// name an account, so it is never captured, only the exit code is used.
     async fn exit_code(&self, program: &Path, args: &[String]) -> Option<i32>;
+
+    /// Runs a command in `cwd` and returns what it printed on its standard
+    /// output. `None` if it could not run, failed, or printed more or took
+    /// longer than `limits` allow.
+    ///
+    /// Only ever used for the commands that list a provider's models, never
+    /// for a status command. The caller reads the fields it needs and drops
+    /// the rest: the output is not stored or logged.
+    async fn stdout(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        limits: Limits,
+    ) -> Option<Vec<u8>>;
+
+    /// Starts a command in `cwd`, writes `request` as one line to its
+    /// standard input and returns the first line it prints for which `wanted`
+    /// is true. The process is then ended. `None` if it could not run, or it
+    /// ended, printed more or took longer than `limits` allow before such a
+    /// line.
+    ///
+    /// For a CLI that lists its models in answer to a request. The same rule
+    /// holds as for [`CommandRunner::stdout`]: nothing is stored or logged.
+    async fn ask(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        request: &str,
+        wanted: &(dyn Fn(&str) -> bool + Send + Sync),
+        limits: Limits,
+    ) -> Option<String>;
 
     /// Extra environment for processes started for a provider.
     fn env(&self) -> Vec<(String, String)> {
@@ -105,6 +150,86 @@ impl CommandRunner for SystemRunner {
         status.code()
     }
 
+    async fn stdout(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        limits: Limits,
+    ) -> Option<Vec<u8>> {
+        let mut command = self.command(program, args);
+        command.current_dir(cwd).stdout(Stdio::piped());
+        // Dropped, and with that killed, when the time is up.
+        let mut child = command.spawn().ok()?;
+        let stdout = child.stdout.take()?;
+        let finished = async {
+            let mut output = Vec::new();
+            stdout
+                .take(limits.bytes as u64 + 1)
+                .read_to_end(&mut output)
+                .await
+                .ok()?;
+            if output.len() > limits.bytes {
+                return None;
+            }
+            child.wait().await.ok()?.success().then_some(output)
+        };
+        tokio::time::timeout(limits.time, finished).await.ok()?
+    }
+
+    async fn ask(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        request: &str,
+        wanted: &(dyn Fn(&str) -> bool + Send + Sync),
+        limits: Limits,
+    ) -> Option<String> {
+        let mut command = self.command(program, args);
+        command
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = command.spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let answered = async {
+            stdin.write_all(request.as_bytes()).await.ok()?;
+            stdin.write_all(b"\n").await.ok()?;
+            stdin.flush().await.ok()?;
+            let mut reader = BufReader::new(stdout.take(limits.bytes as u64));
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if reader.read_until(b'\n', &mut line).await.ok()? == 0 {
+                    return None;
+                }
+                let text = String::from_utf8_lossy(&line);
+                if wanted(&text) {
+                    return Some(text.into_owned());
+                }
+            }
+        };
+        let answer = tokio::time::timeout(limits.time, answered)
+            .await
+            .ok()
+            .flatten();
+        // Closing its input is the polite way to ask it to leave. One that
+        // did not answer is not waited for.
+        drop(stdin);
+        let grace = if answer.is_some() {
+            LEAVE_GRACE
+        } else {
+            Duration::ZERO
+        };
+        if tokio::time::timeout(grace, child.wait()).await.is_err() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        answer
+    }
+
     fn env(&self) -> Vec<(String, String)> {
         match self.search_path.to_str() {
             Some(path) => vec![("PATH".to_string(), path.to_string())],
@@ -129,6 +254,77 @@ mod tests {
             first_non_empty_line(long.as_bytes()).unwrap().len(),
             MAX_VERSION_CHARS
         );
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        vec!["-c".to_string(), script.to_string()]
+    }
+
+    #[tokio::test]
+    async fn stdout_is_captured_whole_within_its_limits() {
+        let runner = SystemRunner::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |script: &'static str, limit_ms: u64, bytes: usize| {
+            let (runner, cwd) = (&runner, tmp.path());
+            async move {
+                let limits = Limits {
+                    time: Duration::from_millis(limit_ms),
+                    bytes,
+                };
+                runner
+                    .stdout(Path::new("/bin/sh"), &sh(script), cwd, limits)
+                    .await
+            }
+        };
+        assert_eq!(
+            run("printf 'a\\nb\\n'; echo hidden >&2", 10_000, 100).await,
+            Some(b"a\nb\n".to_vec())
+        );
+        // Too much, a failure and too slow are all "no answer".
+        assert_eq!(run("printf 'abcdef'", 10_000, 5).await, None);
+        assert_eq!(run("echo partial; exit 3", 10_000, 100).await, None);
+        assert_eq!(run("echo early; sleep 30", 200, 100).await, None);
+        // It runs where it is told to.
+        let here = run("pwd -P", 10_000, 4096).await.unwrap();
+        let here = String::from_utf8(here).unwrap();
+        assert_eq!(
+            Path::new(here.trim()),
+            tmp.path().canonicalize().unwrap().as_path()
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_returns_the_wanted_line_and_ends_the_process() {
+        let runner = SystemRunner::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let ask = |script: &'static str, limit_ms: u64, bytes: usize| {
+            let (runner, cwd) = (&runner, tmp.path());
+            async move {
+                runner
+                    .ask(
+                        Path::new("/bin/sh"),
+                        &sh(script),
+                        cwd,
+                        "ping",
+                        &|line: &str| line.starts_with("answer"),
+                        Limits {
+                            time: Duration::from_millis(limit_ms),
+                            bytes,
+                        },
+                    )
+                    .await
+            }
+        };
+        // It answers what it was sent, after other lines, and would wait for
+        // more input for ever if it were not asked to leave.
+        let echo = "IFS= read -r line; echo noise; echo \"answer $line\"; while IFS= read -r more; do :; done";
+        assert_eq!(
+            ask(echo, 10_000, 4096).await.as_deref(),
+            Some("answer ping\n")
+        );
+        assert_eq!(ask("echo noise", 10_000, 4096).await, None);
+        assert_eq!(ask("echo noise; sleep 30", 200, 4096).await, None);
+        assert_eq!(ask("echo 0123456789; echo answer", 10_000, 8).await, None);
     }
 
     #[test]
