@@ -20,6 +20,13 @@ known gaps, is described in [docs/features/](docs/features/).
 `make run-local` opens the desktop app with a daemon embedded in it and hot
 reload for the UI; nothing else needs to be running.
 
+`make run-local-rerun` does the same from a checkout of `main` and keeps it
+current: every 30 seconds (`INTERVAL=10` to change it) it looks at
+`origin/main`, and when there are new commits it stops the app, fast-forwards
+the checkout, runs `npm ci` if the lockfile changed, and starts the app again.
+It never touches a checkout that is on another branch or has uncommitted
+changes; it says so and keeps running what it has.
+
 To use the UI in a browser instead, run the daemon and the UI side by side:
 
     make daemon      # the headless daemon on 127.0.0.1:7433
