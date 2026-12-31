@@ -1765,6 +1765,33 @@ and, under the home directory, `.local/bin`, `.cargo/bin`, `.bun/bin`,
 minimal `PATH`, so `PATH` alone would miss most installs. The same search path
 is passed as `PATH` to the processes the service starts.
 
+## Agent marks
+
+Wherever the app names an agent it draws a mark before the name: agent tabs,
+the sidebar's rows, the model menu's headings, the selector on the text bar,
+the Environment's Agents tab, "needs you", the notification history, a tab's
+chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
+(`features/agents/AgentLogo.tsx`) draws it from the agent's name: two letters
+on a small tile, in the theme's text colours. It is decoration (`aria-hidden`);
+the name is always said beside it. A provider of your own gets one too.
+
+It is the app's own neutral mark for every agent, not the makers' logos. This
+repository is public, and none of the terms below were found to allow the logo
+in this place, small and beside a name and a model. Read on 31 December 2026:
+
+| Agent | Official mark | What the terms say |
+|---|---|---|
+| Claude Code | [Trademark guidelines](https://www.anthropic.com/legal/trademark-guidelines) | Trademarks only "as specifically permitted by us and only in materials we approve beforehand" |
+| Codex | [Brand guidelines](https://openai.com/brand/) | Product logos only within the usage terms ("solely for the purposes expressly authorized by OpenAI") or "with separate permission" |
+| opencode | [Brand guidelines](https://opencode.ai/brand) | The most open: tools that work with it may say so. But at least 16 by 20 pixels, clear space of half the logo's width, no recolouring, and "Do not put other words next to the logo" |
+| Antigravity | [Press assets](https://antigravity.google/press) | Files to download, no terms for them; Google's [general terms](https://partnermarketinghub.withgoogle.com/brands/google/trademarks-and-terms/terms-and-conditions/) ask for an approved request |
+| Gemini CLI | the same general terms | as above |
+
+Icon collections (Simple Icons, Lobe Icons) license their own files, not the
+trademark, so they do not settle it. To use an official mark once its owner
+allows it, return its drawing from `AgentLogo` for that agent and record the
+permission here.
+
 ## Your own providers
 
 Create `<data dir>/agents/providers.toml`. It is read on every request, so

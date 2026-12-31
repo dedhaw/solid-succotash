@@ -67,6 +67,7 @@ type Notification = {
   id: string; title: string; body: string;
   level: "info" | "success" | "error";
   source: string;   // "agents" | "terminal" | "external" | "test"
+  provider?: string; // the agent's provider id, when source is "agents"
   ts_ms: number;    // milliseconds since the Unix epoch
   read: boolean;
 };

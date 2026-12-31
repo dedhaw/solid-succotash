@@ -41,6 +41,7 @@ import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { rankPaths } from "../editor/quickOpen";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
+import { AgentLogo } from "./AgentLogo";
 import {
   effortFor,
   freshKey,
@@ -2218,6 +2219,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               onClick={() => toggleMenu(tab.id)}
             >
               <span className="ag-sel-dot" data-status={status} />
+              <AgentLogo name={name} />
               <span className="ag-sel-name">{selected}</span>
               <ChevronDown size={12} aria-hidden="true" />
             </button>

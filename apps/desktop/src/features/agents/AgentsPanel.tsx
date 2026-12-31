@@ -12,6 +12,7 @@ import {
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { revealSidebar } from "../mobile/drawer";
+import { AgentLogo } from "./AgentLogo";
 import {
   fetchProviders,
   fetchSessions,
@@ -487,6 +488,7 @@ export function AgentsPanel() {
                 const summary = (
                   <>
                     <span className="agents-dot" aria-hidden="true" />
+                    <AgentLogo name={name} />
                     <span className="agents-session-text">
                       <span className="agents-session-title">{session.title}</span>
                       <span className="agents-session-meta">
@@ -560,6 +562,7 @@ export function AgentsPanel() {
                   provider.installed ? "agents-provider" : "agents-provider agents-missing"
                 }
               >
+                <AgentLogo name={provider.name} />
                 <span className="agents-provider-text" title={provider.version ?? undefined}>
                   <span className="agents-provider-name">{provider.name}</span>
                   <span className="agents-provider-state">{providerState(provider)}</span>

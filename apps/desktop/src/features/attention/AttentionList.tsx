@@ -17,6 +17,7 @@ import {
   workspaceOfPath,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { AgentLogo } from "../agents/AgentLogo";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
 import { type AttentionItem, ago, harnessName, useAttention, wants } from "./store";
@@ -166,6 +167,7 @@ function Row({
     >
       <button type="button" className="at-body" title="Go to workspace" onClick={onGo}>
         <span className="at-dot" aria-hidden="true" />
+        <AgentLogo name={harness} />
         <span className="at-text">
           <span className="at-title">{item.title || `${harness} needs you`}</span>
           <span className="at-what">
