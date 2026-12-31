@@ -403,7 +403,8 @@ export function element(
   key: string,
   inPre = false,
 ): ReactNode {
-  const allowed = TAGS[tag];
+  // Its own entries only: `<constructor>` is no tag, but every object has one.
+  const allowed = Object.hasOwn(TAGS, tag) ? TAGS[tag] : undefined;
   if (!allowed) return null;
   const read = (name: string) => (allowed.includes(name) || name === "title" ? attr(name) : null);
   if (tag === "img") return image(read, context, key);
@@ -494,7 +495,7 @@ export function renderHtml(html: string, context: RichContext, keyBase: string):
         continue;
       }
       const children = VOID_TAGS.has(tag) ? [] : walk(node, depth + 1, key, inPre || tag === "pre");
-      if (!(tag in TAGS)) {
+      if (!Object.hasOwn(TAGS, tag)) {
         // Not a tag we draw: what is inside it still is.
         out.push(...children);
         continue;
