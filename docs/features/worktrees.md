@@ -220,6 +220,10 @@ worktree. The user's login shell sets up the environment, then
 `WORKSPACE_MAIN_WORKTREE` is the path of the main worktree. Agents do not
 wait for it.
 
+Which worktrees are an agent's is worked out, and can be wrong: one made by hand
+while an agent is active in the same repository may be put down to that agent
+([agents.md](agents.md)), and is then set up like the agent's own.
+
 **What the user sees.** While it runs or after it failed, a notice at the top
 of the workspace says so, with **Show output** (its terminal) and, after a
 failure, **Run again**. A workspace that is not on screen gets a toast when
