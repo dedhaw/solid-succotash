@@ -48,7 +48,7 @@ In that layout:
 - The Environment tray (Files, Agents, Changes) drops down from its button in
   the top bar, over the page. Choosing a file or **Review changes** closes it.
 - Settings covers everything below the top bar, which says "Settings", with its
-  sections in a scrolling row.
+  sections in a scrolling row that ends before the close button.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
   so that what you type is easy to read.
 - Safe-area insets (notch, home indicator) are padded on every edge.
