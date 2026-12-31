@@ -12,9 +12,9 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCommand, ChatCommandsQuery, ChatItem,
-    ChatSession, ChatTranscript, ForkChat, LoginStarted, Provider, ProviderModels, RefreshMcp,
-    RenameChat, RunShell, SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel,
-    SpawnedWorktree, StartChat, StartSession,
+    ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript, ForkChat, LoginStarted, Provider,
+    ProviderModels, RefreshMcp, RenameChat, RunShell, SendChatMessage, Session, SetChatEffort,
+    SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -29,6 +29,11 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/{id}", delete(forget))
         .route("/spawned", get(spawned))
         .route("/commands", get(commands))
+        .route(
+            "/chat-settings",
+            get(chat_settings).patch(update_chat_settings),
+        )
+        .route("/chats/{id}/typing", post(typing_in_chat))
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
         .route("/chats/{id}/messages", post(send_message))
@@ -225,6 +230,26 @@ async fn adopt_worktree(
 ) -> ApiResult<Json<ChatSession>> {
     let path = json(body)?.path;
     Ok(Json(core.agents.adopt_worktree(&id, &path).await?))
+}
+
+async fn chat_settings(State(core): State<AppState>) -> Json<ChatSettings> {
+    Json(core.agents.chat.settings())
+}
+
+async fn update_chat_settings(
+    State(core): State<AppState>,
+    body: Result<Json<ChatSettingsPatch>, JsonRejection>,
+) -> ApiResult<Json<ChatSettings>> {
+    Ok(Json(core.agents.chat.update_settings(json(body)?)?))
+}
+
+/// A person is writing to the chat: its agent is not shut down meanwhile.
+async fn typing_in_chat(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.typing(&id)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn stop_chat(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {

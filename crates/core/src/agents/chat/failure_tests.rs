@@ -635,14 +635,15 @@ async fn a_provider_that_cannot_resume_ends_its_chats_for_good() {
     assert_eq!(said(&transcript), vec!["Heard"]);
     bench.chat.flush();
 
-    // Not by the next daemon ...
+    // Its agent is never shut down for being idle ...
+    let later = now_ms() + 24 * 60 * 60 * 1000;
+    assert_eq!(bench.chat.put_idle_to_sleep(later), 0);
+    // ... and after a restart it has ended, which is said when it matters ...
     let again = bench.restarted(Some(plain(ANSWERS)));
-    let transcript = again.until_gone(&id).await;
-    assert!(
-        last_error(&transcript).contains("Claude Code cannot pick up an earlier conversation"),
-        "{transcript:#?}"
-    );
-    // ... nor by a message.
+    let session = again.session(&id);
+    assert!(!session.running && !session.asleep && !session.resumable);
+    assert_eq!(session.status, ChatStatus::Done);
+    // ... to a message.
     let message = refusal(again.chat.send(&id, "hello?").await);
     assert!(
         message.contains("cannot pick up an earlier conversation"),
@@ -683,24 +684,24 @@ async fn a_chat_whose_provider_can_no_longer_chat_is_there_to_be_read() {
     assert_eq!(bench.saved(&working)["session"]["status"], "working");
 
     let again = bench.restarted(None);
-    // Asked before it was found out: refused, or kept with what is said next.
+    // Asked before it was found out: refused.
     let message = refusal(again.chat.interrupt(&working));
     assert!(message.contains("cannot be interrupted"), "{message}");
-    again.chat.send(&idle, "still there?").await.unwrap();
+    let message = refusal(again.chat.send(&idle, "still there?").await);
+    assert!(message.contains("cannot run as a chat"), "{message}");
     for id in [&idle, &working] {
         let transcript = again.until_gone(id).await;
         assert_eq!(said(&transcript), vec!["Heard"], "the transcript is kept");
-        assert_eq!(transcript.session.status, ChatStatus::Failed);
-        assert!(!transcript.session.resumable);
-        assert_eq!(
-            last_error(&transcript),
-            "This chat could not be continued after the app restarted: \
-             Claude Code cannot run as a chat any more."
-        );
+        assert!(!transcript.session.resumable && !transcript.session.asleep);
     }
-    assert!(again.transcript(&idle).items.iter().any(
-        |item| matches!(&item.body, ChatItemBody::User { text, .. } if text == "still there?")
-    ));
+    // Only the one that was cut short in a turn has something to explain.
+    assert_eq!(again.session(&idle).status, ChatStatus::Done);
+    assert_eq!(again.session(&working).status, ChatStatus::Failed);
+    assert_eq!(
+        last_error(&again.transcript(&working)),
+        "This chat could not be continued after the app restarted: \
+         Claude Code cannot run as a chat any more."
+    );
 }
 
 #[test]
@@ -710,6 +711,7 @@ fn a_chat_restored_with_nothing_to_run_it_ends_and_says_so() {
         let bench = Bench::new(resuming(ANSWERS));
         let id = bench.start(Some("go")).await;
         bench.until_done(&id).await;
+        bench.tell(&id, [Update::TurnStart]);
         bench.chat.shutdown();
         (bench.tmp.clone(), id)
     });
@@ -732,9 +734,9 @@ async fn a_chat_saved_without_a_mode_comes_back_in_the_usual_one() {
     });
 
     let again = bench.restarted(Some(like_claude(SILENT)));
-    let transcript = again.until(&id, |it| it.session.mode.is_some()).await;
-    assert_eq!(transcript.session.mode, Some(ChatMode::Auto));
-    assert!(transcript.session.running);
+    let session = again.session(&id);
+    assert_eq!(session.mode, Some(ChatMode::Auto));
+    assert!(session.asleep);
 }
 
 #[tokio::test]

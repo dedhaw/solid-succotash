@@ -22,6 +22,7 @@ import { subscribe } from "../../lib/events";
 import { fetchProviders, fetchSessions } from "../agents/api";
 import { CHAT_TOPIC, type ChatSession, type PendingPermission, watchChats } from "../agents/chat";
 import { chatTitle } from "../agents/history";
+import { chatAlive } from "../agents/housekeeping";
 import type { Session } from "../agents/types";
 import { type Changes, listChanges } from "./changes";
 
@@ -157,7 +158,7 @@ export function agentRows(
   // list has it), unless a tab still shows it.
   const current = own.chats.filter(
     (chat) =>
-      chat.running ||
+      chatAlive(chat) ||
       chat.status === "working" ||
       chat.status === "needs" ||
       (chat.pending?.length ?? 0) > 0 ||

@@ -12,7 +12,7 @@ import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, STAY_MS, staysIn, useAgentData } from "./agentData";
 import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
-import { draftKey, resetDrafts, useDrafts } from "./drafts";
+import { draftKey, editDraft, resetDrafts, useDrafts } from "./drafts";
 import { newAgentTab, takeAgentTabsAlong } from "./show";
 import { useSubagentView } from "./subagent";
 import tabKind from "./tab";
@@ -2956,6 +2956,17 @@ describe("what the text bar adds for the keyboard", () => {
     expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
       body: { mode: "accept_edits" },
     });
+  });
+
+  it("goes on with its queue in a chat that is asleep, which did not end", async () => {
+    const asleep = { status: "done", running: false, resumable: true, asleep: true } as const;
+    bind(idle(asleep));
+    const key = draftKey(onlyTab().id, workspace().workspaceId);
+    editDraft(key, (draft) => ({ ...draft, queue: [{ id: 1, text: "And the tests" }] }));
+    await ready();
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests" } });
+    expect(screen.queryByText("Queue paused")).toBeNull();
   });
 
   it("starts a new chat from one that has ended on a daemon that cannot start it again", async () => {

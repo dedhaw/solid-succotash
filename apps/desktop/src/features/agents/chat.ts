@@ -493,6 +493,13 @@ export interface ChatSession {
   forked_from?: ChatForkedFrom;
   /** The MCP servers of the running agent. Missing: it has none, or has ended. */
   mcp_servers?: McpServer[];
+  /**
+   * The daemon shut the idle agent down, or did not start it again when it
+   * started itself: `running` is false and `resumable` true, but the chat did
+   * not end. It is shown as the idle chat it is (`chatAlive`, housekeeping.ts)
+   * and the next message starts its agent. Missing otherwise.
+   */
+  asleep?: boolean;
 }
 
 /** Where a chat was copied from. The source may be gone since. */

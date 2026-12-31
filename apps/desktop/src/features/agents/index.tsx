@@ -2,6 +2,7 @@ import type { FeatureModule } from "../types";
 import { AccountsPanel } from "./AccountsPanel";
 import { AgentsPanel } from "./AgentsPanel";
 import { Background } from "./Background";
+import { ChatsPanel } from "./ChatsPanel";
 
 /** The Settings page: the list under the same heading and width as its neighbours. */
 function TerminalAgentsPage() {
@@ -39,6 +40,15 @@ const features: FeatureModule = [
     area: "settings",
     order: 16,
     Panel: TerminalAgentsPage,
+  },
+  {
+    // Settings: how the daemon looks after chats nobody uses.
+    id: "chats",
+    title: "Chats",
+    area: "settings",
+    order: 17,
+    keywords: ["idle", "sleep", "memory"],
+    Panel: ChatsPanel,
   },
 ];
 

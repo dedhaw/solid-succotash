@@ -118,6 +118,7 @@ import { effortChoices, effortLevels } from "./effort";
 import { canRewindTo, copyChat, rewindPoints } from "./fork";
 
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
+import { chatAlive, noteTyping } from "./housekeeping";
 import { LimitNote } from "./LimitNote";
 import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
@@ -546,7 +547,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const name = providerName(providers, providerId);
   // A terminal agent bound to the tab shows its terminal, whatever its harness could do.
   const chatMode = session !== null || (!terminal && (!provider || providerSupportsChat(provider)));
-  const alive = session?.running === true;
+  // One that is asleep counts: nobody has to know that its process is gone.
+  const alive = session !== null && chatAlive(session);
   /**
    * The chat takes a message, a mode and a model: its agent is alive, or the
    * daemon starts it again on the same conversation when one comes (`resumable`).
@@ -625,7 +627,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * The agent is in a mode the app has no name for: `mode` is then out of
    * date. Not once a mode was picked here: the agent is on its way to that.
    */
-  const reportedMode = alive ? session?.other_mode : undefined;
+  const reportedMode = session?.running ? session.other_mode : undefined;
   const [leftMode, setLeftMode] = useState<string | undefined>(undefined);
   if (leftMode !== undefined && leftMode !== reportedMode) setLeftMode(undefined);
   const otherMode = reportedMode === leftMode ? undefined : reportedMode;
@@ -675,7 +677,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * The chat cannot be trusted with the queue: its agent has gone, or its
    * last turn failed. A queued message is not sent into that by itself.
    */
-  const stalled = session !== null && (!session.running || session.status === "failed");
+  const stalled = session !== null && (!alive || session.status === "failed");
   const paused = queue.length > 0 && (held || stalled);
 
   /**
@@ -1171,7 +1173,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * Already gone is as good as stopped. The chat can be continued later.
    */
   const stopLeft = () => {
-    if (!session?.running || turn) return;
+    if (!session || !alive || turn) return;
     const shown = findTabAnywhere(
       useWorkspace.getState(),
       (other) => other.kind === "agent" && other.id !== tab.id && other.ref === session.id,
@@ -2386,6 +2388,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               spellCheck={false}
               onChange={(event) => {
                 setText(event.target.value);
+                if (session) noteTyping(session);
                 setCaretAt(event.target.selectionStart);
                 setRecall(null);
               }}

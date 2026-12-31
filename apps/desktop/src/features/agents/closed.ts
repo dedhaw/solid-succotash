@@ -2,12 +2,14 @@
  * Closing an agent tab stops its chat's agent, as `/clear` does for the chat
  * a tab leaves: unless it is in the middle of a turn, which it finishes, or
  * another tab still shows the chat. The chat stays in the history and can be
- * continued. A tab is open while any stage holds it, so selecting another
+ * continued. One whose agent is asleep ends too: it leaves the list of
+ * current agents. A tab is open while any stage holds it, so selecting another
  * workspace stops nothing, nor does switching repository.
  */
 import type { Tab } from "../../app/workspace/model";
 import { everyTab, onTabsDropped, useWorkspace } from "../../app/workspace/store";
 import { knownChats, stopChat } from "./chat";
+import { chatAlive } from "./housekeeping";
 
 function chatRefs(tabs: Tab[]): Set<string> {
   const refs = new Set<string>();
@@ -21,7 +23,7 @@ function stopClosed(before: Tab[]): void {
     if (open.has(ref)) continue;
     // Not a chat (a terminal agent goes on in its terminal), or already ended.
     const chat = knownChats()?.find((candidate) => candidate.id === ref);
-    if (!chat?.running) continue;
+    if (!chat || !chatAlive(chat)) continue;
     const midTurn =
       chat.status === "working" || chat.status === "needs" || (chat.pending?.length ?? 0) > 0;
     if (!midTurn) stopChat(chat.id).catch(() => {});

@@ -607,6 +607,10 @@ async fn a_chat_saved_before_points_were_kept_can_be_forked_but_not_rewound() {
     let fork = h.fork(&id, None);
     assert!(fork.running);
     assert_eq!(fork.status, ChatStatus::Idle);
+    // For the same reason it does not sleep before it has a conversation of
+    // its own.
+    let much_later = crate::agents::now_ms() + 24 * 60 * 60 * 1000;
+    assert_eq!(h.agents.chat.put_idle_to_sleep(much_later), 0);
     for _ in 0..12_000 {
         let taken = std::fs::read_dir(h.tmp.path()).unwrap().flatten();
         let talks = |name: &str| name.starts_with(".talk-");
@@ -628,6 +632,31 @@ async fn a_chat_saved_before_points_were_kept_can_be_forked_but_not_rewound() {
     assert_eq!(session.rewindable_from, Some(fig.clone()));
     let back = h.fork(&id, Some(&fig));
     assert_eq!(h.say(&back.id, "PEAR").await, "PLUM+ROCKET+LEMON+PEAR");
+}
+
+#[tokio::test]
+async fn a_chat_that_is_asleep_can_be_copied_and_goes_on_itself() {
+    let h = Harness::new();
+    let source = h.two_words().await;
+    let much_later = crate::agents::now_ms() + 24 * 60 * 60 * 1000;
+    assert_eq!(h.agents.chat.put_idle_to_sleep(much_later), 1);
+    h.until(&source, |now| now.session.asleep).await;
+    let rocket = h.message(&source, "ROCKET");
+
+    let fork = h.fork(&source, None);
+    let back = h.fork(&source, Some(&rocket));
+    for copy in [&fork, &back] {
+        // Never started, so not asleep either.
+        assert!(!copy.running && !copy.asleep && copy.resumable);
+    }
+    assert_eq!(h.starts().len(), 1);
+    assert_eq!(h.say(&source, "LEMON").await, "PLUM+ROCKET+LEMON");
+    assert_eq!(h.say(&fork.id, "TIGER").await, "PLUM+ROCKET+TIGER");
+    assert_eq!(h.say(&back.id, "MANGO").await, "PLUM+MANGO");
+    // Where each message stood is still known after the sleep.
+    let lemon = h.message(&source, "LEMON");
+    let again = h.fork(&source, Some(&lemon)).id;
+    assert_eq!(h.say(&again, "KIWI").await, "PLUM+ROCKET+KIWI");
 }
 
 #[tokio::test]

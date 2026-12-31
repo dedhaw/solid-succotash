@@ -8,6 +8,7 @@
  *     const again = retryItem(items);         // the message Retry sends, or null
  */
 import type { ChatItem, ChatSession, UserItem } from "./chat";
+import { chatAlive } from "./housekeeping";
 
 /** The longest title the daemon takes. */
 export const TITLE_MAX = 120;
@@ -18,19 +19,20 @@ export type ChatMark = "working" | "needs" | "ended";
 /**
  * A chat that waits for a person says so first: a request nobody answered is
  * what "needs" means, whatever the status says. "ended": its agent has gone
- * (it may still be continued, see `ChatSession.resumable`).
+ * (it may still be continued, see `ChatSession.resumable`). One that is
+ * asleep did not end: there is nothing to say of it.
  */
 export function chatMark(
   chat: Pick<
     ChatSession,
-    "status" | "running" | "pending" | "resumable" | "forked_from" | "cost_usd"
+    "status" | "running" | "asleep" | "pending" | "resumable" | "forked_from" | "cost_usd"
   >,
 ): ChatMark | null {
   if (chat.status === "needs" || chat.pending.length > 0) return "needs";
   if (chat.status === "working") return "working";
   // A copy nobody has spoken to yet: its agent has not gone, it was never there.
   if (chat.forked_from && chat.resumable && chat.cost_usd === null) return null;
-  return chat.running ? null : "ended";
+  return chatAlive(chat) ? null : "ended";
 }
 
 /** True while the chat is in the middle of a turn. */

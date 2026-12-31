@@ -38,6 +38,13 @@ describe("closing an agent tab", () => {
     expect(stopChat).toHaveBeenCalledWith("c1");
   });
 
+  it("ends a chat whose agent is asleep", () => {
+    chats = [{ id: "c1", running: false, asleep: true, status: "done", pending: [] }];
+    const { paneId, tabId } = openChat("c1");
+    useWorkspace.getState().closeTab(paneId, tabId);
+    expect(stopChat).toHaveBeenCalledWith("c1");
+  });
+
   it("leaves an agent in the middle of a turn, an ended one, and one another tab shows", () => {
     chats = [
       { id: "busy", running: true, status: "working", pending: [] },

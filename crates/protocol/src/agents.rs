@@ -883,6 +883,12 @@ pub struct ChatSession {
     /// The chat this one is a copy of. Absent if it is not one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<ChatForkedFrom>,
+    /// True for a chat whose idle agent the daemon shut down to save memory,
+    /// or did not start again when it started itself. `running` is then false
+    /// and `resumable` true, but the chat did not end: show it as the idle
+    /// chat it is. The next message starts its agent again. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }
 
 /// Where a chat was copied from.
@@ -931,6 +937,33 @@ pub struct RefreshMcp {
     /// Name of a server to connect to again first. Omit to only look again.
     #[serde(default)]
     pub reconnect: Option<String>,
+}
+
+/// How long an agent sits idle before it is shut down, unless set otherwise.
+pub const DEFAULT_SLEEP_AFTER_SECS: u64 = 30 * 60;
+
+/// How the daemon looks after chats. `GET /api/agents/chat-settings`, and the
+/// `agent_chat`/`settings` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatSettings {
+    /// Seconds an agent sits idle before its process is shut down. 0: never.
+    pub sleep_after_secs: u64,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            sleep_after_secs: DEFAULT_SLEEP_AFTER_SECS,
+        }
+    }
+}
+
+/// Body of `PATCH /api/agents/chat-settings`: only what is given changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatSettingsPatch {
+    pub sleep_after_secs: Option<u64>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so

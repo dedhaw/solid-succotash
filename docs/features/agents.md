@@ -452,7 +452,9 @@ terminal), speaking JSON lines on its standard input and output. The daemon
 turns those lines into a transcript and a status, and publishes every change
 as an event.
 
-Chats outlive the daemon: see [After a restart](#after-a-restart).
+Chats outlive the daemon: see [After a restart](#after-a-restart). An agent
+nobody needs for a while is shut down, and its chat stays: see
+[Agents that sleep](#agents-that-sleep).
 
 ### Routes
 
@@ -477,6 +479,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
 | `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
+| `POST /chats/{id}/typing` | | Says that a person writes to the chat: its agent is not shut down for being idle now | `204` |
+| `GET /chat-settings` | | How the daemon looks after chats | `ChatSettings` |
+| `PATCH /chat-settings` | any of the fields of `ChatSettings` | Changes only what is given | The `ChatSettings` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -689,8 +694,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
 - `GET /commands` answers with the slash commands the provider's CLI last
-  listed: the list for that worktree if a chat of the provider has run there
-  since the daemon started, else the newest list the provider gave for any
+  listed, also before the daemon last started: the list for that worktree if
+  a chat of the provider has run there, else the newest list the provider gave for any
   worktree (its built-in and personal commands at least; that worktree's own
   commands and skills may be missing), else `[]`. It starts nothing to find
   out: starting the CLI runs the user's session-start hooks. Both parameters
@@ -825,7 +830,9 @@ message. Of the answer only `commands` is read; each entry's `name`,
 `aliases` are kept, the rest (it names the account) is dropped. The CLI's
 internal commands (`__name`) are left out. When the CLI says its commands
 changed (`system`/`commands_changed`), the new list replaces the old one.
-The lists are kept in memory, per provider and worktree.
+The lists are kept per provider and worktree (the latest 40), also on disk
+(`<data dir>/agents/commands.json`): after the daemon starts most chats are
+asleep, and a list that is a little old is better than an empty menu.
 
 Checked with Claude Code 2.1.352:
 
@@ -849,7 +856,9 @@ Checked with Claude Code 2.1.352:
 the **person** typed (`!git status` in the text bar). It is not a call of the
 agent: the agent does not run it, no permission is asked, and it is no turn.
 It runs at once, also while the agent works, does not hold up messages, and
-wakes nobody: an ended chat that is `resumable` stays ended. The code is
+wakes nobody: an ended chat that is `resumable` stays ended, one that is
+[asleep](#agents-that-sleep) stays asleep, and an agent may go to sleep while a
+command runs on. The code is
 `crates/core/src/agents/chat/shell.rs`.
 
 - **Where**: in the chat's `home`. In a workspace with no worktree yet that is
@@ -888,8 +897,8 @@ wakes nobody: an ended chat that is `resumable` stays ended. The code is
   every command its conversation does not know: those that ended after the
   last message in the copy. A command that still runs goes on in the source
   only; the copy has it as `stopped`.
-- **A chat of commands only** has no conversation yet: carried on after a
-  restart, or continued after a stop, its agent starts a new one.
+- **A chat of commands only** has no conversation yet: with the first message
+  after a restart or a stop its agent starts a new one.
 - **Who may**: the route is under `/api` with the daemon's token, exactly as
   `/api/terminal`, which can run anything too. The relay forwards both and
   decides nothing by path (it only cannot carry a terminal's WebSocket), so
@@ -915,6 +924,55 @@ Checked with Claude Code 2.1.352, by running it with `stream-json` input:
   ended chat; a chat of commands only; and an output that gave an order, which
   the agent did not follow.
 
+### Agents that sleep
+
+Every live agent is a process of a few hundred megabytes. So the daemon shuts
+down one that has sat **idle** for a while: 30 minutes, or what
+`ChatSettings.sleep_after_secs` says (`0`: never; kept in
+`<data dir>/agents/chat-settings.json`; a change is published as
+`agent_chat`/`settings` and counts at once). The chat is then **asleep**:
+`running: false`, `resumable: true`, `asleep: true`. Everything else is as it
+was: status, transcript, mode, model, `updated_at_ms`. No item says so and no
+notification is raised, only one `session` event. The next message starts the
+agent again on the same conversation, exactly as for an ended chat.
+
+A client shows a chat that is asleep as the idle chat it is, not as one that
+ended (`chatAlive` in `housekeeping.ts`: `running` or `asleep`).
+
+Idle is counted from the last thing that happened in the chat, or that a
+person did with it (a mode or model picked, `POST /chats/{id}/typing`, which
+the agent tab sends at most once a minute while someone types). An agent is
+**never** shut down while
+
+- a turn runs, or a permission request or a question waits for a person;
+- a sub-agent or a command it left in the background still runs, or the CLI
+  says it has any other task in the background (Claude Code:
+  `system`/`background_tasks_changed`, which also lists a `Monitor`);
+- it has timers of its own: once a Claude Code agent has used `CronCreate` or
+  `ScheduleWakeup` it is left running, because they are in the memory of its
+  process and nothing says when the last one is over;
+- it is a copy that began at the end of a conversation whose last message is
+  not known (a fork of a chat from before that was kept) and nothing was said
+  to it yet: started again, it would take what the source heard since;
+- it could not be started again (see `resumable`). A chat in which nothing
+  was said yet has no conversation to go back to, and starts afresh.
+
+A message that arrives while the agent is on its way out waits for it to go
+and then starts it again: it is never lost. A mode or model picked in that
+moment is kept for the next start. `POST /chats/{id}/stop` on a chat that is
+asleep makes it an ended one; the app does so when its tab is closed.
+
+Two things end with the process, as they do with a restart of the daemon:
+"Always allow … in this chat" is asked about again, and what the agent's own
+shell had set up (its variables; not its files) is gone.
+
+Checked with Claude Code 2.1.352 and an idle time of 4 seconds: the process
+was gone (by its process id), the next message was answered from memory, and
+an agent with a `sleep 25` in the background, one with a `Monitor` and one
+with a `CronCreate` each kept its process; the first slept once its command
+had ended. After a restart of the daemon no `claude` process ran, `GET
+/commands` had its list, and the next message was answered from memory.
+
 ### After a restart
 
 Every chat is written to `<data dir>/agents/chats/<id>.json`: the session, the
@@ -937,31 +995,31 @@ chat was last saved:
 
 | Last saved as | After the restart |
 |---|---|
-| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again on the same conversation, in its `home` if its work moved into another worktree that is still there (Claude Code; the agent is told so with the next thing said to it), else in its `worktree`, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
-| Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item (with the note that it works in its home, if it was started there), and the chat is `working` again |
+| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`), or asleep | **Asleep**, with the status it had. No process is started; the next message starts one (see [Agents that sleep](#agents-that-sleep)). If it could not be started again, it has ended (`running: false`, `resumable: false`), and a message is refused with the reason |
+| Agent alive, in a turn (`working` or `needs`) | The CLI is started again on the same conversation, in its `home` if its work moved into another worktree that is still there (Claude Code; the agent is told so with the next thing said to it), else in its `worktree`, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`), and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item (with the note that it works in its home, if it was started there), and the chat is `working` again |
 | Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started by the restart; `resumable` is worked out anew, and the next message starts it again if it is true (see [Routes](#routes)) |
-| Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
+| Agent alive, in a turn, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
 
 - In every restored chat nothing is left open: unanswered permission requests
   and questions are `cancelled` and `pending` is empty (the process that asked is gone; the
   agent asks again if it still wants to), running tool calls and sub-agents
   are `stopped` (the restart cut them off; they did not fail), and streamed
   text is closed.
-- The CLI is started in the background, one task per chat, so a slow or
-  missing CLI does not hold the daemon up. Until it is up the chat already
-  shows `running: true`; a message sent in that time waits for it. A chat that
-  was in a turn shows `working` from the start.
+- The CLI of a chat that was in a turn is started in the background, one task
+  per chat, so a slow or missing CLI does not hold the daemon up. Until it is
+  up the chat already shows `running: true` and `working`.
 - Interrupting or stopping a chat before its CLI is up again is honoured: the
   turn is not picked up.
 - A chat in which nothing was ever said has no conversation to pick up; its
-  CLI is simply started anew.
+  CLI is simply started anew by the first message.
 - If the CLI itself refuses to resume (Claude Code no longer has the
   conversation, say), it exits and the chat ends the usual way, with the
   CLI's error output in an `error` item.
 - A chat that could not be continued stays ended; the restart does not try
   again. A message can, as long as the chat is `resumable`.
 - A chat's file is written again at the start only if restoring changed the
-  chat (something was left open, or `resumable` is not what was saved).
+  chat (something was left open, or `running`, `asleep` or `resumable` is not
+  what was saved).
 - `seq` goes on from where it was plus 100 000, so every event after a restart
   is newer than anything a client saw before it. A client that kept a
   transcript across the restart sees a skipped `seq` and fetches again.
@@ -995,6 +1053,7 @@ chat was last saved:
       started_at_ms, updated_at_ms,
       seq,             // number of this session's last event (see Events)
       resumable,       // an ended chat that the next message starts again
+      asleep?,         // its idle agent was shut down; it did not end
       questions?,      // PendingQuestion[]: unanswered questions, oldest first
       activity?,       // ChatActivity: thinking or compacting, right now
       context?,        // ContextUsage: how full the context window is
@@ -1049,6 +1108,10 @@ in a menu compare `requested_model`; to show what is running use `model`.
 is normally still alive and takes the next message. `running: false` means the
 process has gone (stopped, crashed, or left by itself); the session stays
 listed until it is deleted.
+
+`asleep` is true for a chat that has no process but did not end; see
+[Agents that sleep](#agents-that-sleep). It is left out otherwise, and a daemon
+from before it never sends it.
 
 `resumable` says whether an ended chat can be continued: it is true when the
 process has gone, the agent had said which conversation it was in (it does
@@ -1267,7 +1330,8 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 
 | kind | payload | Means |
 |---|---|---|
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
+| `settings` | `ChatSettings` | How the daemon looks after chats was changed. Not about one chat: it has no `seq` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -1320,6 +1384,11 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `knownChats()`, `forgetChat(id)` | The list as far as it is known (null: not yet), for code with no watcher of its own; and dropping a chat whose own route answered `not_found`, so the next event does not bring it back |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
 | `CHAT_TOPIC` | `"agent_chat"` |
+
+`housekeeping.ts` beside it has `chatAlive(chat)` (`running` or `asleep`: ask
+this, not `running`, to tell whether a chat ended), `noteTyping(chat)`,
+`fetchChatSettings()` (null on a daemon that has none) and
+`updateChatSettings(patch)`.
 
 ### Providers
 
@@ -1834,8 +1903,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   stays on the daemon. The tab stays an empty chat (it does not take up an
   older chat of the workspace) until it has a chat again: its next message
   starts one, one is opened from the chat history, or `showAgentTab` binds
-  one. Before any chat of the provider has run since the
-  daemon started the list has only the app's commands. A provider without a
+  one. Before any chat of the provider has run on this
+  daemon the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
 - **Fork and rewind** (`fork.ts`, `RewindList.tsx`): both go on in a copy
@@ -1865,7 +1934,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   one updated last first. A row has a status dot, the chat's title, "This
   tab" on the chat the tab shows or "In another tab" on one another agent
   tab shows, what the chat is doing (`chatMark`: "Working", "Needs you" for
-  a request nobody answered, "Ended" once its agent has gone; nothing for a
+  a request nobody answered, "Ended" once its agent has gone (not while it is asleep); nothing for a
   chat that waits for a message, or for a copy nobody has written in yet),
   "Copy" or "Rewound" on a copy of another chat (its tooltip names that
   one), its harness and when it last changed ("3m ago"). The list has a filter field, which has the keyboard: typing
@@ -2380,6 +2449,13 @@ Installed, sign-in unknown, Not installed) and offers:
   Terminal tab and can be finished there.
 - With a daemon on another machine, a note says the sign-in runs there.
 
+### Settings: Chats
+
+`ChatsPanel.tsx`, feature id `chats`: after how long an idle agent is shut
+down (10 minutes, 30 minutes, 1 hour, 4 hours, 1 day, or never). The setting
+is the daemon's: every window and device on that daemon shows the same. See
+[Agents that sleep](#agents-that-sleep).
+
 ## For tests in other crates
 
 `workspace_core::agents::testing` has `FakeSpawner` and `FakeRunner`. Build the
@@ -2418,4 +2494,6 @@ Build the service with
 `crates/core/src/agents/chat/tests.rs` covers the permission round trip,
 interruption, a crash mid-stream and malformed lines this way, and restarts:
 a second service on the same data directory after `chat.flush()` (what a
-crash leaves) or `chat.shutdown()`.
+crash leaves) or `chat.shutdown()`. `chat.put_idle_to_sleep(now_ms)` is what
+the daemon does by itself now and then, with the time given by the test:
+nothing waits for time to pass.

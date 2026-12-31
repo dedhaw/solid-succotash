@@ -28,7 +28,7 @@ use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
 use workspace_protocol::agents::{ChatItem, ChatItemBody, ToolStatus};
 
-use super::{detail_size, Entry, Service, State, NOTE_PREFIX};
+use super::{detail_size, now_ms, Entry, Service, State, NOTE_PREFIX};
 use crate::{Error, Result};
 
 /// Longest command accepted, in bytes.
@@ -206,6 +206,7 @@ impl Service {
             &cwd,
             self.launcher.runner.env(),
         )?;
+        state.active_ms = now_ms();
         let main_worktree = state.session.awaiting_worktree;
         let number = state.push(ChatItemBody::Shell {
             command,
@@ -294,10 +295,11 @@ impl Entry {
 }
 
 impl State {
-    /// True if nothing was ever said in the chat: all it has is commands the
-    /// person ran, so there is no conversation to pick up.
-    pub(super) fn nothing_said(&self) -> bool {
-        only_commands(self.first_item, &self.items)
+    /// True if the person ran a command from this chat.
+    pub(super) fn has_commands(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item.body, ChatItemBody::Shell { .. }))
     }
 
     /// Closes a command the last daemon was running when it went. What it
@@ -381,14 +383,6 @@ impl State {
         // What the agent has yet to be told is on disk with it.
         self.store.mark_now(&self.session.id);
     }
-}
-
-/// True for the items of a chat in which nothing was ever said.
-pub(super) fn only_commands(first_item: u64, items: &[ChatItem]) -> bool {
-    first_item == 1
-        && items
-            .iter()
-            .all(|item| matches!(item.body, ChatItemBody::Shell { .. }))
 }
 
 /// For a copy of a chat that has these `items`: the commands its agent has to
