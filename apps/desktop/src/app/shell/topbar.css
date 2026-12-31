@@ -115,7 +115,7 @@
   margin-right: 0;
 }
 
-/* The Environment button of a split layout: its menu is the tray (tray.css). */
+/* The Environment button: its menu is the tray (tray.css). */
 .tb-env {
   display: flex;
   align-items: center;
