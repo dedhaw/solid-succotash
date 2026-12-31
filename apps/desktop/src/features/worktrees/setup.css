@@ -18,6 +18,11 @@
   left: 0;
 }
 
+/* Clear of the Environment tray where it lies over the stage. */
+.shell[data-tray="shown"] .su-layer {
+  right: 256px;
+}
+
 .shell[data-welcome="shown"] .su-layer {
   display: none;
 }
@@ -34,8 +39,10 @@
   animation: ws-fade var(--med) var(--ease);
 }
 
+/* To the right: what it lies over, a terminal's output above all, starts at the left. */
 .su-line {
   display: flex;
+  align-self: flex-end;
   align-items: center;
   gap: var(--space-2);
   padding: 6px 8px 6px 12px;
@@ -101,7 +108,9 @@
 }
 
 @media (max-width: 760px) {
-  .su-layer {
+  .su-layer,
+  .shell[data-tray="shown"] .su-layer {
+    right: 0;
     left: 0;
     padding: 0 var(--space-2);
   }
