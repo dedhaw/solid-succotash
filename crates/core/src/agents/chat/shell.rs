@@ -15,16 +15,22 @@
 //! leaves in the background (`npm run dev &`) keeps it running, and can be
 //! stopped like it. Stopping ends the whole process group, and so do deleting
 //! the chat and the end of the daemon.
+//!
+//! Starting one can hang for good, in a folder on a network drive that is gone.
+//! So that is done on a thread of its own, without the lock on the chat, which
+//! everybody who reads it needs. The item is there before the start; stopped
+//! during it, the command is over at once and is not started any more.
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncReadExt;
 use tokio::process::Child;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::time::Instant;
 use workspace_protocol::agents::{ChatItem, ChatItemBody, ToolStatus};
 
@@ -127,14 +133,43 @@ pub(super) struct Shell {
     closed: bool,
 }
 
-/// The command that runs now.
+/// The command that runs now, or is being started.
 struct Running {
     /// Number of its item.
     item: u64,
-    group: i32,
+    /// None until it has started.
+    group: Option<i32>,
     stop: Arc<Notify>,
+    /// It is not wanted any more: if it has not started, it does not.
+    cancelled: Arc<AtomicBool>,
     /// Closed once the command is over and its item says so.
     over: watch::Receiver<()>,
+}
+
+impl Running {
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.stop.notify_one();
+    }
+}
+
+/// A command that has started. Dropped, it is killed: the group first, while
+/// its id is still its own.
+struct Started {
+    group: Group,
+    child: Child,
+    output: Output,
+}
+
+#[cfg(unix)]
+type Output = tokio::net::unix::pipe::Receiver;
+#[cfg(not(unix))]
+type Output = tokio::io::Empty;
+
+/// Why a command did not start.
+enum NotStarted {
+    Cancelled,
+    Failed(String),
 }
 
 /// A process group that is killed when this is dropped, so that no command
@@ -175,7 +210,8 @@ fn kill_group(group: i32) {
 
 impl Service {
     /// Runs a shell command for the person, in the chat's workspace. Returns
-    /// its item, which is `running`; the end comes as an event. The agent is
+    /// its item, which is `running`, before the command has started; the end
+    /// comes as an event, also when it could not be started. The agent is
     /// neither waited for nor woken: a chat that has ended stays ended.
     pub fn run_shell(&self, id: &str, command: &str) -> Result<ChatItem> {
         let command = validate_command(command)?;
@@ -195,23 +231,12 @@ impl Service {
             ));
         }
         let cwd = state.session.home.clone();
-        if !Path::new(&cwd).is_dir() {
-            return Err(Error::Invalid(format!(
-                "the chat's worktree \"{cwd}\" is no longer there"
-            )));
-        }
-        let (child, output, group) = spawn(
-            &self.launcher.runner.shell(),
-            &command,
-            &cwd,
-            self.launcher.runner.env(),
-        )?;
         state.active_ms = now_ms();
         state.opened(now_ms());
         let main_worktree = state.session.awaiting_worktree;
         let number = state.push(ChatItemBody::Shell {
-            command,
-            cwd,
+            command: command.clone(),
+            cwd: cwd.clone(),
             main_worktree,
             status: ToolStatus::Running,
             exit_code: None,
@@ -219,11 +244,13 @@ impl Service {
             duration_ms: None,
         });
         let stop = Arc::new(Notify::new());
+        let cancelled = Arc::new(AtomicBool::new(false));
         let (over, watching) = watch::channel(());
         state.shell.running = Some(Running {
             item: number,
-            group,
+            group: None,
             stop: stop.clone(),
+            cancelled: cancelled.clone(),
             over: watching,
         });
         // On disk at once: a restart has to know that it was cut off.
@@ -231,15 +258,15 @@ impl Service {
         let index = state.index_of(number).expect("the item was just added");
         let item = state.items[index].clone();
         drop(state);
-        tokio::spawn(watch_command(
-            entry,
-            number,
-            child,
-            output,
-            Group(Some(group)),
-            stop,
-            over,
-        ));
+        let runner = self.launcher.runner.clone();
+        let starts = start_aside(cancelled, move |cancelled| {
+            if !Path::new(&cwd).is_dir() {
+                let reason = format!("the chat's worktree \"{cwd}\" is no longer there");
+                return Err(NotStarted::Failed(reason));
+            }
+            spawn(&runner.shell(), &command, &cwd, runner.env(), cancelled)
+        });
+        tokio::spawn(run_command(entry, number, starts, stop, over));
         Ok(item)
     }
 
@@ -257,7 +284,7 @@ impl Service {
         }
         if let Some(running) = &state.shell.running {
             if format!("i{}", running.item) == item_id {
-                running.stop.notify_one();
+                running.stop();
             }
         }
         Ok(())
@@ -271,14 +298,12 @@ impl Entry {
         let running = {
             let mut state = self.state.lock().unwrap();
             state.shell.closed = true;
-            state
-                .shell
-                .running
-                .as_ref()
-                .map(|running| (running.stop.clone(), running.over.clone()))
+            state.shell.running.as_ref().map(|running| {
+                running.stop();
+                running.over.clone()
+            })
         };
-        if let Some((stop, mut over)) = running {
-            stop.notify_one();
+        if let Some(mut over) = running {
             // Nothing is ever sent: it ends when the sender is dropped.
             let _ = over.changed().await;
         }
@@ -302,7 +327,10 @@ impl Entry {
         let mut state = self.state.lock().unwrap();
         state.shell.closed = true;
         if let Some(running) = &state.shell.running {
-            kill_group(running.group);
+            running.cancelled.store(true, Ordering::Release);
+            if let Some(group) = running.group {
+                kill_group(group);
+            }
         }
     }
 }
@@ -357,6 +385,26 @@ impl State {
             self.detail_added(index);
             self.publish_item(index);
         }
+    }
+
+    /// Ends a command that never ran. The agent is not told of it.
+    fn shell_not_started(&mut self, number: u64, why: NotStarted) {
+        let Some(index) = self.index_of(number) else {
+            return;
+        };
+        let ChatItemBody::Shell { status, output, .. } = &mut self.items[index].body else {
+            return;
+        };
+        match why {
+            NotStarted::Cancelled => *status = ToolStatus::Stopped,
+            NotStarted::Failed(reason) => {
+                *status = ToolStatus::Failed;
+                *output = Some(reason);
+            }
+        }
+        self.detail_added(index);
+        self.publish_item(index);
+        self.store.mark_now(&self.session.id);
     }
 
     fn shell_over(
@@ -468,17 +516,40 @@ fn validate_command(command: &str) -> Result<String> {
     Ok(command.to_string())
 }
 
-/// Starts `command` in the person's shell. Also returns what it prints and
-/// its process group.
+/// Runs `start` on a thread of its own: it may take for ever, and the end of the
+/// runtime waits for the threads the runtime has for such things. What it
+/// started for nobody is dropped, and so killed.
+fn start_aside(
+    cancelled: Arc<AtomicBool>,
+    start: impl FnOnce(&AtomicBool) -> std::result::Result<Started, NotStarted> + Send + 'static,
+) -> oneshot::Receiver<std::result::Result<Started, NotStarted>> {
+    let (done, starts) = oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let thread = std::thread::Builder::new().name("chat-command".into());
+    let spawned = thread.spawn(move || {
+        // A child process and its pipe belong to the runtime.
+        let _runtime = runtime.enter();
+        let _ = done.send(start(&cancelled));
+    });
+    if let Err(error) = spawned {
+        // `starts` says that nothing will come.
+        tracing::warn!(%error, "no thread to start a chat's command on");
+    }
+    starts
+}
+
+/// Starts `command` in the person's shell, unless it is cancelled by the time
+/// it is its turn.
 #[cfg(unix)]
 fn spawn(
     shell: &Path,
     command: &str,
     cwd: &str,
     env: Vec<(String, String)>,
-) -> Result<(Child, tokio::net::unix::pipe::Receiver, i32)> {
+    cancelled: &AtomicBool,
+) -> std::result::Result<Started, NotStarted> {
     let could_not = |error: std::io::Error| {
-        Error::other(format!("could not start {}: {error}", shell.display()))
+        NotStarted::Failed(format!("could not start {}: {error}", shell.display()))
     };
     let started = crate::process::start("run a command", || {
         let (reader, writer) = std::io::pipe()?; // inside process::start
@@ -504,21 +575,24 @@ fn spawn(
         unsafe {
             process.pre_exec(crate::terminal::signal::new_session);
         }
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(None);
+        }
         // Our copies of the writing end go with `process`, or the output never
         // ends.
         let child = process.spawn()?; // inside process::start
-        Ok((child, reader))
+        Ok(Some((child, reader)))
     });
-    let (child, reader) = started.map_err(could_not)?;
+    let (child, reader) = started.map_err(could_not)?.ok_or(NotStarted::Cancelled)?;
     let group = child.id().and_then(|id| i32::try_from(id).ok());
-    let group = group.ok_or_else(|| Error::other("the command has no process id"))?;
-    match tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into()) {
-        Ok(output) => Ok((child, output, group)),
-        Err(error) => {
-            kill_group(group);
-            Err(could_not(error))
-        }
-    }
+    let no_id = || NotStarted::Failed("the command has no process id".into());
+    let group = Group(Some(group.ok_or_else(no_id)?));
+    let output = Output::from_owned_fd(reader.into()).map_err(could_not)?;
+    Ok(Started {
+        group,
+        child,
+        output,
+    })
 }
 
 #[cfg(not(unix))]
@@ -527,10 +601,50 @@ fn spawn(
     _command: &str,
     _cwd: &str,
     _env: Vec<(String, String)>,
-) -> Result<(Child, tokio::io::Empty, i32)> {
-    Err(Error::Invalid(
+    _cancelled: &AtomicBool,
+) -> std::result::Result<Started, NotStarted> {
+    Err(NotStarted::Failed(
         "shell commands cannot be run from a chat on this system".into(),
     ))
+}
+
+/// Waits for a command to start, unless it is stopped before, and follows it.
+async fn run_command(
+    entry: Arc<Entry>,
+    number: u64,
+    starts: oneshot::Receiver<std::result::Result<Started, NotStarted>>,
+    stop: Arc<Notify>,
+    over: watch::Sender<()>,
+) {
+    let started = tokio::select! {
+        biased;
+        _ = stop.notified() => Err(NotStarted::Cancelled),
+        started = starts => started.unwrap_or_else(|_| {
+            Err(NotStarted::Failed("the command could not be started".into()))
+        }),
+    };
+    let started = {
+        let mut state = entry.state.lock().unwrap();
+        match (started, &mut state.shell.running) {
+            (Ok(started), Some(running)) if !running.cancelled.load(Ordering::Acquire) => {
+                running.group = started.group.0;
+                Ok(started)
+            }
+            // Cancelled just now: it is killed as it is dropped.
+            (Ok(_), _) => Err(NotStarted::Cancelled),
+            (Err(why), _) => Err(why),
+        }
+    };
+    match started {
+        Ok(started) => watch_command(entry, number, started, stop, over).await,
+        Err(why) => {
+            let mut state = entry.state.lock().unwrap();
+            state.shell.running = None;
+            state.shell_not_started(number, why);
+            drop(state);
+            drop(over);
+        }
+    }
 }
 
 /// Follows a command to its end and keeps its item current. `_over` is
@@ -538,12 +652,15 @@ fn spawn(
 async fn watch_command(
     entry: Arc<Entry>,
     number: u64,
-    mut child: Child,
-    mut output: impl AsyncRead + Unpin,
-    mut group: Group,
+    started: Started,
     stop: Arc<Notify>,
     _over: watch::Sender<()>,
 ) {
+    let Started {
+        mut group,
+        mut child,
+        mut output,
+    } = started;
     let started = Instant::now();
     let mut printed = Printed::default();
     let mut chunk = vec![0u8; 8 * 1024];

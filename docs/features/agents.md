@@ -979,8 +979,16 @@ command runs on. The code is
   (`nohup x >log 2>&1 &`) is let go, as when a terminal closes. There is no
   time limit.
 - **One at a time** in a chat: another is `400 invalid` until it is over.
-  `400 invalid` too for an empty command, one over 16 KiB, a folder that is
-  gone, and an ended chat that cannot be continued (nobody could be told).
+  `400 invalid` too for an empty command, one over 16 KiB, and an ended chat
+  that cannot be continued (nobody could be told).
+- **Its start** may take long, or for ever in a folder on a network drive that
+  is gone. The answer and the `running` item do not wait for it, and neither
+  does anybody who reads the chat or writes to it. One that cannot start (its
+  folder is gone, say) ends as `failed`, with the reason as its `output` and no
+  `exit_code`. Stopped before it has started, it is `stopped` at once, the next
+  command may run, and it is not started any more. If the system was already
+  starting it by then, it is killed as soon as it has. The agent is not told of
+  a command that never ran.
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
