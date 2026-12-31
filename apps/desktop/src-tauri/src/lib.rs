@@ -335,6 +335,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_phone_app_may_use_plain_http() {
+        // Without this key iOS blocks http:// to a VPN address, which the UI
+        // can only report as "couldn't reach".
+        let plist = include_str!("../Info.ios.plist");
+        let value = plist
+            .split_once("<key>NSAllowsArbitraryLoadsInWebContent</key>")
+            .map(|(_, rest)| rest.trim_start());
+        assert!(value.is_some_and(|value| value.starts_with("<true/>")));
+    }
+
     #[cfg(desktop)]
     fn temp_dir(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("workspace-{name}-{}", uuid::Uuid::new_v4()))

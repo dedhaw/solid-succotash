@@ -14,6 +14,7 @@ import { Check, GitFork, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { chatsOf, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { ago } from "../attention/store";
+import { AgentLogo } from "./AgentLogo";
 import { providerName, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
 import { copyOf } from "./fork";
@@ -251,6 +252,7 @@ export function ChatHistory({
                   onClick={() => onOpen(chat)}
                 >
                   <span className="ag-history-dot" data-mark={mark ?? "idle"} aria-hidden="true" />
+                  <AgentLogo name={providerName(providers, chat.provider)} />
                   <span className="ag-history-title">{title}</span>
                   {chat.forked_from ? (
                     <span className="ag-history-tag" title={copyOf(chat.forked_from)}>
