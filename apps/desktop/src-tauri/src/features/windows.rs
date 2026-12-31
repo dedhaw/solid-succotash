@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -248,6 +249,27 @@ pub fn next_label<'a>(
 /// Label of the window the app starts with, from `tauri.conf.json`.
 pub const MAIN_LABEL: &str = "main";
 
+/// What a window shows, going by its label: the `kind` and `feature` of its
+/// [`WindowInfo`]. `None` for windows this feature did not open.
+pub fn identify(label: &str) -> Option<(&'static str, Option<String>)> {
+    if parse_main_label(label).is_some() {
+        return Some((MAIN_LABEL, None));
+    }
+    let (kind, feature, _) = parse_label(label)?;
+    Some((kind.as_str(), Some(feature)))
+}
+
+/// Full workspace windows first, then by label so the order is stable.
+pub fn sort_windows(windows: &mut [WindowInfo]) {
+    windows.sort_by(|a, b| (a.kind != MAIN_LABEL, &a.label).cmp(&(b.kind != MAIN_LABEL, &b.label)));
+}
+
+/// Whether `close_all` closes a window: panels and widgets, or `only` one of
+/// the two, but never a full workspace window.
+pub fn closed_by_close_all(label: &str, only: Option<Kind>) -> bool {
+    parse_label(label).is_some_and(|(kind, _, _)| only.is_none_or(|wanted| wanted == kind))
+}
+
 /// How far a new full workspace window sits from the one it was opened from,
 /// in logical pixels: enough to leave the title bar behind it reachable.
 const CASCADE: f64 = 28.0;
@@ -362,6 +384,20 @@ pub struct Geometry {
     pub height: f64,
 }
 
+/// A window's placement in logical pixels, from the physical pixels the system
+/// reports. `None` if it has no area to remember or the scale makes no sense.
+pub fn logical_geometry(position: (i32, i32), size: (u32, u32), scale: f64) -> Option<Geometry> {
+    if size.0 == 0 || size.1 == 0 || scale <= 0.0 {
+        return None;
+    }
+    Some(Geometry {
+        x: f64::from(position.0) / scale,
+        y: f64::from(position.1) / scale,
+        width: f64::from(size.0) / scale,
+        height: f64::from(size.1) / scale,
+    })
+}
+
 /// A monitor's area in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
@@ -405,6 +441,19 @@ pub fn store_saved(path: &Path, saved: &Saved) -> std::io::Result<()> {
     }
     let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
     std::fs::write(path, bytes)
+}
+
+/// Serialises read-modify-write of `windows.json`.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Records where one feature's widget is, keeping what is saved for others.
+pub fn remember_widget(path: &Path, feature: &str, geometry: Geometry) -> std::io::Result<()> {
+    let _guard = SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let mut saved = load_saved(path);
+    saved.widgets.insert(feature.to_string(), geometry);
+    store_saved(path, &saved)
 }
 
 /// Where a new window goes: what the caller asked for, else what was
@@ -473,15 +522,12 @@ fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
 mod native {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
     use super::*;
-
-    /// Serialises read-modify-write of `windows.json`.
-    static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
     fn fail(error: impl std::fmt::Display) -> String {
         format!("windows: {error}")
@@ -518,16 +564,11 @@ mod native {
     }
 
     fn info(label: &str, window: &WebviewWindow) -> Option<WindowInfo> {
-        let (kind, feature) = if parse_main_label(label).is_some() {
-            (MAIN_LABEL.to_string(), None)
-        } else {
-            let (kind, feature, _) = parse_label(label)?;
-            (kind.as_str().to_string(), Some(feature))
-        };
+        let (kind, feature) = identify(label)?;
         Some(WindowInfo {
             label: label.to_string(),
             feature,
-            kind,
+            kind: kind.to_string(),
             title: window.title().unwrap_or_default(),
             focused: window.is_focused().unwrap_or(false),
         })
@@ -539,8 +580,7 @@ mod native {
             .iter()
             .filter_map(|(label, window)| info(label, window))
             .collect();
-        // Full workspace windows first, then by label so the order is stable.
-        windows.sort_by(|a, b| (a.kind != "main", &a.label).cmp(&(b.kind != "main", &b.label)));
+        sort_windows(&mut windows);
         windows
     }
 
@@ -570,10 +610,7 @@ mod native {
     pub fn close_all(app: &AppHandle, only: Option<Kind>) -> Result<usize, String> {
         let mut closed = 0;
         for (label, window) in app.webview_windows() {
-            let Some((kind, _, _)) = parse_label(&label) else {
-                continue;
-            };
-            if only.is_none_or(|wanted| wanted == kind) {
+            if closed_by_close_all(&label, only) {
                 window.close().map_err(fail)?;
                 closed += 1;
             }
@@ -721,21 +758,12 @@ mod native {
         ) else {
             return;
         };
-        if size.width == 0 || size.height == 0 || scale <= 0.0 {
+        let Some(geometry) =
+            logical_geometry((position.x, position.y), (size.width, size.height), scale)
+        else {
             return;
-        }
-        let geometry = Geometry {
-            x: f64::from(position.x) / scale,
-            y: f64::from(position.y) / scale,
-            width: f64::from(size.width) / scale,
-            height: f64::from(size.height) / scale,
         };
-        let _guard = SAVE_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut saved = load_saved(&path);
-        saved.widgets.insert(feature.to_string(), geometry);
-        if let Err(error) = store_saved(&path, &saved) {
+        if let Err(error) = remember_widget(&path, feature, geometry) {
             tracing::warn!(%error, "could not remember widget position");
         }
     }
@@ -1344,5 +1372,182 @@ mod tests {
         assert_eq!(load_saved(&path), Saved::default());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_label_says_what_its_window_shows() {
+        assert_eq!(identify("main"), Some(("main", None)));
+        assert_eq!(identify("main:3"), Some(("main", None)));
+        assert_eq!(
+            identify("panel:terminal:2"),
+            Some(("panel", Some("terminal".into())))
+        );
+        assert_eq!(
+            identify("widget:agents"),
+            Some(("widget", Some("agents".into())))
+        );
+        // A feature called `main` is still a panel, not a workspace window.
+        assert_eq!(identify("panel:main"), Some(("panel", Some("main".into()))));
+        for label in ["", "browser-tab", "main:1", "popup:agents"] {
+            assert_eq!(identify(label), None, "{label}");
+        }
+    }
+
+    #[test]
+    fn workspace_windows_are_listed_first_then_by_label() {
+        let mut windows: Vec<WindowInfo> = [
+            "widget:agents",
+            "panel:terminal",
+            "main:2",
+            "panel:editor",
+            "main",
+        ]
+        .into_iter()
+        .map(|label| {
+            let (kind, feature) = identify(label).unwrap();
+            WindowInfo {
+                label: label.into(),
+                feature,
+                kind: kind.into(),
+                title: String::new(),
+                focused: false,
+            }
+        })
+        .collect();
+        sort_windows(&mut windows);
+        let order: Vec<&str> = windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "main",
+                "main:2",
+                "panel:editor",
+                "panel:terminal",
+                "widget:agents"
+            ]
+        );
+    }
+
+    #[test]
+    fn close_all_spares_workspace_windows_and_the_other_kind() {
+        let open = ["main", "main:2", "panel:main", "panel:editor:2", "widget:a"];
+        let closed = |only| -> Vec<&str> {
+            open.into_iter()
+                .filter(|label| closed_by_close_all(label, only))
+                .collect()
+        };
+        assert_eq!(closed(None), ["panel:main", "panel:editor:2", "widget:a"]);
+        assert_eq!(closed(Some(Kind::Panel)), ["panel:main", "panel:editor:2"]);
+        assert_eq!(closed(Some(Kind::Widget)), ["widget:a"]);
+    }
+
+    #[test]
+    fn close_all_takes_an_optional_kind() {
+        assert_eq!(parse_kind(&Value::Null), Ok(None));
+        assert_eq!(parse_kind(&json!({ "kind": null })), Ok(None));
+        assert_eq!(
+            parse_kind(&json!({ "kind": "widget" })),
+            Ok(Some(Kind::Widget))
+        );
+        // A typo must not fall back to closing everything.
+        for args in [json!({ "kind": "widgets" }), json!({ "kind": 1 })] {
+            assert!(parse_kind(&args).is_err(), "{args}");
+        }
+    }
+
+    #[test]
+    fn placement_is_remembered_in_logical_pixels() {
+        assert_eq!(
+            logical_geometry((-200, 81), (640, 440), 2.0),
+            Some(Geometry {
+                x: -100.0,
+                y: 40.5,
+                width: 320.0,
+                height: 220.0,
+            })
+        );
+        // A window with no area, or a nonsense scale, is not worth remembering.
+        assert_eq!(logical_geometry((0, 0), (0, 440), 2.0), None);
+        assert_eq!(logical_geometry((0, 0), (640, 0), 2.0), None);
+        assert_eq!(logical_geometry((0, 0), (640, 440), 0.0), None);
+        assert_eq!(logical_geometry((0, 0), (640, 440), -1.0), None);
+    }
+
+    #[test]
+    fn a_position_needs_both_coordinates() {
+        let saved = Geometry {
+            x: 50.0,
+            y: 60.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        for args in [
+            json!({ "feature": "agents", "widget": true, "x": 5 }),
+            json!({ "feature": "agents", "widget": true, "y": 5, "x": null }),
+        ] {
+            let request = parse_open(&args).unwrap();
+            let (_, _, position) = placement(&request, Some(&saved), &[SCREEN]);
+            assert_eq!(position, Some((50.0, 60.0)), "{args}");
+            assert_eq!(placement(&request, None, &[SCREEN]).2, None, "{args}");
+        }
+    }
+
+    #[test]
+    fn remembering_widgets_at_once_loses_none() {
+        let dir = std::env::temp_dir().join(format!("workspace-widgets-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("windows.json");
+        let at = |x: u32| Geometry {
+            x: f64::from(x),
+            y: 0.0,
+            width: 320.0,
+            height: 220.0,
+        };
+
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let path = &path;
+                scope.spawn(move || remember_widget(path, &format!("w{n}"), at(n)).unwrap());
+            }
+        });
+        let saved = load_saved(&path);
+        assert_eq!(saved.widgets.len(), 8);
+        assert_eq!(saved.widgets["w5"], at(5));
+
+        // Moving one again replaces its entry only.
+        remember_widget(&path, "w5", at(99)).unwrap();
+        let saved = load_saved(&path);
+        assert_eq!(saved.widgets.len(), 8);
+        assert_eq!(saved.widgets["w5"], at(99));
+        assert_eq!(saved.widgets["w4"], at(4));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_placement_that_cannot_be_saved_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("workspace-widgets-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("not-a-directory");
+        std::fs::write(&file, b"").unwrap();
+
+        assert!(store_saved(&file.join("windows.json"), &Saved::default()).is_err());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_menu_leaves_command_w_to_the_ui() {
+        // The menu is asked before the page, so a key it claims never reaches
+        // the UI, which closes the active tab with Command-W.
+        assert_ne!(CLOSE_WINDOW_SHORTCUT, "CmdOrCtrl+W");
+        // New Window answers the same keys as the UI's `windows.new`.
+        let ui = include_str!("../../../src/features/windows/Background.tsx");
+        let shortcut = NEW_WINDOW_SHORTCUT.replace("CmdOrCtrl", "Mod");
+        let command = ui.split_once("id: \"windows.new\"").unwrap().1;
+        let command = command.split_once("run:").unwrap().0;
+        assert!(
+            command.contains(&format!("shortcut: \"{shortcut}\"")),
+            "{command}"
+        );
     }
 }
