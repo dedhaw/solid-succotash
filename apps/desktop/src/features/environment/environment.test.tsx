@@ -751,7 +751,7 @@ describe("Agents", () => {
     await userEvent.click(allow);
     await waitFor(() => expect(toasts()).toEqual(["the daemon went away"]));
     // It can be tried again.
-    expect(allow).toBeEnabled();
+    await waitFor(() => expect(allow).toBeEnabled());
   });
 
   it("shows the agent's tab on a click", async () => {

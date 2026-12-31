@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../../lib/daemon";
@@ -62,7 +62,7 @@ describe("the Chats settings", () => {
     expect(await shown()).toBe("30 minutes");
     await userEvent.selectOptions(await sleep(), "Never");
     expect(settings.sleep_after_secs).toBe(0);
-    expect(await shown()).toBe("Never");
+    await waitFor(async () => expect(await shown()).toBe("Never"));
   });
 
   it("follows a change made elsewhere, also to a time that is no choice of its own", async () => {
@@ -143,7 +143,7 @@ describe("deleting old chats", () => {
     await question();
     act(() => settleConfirm(true));
     await vi.waitFor(() => expect(settings.delete_unused_days).toBe(90));
-    expect(await deleting()).toHaveValue("90");
+    await waitFor(async () => expect(await deleting()).toHaveValue("90"));
 
     // Off again: nothing to ask.
     await userEvent.selectOptions(await deleting(), "Never");

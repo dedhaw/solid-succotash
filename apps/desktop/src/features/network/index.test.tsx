@@ -229,9 +229,9 @@ describe("Machines panel", () => {
     ]);
 
     const current = screen.getByRole("region", { name: "Connected machine" });
-    expect(current).toHaveTextContent("build-box");
+    await waitFor(() => expect(current).toHaveTextContent("build-box"));
     expect(current).toHaveTextContent(BUILD_BOX);
-    const saved = screen.getByRole("list", { name: "Saved machines" });
+    const saved = await screen.findByRole("list", { name: "Saved machines" });
     expect(within(saved).getByText("Connected")).toBeInTheDocument();
   });
 
@@ -265,7 +265,7 @@ describe("Machines panel", () => {
     expect(loadMachines()).toEqual([
       { name: "Garage server", url: "http://10.9.0.7:7433", token: "wg" },
     ]);
-    expect(within(form).getByLabelText("Address")).toHaveValue("");
+    await waitFor(() => expect(within(form).getByLabelText("Address")).toHaveValue(""));
   });
 
   it("refuses an address that is not Workspace, or that does not answer", async () => {
@@ -353,7 +353,7 @@ describe("Machines panel", () => {
 
       await user.click(await within(current).findByRole("button", { name: "Back to this Mac" }));
       await waitFor(() => expect(getDaemon().url).toBe("http://127.0.0.1:50000"));
-      expect(current).toHaveTextContent("This Mac");
+      await waitFor(() => expect(current).toHaveTextContent("This Mac"));
       expect(localStorage.getItem("workspace.daemon")).toBeNull();
       expect(within(current).queryByRole("button")).not.toBeInTheDocument();
     } finally {
@@ -376,7 +376,7 @@ describe("Machines panel", () => {
     await waitFor(() => expect(getDaemon().url).toBe(LOCAL));
     expect(localStorage.getItem("workspace.daemon")).toBeNull();
     // Nothing was chosen any more, so there is nothing left to undo.
-    expect(within(current).queryByRole("button")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(current).queryByRole("button")).not.toBeInTheDocument());
   });
 
   it("a browser tab on the local daemon is told so, and is not sent Back to this Mac", async () => {

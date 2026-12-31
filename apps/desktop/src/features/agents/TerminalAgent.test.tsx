@@ -86,13 +86,13 @@ describe("a terminal agent's tab with no agent yet", () => {
     const onStarted = vi.fn();
     draw({ onStarted });
     await user.click(start());
-    expect(screen.getByRole("alert")).toHaveTextContent("codex exited at once");
+    expect(await screen.findByRole("alert")).toHaveTextContent("codex exited at once");
     expect(onStarted).not.toHaveBeenCalled();
 
     // A failure with no words of its own.
     api.mockRejectedValueOnce("no");
     await user.click(start());
-    expect(screen.getByRole("alert")).toHaveTextContent("Something went wrong.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong.");
 
     api.mockImplementation(async (_path: string, options?: { method?: string }) =>
       options?.method === "POST" ? started : [started],
@@ -140,7 +140,7 @@ describe("signing in from the tab", () => {
     api.mockRejectedValue(new DaemonError(409, "conflict", "A sign-in is already open"));
     draw();
     await user.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("A sign-in is already open");
+    expect(await screen.findByRole("alert")).toHaveTextContent("A sign-in is already open");
     expect(useShell.getState().activeMain).toBe("editor");
   });
 

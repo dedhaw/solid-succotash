@@ -86,7 +86,7 @@ describe("VoiceInput", () => {
 
     // The microphone is released and the button is ready again.
     expect(stopTrack).toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Dictate" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Dictate" })).toBeEnabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
