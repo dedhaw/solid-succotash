@@ -2,6 +2,16 @@ import type { FeatureModule } from "../types";
 import { AccountsPanel } from "./AccountsPanel";
 import { AgentsPanel } from "./AgentsPanel";
 
+/** The Settings page: the list under the same heading and width as its neighbours. */
+function TerminalAgentsPage() {
+  return (
+    <div className="agents-page">
+      <h2>Terminal agents</h2>
+      <AgentsPanel />
+    </div>
+  );
+}
+
 const features: FeatureModule = [
   {
     id: "agents",
@@ -26,7 +36,7 @@ const features: FeatureModule = [
     title: "Terminal agents",
     area: "settings",
     order: 16,
-    Panel: AgentsPanel,
+    Panel: TerminalAgentsPage,
   },
 ];
 

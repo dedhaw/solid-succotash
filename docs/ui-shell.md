@@ -254,10 +254,9 @@ window. An editor tab with no `ref` (the new-tab menu, `openTab("editor")`)
 shows a path field that opens or creates a file in the selected worktree.
 
 The tab's label is the file name (plus the worktree's name for a file outside
-the selected one). While the file has unsaved changes the label's
-`.ed-tab[data-dirty="true"]` is set, and `editor.css` uses it to draw the
-prototype's dot over the strip's close button (`.st-tab:has(…) .st-tab-x`);
-if the strip's class names change, that rule has to follow. Closing such a
+the selected one). While the file has unsaved changes the tab's view calls
+`setTabDirty(tab.id, true)`, and the strip draws its dot over the close
+button; the editor has no rule of its own for it. Closing such a
 tab asks first (the close guard). Open documents live in `useEditor`
 (`features/editor/store.ts`), keyed `tabId(root, path)`; a file's state
 (saved / edited / conflict) can be read there.

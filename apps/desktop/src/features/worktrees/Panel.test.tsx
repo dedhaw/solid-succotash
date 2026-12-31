@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
@@ -119,8 +120,14 @@ async function run(id: string) {
 }
 
 describe("Worktrees panel", () => {
-  it("is registered as a settings page", () => {
-    expect(feature).toMatchObject({ id: "worktrees", area: "settings", Panel: WorktreesPanel });
+  it("is registered as a settings page", async () => {
+    daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
+    expect(feature).toMatchObject({ id: "worktrees", area: "settings" });
+    // The page is the panel under its heading.
+    const Page = (feature as { Panel: ComponentType }).Panel;
+    render(<Page />);
+    expect(screen.getByRole("heading", { name: "Worktrees", level: 2 })).toBeInTheDocument();
+    expect(await screen.findByRole("list", { name: "Worktrees of app" })).toBeInTheDocument();
   });
 
   it("shows loading, then each repository with its worktrees", async () => {

@@ -702,10 +702,15 @@
   display: none;
 }
 
-/* Excalidraw's own zoom and undo buttons sit where the frame's zoom strip is.
-   It has no option to leave them out, so they are hidden by name; undo and
-   redo stay on the keyboard. If a later version renames this, both show. */
-.dg-canvas .excalidraw .layer-ui__wrapper__footer-left {
+/* Excalidraw's own footer (zoom, undo and redo on the left, the help button
+   on the right) sits where the frame's zoom strip is. It has no option to
+   leave it out, so it is hidden by name; undo and redo stay on the keyboard
+   and Help is in its menu. Hiding only the left part lets the help button
+   slide over into its place. If a later version renames this, it shows. */
+.dg-canvas .excalidraw .layer-ui__wrapper__footer,
+.dg-canvas .excalidraw .layer-ui__wrapper__footer-left,
+.dg-canvas .excalidraw .layer-ui__wrapper__footer-center,
+.dg-canvas .excalidraw .layer-ui__wrapper__footer-right {
   display: none;
 }
 

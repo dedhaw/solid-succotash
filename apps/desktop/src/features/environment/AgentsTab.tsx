@@ -6,7 +6,7 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { toast } from "../../app/overlays";
-import { findTab } from "../../app/workspace/model";
+import { findTab, type Tab } from "../../app/workspace/model";
 import { tabWorkspace, useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
@@ -45,14 +45,26 @@ export function AgentsBadge() {
   );
 }
 
-/** Shows the agent's tab: the one for that session or workspace, else a new one. */
+/**
+ * Shows the agent's tab: the one that has that chat, else the workspace's
+ * agent tab if it has no chat yet, else a new one; either is bound to the
+ * chat (a new agent tab starts empty, so a chat no tab shows is reached
+ * here). A terminal agent has no chat: the workspace's agent tab.
+ */
 function showAgent(workspaceId: string, row: AgentRow): void {
   const state = useWorkspace.getState();
+  const ofWorkspace = (tab: Tab) =>
+    tab.kind === "agent" && tabWorkspace(state, tab)?.id === workspaceId;
+  const chat = row.kind === "chat";
   const hit =
     findTab(state, (tab) => tab.kind === "agent" && tab.ref === row.id) ??
-    findTab(state, (tab) => tab.kind === "agent" && tabWorkspace(state, tab)?.id === workspaceId);
-  if (hit) state.activateTab(hit.pane.id, hit.tab.id);
-  else state.openTab("agent", { ws: workspaceId });
+    findTab(state, (tab) => ofWorkspace(tab) && (!chat || !tab.ref));
+  if (!hit) {
+    state.openTab("agent", { ws: workspaceId, fresh: true, ...(chat ? { ref: row.id } : {}) });
+    return;
+  }
+  if (chat && hit.tab.ref !== row.id) state.updateTab(hit.tab.id, { ref: row.id });
+  state.activateTab(hit.pane.id, hit.tab.id);
 }
 
 const rowKey = (row: AgentRow) => row.key;
