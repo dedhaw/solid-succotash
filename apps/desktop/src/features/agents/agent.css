@@ -1775,11 +1775,6 @@
   opacity: 1;
 }
 
-.ag-history-row[data-active] .ag-history-act,
-.ag-history-row:hover .ag-history-act {
-  opacity: 1;
-}
-
 .ag-history-act:hover {
   background: var(--bg-active);
   color: var(--text);
@@ -1788,6 +1783,12 @@
 .ag-history-act[data-danger]:hover {
   color: var(--danger);
 }
+
+.ag-history-row[data-active] .ag-history-act,
+.ag-history-row:hover .ag-history-act {
+  opacity: 1;
+}
+
 
 /* A narrow pane: the title keeps the room, the harness gives way first. */
 .ag-history-what {

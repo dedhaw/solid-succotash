@@ -42,7 +42,8 @@ export interface ChatHistoryProps {
   onRename: (chat: ChatSession, title: string) => Promise<void>;
   /** Asks first. Resolves once the chat is gone, or stays. */
   onRemove: (chat: ChatSession) => Promise<void>;
-  onClose: () => void;
+  /** `away`: closed by a press somewhere else, which keeps the focus it takes. */
+  onClose: (away: boolean) => void;
 }
 
 export function ChatHistory({
@@ -100,7 +101,7 @@ export function ChatHistory({
   useEffect(() => {
     const away = (event: PointerEvent) => {
       if (asking.current) return;
-      if (!root.current?.contains(event.target as Node | null)) close.current();
+      if (!root.current?.contains(event.target as Node | null)) close.current(true);
     };
     window.addEventListener("pointerdown", away, true);
     return () => window.removeEventListener("pointerdown", away, true);
@@ -163,7 +164,7 @@ export function ChatHistory({
         if (naming) {
           setNaming(null);
           field.current?.focus({ preventScroll: true });
-        } else onClose();
+        } else onClose(false);
       }}
     >
       <input

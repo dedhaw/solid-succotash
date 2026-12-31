@@ -916,10 +916,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const showHistory = (filter = "") =>
     setChatList((open) => ({ filter, count: (open?.count ?? 0) + 1 }));
 
-  /** The history is closed, and typing goes on in the text bar. */
-  const closeHistory = () => {
+  /**
+   * The history is closed, and typing goes on in the text bar; not after a
+   * press somewhere else (`away`), which has the focus where it was made.
+   */
+  const closeHistory = (away = false) => {
     setChatList(null);
-    focusInput();
+    if (!away) focusInput();
   };
 
   /**

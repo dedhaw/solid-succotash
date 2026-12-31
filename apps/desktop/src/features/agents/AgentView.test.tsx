@@ -2969,6 +2969,11 @@ describe("the chat history", () => {
     expect(screen.queryByRole("dialog", { name: "Chat history" })).toBeNull();
     expect(box()).toHaveFocus();
     expect(onlyTab().ref).toBe("c1");
+
+    // A press anywhere else closes it too.
+    await user.type(box(), "/resume{Enter}");
+    await user.click(screen.getByRole("log", { name: "Chat" }));
+    expect(screen.queryByRole("dialog", { name: "Chat history" })).toBeNull();
   });
 
   it("brings the tab that already shows a chat to the front instead of showing it twice", async () => {
