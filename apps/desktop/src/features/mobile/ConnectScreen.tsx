@@ -5,9 +5,20 @@ import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
 import { checkDaemon, hasChosenDaemon } from "./connect";
 import { useDaemonTarget, useEmbeddedDaemon } from "./hooks";
+import { PairScreen } from "./PairScreen";
 
 /** How long "connecting" may last before we stop waiting quietly. */
 const STALL_MS = 1500;
+
+/** What can cover the whole app on a phone. */
+export function ConnectScreen() {
+  return (
+    <>
+      <WhichMachine />
+      <PairScreen />
+    </>
+  );
+}
 
 /**
  * Full-screen "which machine?" prompt. Mounted for the life of the main
@@ -19,7 +30,7 @@ const STALL_MS = 1500;
  * Also shown when the daemon answers but refuses the token this app has (or
  * the lack of one): it counts as online then, and every request would fail.
  */
-export function ConnectScreen() {
+function WhichMachine() {
   const status = useShell((state) => state.daemonStatus);
   const embedded = useEmbeddedDaemon();
   const target = useDaemonTarget();

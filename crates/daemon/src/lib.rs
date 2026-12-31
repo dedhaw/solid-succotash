@@ -3,6 +3,7 @@
 //!
 //! API shape:
 //! - `GET /health`: unauthenticated liveness check.
+//! - `POST /pair/claim`: trades a one-time code for the token (`routes::pair`).
 //! - `GET /api/events`: WebSocket stream of every [`workspace_protocol::Event`].
 //! - `/api/<feature>/...`: one router per feature, in `routes/<feature>.rs`.
 //!
@@ -33,19 +34,20 @@ pub type AppState = Arc<Core>;
 /// is for tests only: not even loopback is safe without a token, because any
 /// web page the user visits can send requests there.
 pub fn app(core: Arc<Core>, token: Option<String>) -> Router {
+    let token = auth::Token::new(token);
+    let pairing = routes::pair::Pairing::new(token.clone());
     let api = routes::router()
+        .merge(routes::pair::router(pairing.clone()))
         // Declared before the auth layer so unknown paths also require the
         // token: an unauthenticated caller cannot probe which routes exist.
         .fallback(not_found)
-        .layer(middleware::from_fn_with_state(
-            auth::Token::new(token),
-            auth::require_token,
-        ))
+        .layer(middleware::from_fn_with_state(token, auth::require_token))
         .with_state(core);
 
     Router::new()
         .route("/health", get(health))
         .nest("/api", api)
+        .merge(routes::pair::public(pairing))
         // Authentication is by bearer token, never by cookie, so allowing any
         // origin does not let a web page act with the user's credentials. This
         // relies on there being a token.

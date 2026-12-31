@@ -81,6 +81,13 @@ and no VPN reminder, since a VPN has no part in reaching loopback. In the
 phone app the unchosen default is only a placeholder, so first run there
 still asks for a machine and the VPN.
 
+**Pairing link** (`PairScreen`). A `workspace://pair` link, from the QR code on
+the computer ([Pair a phone](network.md#pair-a-phone)), opens the app and asks
+"Connect to this machine?" with the address. Nothing is sent before the answer.
+The link reaches the page through `links_cmd`
+(`src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
+once. The scheme is registered in `Info.ios.plist`.
+
 **Checks before saving** (`checkDaemon`). Nothing is stored and the current
 connection is not touched until all pass:
 
@@ -253,8 +260,8 @@ Not verified:
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until
   `secrets_cmd` has a Keystore side.
-- **Entering the token.** Typing a long secret on a phone is unpleasant; a QR
-  code shown by the desktop app would fix that.
+- **Scanning inside the app.** The pairing code is read by the iPhone's own
+  Camera app. The connect screen has no scanner.
 - **Features not designed for touch yet.** Terminal (no Ctrl / Esc / arrow
   keys on the on-screen keyboard), editor, and the browser panel (a native
   child webview on desktop) each need their own small-screen pass.

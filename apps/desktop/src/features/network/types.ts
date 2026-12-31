@@ -59,3 +59,17 @@ export interface SelfInfo {
   port: number;
   addresses: SelfAddress[];
 }
+
+/** Mirror of `crates/protocol/src/pair.rs`. Never log one: `code` is a secret. */
+export interface PairCode {
+  code: string;
+  expires_in_seconds: number;
+}
+
+export interface PairStatus {
+  waiting: boolean;
+}
+
+export interface PairToken {
+  token: string;
+}
