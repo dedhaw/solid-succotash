@@ -22,7 +22,7 @@
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
 #                    The five ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
-#   BDD_REPOS        how many fixture repositories to create (default 80).
+#   BDD_REPOS        how many fixture repositories to create (default 90).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
 #                    `dev`: the Vite dev server, exactly as `make dev-web`.
 #   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
@@ -39,7 +39,7 @@ cd "$ROOT"
 
 UI_PORT="${BDD_UI_PORT:-1520}"
 DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
-REPOS="${BDD_REPOS:-80}"
+REPOS="${BDD_REPOS:-90}"
 ATTEST=(npx --no-install attest)
 
 say() { printf 'bdd: %s\n' "$*" >&2; }
@@ -154,11 +154,13 @@ for tool in tailscale zerotier-cli netbird; do
     >"$WORK/vpn/$tool"
   chmod +x "$WORK/vpn/$tool"
 done
-# The agent that scenarios talk to is a stand-in too.
+# The agents that scenarios talk to are stand-ins too.
 mkdir -p "$WORK/bin"
-printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/claude.mjs" \
-  >"$WORK/bin/claude"
-chmod +x "$WORK/bin/claude"
+for cli in claude codex agy; do
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/$cli.mjs" \
+    >"$WORK/bin/$cli"
+  chmod +x "$WORK/bin/$cli"
+done
 printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
 # A message to a real agent CLI is paid for, and may show an account. The daemon
 # looks for one in Homebrew's folder and the like, whatever its PATH says
