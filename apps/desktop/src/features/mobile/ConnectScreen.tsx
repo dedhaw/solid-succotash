@@ -3,7 +3,7 @@ import { useShell } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
-import { hasChosenDaemon } from "./connect";
+import { checkDaemon, hasChosenDaemon } from "./connect";
 import { useDaemonTarget, useEmbeddedDaemon } from "./hooks";
 
 /** How long "connecting" may last before we stop waiting quietly. */
@@ -15,6 +15,9 @@ const STALL_MS = 1500;
  * or a browser tab) and the one it points at is not answering. A request to a
  * mesh address with the VPN off can hang for a minute, so a connection attempt
  * that is still pending after a moment counts as not answering.
+ *
+ * Also shown when the daemon answers but refuses the token this app has (or
+ * the lack of one): it counts as online then, and every request would fail.
  */
 export function ConnectScreen() {
   const status = useShell((state) => state.daemonStatus);
@@ -22,6 +25,7 @@ export function ConnectScreen() {
   const target = useDaemonTarget();
   const [stalled, setStalled] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [refused, setRefused] = useState(false);
 
   useEffect(() => {
     if (status === "online") setDismissed(false);
@@ -33,8 +37,22 @@ export function ConnectScreen() {
     return () => clearTimeout(timer);
   }, [status]);
 
+  const { url, token } = target;
+  const ask = embedded === null && status === "online";
+  useEffect(() => {
+    setRefused(false);
+    if (!ask) return;
+    let current = true;
+    void checkDaemon(url, token).then((result) => {
+      if (current) setRefused(!result.ok && result.reason === "unauthorized");
+    });
+    return () => {
+      current = false;
+    };
+  }, [ask, url, token]);
+
   const unreachable = status === "offline" || (status === "connecting" && stalled);
-  if (embedded !== null || !unreachable || dismissed) return null;
+  if (embedded !== null || !(unreachable || refused) || dismissed) return null;
 
   const chosen = hasChosenDaemon();
   // The daemon is expected on this very device: the user picked a loopback
@@ -46,13 +64,21 @@ export function ConnectScreen() {
     <div className="connect-screen" role="dialog" aria-modal="true" aria-labelledby="connect-title">
       <div className="connect-card">
         <h1 id="connect-title">
-          {local
-            ? "Can't reach the daemon on this machine"
-            : chosen
-              ? "Can't reach your machine"
-              : "Connect to your machine"}
+          {refused
+            ? "This daemon needs its token"
+            : local
+              ? "Can't reach the daemon on this machine"
+              : chosen
+                ? "Can't reach your machine"
+                : "Connect to your machine"}
         </h1>
-        {local ? (
+        {refused ? (
+          <p>
+            <span className="connect-target">{target.url}</span> is running, but{" "}
+            {token ? "it does not accept the token saved here" : "it only answers with its token"}.
+            It shows the token when it starts, unless it was given one.
+          </p>
+        ) : local ? (
           <p>
             <span className="connect-target">{target.url}</span> isn't answering. Start{" "}
             <code>workspaced</code> on this machine; Workspace keeps trying and reconnects by itself
@@ -69,7 +95,7 @@ export function ConnectScreen() {
             Mac or server.
           </p>
         )}
-        {local ? null : (
+        {local || refused ? null : (
           <p className="connect-vpn">
             Turn on your VPN (Tailscale, ZeroTier, NetBird or similar) on this device first. The
             daemon is only reachable through it.
@@ -77,11 +103,11 @@ export function ConnectScreen() {
         )}
         <ConnectForm
           // Start again from what is saved whenever the target changes.
-          key={target.url}
-          initialAddress={chosen ? target.url : ""}
+          key={`${target.url} ${refused}`}
+          initialAddress={chosen || refused ? target.url : ""}
           initialToken={chosen ? (target.token ?? "") : ""}
-          focusOnMount={!chosen}
-          onCancel={chosen || local ? () => setDismissed(true) : undefined}
+          focusOnMount={!chosen && !refused}
+          onCancel={!refused && (chosen || local) ? () => setDismissed(true) : undefined}
           cancelLabel="Keep waiting"
         />
         <details className="connect-help">

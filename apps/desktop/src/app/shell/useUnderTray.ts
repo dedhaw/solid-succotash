@@ -18,28 +18,31 @@ const GAP = 8;
  */
 export function useUnderTray(target: RefObject<HTMLElement | null>): boolean {
   const tray = useTray();
-  // Dropped down over split panes it is a menu: no view makes room for it.
+  // Dropped down from the top bar it is a menu: no view makes room for it.
   const trayShown = tray.open && tray.place === "over";
   const [under, setUnder] = useState(false);
 
   useEffect(() => {
     const element = target.current;
-    const tray = document.querySelector<HTMLElement>("#tray .env-tray");
-    if (!trayShown || !element || !tray) {
+    const region = document.getElementById("tray");
+    const tray = region?.querySelector<HTMLElement>(".env-tray");
+    if (!trayShown || !element || !region || !tray) {
       setUnder(false);
       return;
     }
     const measure = () => {
-      const trayBox = tray.getBoundingClientRect();
+      // The region's box, not the card's: the card comes in with a transform.
+      const place = region.getBoundingClientRect();
+      const height = tray.offsetHeight;
       const box = element.getBoundingClientRect();
       // No tray on screen (the narrow layout removes it): nothing to clear.
-      if (trayBox.height === 0) {
+      if (height === 0 || place.width === 0) {
         setUnder(false);
         return;
       }
       // Not laid out (a hidden tab): keep the last answer.
       if (box.height === 0) return;
-      setUnder(trayBox.bottom + GAP > box.top && trayBox.left < box.right);
+      setUnder(place.top + height + GAP > box.top && place.left < box.right);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;

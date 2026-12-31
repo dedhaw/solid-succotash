@@ -368,19 +368,19 @@ describe("views", () => {
     expect(workspace().trayMenuOpen).toBe(false);
   });
 
-  it("brings the pane's agent tab to the front where a terminal has no tray", async () => {
+  it("drops the menu down over a terminal, which stays in front", async () => {
     render(<Window />);
     await show(AGENT, TERM);
     expect(await press({ key: "G", code: "KeyG", meta: true, shift: true })).toBe(true);
-    expect(front()?.id).toBe("a1");
+    expect(front()?.id).toBe("t1");
     expect(workspace().trayTab).toBe("changes");
+    expect(workspace().trayMenuOpen).toBe(true);
   });
 
-  it("has no tray to show with no agent or editor tab, or no repository", async () => {
+  it("has no tray to show with no repository", async () => {
     render(<Window />);
     await show(TERM, PAGE);
-    expect(command("shell.tray.files")).toBeUndefined();
-    expect(await press({ key: "E", code: "KeyE", meta: true, shift: true })).toBe(false);
+    expect(command("shell.tray.files")).toBeDefined();
     useWorkspace.setState({ ...onePane([AGENT]), repo: null });
     await settle();
     expect(command("shell.tray.changes")).toBeUndefined();

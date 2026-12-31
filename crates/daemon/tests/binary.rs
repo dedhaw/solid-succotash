@@ -137,11 +137,11 @@ impl Daemon {
         Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
     }
 
-    /// Ctrl+C, then waits for the program to end. True if it ended well.
+    /// Sends `signal`, then waits for the program to end. True if it ended well.
     #[cfg(unix)]
-    fn interrupt(mut self) -> bool {
+    fn stop(mut self, signal: &str) -> bool {
         let sent = Command::new("kill")
-            .args(["-INT", &self.child.id().to_string()])
+            .args([signal, &self.child.id().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
@@ -249,6 +249,57 @@ fn a_port_in_use_and_an_unusable_data_directory_are_reported() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// Any web page can send requests to loopback, so the default there is not "no
+/// token" but one the program makes itself and keeps.
+#[test]
+fn without_a_token_on_loopback_it_makes_one_and_keeps_it() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    // An empty token is no token.
+    let start = |empty: bool| {
+        Daemon::start(home.path(), |command| {
+            command.arg("--data-dir").arg(&data);
+            if empty {
+                command.env("WORKSPACE_TOKEN", "");
+            }
+        })
+    };
+
+    let daemon = start(false);
+    let token = std::fs::read_to_string(data.join("daemon-token")).unwrap();
+    let token = token.trim();
+    assert_eq!(daemon.call("GET", "/api/terminal", "", "").0, 401);
+    assert_eq!(daemon.call("GET", "/api/terminal", token, "").0, 200);
+    let run = json!({
+        "cwd": home.path(), "program": "/bin/sh", "args": ["-c", "touch ran"],
+    });
+    let (status, _) = daemon.call("POST", "/api/terminal", "", &run.to_string());
+    assert_eq!(status, 401);
+    drop(daemon);
+
+    let daemon = start(true);
+    assert_eq!(daemon.call("GET", "/api/terminal", "", "").0, 401);
+    assert_eq!(daemon.call("GET", "/api/terminal", token, "").0, 200);
+    assert!(!home.path().join("ran").exists());
+}
+
+#[test]
+fn the_token_it_makes_is_not_written_to_a_log() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let log = std::fs::File::create(home.path().join("log")).unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.arg("--data-dir").arg(&data);
+        command.stdout(log.try_clone().unwrap());
+        command.stderr(log.try_clone().unwrap());
+    });
+    drop(daemon);
+    let token = std::fs::read_to_string(data.join("daemon-token")).unwrap();
+    let log = std::fs::read_to_string(home.path().join("log")).unwrap();
+    assert!(log.contains("daemon-token"), "{log}");
+    assert!(!log.contains(token.trim()), "{log}");
+}
+
 /// Every directory called `workspace` under `dir`.
 fn data_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -285,10 +336,17 @@ fn it_serves_with_a_token_from_the_environment_and_state_in_the_home_directory()
     assert_eq!(data_dirs(home.path()).len(), 1);
 }
 
-/// Ctrl+C ends the program well, and what was running is remembered.
+/// Ctrl+C and `kill` end the program well, and what was running is remembered.
 #[cfg(unix)]
 #[test]
-fn ctrl_c_stops_it_and_its_terminals_are_there_at_the_next_start() {
+fn ctrl_c_and_kill_stop_it_and_its_terminals_are_there_at_the_next_start() {
+    for signal in ["-INT", "-TERM"] {
+        stops_well_and_remembers(signal);
+    }
+}
+
+#[cfg(unix)]
+fn stops_well_and_remembers(signal: &str) {
     let home = tempfile::tempdir().unwrap();
     let data = home.path().join("data");
     let start = || {
@@ -303,11 +361,11 @@ fn ctrl_c_stops_it_and_its_terminals_are_there_at_the_next_start() {
     });
     let (status, created) = daemon.call("POST", "/api/terminal", TOKEN, &request.to_string());
     assert_eq!(status, 201, "{created}");
-    assert!(daemon.interrupt(), "it ended with an error");
+    assert!(daemon.stop(signal), "{signal}: it ended with an error");
 
     let daemon = start();
     let (_, listed) = daemon.call("GET", "/api/terminal", TOKEN, "");
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
     assert_eq!(listed[0]["id"], created["id"]);
-    assert!(daemon.interrupt(), "it ended with an error");
+    assert!(daemon.stop("-INT"), "it ended with an error");
 }

@@ -205,6 +205,20 @@ describe("watchChat", () => {
     expect(seen.at(-1)).toBeNull();
   });
 
+  it("takes an event of a kind it does not know as seen, not as a gap", async () => {
+    api.mockResolvedValue(transcript({ seq: 2 }));
+    const seen: (ChatTranscript | null)[] = [];
+    chat.watchChat("c1", (next) => seen.push(next));
+    await settle();
+
+    // From a newer daemon.
+    deliver(event("brand_new", { session_id: "c1", seq: 3 }));
+    deliver(itemEvent(4, answer));
+    await settle();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(seen.at(-1)?.items).toContainEqual(answer);
+  });
+
   it("hands a failed fetch to onError", async () => {
     const failure = new Error("not found");
     api.mockRejectedValueOnce(failure);

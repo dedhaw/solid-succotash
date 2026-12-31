@@ -40,6 +40,10 @@ pub struct Provider {
     /// chat. False: it can only run in a terminal (`POST /api/agents/sessions`).
     #[serde(default)]
     pub chat: bool,
+    /// True when a chat message to this provider can carry pictures
+    /// ([`SendChatMessage::images`]). False: name their paths in the text.
+    #[serde(default)]
+    pub images: bool,
 }
 
 /// One model a provider's CLI offers.
@@ -305,7 +309,13 @@ pub struct ChatItem {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatItemBody {
     /// Something the person said.
-    User { text: String },
+    User {
+        /// Empty when the message is pictures alone.
+        text: String,
+        /// The pictures sent with it, in order. Absent when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ChatImage>,
+    },
     /// Text from the agent, or from one of its sub-agents. While `streaming`
     /// is true more text follows in `delta` events.
     Assistant {
@@ -459,6 +469,22 @@ pub enum ChatItemBody {
         answers: BTreeMap<String, Vec<String>>,
         status: QuestionStatus,
     },
+}
+
+/// A picture in a [`ChatItemBody::User`] message: where the daemon keeps its
+/// copy of it, never the picture itself. The file can be gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatImage {
+    /// Absolute path on the daemon's machine. Read it with
+    /// `GET /api/fs/image`; it can be sent again as a [`ChatImageRef`].
+    pub path: String,
+    /// What the file was called.
+    pub name: String,
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub media_type: String,
+    /// In pixels, so that room can be kept for it before it has loaded.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// One question of a [`ChatItemBody::Question`].
@@ -786,7 +812,7 @@ pub struct ChatTranscript {
 }
 
 /// Body of `POST /api/agents/chats`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartChat {
     pub provider: String,
     pub worktree: String,
@@ -808,6 +834,10 @@ pub struct StartChat {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// Pictures of the first message, as in [`SendChatMessage::images`].
+    /// With pictures and no `prompt` they are the first message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImageRef>,
 }
 
 /// Body of `POST /api/agents/chats/{id}/model`.
@@ -859,7 +889,24 @@ pub struct SetChatMode {
 /// Body of `POST /api/agents/chats/{id}/messages`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendChatMessage {
+    /// May be empty when there are `images`.
+    #[serde(default)]
     pub text: String,
+    /// Pictures the agent is to see, in order. At most 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImageRef>,
+}
+
+/// A picture to send, by the file it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatImageRef {
+    /// Absolute path on the daemon's machine: a file it kept
+    /// (`POST /api/fs/drop`, or an earlier [`ChatImage`]), or one in the
+    /// chat's worktree. Any other is refused.
+    pub path: String,
+    /// What to call it. Omit for the file's own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Body of `POST /api/agents/chats/{id}/worktrees`: a worktree that was
@@ -1443,5 +1490,25 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_message_without_pictures_looks_as_it_did_before_there_were_any() {
+        let old = serde_json::json!({ "id": "i1", "at_ms": 1, "type": "user", "text": "Hi" });
+        let item: ChatItem = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(&item.body, ChatItemBody::User { images, .. } if images.is_empty()));
+        assert_eq!(serde_json::to_value(item).unwrap(), old);
+
+        let old = serde_json::json!({ "text": "Hi" });
+        let message: SendChatMessage = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(message).unwrap(), old);
+
+        // What the transcript has can be sent again as it is.
+        let image = serde_json::json!({ "path": "/d/a.png", "name": "shot.png",
+            "media_type": "image/png", "width": 4, "height": 3 });
+        let alone: SendChatMessage =
+            serde_json::from_value(serde_json::json!({ "images": [image] })).unwrap();
+        assert_eq!(alone.text, "");
+        assert_eq!(alone.images[0].name.as_deref(), Some("shot.png"));
     }
 }

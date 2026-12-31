@@ -237,6 +237,20 @@ describe("App shell", () => {
     expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
   });
 
+  it("brings the tab strip out to rename a lone agent, and puts it away again", async () => {
+    windowWidth(true);
+    render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+    await act(async () => runCommand("shell.renameTab"));
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "reviewer{Enter}");
+    expect(useWorkspace.getState().panes[0]?.tabs[0]?.name).toBe("reviewer");
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+  });
+
   it("shows no dot for a daemon that is connected, and says so when it is not", async () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: "Switch repository" });
@@ -331,7 +345,7 @@ describe("App shell", () => {
     expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "open");
   });
 
-  it("opens a second tab: the strip appears, the tool takes the pane and the tray hides", async () => {
+  it("opens a second tab: the strip appears, the tool takes the pane and the tray goes into its button", async () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: /^feat\/login/ });
     await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
@@ -346,6 +360,10 @@ describe("App shell", () => {
     expect(screen.queryByRole("tabpanel", { name: "Agent" })).not.toBeInTheDocument();
     expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
     expect(useShell.getState().activeMain).toBe("terminal");
+    const button = screen.getByRole("button", { name: "Environment" });
+    await userEvent.click(button);
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "menu");
+    await userEvent.click(button);
 
     // The agent's view stayed mounted behind it, and comes back on a click.
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
@@ -353,6 +371,7 @@ describe("App shell", () => {
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
     expect(agentView).toHaveClass("st-on");
     expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "shown");
+    expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Close Terminal tab" }));
     expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);

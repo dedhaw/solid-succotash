@@ -2,18 +2,18 @@
  * The Environment tray's state on screen: where the layout puts it, and
  * whether it is open.
  *
- * Over a single pane a person's choice (the top bar's Environment button, the command) wins;
+ * Over a full agent view a person's choice (the top bar's Environment button, the command) wins;
  * until they make one the tray is open in a window that has room for it and
- * pushed away in one that does not. In a split layout it is a menu under the
- * top bar's Environment button: closed until that button, or the command,
- * drops it down.
+ * pushed away in one that does not. With anything else on the stage it is a
+ * menu under the top bar's Environment button: closed until that button, or
+ * the command, drops it down.
  */
 import { useCallback } from "react";
 import { selectTrayPlace, type TrayPlace, useWorkspace } from "../workspace/store";
 import { useTrayFits } from "./useTrayFits";
 
 export interface TrayState {
-  /** Where the tray goes in this layout; null when the layout has none. */
+  /** Where the tray goes in this layout; null with no repository open. */
   place: TrayPlace | null;
   open: boolean;
   /** Opens it, or pushes it away. */

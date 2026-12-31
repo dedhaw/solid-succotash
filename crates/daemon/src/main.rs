@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,6 +7,7 @@ use anyhow::{bail, Context as _};
 use clap::Parser;
 use tokio::net::TcpListener;
 use workspace_core::Core;
+use workspace_daemon::token_file;
 
 /// The Workspace daemon: owns worktrees, agents and terminals on this machine.
 #[derive(Parser)]
@@ -19,7 +21,8 @@ struct Args {
     #[arg(long, env = "WORKSPACE_PORT", default_value_t = 7433)]
     port: u16,
 
-    /// Token clients must present. Required unless listening on loopback.
+    /// Token clients must present. Required unless listening on loopback,
+    /// where one is made and kept in the data directory if none is given.
     #[arg(long, env = "WORKSPACE_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
@@ -54,16 +57,35 @@ async fn main() -> anyhow::Result<()> {
             .join("workspace"),
     };
     let core = Arc::new(Core::new(&data_dir)?);
+    let (token, made) = match token {
+        Some(token) => (token, false),
+        None => {
+            let token = token_file::load_or_create(&data_dir).with_context(|| {
+                let path = token_file::path(&data_dir);
+                format!("could not read or save the token in {}", path.display())
+            })?;
+            (token, true)
+        }
+    };
 
     let addr = SocketAddr::new(args.host, args.port);
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("could not listen on {addr}"))?;
-    tracing::info!(%addr, data_dir = %data_dir.display(), auth = token.is_some(), "workspaced listening");
+    tracing::info!(%addr, data_dir = %data_dir.display(), "workspaced listening");
+    if made {
+        let path = token_file::path(&data_dir);
+        // Not into a log file: those are kept, copied and shared.
+        if std::io::stderr().is_terminal() {
+            eprintln!("\n  Token: {token}\n  (kept in {})\n", path.display());
+        } else {
+            eprintln!("Clients need the token in {}", path.display());
+        }
+    }
 
     tokio::select! {
-        result = workspace_daemon::serve(core.clone(), listener, token) => result?,
-        _ = tokio::signal::ctrl_c() => {
+        result = workspace_daemon::serve(core.clone(), listener, Some(token)) => result?,
+        () = asked_to_stop() => {
             tracing::info!("shutting down");
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
@@ -71,4 +93,21 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Waits for Ctrl+C, or for the SIGTERM that `kill`, service managers and a
+/// machine shutting down send.
+async fn asked_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

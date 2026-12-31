@@ -270,6 +270,25 @@ describe("Files", () => {
     expect(files.getByText("More files not shown")).toBeInTheDocument();
   });
 
+  it("tries a folder that could not be listed again when it is opened again", async () => {
+    const list = routes["GET /api/fs/tree"] as (call: Call) => object;
+    routes["GET /api/fs/tree"] = (call) => {
+      if (call.query.path === "app") throw new Error("permission denied");
+      return list(call);
+    };
+    render(<EnvTray shown />);
+    const files = page("files");
+    const folder = await files.findByRole("button", { name: "app" });
+    await userEvent.click(folder);
+    await files.findByRole("alert");
+
+    routes["GET /api/fs/tree"] = list;
+    await userEvent.click(folder);
+    await userEvent.click(folder);
+    expect(await files.findByRole("button", { name: "page.tsx" })).toBeInTheDocument();
+    expect(files.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("says so when the workspace is empty", async () => {
     routes["GET /api/fs/tree"] = () => ({ path: "", entries: [], truncated: false });
     render(<EnvTray shown />);

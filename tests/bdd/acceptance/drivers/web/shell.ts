@@ -267,9 +267,9 @@ export async function showTab(ctx: VerbContext, kind: string): Promise<void> {
 /**
  * Opens a file of the selected worktree from the Files tab of the Environment
  * tray and returns a selector for the editor view that shows it. The tray is
- * beside a lone pane whose tab in front is the agent or an editor; with
- * something else in front (a terminal) the agent tab is brought forward
- * first, which is what a person has to do to get the tray back.
+ * beside a lone pane with the agent in front; with something else in front (a
+ * terminal, an editor) the agent tab is brought forward first, which brings
+ * the tray back.
  */
 export async function openFileFromTree(ctx: VerbContext, file: string): Promise<string> {
   const root = await selectedWorktree(ctx);

@@ -43,9 +43,13 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
-    const box = this.classList.contains("env-tray") ? boxes.tray : boxes.bar;
+    // The region is where the tray is; the card may be on its way there.
+    const box = this.id === "tray" ? boxes.tray : boxes.bar;
     return { ...box, height: box.bottom - box.top, width: box.right - box.left } as DOMRect;
   });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+    () => boxes.tray.bottom - boxes.tray.top,
+  );
   resetWorkspace();
   // A lone agent pane with a repository open: the tray is over it.
   useWorkspace.setState({ repo: { id: "r1", name: "app", path: "/code/app" } });

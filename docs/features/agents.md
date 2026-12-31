@@ -60,10 +60,11 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
 | `GET /spawned` | Lists the worktrees agents created that are still there, oldest first | `SpawnedWorktree[]` |
 
-    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat }
+    Provider { id, name, installed, version, auth, can_login, can_logout, builtin, chat, images }
       auth: "signed_in" | "signed_out" | "unknown"
       can_login, can_logout: the provider has a sign-in / sign-out command
       chat: true when the provider can run as a chat (POST /chats)
+      images: true when a chat message to it can carry pictures
 
     ProviderModels { provider, name, chat, default_label, models }
       provider, name, chat: the Provider's id, name and chat
@@ -357,9 +358,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
-| `POST /chats/{id}/messages` | `{ text }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
+| `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
@@ -378,6 +379,24 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   characters or the model is not acceptable (see [Models](#models)). `title`
   defaults to the first line of the prompt, or the provider's name. It returns as soon as the process has started: with a
   prompt the session is already `working`, without one it is `idle`.
+- **Pictures.** `images` is a list of `{ path, name? }`, in the order the
+  agent is to see them; `text` (or `prompt`) may then be empty. A picture is
+  named, not sent: `path` is a file the daemon kept (`POST /api/fs/drop`, or
+  the copy an earlier message shows) or one in the chat's worktree. Links and
+  `..` are followed before that is checked, and any other file is refused, so
+  the route reads nothing else on the machine. What a file is comes from its
+  bytes: PNG, JPEG, GIF or WebP. `400 invalid`, with a message to show as it
+  is, for another type or a damaged file, more than 20 pictures, one over
+  7.5 MB or 8000 pixels on a side (the API's limits: 10 MB in base64, 8000 x
+  8000), 24 MB together, and a provider with `images: false`; `404 not_found`
+  when the file is gone. All or nothing: a message with one bad picture is
+  not sent, and no chat is started for it. A chat that begins with pictures
+  alone is called after the first one.
+- The daemon copies each picture to `<data dir>/agents/images/` and the
+  `user` item holds the path of the copy, never the picture, so a saved chat
+  stays small. A dropped file is removed after a week and a file of the
+  worktree changes; the copy stays until the last chat that shows it is
+  deleted. A picture sent again by the path of its copy is not copied again.
 - `make_worktree: true` is for a chat started in a workspace that has no
   worktree yet (docs/ui-shell.md, "Workspaces without a worktree"):
   `worktree` is the repository's main worktree, and the agent is asked to
@@ -406,7 +425,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   (this one and the request to make a worktree) are saved with the chat until
   they are delivered, so a daemon restart does not lose them; a chat whose
   agent has ended is told when it is continued.
-- `POST /messages` answers `400 invalid` when the text is empty or over
+- `POST /messages` answers `400 invalid` when the text is empty (and there are no `images`) or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
   interrupt it first), and in a chat that has ended and cannot be continued
   (`running: false` and `resumable: false`; the message starts with "this
@@ -739,7 +758,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 
 | type | Fields | Notes |
 |---|---|---|
-| `user` | `text` | A message a person sent |
+| `user` | `text`, `images?` | A message a person sent. `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
 | `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
@@ -975,6 +994,15 @@ running (ended in 0.3 s, status `idle`); an `Explore` sub-agent with its tool
 call; stop (0.4 s). `--permission-prompt-tool` is not listed in `claude
 --help` but is accepted, and is what makes the CLI ask instead of refusing.
 
+Pictures, checked with Claude Code 2.1.352 and Haiku through a daemon: a
+`user` line whose `content` is `{ type: "image", source: { type: "base64",
+media_type, data } }` blocks and then the text. The number drawn in a picture
+was read back when it was sent with the first message, with a later one, on
+its own, and after a daemon restart; after the restart the agent also still
+knew the pictures from before it. The CLI makes a picture over the API's
+limits smaller by itself (a 9000 pixel wide one and a 9 MB one were both
+answered); the daemon's limits are there for a provider that does not.
+
 What a Claude Code chat does and does not do:
 
 - It runs with the user's own Claude Code settings in that worktree:
@@ -1175,6 +1203,9 @@ the model of the running agent (the default is `None`: `POST /mode` or
 `POST /model` then answers `400`). A codec that implements `set_model`
 reports the agent's answer as `Update::ModelChange`. The flag that starts
 the CLI with a model is the provider's `model_flag`, not the adapter's.
+A provider that can see pictures says so with `takes_images` on the adapter
+(`Provider.images` follows from it) and implements `message_with_images` on
+the codec, which gets them checked and in base64.
 Register the adapter under the provider's id in `chat::builtin_adapters()`;
 `Provider.chat` follows from that. The transcript, status, events and process
 handling are shared and need no change.
@@ -1321,7 +1352,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is sent as any queue is, once the tab's chat is known and has loaded.
 - **Another agent tab**: `newAgentTab(paneId?)` (`show.ts`) opens a new tab
   pinned to the selected workspace (`ws`) in the focused pane, which starts as
-  an empty chat. It is the sidebar's Agents `+`, the tab strip's `+` → Agent,
+  an empty chat. It is "New agent" at the top of the Environment tray's Agents
+  tab (on a narrow screen, which has no tray, the sidebar's Agents `+`), the tab strip's `+` → Agent,
   and the command `agents.newTab` ("New agent tab", `Mod+N` and `Ctrl+N`;
   registered in `Background.tsx`, so it works with the sidebar hidden; a
   focused terminal keeps `Ctrl+N`). It is off with no repository open.
@@ -1353,7 +1385,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   workspace has its own stage (docs/ui-shell.md), and the tab's workspace is
   the one whose stage holds it, also while that workspace is not the selected
   one. A tab looks again when another agent tab of its stage lets go of a
-  chat (it closed, or moved on). After `/clear` or a pick of another harness
+  chat (it closed, or moved on). An agent another tab of this window is just
+  starting is held back too (`starting.ts`): the daemon announces a chat
+  before it answers the request that started it, and until that answer nobody
+  can tell the tab's own chat from one started elsewhere. So while a tab waits
+  for the answer, no other tab takes up a chat (or terminal session) that came
+  since, in the same worktree with the same provider. With the answer the tab
+  is bound to its own, and any other can be taken up as usual; so can they all
+  when the start fails. After `/clear` or a pick of another harness
   the tab takes no older chat in that workspace until it is bound again (its
   next chat started, or it was shown one). `showAgentTab` selects the
   workspace it is given first, so the tab is found or opened in that
@@ -1468,7 +1507,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   with Enter. Without a chat there is nothing to rename, and a line says so.
   The title shows on the tab after the harness (`.ag-tab-chat`; `chatTitle`
   leaves out a title that is empty or only repeats the harness's name), in
-  the sidebar's Agents rows, and in the Environment tray's Agents tab. In a
+  the Environment tray's Agents tab (where a name typed for the tab wins), and
+  in the Agents rows of a narrow screen's sidebar. In a
   narrow tab strip the title is the first to give way; pointing at the label
   says harness and title in full.
 - **Retry**: when the last turn of the chat failed, was stopped, or lost
@@ -1709,12 +1749,17 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   other harness picked for it by hand, takes the newest running session of
   the workspace that no other tab shows, whatever harness the tab would
   otherwise have: a workspace whose agent runs in a terminal shows that
-  terminal. A session that ended lets go of its tab. Picking another harness
+  terminal. A session that ended lets go of its tab. In a workspace with no
+  worktree yet the tab shows no terminal agent, and Start is disabled with
+  the reason ("Codex needs a worktree to run in. Name this workspace to make
+  one."): a chat is asked to make its own worktree, a program in a terminal
+  cannot be, and it would work in the main worktree. Naming the workspace
+  makes the worktree, and Start works there. Picking another harness
   on such a tab leaves the agent running and makes the tab an empty one.
 - **A tab opened for one workspace** (`ws`) keeps showing it when another
   workspace is selected. Its label then names its workspace's branch after
-  the harness (`.ag-tab-ws`), in the tab strip and in the sidebar's Agents
-  rows; in its own workspace, and on a tab that follows the selection, there
+  the harness (`.ag-tab-ws`), in the tab strip and in the Agents rows
+  of a narrow screen's sidebar; in its own workspace, and on a tab that follows the selection, there
   is no branch.
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, its model and

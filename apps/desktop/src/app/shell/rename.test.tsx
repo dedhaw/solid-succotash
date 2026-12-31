@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
 import { focusedTab } from "../workspace/model";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
 import { endRename, RenameField, startRename, stopRename, useRenaming } from "./rename";
@@ -13,6 +14,8 @@ const front = () => {
 };
 const type = (draft: string) => useRenaming.setState({ draft });
 const REPO = { id: "r1", name: "app", path: "/code/app" };
+
+afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   stopRename();
@@ -30,13 +33,37 @@ describe("where a tab's name can be typed", () => {
 
   it("is the strip when there is one, else the sidebar, which opens for it", () => {
     useWorkspace.setState({ repo: REPO });
+    store().openTab("term");
+    expect(startRename(front().id)).toBe(true);
+    expect(useRenaming.getState().place).toBe("strip");
+    const pane = store().panes[0];
+    store().closeTab(pane?.id ?? "", pane?.tabs[0]?.id ?? "");
     store().setSidebarOpen(false);
     expect(startRename(front().id)).toBe(true);
     expect(useRenaming.getState().place).toBe("sidebar");
     expect(store().sidebarOpen).toBe(true);
-    store().openTab("term");
+  });
+
+  it("is the strip for a lone agent: the sidebar does not list agents", () => {
+    useWorkspace.setState({ repo: REPO });
+    store().setSidebarOpen(false);
     expect(startRename(front().id)).toBe(true);
     expect(useRenaming.getState().place).toBe("strip");
+    expect(store().sidebarOpen).toBe(false);
+    // The chat naming itself meanwhile does not end it: the strip is out only for the name.
+    type("reviewer");
+    store().updateTab(front().id, { title: "Fix the login" });
+    expect(useRenaming.getState().tabId).toBe(front().id);
+    endRename(true);
+    expect(front().name).toBe("reviewer");
+  });
+
+  it("is the drawer for a lone agent on a narrow screen, which lists agents", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === NARROW_QUERY }));
+    useWorkspace.setState({ repo: REPO });
+    expect(startRename(front().id)).toBe(true);
+    expect(useRenaming.getState().place).toBe("sidebar");
+    useDrawerStore.getState().setOpen(false);
   });
 });
 
