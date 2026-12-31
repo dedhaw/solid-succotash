@@ -32,3 +32,16 @@ ox agent prime
 
 This provides architectural decisions, coding conventions, and session history from your team.
 <!-- ox:prime:pi:end -->
+
+## Architecture Decision Records
+
+Decisions that shape this repo are in [docs/adr/](docs/adr/README.md), with the
+code or test that enforces each one.
+
+- **Read** the index before you change how parts talk to each other, where state
+  is kept, who may call what, or what CI runs. Follow the ADRs that apply.
+- **Write** one, in the same pull request, when you make a decision like that,
+  or one that is hard to undo. The index has the template and the numbering
+  rule.
+- To go against an accepted ADR, write one that supersedes it. Don't work around
+  it.
