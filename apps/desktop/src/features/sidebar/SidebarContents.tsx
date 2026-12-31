@@ -286,7 +286,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
 
   let live = 0;
   return (
-    <ul className="sb-list">
+    <ul className="sb-list sb-ws-list">
       <li className="sb-hl" ref={highlight} aria-hidden="true" />
       {rows.map((row, position) => {
         const workspace = row.item;

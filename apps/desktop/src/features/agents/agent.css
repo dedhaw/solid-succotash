@@ -485,6 +485,12 @@
   padding: 0 8px 24px 24px;
 }
 
+/* The Environment tray has grown down onto the text bar: end to its left
+   (the tray is 248px wide and sits 16px from the window's right edge). */
+.ag-root[data-solo="true"] .ag-foot[data-under-tray] {
+  padding-right: 264px;
+}
+
 /* The sidebar is its pill in the stage's bottom-left corner: start to its right. */
 .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot {
   padding-left: 134px;
