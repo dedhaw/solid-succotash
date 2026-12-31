@@ -212,7 +212,9 @@ export function saveEdit(draft: Draft): Draft {
     queue:
       changed === ""
         ? draft.queue.filter((entry) => entry.id !== editing.id)
-        : draft.queue.map((entry) => (entry.id === editing.id ? { ...entry, text: changed } : entry)),
+        : draft.queue.map((entry) =>
+            entry.id === editing.id ? { ...entry, text: changed } : entry,
+          ),
   };
 }
 

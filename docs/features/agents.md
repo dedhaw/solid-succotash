@@ -433,8 +433,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   one line of at most 120 characters (`400 invalid` when it is empty or
   longer). It works whether the agent is alive or not.
 - The chat view does not send into a turn. A message written while the agent
-  works is **queued** in the view (a list above the text bar, each row
-  removable) and sent when the turn ends, oldest first, one per turn.
+  works is **queued** in the view and sent when the turn ends, oldest first,
+  one per turn. Queued messages sit at the end of the transcript as the
+  person's bubbles, outlined with a dashed line and marked "Queued", each
+  with Send now and Remove. A queued message is **changed in place**: Up at
+  the start of the text bar (or a press on its bubble) puts the newest one in
+  the bar, marked "Editing"; Up on its first line goes to the one before,
+  Down on its last line to the one after, and Down past the newest gives the
+  bar back what was being typed. Enter (or moving on) saves the change,
+  Escape drops it, and saving an emptied message removes it. A message being
+  changed keeps its place and is not sent: when the turn ends the queue waits
+  for the change to be saved (`Draft.editing` in `drafts.ts`).
   Control+Enter (or Command+Enter) puts the message first in the queue and
   interrupts the turn, so it goes as soon as the agent lets go. The queue is
   the view's own, not the daemon's: it is kept with the text being typed, for

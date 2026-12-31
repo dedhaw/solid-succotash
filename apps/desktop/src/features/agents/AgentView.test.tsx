@@ -596,6 +596,23 @@ describe("a running chat", () => {
     expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
   });
 
+  it("does not send a queued message while it is being changed, and sends the change once saved", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    await user.type(box(), "And the tests{Enter}");
+    await user.keyboard("{ArrowUp}");
+    expect(box()).toHaveValue("And the tests");
+
+    ends(9);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(messages()).toHaveLength(0);
+
+    await user.type(box(), " too{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests too" } });
+  });
+
   it("drops a queued message that is removed", async () => {
     const user = userEvent.setup();
     await show();
@@ -2380,7 +2397,7 @@ describe("what the text bar adds for the keyboard", () => {
     expect(field).toHaveValue("Now the tests.!");
   });
 
-  it("puts a queued message back in the text bar on a press, and what was typed first in the queue", async () => {
+  it("edits a queued message in place on a press, and keeps what was typed for after", async () => {
     const user = userEvent.setup();
     bind(idle({ status: "working" }));
     await ready();
@@ -2391,7 +2408,79 @@ describe("what the text bar adds for the keyboard", () => {
     await user.click(screen.getByRole("button", { name: "Edit queued message: Two" }));
     expect(box()).toHaveValue("Two");
     expect(box()).toHaveFocus();
-    expect(queued()).toEqual(["half a thought", "One"]);
+    // It keeps its place, and says it is being changed.
+    expect(queued()).toEqual(["One", "Two"]);
+    expect(screen.getByRole("button", { name: "Edit queued message: Two" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.type(box(), " and three{Enter}");
+    expect(queued()).toEqual(["One", "Two and three"]);
+    expect(box()).toHaveValue("half a thought");
+  });
+
+  it("goes through queued messages with Up and Down, saving with Enter and dropping with Escape", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await user.type(box(), "half");
+    const field = box() as HTMLTextAreaElement;
+
+    // From the start of the text, Up is the newest queued message; then the one before it.
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("Two");
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("One");
+    // The oldest: Up goes no further, and not into the messages sent before.
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("One");
+
+    // A change is saved on moving on; Down past the newest is what was being typed.
+    await user.type(field, "!");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Two");
+    expect(queued()).toEqual(["One!", "Two"]);
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("half");
+
+    // Escape drops a change, and does not stop the turn.
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    await user.type(field, " nope");
+    await user.keyboard("{Escape}");
+    expect(field).toHaveValue("half");
+    expect(queued()).toEqual(["One!", "Two"]);
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+
+    // Emptied and saved, it leaves the queue.
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    await user.clear(field);
+    await user.keyboard("{Enter}");
+    expect(queued()).toEqual(["One!"]);
+    expect(field).toHaveValue("half");
+  });
+
+  it("moves the caret through a queued message of many lines before going on", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Line one{Shift>}{Enter}{/Shift}line two{Enter}");
+    const field = box() as HTMLTextAreaElement;
+
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("Line one\nline two");
+    // The caret is on the last line: Up is the caret's.
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("Line one\nline two");
+    field.setSelectionRange(2, 2);
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("One");
   });
 
   it("sends a queued message now from its row: first in the queue, and the turn is stopped", async () => {

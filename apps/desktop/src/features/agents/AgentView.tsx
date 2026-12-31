@@ -94,20 +94,20 @@ import { inputHistory, menuRoom, showsThinking } from "./composer";
 import {
   draftKey,
   draftOf,
+  dropEdit,
   EMPTY_DRAFT,
   editDraft,
-  dropEdit,
   type QueuedMessage,
   queuedMessage,
   saveEdit,
   useDrafts,
 } from "./drafts";
-import { Queued } from "./Queued";
 import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import type { AnswerQuestion } from "./Question";
+import { Queued } from "./Queued";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
@@ -1615,7 +1615,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
-            tail={
+            after={
               <Queued
                 queue={queue}
                 editing={editingId}
@@ -1631,7 +1631,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 }}
               />
             }
-            tailCount={queue.length}
+            afterCount={queue.length}
           />
         ) : provider ? (
           <TerminalAgent
@@ -1864,8 +1864,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 editing
                   ? "Enter saves the change to the queued message. Escape drops it. Up and Down go to the other queued messages."
                   : turn
-                  ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
-                  : undefined
+                    ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
+                    : undefined
               }
               aria-label="Message"
               aria-autocomplete="list"

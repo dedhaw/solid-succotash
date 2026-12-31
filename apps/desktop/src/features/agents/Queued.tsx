@@ -53,7 +53,9 @@ export function Queued({ queue, editing, turn, onEdit, onSendNow, onRemove }: Qu
               className="ag-queued-text"
               aria-label={`Edit queued message: ${entry.text}`}
               aria-pressed={mine}
-              title={mine ? "Being changed in the text bar" : "Change it in the text bar (or Up there)"}
+              title={
+                mine ? "Being changed in the text bar" : "Change it in the text bar (or Up there)"
+              }
               onClick={() => onEdit(entry)}
             >
               {entry.text}
