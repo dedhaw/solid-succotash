@@ -48,6 +48,10 @@ pub(super) struct Saved {
     pub first_item: u64,
     pub next_item: u64,
     pub items: Vec<ChatItem>,
+    /// What the app still has to tell the agent with its next message: to
+    /// make a worktree for the work, or that the work was given one.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl Saved {
@@ -70,6 +74,7 @@ impl Saved {
             first_item,
             next_item,
             items,
+            note: None,
         }
     }
 }

@@ -430,3 +430,36 @@
 .sb-ws-list .sb-act:focus-visible {
   outline-offset: -2px;
 }
+
+/* A workspace's second line: the subtitle and, after it, the pull request of
+   its branch (features/worktrees/PullBadge.tsx). The subtitle gives way
+   first, and the badge is shorter than the line, so a row keeps its height
+   when the badge arrives. */
+.sb-subline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sb-subline > .sb-sub {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* Three hover actions (reveal, pull request, close) reach further over the
+   name than two. */
+.sb-acts-3:hover .sb-text,
+.sb-acts-3:focus-within .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 36px, #000 56px);
+  mask-image: linear-gradient(to left, transparent 36px, #000 56px);
+}
+
+/* Without a shortcut hint (the tenth workspace onward) the name ends 26px
+   from the row's edge, not past the hint, and the three actions (3 x 24px,
+   2px apart, 6px in) reach 82px: 56px over the name. */
+.sb-acts-3:hover .sb-row:not(:has(.sb-hint)) .sb-text,
+.sb-acts-3:focus-within .sb-row:not(:has(.sb-hint)) .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 58px, #000 78px);
+  mask-image: linear-gradient(to left, transparent 58px, #000 78px);
+}

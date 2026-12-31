@@ -133,8 +133,19 @@ interface Listed {
 }
 
 /**
- * What the sidebar lists under Workspaces. A row is a button whose `title` is
- * the worktree's path and whose first line is its branch.
+ * The Workspaces row of the worktree at `path`. The row's `title` starts with
+ * the path; more lines may follow ("Opened by …", its pull request).
+ */
+function workspaceRow(path: string): string {
+  const quoted = q(path);
+  // `\a ` is a line feed in a CSS string.
+  return `${WORKSPACES} button:is([title=${quoted}], [title^=${quoted.slice(0, -1)}\\a "])`;
+}
+
+/**
+ * What the sidebar lists under Workspaces. A row is a button whose `title`
+ * has the worktree's path as its first line (then "Opened by …" and its pull
+ * request, when there are any) and whose first line is its branch.
  */
 export async function workspaces(
   ctx: VerbContext,
@@ -147,7 +158,7 @@ export async function workspaces(
     const reachable = (row) => !row.closest('[inert], [aria-hidden="true"]');
     const rows = Array.from(list.querySelectorAll("li > button")).filter(reachable).map((row) => ({
       branch: (row.querySelector(".sb-branch")?.textContent ?? "").trim(),
-      path: row.getAttribute("title") ?? "",
+      path: (row.getAttribute("title") ?? "").split("\\n")[0],
       selected: row.getAttribute("aria-current") === "true",
     }));
     return {
@@ -187,7 +198,7 @@ export async function selectWorktree(
       `The sidebar does not list a ${branch} worktree of ${repo}; it lists: ${listed.branches.join(", ") || "nothing"}.`,
     );
   }
-  const row = `${WORKSPACES} button[title=${q(listed.path)}]`;
+  const row = workspaceRow(listed.path);
   if (listed.selected !== listed.path) {
     await click(ctx, row, `Select the ${branch} worktree of ${repo}`);
   }

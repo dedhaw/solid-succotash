@@ -39,8 +39,8 @@ use workspace_protocol::agents::{
 
 use super::models::validate_model;
 use super::{
-    find_definition, locate_installed, now_ms, takes_model, validate_title, validate_worktree,
-    CommandRunner, ProviderDef,
+    find_definition, locate_installed, now_ms, real_if_there, same_place, takes_model,
+    validate_title, validate_worktree, CommandRunner, ProviderDef,
 };
 use crate::{Context, Error, EventBus, Result};
 use store::{Saved, Store};
@@ -142,7 +142,14 @@ pub enum Update {
     },
     /// The agent started something that creates a git worktree: a shell
     /// command with `git worktree add`, or the harness's own worktree tool.
-    MakesWorktree,
+    /// Comes before the `Tool` or `Subagent` of the same call.
+    MakesWorktree {
+        /// Key of the call, as in `Tool`, `Subagent` and `ToolEnd`.
+        key: String,
+        /// The text in which the new worktree's name is to be found, if the
+        /// call says it: the command, or the name given to the tool.
+        names: Option<String>,
+    },
     /// A tool call or a sub-agent ended.
     ToolEnd {
         key: String,
@@ -506,10 +513,40 @@ pub(super) struct RunningChat {
     pub id: String,
     pub provider: String,
     pub worktree: String,
-    /// One of its recent tool calls names the worktree asked about.
-    pub named: bool,
-    /// It started something that creates a worktree a moment ago.
-    pub made: bool,
+    /// It is in the middle of a turn.
+    pub working: bool,
+    /// What says it made the worktree asked about, if anything does.
+    pub evidence: Option<WorktreeEvidence>,
+}
+
+/// What says a chat made a new worktree, strongest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum WorktreeEvidence {
+    /// A call of its that creates worktrees names this one, and no worktree
+    /// has been put down to that call yet.
+    Named,
+    /// The same, but the call already has a worktree to its name.
+    NamedEarlier,
+    /// It started something that creates worktrees, without naming this one,
+    /// and no worktree has been put down to that call yet.
+    Made,
+}
+
+/// A call the agent made that creates a git worktree: the evidence that a
+/// worktree which appears is the chat's. Kept in memory only.
+struct WorktreeCall {
+    /// Key of the tool call or sub-agent.
+    key: String,
+    /// Where the worktree's name is to be found, if the call says it.
+    names: Option<String>,
+    /// Still under way: waiting for permission, or running. Then it counts
+    /// however long ago it began.
+    running: bool,
+    /// When it began, or ended once it has.
+    at_ms: u64,
+    /// A worktree has been put down to this call: it stands for no other,
+    /// unless it names that one too.
+    used: bool,
 }
 
 struct Entry {
@@ -541,8 +578,8 @@ struct State {
     /// The model last asked for that the agent did not refuse: what
     /// `requested_model` goes back to when it refuses another.
     settled_model: Option<String>,
-    /// When the agent last started something that creates a worktree.
-    worktree_call_at_ms: Option<u64>,
+    /// The agent's latest calls that create worktrees, oldest first.
+    worktree_calls: Vec<WorktreeCall>,
     /// Something the app has to tell the agent: it goes with the next user
     /// message, after the user's own words, and is not in the transcript.
     note: Option<String>,
@@ -752,6 +789,8 @@ impl Service {
                     id,
                     provider: provider.id,
                     worktree: worktree.clone(),
+                    home: worktree.clone(),
+                    awaiting_worktree: request.make_worktree,
                     title,
                     status: ChatStatus::Idle,
                     running: true,
@@ -777,7 +816,7 @@ impl Service {
                 commands: self.commands.clone(),
                 provider_session: None,
                 settled_model: model,
-                worktree_call_at_ms: None,
+                worktree_calls: Vec::new(),
                 note: request.make_worktree.then(make_worktree_note),
                 quiet: false,
                 stdin: Some(lines),
@@ -873,22 +912,32 @@ impl Service {
         })
     }
 
-    /// The worktree at `path` was created for this chat's work by someone
-    /// else (the app, when the user names a workspace that had no worktree
-    /// yet). The chat lists it among its worktrees from now on, and an agent
-    /// that is alive is told, with its next message, to work there.
-    pub async fn adopt(&self, id: &str, path: &str) -> Result<ChatSession> {
+    /// The worktree at `path` (as the file system names it) was created for
+    /// this chat's work by someone else. The chat lists it among its
+    /// worktrees from now on, and an agent that is alive is told, with its
+    /// next message, to work there. Also says whether anything changed: the
+    /// worktree the chat started in, or one it already has, changes nothing.
+    /// [`crate::agents::Service::adopt_worktree`] is the way in: it sees the
+    /// other agents too.
+    pub(super) fn adopt(&self, id: &str, path: &str) -> Result<(ChatSession, bool)> {
         let entry = self.entry(id)?;
-        let path = validate_worktree(path).await?;
+        let real = Path::new(path);
         let mut state = entry.state.lock().unwrap();
-        if state.session.worktree != path && !state.session.spawned.contains(&path) {
-            state.session.spawned.push(path.clone());
-            if state.session.running {
-                state.note = Some(adopted_note(&path, &state.session.worktree));
-            }
+        let has = same_place(&state.session.worktree, real)
+            || state
+                .session
+                .spawned
+                .iter()
+                .any(|made| same_place(made, real));
+        if !has {
+            state.gain(path);
+            // A chat that has ended is told if it is continued.
+            state.note = Some(adopted_note(path, &state.session.worktree));
             state.publish_session();
+            // The note is on disk with it.
+            state.store.mark_now(&state.session.id);
         }
-        Ok(state.session.clone())
+        Ok((state.session.clone(), !has))
     }
 
     /// Asks the agent to stop the current turn. The process stays alive. Does
@@ -1069,8 +1118,7 @@ impl Chats {
     }
 
     /// Every chat whose agent is alive, with what says it made the worktree
-    /// at `path` on `branch`: a tool call that names it, or one that creates
-    /// worktrees.
+    /// at `path` on `branch`: a call of its that creates worktrees.
     pub(super) fn running(&self, path: &str, branch: Option<&str>) -> Vec<RunningChat> {
         let now = now_ms();
         self.entries()
@@ -1081,10 +1129,9 @@ impl Chats {
                     id: state.session.id.clone(),
                     provider: state.session.provider.clone(),
                     worktree: state.session.worktree.clone(),
-                    named: recently_named(&state.items, now, path, branch),
-                    made: state
-                        .worktree_call_at_ms
-                        .is_some_and(|at| now.saturating_sub(at) <= WORKTREE_CALL_WINDOW_MS),
+                    working: state.turn_active,
+                    evidence: worktree_evidence(&state.worktree_calls, now, path, branch)
+                        .map(|(evidence, _)| evidence),
                 })
             })
             .collect()
@@ -1098,24 +1145,112 @@ impl Chats {
         })
     }
 
-    /// Records that chat `id` created the worktree at `path` and announces
-    /// the changed session.
-    pub(super) fn add_spawned(&self, id: &str, path: &str) {
+    /// True if a chat other than `id` has the directory `real` among its
+    /// worktrees.
+    pub(super) fn another_has_spawned(&self, id: &str, real: &Path) -> bool {
+        self.entries().iter().any(|entry| {
+            let state = entry.state.lock().unwrap();
+            entry.id != id
+                && state
+                    .session
+                    .spawned
+                    .iter()
+                    .any(|made| same_place(made, real))
+        })
+    }
+
+    /// Records that chat `id` created the worktree at `path` on `branch` and
+    /// announces the changed session. The call that made it is used up: it
+    /// says nothing about the next worktree, unless it names that one too.
+    pub(super) fn add_spawned(&self, id: &str, path: &str, branch: Option<&str>) {
         if let Some(entry) = self.entries().iter().find(|entry| entry.id == id) {
             let mut state = entry.state.lock().unwrap();
-            state.session.spawned.push(path.to_string());
+            let now = now_ms();
+            if let Some((_, call)) = worktree_evidence(&state.worktree_calls, now, path, branch) {
+                state.worktree_calls[call].used = true;
+            }
+            state.worktree_calls.retain(|call| {
+                let spent = call.used && call.names.is_none();
+                !spent && (call.running || now.saturating_sub(call.at_ms) <= SPAWN_WINDOW_MS)
+            });
+            state.gain(path);
             state.publish_session();
         }
     }
 
-    /// The worktree at `path` is gone: no chat lists it any more.
-    pub(super) fn remove_spawned(&self, path: &str) {
+    /// `listed` is every worktree of the repository whose main worktree is
+    /// `repo`. The chats of that repository (the worktree they started in,
+    /// their home or one they created is listed) drop the worktrees that
+    /// are not listed, and one whose home is not is at home where it
+    /// started, or in `repo`. Returns the paths that were dropped.
+    pub(super) fn keep_listed(&self, listed: &[PathBuf], repo: &str) -> Vec<String> {
+        let is_listed = |path: &str| listed.iter().any(|worktree| same_place(path, worktree));
+        let mut dropped = Vec::new();
         for entry in self.entries() {
             let mut state = entry.state.lock().unwrap();
-            if state.session.spawned.iter().any(|spawned| spawned == path) {
-                state.session.spawned.retain(|spawned| spawned != path);
-                state.publish_session();
+            let session = &mut state.session;
+            let of_this_repository = is_listed(&session.worktree)
+                || is_listed(&session.home)
+                || session.spawned.iter().any(|made| is_listed(made));
+            if !of_this_repository {
+                continue;
             }
+            let (kept, gone): (Vec<String>, Vec<String>) = std::mem::take(&mut session.spawned)
+                .into_iter()
+                .partition(|made| is_listed(made));
+            session.spawned = kept;
+            dropped.extend(gone);
+            if !is_listed(&session.home) {
+                session.home = match is_listed(&session.worktree) {
+                    true => session.worktree.clone(),
+                    false => repo.to_string(),
+                };
+            }
+            state.publish_session();
+        }
+        dropped
+    }
+
+    /// No chat lists a worktree that is no longer on disk.
+    pub(super) fn drop_missing(&self) {
+        for entry in self.entries() {
+            let mut state = entry.state.lock().unwrap();
+            state
+                .session
+                .spawned
+                .retain(|made| Path::new(made).is_dir());
+            state.publish_session();
+        }
+    }
+
+    /// Where every chat is: the worktree it started in and its home.
+    pub(super) fn homes(&self) -> Vec<String> {
+        self.entries()
+            .iter()
+            .flat_map(|entry| {
+                let state = entry.state.lock().unwrap();
+                [state.session.worktree.clone(), state.session.home.clone()]
+            })
+            .collect()
+    }
+
+    /// The worktree `real` is gone: no chat lists it any more. A chat whose
+    /// home it was belongs where it started again; if that is what went, in
+    /// `repo`, the repository's main worktree.
+    pub(super) fn remove_spawned(&self, real: &Path, repo: Option<&str>) {
+        for entry in self.entries() {
+            let mut state = entry.state.lock().unwrap();
+            let session = &mut state.session;
+            session.spawned.retain(|made| !same_place(made, real));
+            if same_place(&session.home, real) {
+                let started_in = (!same_place(&session.worktree, real)
+                    && Path::new(&session.worktree).is_dir())
+                .then(|| session.worktree.clone());
+                if let Some(home) = started_in.or_else(|| repo.map(str::to_string)) {
+                    session.home = home;
+                }
+            }
+            state.publish_session();
         }
     }
 }
@@ -1145,33 +1280,55 @@ fn adopted_note(path: &str, from: &str) -> String {
     )
 }
 
-/// How far back a tool call still counts as what created a new worktree.
+/// How long after it ended a call that creates worktrees still counts as
+/// what created a new worktree it names.
 const SPAWN_WINDOW_MS: u64 = 5 * 60 * 1000;
-/// How far back a tool call that creates worktrees, without naming this one,
-/// still counts. Short: the worktree appears as the call runs.
+/// The same for a call that does not name the worktree. Short: the worktree
+/// appears as the call runs.
 const WORKTREE_CALL_WINDOW_MS: u64 = 60 * 1000;
-/// How many of the latest transcript items are looked at for it.
-const SPAWN_WINDOW_ITEMS: usize = 200;
+/// How many such calls are remembered at most.
+const MAX_WORKTREE_CALLS: usize = 64;
 
-/// True if a tool call started within [`SPAWN_WINDOW_MS`] before `now_ms`
-/// names the worktree at `path`, by its path, its directory name or `branch`.
-fn recently_named(items: &[ChatItem], now_ms: u64, path: &str, branch: Option<&str>) -> bool {
+/// What `calls` say about the chat having made the worktree at `path` on
+/// `branch`, and the index of the call that says it: the strongest evidence,
+/// from the oldest call that gives it. A call counts while it is under way
+/// (it may wait a long time for permission) and for a while after it ended.
+fn worktree_evidence(
+    calls: &[WorktreeCall],
+    now_ms: u64,
+    path: &str,
+    branch: Option<&str>,
+) -> Option<(WorktreeEvidence, usize)> {
+    let mut best: Option<(WorktreeEvidence, usize)> = None;
+    for (index, call) in calls.iter().enumerate() {
+        let within = |window: u64| call.running || now_ms.saturating_sub(call.at_ms) <= window;
+        let named = within(SPAWN_WINDOW_MS)
+            && call
+                .names
+                .as_deref()
+                .is_some_and(|text| names_worktree(text, path, branch));
+        let evidence = match (named, call.used) {
+            (true, false) => WorktreeEvidence::Named,
+            (true, true) => WorktreeEvidence::NamedEarlier,
+            (false, false) if within(WORKTREE_CALL_WINDOW_MS) => WorktreeEvidence::Made,
+            _ => continue,
+        };
+        if best.is_none_or(|(strongest, _)| evidence < strongest) {
+            best = Some((evidence, index));
+        }
+    }
+    best
+}
+
+/// True if `text` names the worktree at `path`, by its path, its directory
+/// name or `branch`.
+fn names_worktree(text: &str, path: &str, branch: Option<&str>) -> bool {
     let path = path.trim_end_matches('/');
     let directory = path.rsplit('/').next().unwrap_or(path);
-    let names = [Some(path), Some(directory), branch];
-    items
+    [Some(path), Some(directory), branch]
         .iter()
-        .rev()
-        .take(SPAWN_WINDOW_ITEMS)
-        .filter(|item| now_ms.saturating_sub(item.at_ms) <= SPAWN_WINDOW_MS)
-        .filter_map(|item| match &item.body {
-            ChatItemBody::Tool {
-                target: Some(target),
-                ..
-            } => Some(target.as_str()),
-            _ => None,
-        })
-        .any(|target| names.iter().flatten().any(|name| mentions(target, name)))
+        .flatten()
+        .any(|name| mentions(text, name))
 }
 
 /// True if `text` holds `name` as a whole word: `fix` is in `add ../fix -b x`
@@ -1305,7 +1462,36 @@ impl State {
             self.items.clone(),
         );
         saved.resume_refused = self.resume_refused;
+        saved.note = self.note.clone();
         saved
+    }
+
+    /// The chat has the worktree at `path` from now on: it made it, or was
+    /// handed it. The first one is the home of a chat that was started in a
+    /// workspace without a worktree.
+    fn gain(&mut self, path: &str) {
+        self.session.spawned.push(path.to_string());
+        if self.session.awaiting_worktree {
+            self.session.awaiting_worktree = false;
+            self.session.home = path.to_string();
+        }
+    }
+
+    /// The calls that create worktrees have ended, except sub-agents that
+    /// may go on (unless `subagents_too`).
+    fn end_worktree_calls(&mut self, subagents_too: bool) {
+        let now = now_ms();
+        for index in 0..self.worktree_calls.len() {
+            let call = &self.worktree_calls[index];
+            let subagent = self
+                .index_of_key(&call.key)
+                .is_some_and(|item| matches!(self.items[item].body, ChatItemBody::Subagent { .. }));
+            if call.running && (subagents_too || !subagent) {
+                let call = &mut self.worktree_calls[index];
+                call.running = false;
+                call.at_ms = now;
+            }
+        }
     }
 
     fn write(&mut self, line: String) {
@@ -1548,7 +1734,20 @@ impl State {
                     subagent,
                 });
             }
-            Update::MakesWorktree => self.worktree_call_at_ms = Some(now_ms()),
+            Update::MakesWorktree { key, names } => {
+                if self.worktree_calls.iter().all(|call| call.key != key) {
+                    if self.worktree_calls.len() >= MAX_WORKTREE_CALLS {
+                        self.worktree_calls.remove(0);
+                    }
+                    self.worktree_calls.push(WorktreeCall {
+                        key,
+                        names,
+                        running: true,
+                        at_ms: now_ms(),
+                        used: false,
+                    });
+                }
+            }
             Update::ToolEnd {
                 key,
                 status,
@@ -1564,6 +1763,14 @@ impl State {
                     ToolStatus::Failed if self.interrupting || self.stopping => ToolStatus::Stopped,
                     other => other,
                 };
+                if let Some(call) = self
+                    .worktree_calls
+                    .iter_mut()
+                    .find(|call| call.key == key && call.running)
+                {
+                    call.running = false;
+                    call.at_ms = now_ms();
+                }
                 if let Some(index) = self.index_of_key(&key) {
                     if let ChatItemBody::Tool {
                         output: printed,
@@ -1768,6 +1975,7 @@ impl State {
     /// when `subagents_too`. Without it a sub-agent that still runs (in the
     /// background) is left alone, and so are its own calls and text.
     fn settle(&mut self, outcome: ToolStatus, subagents_too: bool) {
+        self.end_worktree_calls(subagents_too);
         for request_id in self
             .session
             .pending
@@ -1918,6 +2126,10 @@ fn restore(
     commands: &Arc<CommandLists>,
     launcher: &Launcher,
 ) -> (Arc<Entry>, Option<Resume>) {
+    let mut saved = saved;
+    let as_saved = saved.session.clone();
+    tidy_session(&mut saved.session);
+    let tidied = saved.session != as_saved;
     let alive = saved.session.running;
     let mid_turn = alive
         && matches!(
@@ -1951,8 +2163,9 @@ fn restore(
         commands: commands.clone(),
         provider_session: saved.provider_session,
         settled_model,
-        worktree_call_at_ms: None,
-        note: None,
+        worktree_calls: Vec::new(),
+        // Also for a chat that has ended: it is told when it is continued.
+        note: saved.note,
         quiet: true,
         // Messages sent before the agent is up again wait here.
         stdin: alive.then_some(lines),
@@ -1991,7 +2204,7 @@ fn restore(
     state.quiet = false;
     // Closing what was left open has marked the chat as changed already. A
     // chat that is as it was saved is not written again.
-    if (state.session.status, state.session.resumable) != was {
+    if (state.session.status, state.session.resumable) != was || tidied {
         store.mark(&id);
     }
     let entry = Arc::new(Entry {
@@ -2006,6 +2219,24 @@ fn restore(
         asked,
     });
     (entry, resume)
+}
+
+/// Brings a saved session up to date with the disk: paths in the form git
+/// lists them, a `home` for a chat saved before there was one, no created
+/// worktree that is gone (one removed while the daemon was not running is
+/// never announced as removed), and a home that is still there.
+fn tidy_session(session: &mut ChatSession) {
+    session.worktree = real_if_there(&session.worktree);
+    session.spawned.retain(|made| Path::new(made).is_dir());
+    session.home = match session.home.as_str() {
+        "" => session.worktree.clone(),
+        home => real_if_there(home),
+    };
+    // Back where it started, if that is still there. If neither is, the
+    // repository is not known here: it stays as it is.
+    if !Path::new(&session.home).is_dir() && Path::new(&session.worktree).is_dir() {
+        session.home = session.worktree.clone();
+    }
 }
 
 /// Starts the agent of a restored chat again, in the same worktree and on the

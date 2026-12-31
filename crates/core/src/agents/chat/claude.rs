@@ -314,6 +314,7 @@ impl ClaudeCodec {
             "Grep" | "Glob" => (ToolKind::Search, text("pattern")),
             "WebSearch" => (ToolKind::Search, text("query")),
             "WebFetch" => (ToolKind::Fetch, text("url")),
+            "EnterWorktree" => (ToolKind::Other, text("name")),
             _ => (ToolKind::Other, None),
         };
         // Only a command says what it is for; a file call's path already does.
@@ -560,8 +561,11 @@ impl ClaudeCodec {
                         continue;
                     };
                     let input = &block["input"];
-                    if makes_worktree(name, input) {
-                        updates.push(Update::MakesWorktree);
+                    if let Some(names) = makes_worktree(name, input) {
+                        updates.push(Update::MakesWorktree {
+                            key: id.to_string(),
+                            names,
+                        });
                     }
                     if name == "Agent" || name == "Task" {
                         self.subagents.insert(id.to_string());
@@ -1000,15 +1004,20 @@ impl ChatCodec for ClaudeCodec {
     }
 }
 
-/// True for a tool call that creates a git worktree: Claude Code's own
-/// worktree tool, a sub-agent given a worktree of its own, or a shell command
-/// that runs `git worktree add`.
-fn makes_worktree(tool: &str, input: &Value) -> bool {
+/// For a tool call that creates a git worktree, the text in which the
+/// worktree's name is to be found, if the call says it: the command of a
+/// shell call that runs `git worktree add`, the name given to Claude Code's
+/// own worktree tool, and nothing for a sub-agent given a worktree of its own
+/// (the harness picks that name). `None` for any other call.
+fn makes_worktree(tool: &str, input: &Value) -> Option<Option<String>> {
     match tool {
-        "EnterWorktree" => true,
-        "Agent" | "Task" => input["isolation"].as_str() == Some("worktree"),
-        "Bash" => input["command"].as_str().is_some_and(adds_worktree),
-        _ => false,
+        "EnterWorktree" => Some(input["name"].as_str().map(bounded_target)),
+        "Agent" | "Task" => (input["isolation"].as_str() == Some("worktree")).then_some(None),
+        "Bash" => input["command"]
+            .as_str()
+            .filter(|command| adds_worktree(command))
+            .map(|command| Some(bounded_target(command))),
+        _ => None,
     }
 }
 
@@ -2774,31 +2783,50 @@ mod tests {
                       "name": name, "input": input }] } }),
             );
             // Said before the call itself, which is still reported as usual.
-            assert_eq!(
-                updates.len(),
-                1 + usize::from(updates[0] == Update::MakesWorktree)
-            );
-            updates[0] == Update::MakesWorktree
+            // With it: where the worktree's name is to be found, if anywhere.
+            match &updates[0] {
+                Update::MakesWorktree { names, .. } => {
+                    assert_eq!(updates.len(), 2);
+                    Some(names.clone())
+                }
+                _ => {
+                    assert_eq!(updates.len(), 1);
+                    None
+                }
+            }
         };
+        let named = |text: &str| Some(Some(text.to_string()));
 
-        assert!(call("EnterWorktree", json!({ "name": "fix" })));
-        assert!(call(
-            "Agent",
-            json!({ "subagent_type": "general-purpose", "isolation": "worktree" })
-        ));
-        assert!(call(
-            "Bash",
-            json!({ "command": "git worktree add ../fix -b fix" })
-        ));
-        assert!(call(
-            "Bash",
-            json!({ "command": "cd .. &&  /usr/bin/git -C repo worktree  add ../fix" })
-        ));
+        assert_eq!(
+            call("EnterWorktree", json!({ "name": "fix" })),
+            named("fix")
+        );
+        assert_eq!(call("EnterWorktree", json!({})), Some(None));
+        assert_eq!(
+            call(
+                "Agent",
+                json!({ "subagent_type": "general-purpose", "isolation": "worktree" })
+            ),
+            Some(None)
+        );
+        let command = "git worktree add ../fix -b fix";
+        assert_eq!(call("Bash", json!({ "command": command })), named(command));
+        let command = "cd .. &&  /usr/bin/git -C repo worktree  add ../fix";
+        assert_eq!(call("Bash", json!({ "command": command })), named(command));
 
-        assert!(!call("Agent", json!({ "subagent_type": "Explore" })));
-        assert!(!call("Bash", json!({ "command": "git worktree list" })));
-        assert!(!call("Bash", json!({ "command": "echo worktree add" })));
-        assert!(!call("Read", json!({ "file_path": "/w/git worktree add" })));
+        assert_eq!(call("Agent", json!({ "subagent_type": "Explore" })), None);
+        assert_eq!(
+            call("Bash", json!({ "command": "git worktree list" })),
+            None
+        );
+        assert_eq!(
+            call("Bash", json!({ "command": "echo worktree add" })),
+            None
+        );
+        assert_eq!(
+            call("Read", json!({ "file_path": "/w/git worktree add" })),
+            None
+        );
     }
 
     #[test]

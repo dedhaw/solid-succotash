@@ -184,6 +184,48 @@ pub struct FakeSpawner {
     activity: StdMutex<HashMap<String, u64>>,
 }
 
+/// A worktrees feature that lists what it is told to and remembers what it
+/// was asked to show.
+#[derive(Default)]
+pub struct FakeWorktrees {
+    repositories: StdMutex<Vec<super::ListedRepo>>,
+    shown: StdMutex<Vec<String>>,
+}
+
+impl FakeWorktrees {
+    /// From now on the repository whose main worktree is `repo` has these
+    /// worktrees (it is the only repository). None of them is shown.
+    pub fn list(&self, repo: &str, worktrees: &[String]) {
+        *self.repositories.lock().unwrap() = vec![super::ListedRepo {
+            repo: repo.to_string(),
+            worktrees: worktrees
+                .iter()
+                .map(|path| super::ListedWorktree {
+                    path: path.clone(),
+                    branch: None,
+                    shown: false,
+                })
+                .collect(),
+        }];
+    }
+
+    /// Every path it was asked to show, in order.
+    pub fn shown(&self) -> Vec<String> {
+        self.shown.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl super::Worktrees for FakeWorktrees {
+    async fn repositories(&self) -> Vec<super::ListedRepo> {
+        self.repositories.lock().unwrap().clone()
+    }
+
+    async fn show(&self, path: &str) {
+        self.shown.lock().unwrap().push(path.to_string());
+    }
+}
+
 impl FakeSpawner {
     /// A spawner whose every spawn fails.
     pub fn failing() -> Self {
@@ -321,6 +363,9 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `permission` | asks to run `npm install` (and proposes to always allow `npm install *`, by a rule in a settings file), waits for the answer, runs it or not; allowed with that rule scoped to the session it answers "Installed, always" |
 /// | `subagent` | starts an Explore sub-agent that says "Looking around" and runs `ls`, ends the turn |
 /// | `worktree` | runs `git worktree add ../wt-new -b feat/new`, ends the turn |
+/// | `askwt` | asks to run `git worktree add ../wt-new -b feat/new`, waits for the answer, runs it |
+/// | `enterwt` | calls `EnterWorktree` with the name `wt-new`, ends the turn |
+/// | `lookfor` | searches for the text `wt-new` (`Grep`), ends the turn |
 /// | `swarm` | starts a sub-agent in a worktree of its own (`isolation: worktree`), ends the turn |
 /// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
 /// | `garbage` | prints lines that are not messages, then answers "Still here" |
@@ -466,6 +511,20 @@ while IFS= read -r line; do
       say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"a.txt"}]}]},"tool_use_result":{"status":"completed","agentType":"Explore"}}'
       text_start; delta 'One file'; text_end 'One file'; ok ;;
+    *askwt*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"w1","name":"Bash","input":{"command":"git worktree add ../wt-new -b feat/new"}}]}}'
+      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git worktree add ../wt-new -b feat/new"},"tool_use_id":"w1"}}'
+      IFS= read -r answer || exit 0
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"Preparing worktree","is_error":false}]}}'
+      text_start; delta 'Made it'; text_end 'Made it'; ok ;;
+    *enterwt*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"e1","name":"EnterWorktree","input":{"name":"wt-new"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"Created worktree","is_error":false}]}}'
+      text_start; delta 'Entered'; text_end 'Entered'; ok ;;
+    *lookfor*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"g1","name":"Grep","input":{"pattern":"wt-new"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"g1","content":"no matches","is_error":false}]}}'
+      text_start; delta 'Nothing'; text_end 'Nothing'; ok ;;
     *swarm*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"general-purpose","description":"Build it","prompt":"...","isolation":"worktree"}}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"built"}]}]},"tool_use_result":{"status":"completed","agentType":"general-purpose"}}'

@@ -101,9 +101,12 @@ impl Harness {
         }
     }
 
+    /// As the file system names it, which is how the daemon answers.
     fn worktree(&self) -> String {
         self.tmp
             .path()
+            .canonicalize()
+            .unwrap()
             .join("worktree")
             .to_str()
             .unwrap()
@@ -230,6 +233,7 @@ async fn session_lifecycle_over_http() {
             "started_at_ms": started_at_ms,
             "spawned": [],
             "model": null,
+            "home": h.worktree(),
         }])
     );
     {
@@ -457,6 +461,8 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "id": id,
             "provider": "claude",
             "worktree": h.worktree(),
+            "home": h.worktree(),
+            "awaiting_worktree": false,
             "title": "Install",
             "status": "needs",
             "running": true,
@@ -926,7 +932,7 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
     // Its terminal printed something just now.
     h.spawner
         .active_now(session["terminal_id"].as_str().unwrap());
-    let new = h.tmp.path().join("made-by-agent");
+    let new = h.tmp.path().canonicalize().unwrap().join("made-by-agent");
     let mut events = h.core.ctx.events.subscribe();
 
     // What the worktrees feature says when it notices a worktree it did not make.
@@ -1225,8 +1231,13 @@ async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_
     let (status, session) = h.send("POST", &uri, Some(json!({ "path": made }))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(session["spawned"], json!([made]));
+    // It was waiting for a worktree: this one is where it belongs now.
+    assert_eq!(session["worktree"], h.worktree());
+    assert_eq!(session["home"], made);
+    assert_eq!(session["awaiting_worktree"], false);
     let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
     assert_eq!(chats[0]["spawned"], json!([made]));
+    assert_eq!(chats[0]["home"], made);
 
     for (uri, body, wanted) in [
         (

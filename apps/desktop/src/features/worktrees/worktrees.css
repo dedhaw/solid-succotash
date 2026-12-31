@@ -293,3 +293,35 @@
   font-size: var(--text-l);
   font-weight: 600;
 }
+
+/* The pull request of the worktree's branch (PullBadge.tsx): a button that opens it. */
+.wt-pull {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+}
+
+/* The same badge where its address cannot be opened: not a button. */
+.wt-pull-off {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 3px 5px;
+}
+
+.wt-pull:hover {
+  background: var(--bg-active);
+}
+
+.wt-pull:hover .wt-pr-n {
+  color: var(--text);
+}
+
+.wt-pull:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}

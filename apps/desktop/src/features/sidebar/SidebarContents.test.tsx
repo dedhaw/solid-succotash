@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatShortcut, runCommand } from "../../app/commands";
+import { formatShortcut, listCommands, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { Overlays } from "../../app/overlays/Overlays";
 import { useShell } from "../../app/store";
@@ -10,7 +10,8 @@ import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
-import type { RepoWorktrees, Worktree } from "../worktrees/api";
+import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
+import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
 import { SidebarContents, subtitle } from "./SidebarContents";
 
@@ -84,6 +85,7 @@ beforeEach(() => {
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
   resetAgentData();
+  resetPulls();
   vi.mocked(native.canReveal).mockReturnValue(false);
 });
 
@@ -181,6 +183,126 @@ describe("Workspaces", () => {
     expect(login?.querySelector(".sb-ico-opened")).toBeNull();
     // Nothing was selected for the user.
     expect(store().workspaceId).toBe("/code/app");
+  });
+
+  describe("harness names", () => {
+    const working = () => [session("/code/app-login", "running", Date.now())];
+    const subline = () => (rows("Workspaces")[1] as HTMLElement).querySelector(".sb-sub");
+
+    /** A stream the test opens by hand, as the daemon coming (back) does. */
+    function stream() {
+      const sockets: { onopen: (() => void) | null }[] = [];
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen: (() => void) | null = null;
+          onmessage = null;
+          onclose = null;
+          onerror = null;
+          constructor() {
+            sockets.push(this);
+          }
+          close() {}
+        },
+      );
+      return { open: () => act(() => sockets.at(-1)?.onopen?.()) };
+    }
+
+    it("asks again when the stream opens, after a first request that failed", async () => {
+      const events = stream();
+      let up = false;
+      const calls = daemon((url) => {
+        if (url.pathname !== "/api/agents/providers") return undefined;
+        return up
+          ? json([{ id: "claude", name: "Claude Code" }])
+          : json({ code: "unavailable", message: "starting" }, 503);
+      });
+      open([MAIN, LOGIN], working());
+      render(<SidebarContents />);
+      await waitFor(() => expect(calls).toContain("GET /api/agents/providers"));
+      await waitFor(() => expect(subline()).toHaveTextContent("claude · working"));
+
+      // The daemon is up: its stream opens.
+      up = true;
+      events.open();
+      await waitFor(() => expect(subline()).toHaveTextContent("Claude Code · working"));
+    });
+
+    it("drops the last daemon's names when the daemon changes, and ignores its late answer", async () => {
+      const events = stream();
+      // Each request for the providers waits for the test to answer it.
+      const waiting: { origin: string; answer: (names: Record<string, string>) => void }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const url = new URL(String(input));
+          if (url.pathname !== "/api/agents/providers") {
+            return Promise.resolve(new Response("[]", { status: 200 }));
+          }
+          return new Promise<Response>((resolve) => {
+            waiting.push({
+              origin: url.origin,
+              answer: (names) =>
+                resolve(json(Object.entries(names).map(([id, name]) => ({ id, name })))),
+            });
+          });
+        }),
+      );
+      const answer = (at: number, names: Record<string, string>) =>
+        act(async () => {
+          waiting[at]?.answer(names);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      open([MAIN, LOGIN], working());
+      render(<SidebarContents />);
+      await waitFor(() => expect(waiting).toHaveLength(1));
+      await answer(0, { claude: "Claude Code" });
+      expect(subline()).toHaveTextContent("Claude Code · working");
+
+      // The stream reopening asks the first daemon once more; then the window moves.
+      events.open();
+      await waitFor(() => expect(waiting).toHaveLength(2));
+      act(() => setDaemon({ url: "http://other.test" }));
+      await waitFor(() => expect(waiting).toHaveLength(3));
+      expect(waiting.map((request) => request.origin)).toEqual([
+        "http://daemon.test",
+        "http://daemon.test",
+        "http://other.test",
+      ]);
+      // At once, before the other daemon has said anything: its id, not the old name.
+      expect(subline()).toHaveTextContent("claude · working");
+
+      // The other daemon answers; an answer from before the change comes after it.
+      await answer(2, { claude: "Claude (other machine)" });
+      expect(subline()).toHaveTextContent("Claude (other machine) · working");
+      await answer(1, { claude: "Stale" });
+      expect(subline()).toHaveTextContent("Claude (other machine) · working");
+    });
+  });
+
+  it("says which folder could not be shown, and why", async () => {
+    vi.mocked(native.canReveal).mockReturnValue(true);
+    open();
+    render(<SidebarContents />);
+    const reveal = screen.getByRole("button", { name: "Reveal feat/login in Finder" });
+    const toasts = () => useOverlays.getState().toasts.map((toast) => toast.text);
+
+    // The folder is gone: not a failure of Finder.
+    vi.mocked(native.revealInFileManager).mockRejectedValueOnce(
+      new Error("not a folder: /code/app-login"),
+    );
+    await userEvent.click(reveal);
+    expect(toasts()).toEqual(["Could not show /code/app-login: not a folder: /code/app-login"]);
+
+    // Not in the desktop app (any more): that says all of it.
+    useOverlays.setState({ toasts: [] });
+    vi.mocked(native.revealInFileManager).mockRejectedValueOnce(
+      new native.NativeUnavailableError("Showing a folder"),
+    );
+    await userEvent.click(reveal);
+    expect(toasts()).toEqual([
+      "Showing a folder is only available in the desktop app, connected to this computer",
+    ]);
   });
 
   it("offers Reveal only where the folder is on this computer, and never Close on main", async () => {
@@ -732,5 +854,274 @@ describe("Terminals and Browsers", () => {
     await waitFor(() => expect(document.querySelector(".sb-leaving")).toBeNull(), {
       timeout: ROW_MS + 1000,
     });
+  });
+});
+
+describe("Pull requests", () => {
+  const pull = (over: Partial<PullRequest> = {}): PullRequest => ({
+    number: 108,
+    title: "Sign in with a passkey",
+    url: "https://github.com/acme/app/pull/108",
+    state: "open",
+    draft: false,
+    checks: "passing",
+    auto_merge: false,
+    conflicts: false,
+    review: null,
+    ...over,
+  });
+
+  /** A daemon that knows these pull requests, by worktree path. */
+  const withPulls = (pulls: Record<string, PullRequest>, unavailable: string | null = null) =>
+    daemon((url) => {
+      if (url.pathname !== "/api/worktrees/pulls") return undefined;
+      const answer: RepoPulls[] = [
+        {
+          repo: "r1",
+          pulls: Object.entries(pulls).map(([path, value]) => ({
+            path,
+            branch: "feat/login",
+            pull: value,
+          })),
+          unavailable,
+        },
+      ];
+      return json(answer);
+    });
+
+  /** The addresses other features were asked to show in a browser tab. */
+  function opened(): string[] {
+    const urls: string[] = [];
+    const listener = (event: Event) => urls.push((event as CustomEvent).detail.url);
+    window.addEventListener("workspace:open-url", listener);
+    listening.push(() => window.removeEventListener("workspace:open-url", listener));
+    return urls;
+  }
+  const listening: (() => void)[] = [];
+  afterEach(() => {
+    for (const stop of listening.splice(0)) stop();
+  });
+
+  /** Waits until every answer the fake daemon has given was read and acted on. */
+  const handled = () =>
+    act(async () => {
+      await Promise.all(vi.mocked(fetch).mock.results.map((result) => result.value));
+      // Reading the body and what follows it take a few turns more.
+      for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+  it("shows the pull request of a workspace's branch on its row, in one request for all rows", async () => {
+    const calls = withPulls({ "/code/app-login": pull() });
+    open([MAIN, LOGIN, CART]);
+    render(<SidebarContents />);
+    const [main, login, cart] = rows("Workspaces") as HTMLElement[];
+    const badge = await within(login as HTMLElement).findByText("#108");
+    expect(badge.closest(".wt-pr")).toHaveAttribute("data-tone", "ok");
+    // It is part of the row, which is a button: not one itself.
+    const row = within(login as HTMLElement).getByRole("button", { name: /^feat\/login/ });
+    expect(row).toContainElement(badge);
+    expect(badge.closest("a, [role=link]")).toBeNull();
+    // Said once: the row's name stays its branch and status, and the pull
+    // request is in its description, which is also the tooltip.
+    expect(row).toHaveAccessibleName(/^feat\/login\s*idle/);
+    expect(row).not.toHaveAccessibleName(/pull request|#108|passkey/i);
+    expect(row).toHaveAccessibleDescription(
+      "/code/app-login\nPull request #108 Sign in with a passkey — checks passing",
+    );
+    expect(row).toHaveAttribute(
+      "title",
+      "/code/app-login\nPull request #108 Sign in with a passkey — checks passing",
+    );
+    expect(badge.closest(".wt-pr")).toHaveAttribute("aria-hidden", "true");
+    // The subtitle is still there, before it.
+    expect(login?.querySelector(".sb-subline .sb-sub")).toHaveTextContent("idle");
+
+    expect(main).not.toHaveTextContent("#");
+    expect(cart).not.toHaveTextContent("#");
+    expect(main?.querySelector("button")).toHaveAttribute("title", "/code/app");
+    expect(calls.filter((call) => call.startsWith("GET /api/worktrees/pulls"))).toEqual([
+      "GET /api/worktrees/pulls",
+    ]);
+  });
+
+  it("colours the badge by how the pull request is going", async () => {
+    withPulls({
+      "/code/app": pull({ number: 1, state: "merged" }),
+      "/code/app-login": pull({ number: 2, checks: "failing" }),
+      "/code/app-cart": pull({ number: 3, draft: true }),
+    });
+    open([MAIN, LOGIN, CART]);
+    render(<SidebarContents />);
+    const tone = async (label: string) =>
+      (await screen.findByText(label)).closest(".wt-pr")?.getAttribute("data-tone");
+    expect(await tone("#1")).toBe("merged");
+    expect(await tone("#2")).toBe("danger");
+    expect(await tone("#3")).toBe("muted");
+    expect(screen.getByRole("button", { name: /^feat\/login/ })).toHaveAccessibleDescription(
+      /Pull request #2 Sign in with a passkey — checks failing$/,
+    );
+  });
+
+  it("says an open pull request set to merge by itself is that, not merging", async () => {
+    withPulls({ "/code/app-login": pull({ auto_merge: true, review: "review_required" }) });
+    open();
+    render(<SidebarContents />);
+    const badge = (await screen.findByText("#108")).closest(".wt-pr") as HTMLElement;
+    expect(badge).toHaveAttribute("data-tone", "busy");
+    // The mark of an open pull request, not of a merge.
+    expect(badge.querySelector("svg")).toHaveClass("lucide-git-pull-request");
+    expect(badge.querySelector("svg")).not.toHaveClass("lucide-git-merge");
+    expect(screen.getByRole("button", { name: /^feat\/login/ })).toHaveAttribute(
+      "title",
+      "/code/app-login\nPull request #108 Sign in with a passkey — auto-merge on",
+    );
+    expect(
+      screen.getByRole("button", { name: "Open pull request #108 of feat/login" }),
+    ).toHaveAttribute("title", "Open pull request #108 (auto-merge on)");
+  });
+
+  it("shows the badge and offers nothing to open when the address is not a web page", async () => {
+    withPulls({
+      "/code/app": pull({ number: 7, url: "javascript:alert(1)" }),
+      "/code/app-login": pull({ number: 8, url: "not an address" }),
+    });
+    const urls = opened();
+    open();
+    render(<SidebarContents />);
+    const [main, login] = rows("Workspaces") as HTMLElement[];
+    await within(main as HTMLElement).findByText("#7");
+    expect(login).toHaveTextContent("#8");
+    expect(screen.queryByRole("button", { name: /^Open pull request/ })).toBeNull();
+    // Main has no other action: nothing slides over its row.
+    expect(main).not.toHaveClass("sb-acted");
+    expect(login).not.toHaveClass("sb-acts-3");
+
+    expect(runCommand("workspace.openPull")).toBe(false);
+    act(() => store().selectWorkspace("/code/app-login"));
+    expect(listCommands().some((command) => command.id === "workspace.openPull")).toBe(false);
+    expect(urls).toEqual([]);
+  });
+
+  it("leaves out what is not a pull request and draws the rest", async () => {
+    daemon((url) =>
+      url.pathname === "/api/worktrees/pulls"
+        ? json([
+            {
+              repo: "r1",
+              unavailable: null,
+              pulls: [
+                { path: "/code/app", branch: "main", pull: { ...pull(), title: null } },
+                { path: "/code/app-cart", branch: "fix/cart", pull: { number: "3" } },
+                { path: "/code/app-login", branch: "feat/login", pull: pull({ title: "" }) },
+              ],
+            },
+          ])
+        : undefined,
+    );
+    open([MAIN, LOGIN, CART]);
+    render(<SidebarContents />);
+    const [main, login, cart] = rows("Workspaces") as HTMLElement[];
+    await within(login as HTMLElement).findByText("#108");
+    expect(within(login as HTMLElement).getByRole("button", { name: /^feat/ })).toHaveAttribute(
+      "title",
+      "/code/app-login\nPull request #108 — checks passing",
+    );
+    expect(main?.querySelector(".wt-pr")).toBeNull();
+    expect(cart?.querySelector(".wt-pr")).toBeNull();
+    act(() => store().selectWorkspace("/code/app-login"));
+    expect(listCommands().find((command) => command.id === "workspace.openPull")?.title).toBe(
+      "Open pull request #108",
+    );
+  });
+
+  it("opens the pull request from the row's hover action, on main too", async () => {
+    withPulls({ "/code/app": pull({ number: 7, url: "https://github.com/acme/app/pull/7" }) });
+    const urls = opened();
+    open();
+    render(<SidebarContents />);
+    const [main, login] = rows("Workspaces") as HTMLElement[];
+    // Main has no Close and, here, no Reveal: the pull request alone brings the actions.
+    expect(main).not.toHaveClass("sb-acted");
+    const action = await screen.findByRole("button", { name: "Open pull request #7 of main" });
+    expect(main).toHaveClass("sb-acted");
+    expect(main).toContainElement(action);
+    expect(action).toHaveAttribute("title", "Open pull request #7 (checks passing)");
+    expect(within(login as HTMLElement).queryByRole("button", { name: /pull request/ })).toBeNull();
+
+    await userEvent.click(action);
+    expect(urls).toEqual(["https://github.com/acme/app/pull/7"]);
+    expect(useShell.getState().activeMain).toBe("browser");
+    // Opening it does not select the workspace's row or anything else.
+    expect(store().workspaceId).toBe("/code/app");
+  });
+
+  it('offers "Open pull request" for the selected workspace while it has one', async () => {
+    withPulls({ "/code/app-login": pull() });
+    const urls = opened();
+    open();
+    render(<SidebarContents />);
+    await screen.findByText("#108");
+    // Main is selected and has none.
+    expect(runCommand("workspace.openPull")).toBe(false);
+
+    act(() => store().selectWorkspace("/code/app-login"));
+    expect(listCommands().find((command) => command.id === "workspace.openPull")?.title).toBe(
+      "Open pull request #108: Sign in with a passkey",
+    );
+    await act(async () => {
+      expect(runCommand("workspace.openPull")).toBe(true);
+    });
+    expect(urls).toEqual(["https://github.com/acme/app/pull/108"]);
+  });
+
+  it("shows nothing on a workspace that has no worktree yet", async () => {
+    // A draft stands on the main worktree's path, whose branch has a pull request.
+    withPulls({ "/code/app": pull({ number: 7 }) });
+    open();
+    render(<SidebarContents />);
+    await screen.findByText("#7");
+    act(() => void store().newDraft());
+    const [main, , draft] = rows("Workspaces") as HTMLElement[];
+    expect(main).toHaveTextContent("#7");
+    expect(draft).not.toHaveTextContent("#7");
+    expect(within(draft as HTMLElement).queryByRole("button", { name: /pull request/ })).toBeNull();
+    // The draft is selected: there is no pull request to open.
+    expect(runCommand("workspace.openPull")).toBe(false);
+  });
+
+  it("shows nothing, and says nothing, when GitHub cannot be asked or the daemon is older", async () => {
+    const calls = withPulls({}, "gh is not installed");
+    open();
+    const view = render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+    await waitFor(() => expect(calls).toContain("GET /api/worktrees/pulls"));
+    await handled();
+    expect(document.querySelector(".wt-pr")).toBeNull();
+    expect(useOverlays.getState().toasts).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+
+    resetPulls();
+    const older = daemon((url) =>
+      url.pathname === "/api/worktrees/pulls"
+        ? json({ code: "not_found", message: "no such route" }, 404)
+        : undefined,
+    );
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+    await waitFor(() => expect(older).toContain("GET /api/worktrees/pulls"));
+    await handled();
+    expect(document.querySelector(".wt-pr")).toBeNull();
+    expect(screen.queryByRole("button", { name: /pull request/ })).toBeNull();
+    expect(useOverlays.getState().toasts).toHaveLength(0);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

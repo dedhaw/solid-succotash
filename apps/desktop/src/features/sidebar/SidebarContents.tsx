@@ -27,14 +27,18 @@ import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind } from "../../app/workspace/model";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
+import { subscribe } from "../../lib/events";
 import { canReveal, fileManagerName } from "../../lib/native";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
+import { PullBadge } from "../worktrees/PullBadge";
+import { pullLink, usePull } from "../worktrees/pulls";
 import { closeWorkspace, nameDraft, revealWorkspace } from "./actions";
 import { NewWorkspace } from "./NewWorkspace";
+import { PullAction, rowTitle, usePullCommands } from "./pull";
 import { type Presence, ROW_MS, Row, reducedMotion, sameRows, usePresence } from "./rows";
 import "./sidebar.css";
 
@@ -75,22 +79,34 @@ function useHarnessNames(needed: boolean): Record<string, string> {
   const [names, setNames] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!needed) return;
-    let current = true;
+    // Only the answer to the latest request counts; -1 once nobody listens.
+    let latest = 0;
     const load = () => {
+      const request = ++latest;
       fetchProviders()
         .then((providers) => {
-          if (!current) return;
+          if (request !== latest) return;
           setNames(Object.fromEntries(providers.map((provider) => [provider.id, provider.name])));
         })
         .catch(() => {
-          // No agents service: the provider's id is shown as it is.
+          // No agents service (yet): the provider's id is shown as it is.
         });
     };
     load();
-    const stop = onDaemonChange(load);
+    const stops = [
+      // Another daemon has its own providers: the names of the last one go.
+      onDaemonChange(() => {
+        setNames({});
+        load();
+      }),
+      // The first request may have failed while the daemon was starting.
+      subscribe((event) => {
+        if (event.kind === "open") load();
+      }, "connection"),
+    ];
     return () => {
-      current = false;
-      stop();
+      latest = -1;
+      for (const stop of stops) stop();
     };
   }, [needed]);
   return names;
@@ -137,20 +153,25 @@ function WorkspaceRow({
   const selected = useWorkspace((state) => state.workspaceId === workspace.id);
   const selectWorkspace = useWorkspace((state) => state.selectWorkspace);
   const closable = !workspace.main;
-  const acted = reveal || closable;
+  // The pull request of its branch, once the daemon has said.
+  const pull = usePull(workspace.path);
+  // Only an address a browser tab can show gets the button that opens it.
+  const openable = pull !== undefined && pullLink(pull) !== null;
+  const actions = Number(reveal) + Number(closable) + Number(openable);
+  const acted = actions > 0;
   return (
     <Row
       entering={row.entering}
       leaving={row.leaving}
       order={at}
-      className={acted ? "sb-ws sb-acted" : "sb-ws"}
+      className={actions > 2 ? "sb-ws sb-acted sb-acts-3" : acted ? "sb-ws sb-acted" : "sb-ws"}
       rowRef={rowRef}
     >
       <button
         type="button"
         className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
         aria-current={selected ? "true" : undefined}
-        title={opener ? `${workspace.path}\nOpened by ${opener}` : workspace.path}
+        title={rowTitle(workspace, opener, pull)}
         onClick={() => selectWorkspace(workspace.id)}
       >
         <span className={opener ? "sb-ico sb-ico-opened" : "sb-ico"}>
@@ -163,7 +184,10 @@ function WorkspaceRow({
         <span className="sb-text">
           <span className="sb-branch">{workspace.branch}</span>
           {opener ? <span className="sr-only">, opened by {opener}</span> : null}
-          <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
+          <span className="sb-subline">
+            <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
+            {pull ? <PullBadge pull={pull} /> : null}
+          </span>
         </span>
         <span className="sb-meta">
           <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
@@ -174,6 +198,7 @@ function WorkspaceRow({
       </button>
       {acted ? (
         <div className="sb-acts">
+          {pull && openable ? <PullAction pull={pull} branch={workspace.branch} /> : null}
           {reveal ? (
             <button
               type="button"
@@ -604,6 +629,7 @@ function Lists() {
   // A draft needs the repository's main worktree to stand on: not before the daemon has listed it.
   const canAdd = useWorkspace((state) => state.repo !== null && !state.repo.provisional);
   const newDraft = useWorkspace((state) => state.newDraft);
+  const pullCommands = usePullCommands();
   const commands: Command[] = [
     {
       id: "workspace.draft",
@@ -613,6 +639,7 @@ function Lists() {
       enabled: canAdd,
       run: () => void newDraft(),
     },
+    ...pullCommands,
   ];
   useCommands(commands);
   return (
