@@ -7,7 +7,8 @@ NetBird) and tells you when an agent is done.
 
 Status: every planned feature is in the Mac app: worktrees, agents, terminal,
 editor, browser, diagrams, models, network, notifications, relay and pop-out
-windows. Mobile builds from the same UI but needs setup first (see
+windows. The iPhone app is the same UI and runs in the simulator with
+`make ios-init` and `make ios-sim` (see
 [docs/features/mobile.md](docs/features/mobile.md)). Each feature, with its
 known gaps, is described in [docs/features/](docs/features/).
 

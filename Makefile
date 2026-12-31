@@ -109,7 +109,7 @@ build: ## Build the Mac app into target/release/bundle
 # Mobile. The phone app runs no daemon: it connects to one on your Mac or
 # server over your VPN. Setup and known gaps: docs/features/mobile.md.
 # Pass extra flags with ARGS, e.g. `make ios-dev ARGS="--host"` for a real phone.
-.PHONY: ios-init ios-dev android-init android-dev
+.PHONY: ios-init ios-dev ios-sim android-init android-dev
 IOS_PROJECT := apps/desktop/src-tauri/gen/apple
 ANDROID_PROJECT := apps/desktop/src-tauri/gen/android
 NEED_XCODE = xcodebuild -version >/dev/null 2>&1 || { echo "Xcode is missing or not set up. Install Xcode from the App Store, open it once to finish setup, then run: sudo xcode-select -s /Applications/Xcode.app. See docs/features/mobile.md"; exit 1; }
@@ -117,12 +117,16 @@ NEED_ANDROID = { [ -d "$${ANDROID_HOME:-}" ] && [ -d "$${NDK_HOME:-}" ]; } || { 
 
 ios-init: ## Create the iOS project (once per checkout; needs Xcode)
 	@$(NEED_XCODE)
-	npm run tauri -- ios init $(ARGS)
+	scripts/ios.sh init $(ARGS)
 
 ios-dev: ## Run the iOS app in the simulator, with hot reload
 	@$(NEED_XCODE)
 	@[ -d $(IOS_PROJECT) ] || { echo "No iOS project yet. Run: make ios-init"; exit 1; }
 	npm run tauri -- ios dev $(ARGS)
+
+ios-sim: ## Build the iOS app and open it in a simulator, no dev server (SIM="iPhone 17"; default: the running one)
+	@$(NEED_XCODE)
+	scripts/ios.sh sim $(if $(SIM),"$(SIM)")
 
 android-init: ## Create the Android project (once per checkout; needs the SDK)
 	@$(NEED_ANDROID)

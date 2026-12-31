@@ -135,12 +135,16 @@ build:
 
 # Create the iOS project (once per checkout; needs Xcode)
 ios-init *args: _need-xcode
-    npm run tauri -- ios init {{args}}
+    scripts/ios.sh init {{args}}
 
 # Run the iOS app in the simulator, with hot reload (`just ios-dev --host` for a real phone)
 ios-dev *args: _need-xcode
     @[ -d apps/desktop/src-tauri/gen/apple ] || { echo "No iOS project yet. Run: just ios-init"; exit 1; }
     npm run tauri -- ios dev {{args}}
+
+# Build the iOS app and open it in a simulator, no dev server (`just ios-sim "iPhone 17"`; default: the running one)
+ios-sim sim="booted": _need-xcode
+    scripts/ios.sh sim "{{sim}}"
 
 # Create the Android project (once per checkout; needs the SDK)
 android-init *args: _need-android
