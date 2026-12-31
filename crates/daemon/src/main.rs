@@ -33,18 +33,23 @@ struct Args {
 }
 
 fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    // It has been read. What the daemon starts (terminals, agents, git and its
+    // hooks) inherits its environment, and has no business with the token.
+    // Before anything else runs: the environment is not safe to change while
+    // another thread reads it.
+    std::env::remove_var("WORKSPACE_TOKEN");
     let runtime = tokio::runtime::Runtime::new()?;
-    let ended = runtime.block_on(run());
+    let ended = runtime.block_on(run(args));
     // Dropped, it would wait for a write to a disk that hangs, for good. It
     // needs a moment to take down agents that would not leave.
     runtime.shutdown_timeout(Duration::from_millis(250));
     ended
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run(args: Args) -> anyhow::Result<()> {
     workspace_daemon::logging::init();
 
-    let args = Args::parse();
     let token = args.token.filter(|t| !t.is_empty());
     if !args.host.is_loopback() && token.is_none() {
         bail!(
