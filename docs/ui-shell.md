@@ -1109,7 +1109,7 @@ useCover("dialog", open, element);
 
 | Kind | Used by | What it makes `inert` |
 |---|---|---|
-| `dialog` | `confirm()`, New workspace, a picture shown large, the connect screen | all of `.shell-behind`: the top bar, stage, sidebar, tray and Settings |
+| `dialog` | `confirm()`, New workspace, a picture shown large, the connect screen, a pairing link | all of `.shell-behind`: the top bar, stage, sidebar, tray and Settings |
 | `palette` | the command palette | the same; keys that change what it lists still work |
 | `settings` | Settings | the stage, the welcome screen, the sidebar, the tray |
 | `drawer` | the phone's sidebar | the stage and the welcome screen |
