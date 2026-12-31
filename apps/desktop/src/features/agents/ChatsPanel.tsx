@@ -18,6 +18,7 @@ import {
   updateChatSettings,
 } from "./housekeeping";
 import { reportOpenChats } from "./openChats";
+import { RunInChoice } from "./RunInChoice";
 import "./chats.css";
 
 const MINUTE = 60;
@@ -125,6 +126,7 @@ export function ChatsPanel() {
   return (
     <div className="chats-panel">
       <h2>Chats</h2>
+      <RunInChoice />
       {settings === undefined && loadError === null ? (
         <Loader size="inline" label="Loading…" />
       ) : null}

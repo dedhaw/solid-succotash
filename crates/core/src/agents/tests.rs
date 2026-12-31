@@ -2205,7 +2205,7 @@ async fn models_are_listed_per_provider_as_each_cli_reports_them() {
     assert!(!format!("{models:?}").contains("someone@example.com"));
 
     let codex = &models[1];
-    assert!(!codex.chat);
+    assert!(codex.chat);
     assert_eq!(model_ids(codex), ["gpt-6-luna"]);
     assert_eq!(codex.models[0].name, "GPT-6-Luna");
     assert_eq!(codex.default_label, None);

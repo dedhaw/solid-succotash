@@ -23,6 +23,7 @@ vi.mock("../../lib/daemon", async (original) => ({
 }));
 
 import { settleConfirm, useOverlays } from "../../app/overlays";
+import { useAgentData } from "./agentData";
 import { ChatsPanel } from "./ChatsPanel";
 
 let settings: ChatSettings;
@@ -36,6 +37,8 @@ beforeEach(() => {
   cleanup = { unused: [], worktree_gone: [] };
   chats = [];
   useOverlays.setState({ confirm: null, toasts: [] });
+  // Known already: the choice of chat or terminal (runIn.test.tsx) asks for nothing.
+  useAgentData.setState({ providers: [] });
   api.mockReset();
   api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
     if (path.startsWith("/api/agents/chat-cleanup")) return cleanup;
