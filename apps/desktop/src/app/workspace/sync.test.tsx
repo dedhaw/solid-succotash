@@ -275,6 +275,16 @@ describe("a worktree that is gone", () => {
     expect(store().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
   });
 
+  it("asks for the list without the slow look for uncommitted changes, which it does not show", async () => {
+    await openWindow();
+    const lists = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => new URL(String(input)))
+      .filter((url) => url.pathname === "/api/worktrees");
+    expect(lists.length).toBeGreaterThan(0);
+    for (const url of lists) expect(url.searchParams.get("dirty")).toBe("false");
+  });
+
   it("selected at launch and no longer listed, gives way to what is open, else to welcome", async () => {
     useShell.setState({ activeWorktree: "/code/app-gone" });
     render(<Window />);

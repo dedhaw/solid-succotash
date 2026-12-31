@@ -11,8 +11,14 @@ decided, why, and what enforces it.
 | [001](001-daemon-owns-everything-with-a-lifetime.md) | The daemon owns everything with a lifetime; windows are views | Accepted | 2026-12-30 |
 | [002](002-token-on-every-api-request.md) | Every API request needs a token, on loopback too | Accepted | 2026-12-31 |
 | [003](003-one-feature-one-slot-per-layer.md) | A feature is one slot in each layer | Accepted | 2026-12-30 |
+| [004](004-agent-chats-are-child-processes.md) | Agent chats are child processes with no terminal | Accepted | 2026-12-30 |
+| [005](005-the-phone-runs-no-daemon.md) | The phone runs no daemon | Accepted | 2026-12-30 |
+| [006](006-workspaces-are-stored-groups-of-worktrees.md) | Workspaces are groups of worktrees, stored by the daemon | Accepted | 2026-12-31 |
+| [007](007-logs-never-hold-what-people-or-agents-wrote.md) | Logs never hold what a person or an agent wrote | Accepted | 2026-12-31 |
+| [008](008-native-access-through-narrow-commands.md) | Native access goes through narrow Rust commands | Accepted | 2026-12-30 |
+| [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 
-ADRs 001 to 003 were written on 2026-12-31, after the code. They were taken
+ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
 from the docs, the code and merged pull requests, and their dates are when the
 decision landed.
 

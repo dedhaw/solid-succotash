@@ -5,7 +5,7 @@
 //! | `GET` | `/repos` | registered repositories |
 //! | `POST` | `/repos` | register one (`AddRepo`) |
 //! | `DELETE` | `/repos/{id}` | forget one; nothing on disk changes |
-//! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>` |
+//! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>`; with `&dirty=false` without looking for uncommitted changes, which is much quicker |
 //! | `POST` | `/` | create a worktree (`CreateWorktree`) |
 //! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
 //! | `GET` | `/pulls` | the pull request of each worktree's branch, for every repository or `?repo=<id>`; `&fresh=true` asks GitHub again |
@@ -37,6 +37,7 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
+use workspace_core::worktrees::Changes;
 use workspace_protocol::worktrees::{
     AddRepo, CreateWorktree, MoveWorktree, RemoveWorktree, RenameWorkspace, Repo, RepoPulls,
     RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
@@ -64,6 +65,9 @@ pub fn workspaces() -> Router<AppState> {
 #[derive(Debug, Deserialize)]
 struct ListQuery {
     repo: Option<String>,
+    /// False: do not look for uncommitted changes; `dirty` is then false on
+    /// every worktree.
+    dirty: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,7 +117,15 @@ async fn list(
     request: Result<Query<ListQuery>, QueryRejection>,
 ) -> ApiResult<Json<Vec<RepoWorktrees>>> {
     let request = query(request)?;
-    Ok(Json(core.worktrees.list(request.repo.as_deref()).await?))
+    let changes = match request.dirty {
+        Some(false) => Changes::Skip,
+        _ => Changes::Look,
+    };
+    Ok(Json(
+        core.worktrees
+            .list_with(request.repo.as_deref(), changes)
+            .await?,
+    ))
 }
 
 async fn create(
