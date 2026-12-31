@@ -33,6 +33,7 @@
 
 mod antigravity;
 pub mod chat;
+mod claude_code;
 pub mod models;
 pub mod providers;
 pub mod runner;
@@ -58,7 +59,7 @@ use workspace_protocol::Event;
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
 
 use models::validate_model;
-pub use providers::{ModelSource, PromptStyle, ProviderDef};
+pub use providers::{Conversations, ModelSource, PromptStyle, ProviderDef, Resume};
 pub use runner::{CommandRunner, SystemRunner};
 
 /// Longest initial prompt accepted, in bytes. It travels as one command-line
@@ -1651,10 +1652,7 @@ fn resume_session(
     let own_server = *own_servers
         .entry(session.provider.clone())
         .or_insert_with(|| has_own_server(runner, &provider, &program));
-    let conversation = match (provider.resume_by_id, runner.home()) {
-        (true, Some(home)) => antigravity::last_conversation(&home, &worktree),
-        _ => None,
-    };
+    let resume = how_to_resume(&provider, runner, &worktree);
     spawner.respawn(
         &session.terminal_id,
         SpawnRequest {
@@ -1663,15 +1661,31 @@ fn resume_session(
             // Never the original prompt: that would do the work again. The
             // model it was started with, though: a restart is no reason for
             // another one.
-            args: provider.resume_session_args(
-                session.model.as_deref(),
-                own_server,
-                conversation.as_deref(),
-            ),
+            args: provider.resume_session_args(session.model.as_deref(), own_server, &resume),
             env: session_env(runner, &provider, session.model.as_deref()),
             title: Some(session.title.clone()),
         },
     )
+}
+
+/// Which conversation `folder` has, as far as the provider lets us tell.
+fn how_to_resume(provider: &ProviderDef, runner: &dyn CommandRunner, folder: &Path) -> Resume {
+    let home = runner.home();
+    match provider.conversations {
+        Conversations::Unknown => Resume::Latest,
+        Conversations::ClaudeCode => {
+            let config = runner
+                .claude_config()
+                .or_else(|| Some(home?.join(".claude")));
+            match config.is_some_and(|config| claude_code::never_used_in(&config, folder)) {
+                true => Resume::Afresh,
+                false => Resume::Latest,
+            }
+        }
+        Conversations::Antigravity => home
+            .and_then(|home| antigravity::last_conversation(&home, folder))
+            .map_or(Resume::Afresh, Resume::Conversation),
+    }
 }
 
 /// Whether the installed version of a provider can be told to do its work

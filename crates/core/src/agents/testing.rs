@@ -159,6 +159,10 @@ impl CommandRunner for FakeRunner {
         self.home.clone()
     }
 
+    fn claude_config(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn knows_flag(&self, program: &Path, _flag: &str) -> bool {
         !self.old.contains(self.name(program))
     }
