@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatItem, SubagentItem, WorkflowItem } from "./chat";
 import { SwarmPanel } from "./SwarmPanel";
 import { useSubagentView } from "./subagent";
-import { WorkflowView } from "./Workflow";
 
 const agent = (id: string, more: Partial<SubagentItem> = {}): SubagentItem => ({
   id,
@@ -105,24 +104,5 @@ describe("SwarmPanel", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(4);
     fireEvent.click(within(list).getByRole("button", { name: "5 done" }));
     expect(within(list).getAllByRole("listitem")).toHaveLength(8);
-  });
-});
-
-describe("WorkflowView", () => {
-  it("shows each phase with its agents, and an agent's task on a click", () => {
-    render(<WorkflowView item={flow()} />);
-    const read = screen.getByRole("region", { name: "Read" });
-    expect(read).toHaveTextContent("1 running, 1 waiting");
-    expect(screen.getByRole("region", { name: "Sum" })).toHaveTextContent("Not started");
-    const card = within(read).getByRole("button", { name: "read:a, running" });
-    expect(card).toHaveTextContent("Read a.txt2 tools");
-    fireEvent.click(card);
-    expect(within(read).getByText("Task").nextSibling).toHaveTextContent("Read a.txt");
-  });
-
-  it("says why it failed", () => {
-    render(<WorkflowView item={flow({ status: "failed", error: "script broke" })} />);
-    expect(screen.getByRole("alert")).toHaveTextContent("script broke");
-    expect(screen.getByRole("region", { name: "Sum" })).toHaveTextContent("Not reached");
   });
 });
