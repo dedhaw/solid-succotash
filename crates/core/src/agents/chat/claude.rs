@@ -169,7 +169,9 @@ const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
 /// Ways to "always allow" kept from one request, and how big one may be.
 const MAX_SUGGESTIONS: usize = 8;
 const MAX_SUGGESTION_BYTES: usize = 4 * 1024;
-const MAX_SUGGESTION_LABEL_CHARS: usize = 200;
+/// A longer label is more than one reads on a button: it is not offered.
+const MAX_SUGGESTION_LABEL_CHARS: usize = 1000;
+const MAX_SUGGESTION_LABEL_LINES: usize = 10;
 /// Tool calls remembered until their result arrives.
 const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
@@ -749,7 +751,8 @@ impl ClaudeCodec {
     /// would write a rule to a settings file (`localSettings` and the like),
     /// the entry is sent back with `session` as its destination, so a click
     /// in the app never changes the user's files. A change to a mode the app
-    /// does not have is not offered at all.
+    /// does not have is not offered at all, and neither is what a button
+    /// cannot show whole: allowing this one call is always possible.
     fn suggestions(&self, list: &Value) -> Vec<(PermissionSuggestion, Value)> {
         let mut offered = Vec::new();
         let entries = list.as_array().into_iter().flatten().take(MAX_SUGGESTIONS);
@@ -764,20 +767,25 @@ impl ClaudeCodec {
                     _ => None,
                 },
                 Some("addDirectories") => {
-                    let folders: Vec<String> = entry["directories"]
+                    // One that is not a text would be allowed unsaid.
+                    let folders: Option<Vec<String>> = entry["directories"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(Value::as_str)
-                        .map(|folder| format!("`{folder}`"))
+                        .map(|folder| Some(format!("`{}`", folder.as_str()?)))
                         .collect();
-                    (!folders.is_empty()).then(|| {
-                        format!("Always allow access to {} in this chat", folders.join(", "))
-                    })
+                    folders
+                        .filter(|folders| !folders.is_empty())
+                        .map(|folders| {
+                            format!("Always allow access to {} in this chat", folders.join(", "))
+                        })
                 }
                 _ => None,
             };
-            let Some(label) = label else { continue };
+            // The button must say all that it allows, or not be there.
+            let Some(label) = label.filter(|label| says_it_all(label)) else {
+                continue;
+            };
             let mut entry = entry.clone();
             entry["destination"] = json!("session");
             if entry.to_string().len() > MAX_SUGGESTION_BYTES {
@@ -786,7 +794,7 @@ impl ClaudeCodec {
             offered.push((
                 PermissionSuggestion {
                     id: format!("s{index}"),
-                    label: cut(&label, MAX_SUGGESTION_LABEL_CHARS),
+                    label,
                 },
                 entry,
             ));
@@ -2296,6 +2304,17 @@ fn input_gist(input: &Value) -> Option<String> {
         .find_map(|key| fields.get(*key).and_then(said))
         .or_else(|| fields.values().find_map(said))
         .or_else(|| Some(input.to_string()))
+}
+
+/// Whether a person who reads `label` on a button sees all of it: it is short,
+/// has no empty lines that push the rest out of sight, and nothing in it is
+/// invisible.
+fn says_it_all(label: &str) -> bool {
+    let lines: Vec<&str> = label.lines().collect();
+    label.chars().count() <= MAX_SUGGESTION_LABEL_CHARS
+        && lines.len() <= MAX_SUGGESTION_LABEL_LINES
+        && lines.iter().all(|line| !line.trim().is_empty())
+        && crate::unseen::find(label).is_none()
 }
 
 /// "Always allow `npm test *` in this chat" for the rules of an `addRules`
