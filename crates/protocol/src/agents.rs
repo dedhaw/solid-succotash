@@ -1199,6 +1199,29 @@ pub struct ChatSession {
     /// (`POST /api/agents/chats/{id}/seen`). Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
+    /// The agent has a command running that waits for a pull request's
+    /// checks, or merges one. It can be so after the turn, for a command in
+    /// the background. Absent otherwise, and once the agent has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_step: Option<PullStep>,
+}
+
+/// What a chat's agent is doing about a pull request right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullStep {
+    pub kind: PullStepKind,
+    /// The pull request's number, when the command names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullStepKind {
+    /// It waits for the checks to end, to merge after or to see how they went.
+    Checks,
+    /// It merges the pull request.
+    Merging,
 }
 
 /// Where a chat was copied from.

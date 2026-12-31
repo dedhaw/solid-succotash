@@ -324,6 +324,7 @@ impl State {
             running: false,
             asleep: false,
             still_working: false,
+            pull_step: None,
             unseen: false,
             status: ChatStatus::Idle,
             resumable: true,
