@@ -230,6 +230,21 @@ async fn an_older_gh_that_does_not_know_the_option_for_colours_still_gives_the_l
 }
 
 #[tokio::test]
+async fn failures_say_whether_the_pull_request_is_from_a_fork() {
+    let (fx, gh, path) = fixture().await;
+    for (answer, from_fork) in [
+        (json!({ "isCrossRepository": true }), true),
+        (json!({ "isCrossRepository": false }), false),
+        (json!({}), true),
+    ] {
+        gh.says("view", &answer);
+        let found = fx.service.pull_failures(&path).await.unwrap().unwrap();
+        assert_eq!(found.from_fork, from_fork, "{answer}");
+    }
+    assert!(gh.calls().contains("isCrossRepository"), "{}", gh.calls());
+}
+
+#[tokio::test]
 #[ignore = "slow"]
 async fn a_log_that_never_ends_is_given_up_on() {
     let mut fx = Fixture::new();

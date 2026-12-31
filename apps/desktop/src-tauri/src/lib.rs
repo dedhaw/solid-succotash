@@ -242,6 +242,8 @@ pub fn run() {
     // On macOS this replaces the default menu: see `features::windows::menu`.
     let builder = features::windows::with_app_menu(tauri::Builder::default())
         .plugin(tauri_plugin_notification::init())
+        // Before `setup`: a link can be what starts the app.
+        .manage(features::links::Opened::default())
         .setup(|app| {
             // Phones and tablets run no daemon of their own.
             #[cfg(desktop)]
@@ -266,7 +268,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             daemon_info,
             features::browser::browser_cmd,
+            features::links::links_cmd,
             features::native::native_cmd,
+            features::scan::scan_cmd,
             features::secrets::secrets_cmd,
             features::windows::windows_cmd,
         ]);
@@ -276,6 +280,9 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(handle_window_event);
+
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(features::scan::plugin());
 
     builder
         .build(tauri::generate_context!())
@@ -294,6 +301,10 @@ pub fn run() {
             } = event
             {
                 handle_reopen(app, has_visible_windows);
+            }
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                features::links::opened(app, urls);
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);

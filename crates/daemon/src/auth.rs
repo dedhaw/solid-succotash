@@ -17,6 +17,11 @@ impl Token {
     pub fn new(token: Option<String>) -> Self {
         Self(token.filter(|t| !t.is_empty()).map(Arc::from))
     }
+
+    /// For `routes::pair` only, which hands it to a phone.
+    pub(crate) fn get(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
 }
 
 pub async fn require_token(State(token): State<Token>, request: Request, next: Next) -> Response {
@@ -104,7 +109,7 @@ fn hex(digit: u8) -> Option<u8> {
 
 /// Compares without returning early, so timing does not reveal how many
 /// leading bytes matched.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

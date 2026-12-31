@@ -11,6 +11,7 @@ pub mod fs;
 pub mod models;
 pub mod network;
 pub mod notify;
+pub mod pair;
 pub mod relay;
 pub mod search;
 pub mod statusline;
