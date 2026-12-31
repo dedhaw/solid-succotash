@@ -37,6 +37,7 @@ use requests::Waiting;
 
 const PROTOCOL: u64 = 1;
 const MAX_ERROR_CHARS: usize = 2000;
+const NOT_SIGNED_IN: &str = "is not signed in";
 /// How a text begins with which agy says that the model could not be asked. It
 /// comes in one piece, and then the turn ends as if all was well. The model can
 /// write the same, but agy counts the tokens after what the model wrote.
@@ -91,6 +92,10 @@ impl ChatAdapter for AntigravityAdapter {
     /// `agy acp` does not say them.
     fn limits_args(&self) -> Option<Vec<String>> {
         Some(vec!["usage".into(), "--json".into()])
+    }
+
+    fn limits_after(&self, error: &str) -> bool {
+        !error.contains(NOT_SIGNED_IN) && !error.contains("UNAUTHENTICATED")
     }
 
     fn limits(&self, output: &[u8], model: Option<&str>) -> Vec<RateLimit> {
@@ -429,7 +434,7 @@ impl AcpCodec {
     fn error_text(&self, error: &Value) -> String {
         if error["code"].as_i64() == Some(SIGNED_OUT) {
             return format!(
-                "{} is not signed in, or its sign-in has run out. Sign in under Settings, \
+                "{} {NOT_SIGNED_IN}, or its sign-in has run out. Sign in under Settings, \
                  Agent accounts, and send the message again.",
                 self.name
             );
@@ -453,7 +458,12 @@ impl AcpCodec {
             if let Some(held) = self.maybe_error.take() {
                 let text = held["content"]["text"].as_str().unwrap_or_default();
                 let error = text.trim().trim_start_matches(OWN_ERROR).trim();
-                let error = error.chars().take(MAX_ERROR_CHARS).collect();
+                let error = match error.chars().take(MAX_ERROR_CHARS).collect() {
+                    empty if String::is_empty(&empty) => {
+                        format!("{} failed and did not say why.", self.name)
+                    }
+                    error => error,
+                };
                 return self.turn_ends(turn_end(false, Some(error)));
             }
         }
@@ -548,7 +558,7 @@ impl AcpCodec {
             Some("agent_message_chunk") => {
                 self.compacting = false;
                 let text = update["content"]["text"].as_str().unwrap_or_default();
-                if text.trim_start().starts_with(OWN_ERROR) {
+                if self.busy && text.trim_start().starts_with(OWN_ERROR) {
                     self.maybe_error = Some(update.clone());
                     return Vec::new();
                 }

@@ -37,6 +37,7 @@ while IFS= read -r line; do
       turn=$id
       case "$line" in
         *crash*) exit 3 ;;
+        *nobody*) printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"x\"}}" ;;
         *forbidden*) answer '{"stopReason":"refusal"}' "$id" ;;
         *wait*) say "{\"sessionUpdate\":\"tool_call\",\"status\":\"in_progress\",$CALL}" ;;
         *ask*)
@@ -80,6 +81,10 @@ impl ChatAdapter for Scripted {
 
     fn limits_args(&self) -> Option<Vec<String>> {
         AntigravityAdapter.limits_args()
+    }
+
+    fn limits_after(&self, error: &str) -> bool {
+        AntigravityAdapter.limits_after(error)
     }
 
     fn limits(&self, output: &[u8], model: Option<&str>) -> Vec<RateLimit> {
@@ -333,11 +338,16 @@ async fn a_chat_removed_while_the_limits_are_read_stays_gone() {
 }
 
 #[tokio::test]
-async fn the_limits_are_not_read_after_a_turn_that_failed() {
+async fn the_limits_are_read_after_a_refused_turn_but_not_signed_out() {
     let runner = Arc::new(Slow::default());
     let bench = Bench::with(tempfile::tempdir().unwrap(), runner.clone());
-    let id = bench.begin("forbidden", None).await;
+    let id = bench.begin("nobody", None).await;
     bench.until(&id, is(ChatStatus::Failed)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(runner.runs.load(Ordering::SeqCst), 0);
+    // A limit may have refused it.
+    bench.begin("forbidden", None).await;
+    while runner.runs.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
