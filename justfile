@@ -40,6 +40,10 @@ test-rust:
 test-web:
     npm test
 
+# Run only the fast tests your change needs (compared with origin/main, or another base)
+test-changed base="origin/main":
+    scripts/affected.sh run {{base}}
+
 # Run only the slow tests (real timeouts, heavy git work)
 test-slow:
     cargo test -- --ignored
