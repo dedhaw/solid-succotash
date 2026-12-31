@@ -144,6 +144,7 @@ a `path` relative to it, `/`-separated. Errors are the usual
 | `GET /api/fs/tree` | query `root`, `path` (default: the root), `show_ignored` (default false) | `{ path, entries: [{ name, path, kind: "file"\|"dir", size, symlink }], truncated }` |
 | `GET /api/fs/files` | query `root` | `{ files: ["src/main.rs", …], truncated }`: every file under the root |
 | `GET /api/fs/file` | query `root`, `path` | `{ path, content, size, modified_ms }` |
+| `GET /api/fs/image` | query `root`, `path` | the file's bytes, with its image type. Only for a path named like an image (`png jpg jpeg gif webp avif bmp ico svg`), up to 20 MB. Sent with `nosniff` and a sandboxing content policy, so an SVG opened as a page runs nothing. Used by the agent transcript |
 | `PUT /api/fs/file` | body `{ root, path, content, expected_modified_ms? }` | `{ path, size, modified_ms }` |
 | `DELETE /api/fs/file` | query `root`, `path` | `204` |
 | `POST /api/fs/create` | body `{ root, path, kind: "file"\|"dir" }` | the new entry |
