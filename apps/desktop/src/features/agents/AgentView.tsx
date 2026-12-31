@@ -110,6 +110,7 @@ import { ModelMenu } from "./ModelMenu";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { beginStart, startingElsewhere, useStarting } from "./starting";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
@@ -203,7 +204,7 @@ export interface AgentChoice {
   chats: ChatSession[];
   /** The terminal agents. Null: not known yet, so an id that is no chat's may be one of theirs. */
   sessions: Session[] | null;
-  /** What the other agent tabs show. */
+  /** What the other agent tabs show, and what they are starting. */
   taken: Set<string>;
   /** The tab asked for a new chat here. */
   fresh: boolean;
@@ -271,6 +272,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const picked = useAgentData((state) => state.picked[tab.id]);
   /** What the other agent tabs show: this tab looks again when one of them lets go. */
   const others = useWorkspace((state) => takenBy(state, tab.id).join("\n"));
+  const starts = useStarting((state) => state.starts);
   const dropChat = useAgentData((state) => state.dropChat);
   const setFresh = useAgentData((state) => state.setFresh);
   const updateTab = useWorkspace((state) => state.updateTab);
@@ -282,7 +284,10 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
     const next = agentForTab(tab, workspace, {
       chats,
       sessions,
-      taken: new Set(others === "" ? [] : others.split("\n")),
+      taken: new Set([
+        ...(others === "" ? [] : others.split("\n")),
+        ...startingElsewhere(tab.id, starts, [...chats, ...(sessions ?? [])]),
+      ]),
       fresh,
       last: lastShownIn(tab.id, scope),
       picked,
@@ -305,6 +310,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
     fresh,
     picked,
     others,
+    starts,
     updateTab,
     setFresh,
   ]);
@@ -750,6 +756,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     const to = session && live ? session : null;
     const mine: Pending = { text: value, chat: to?.id ?? null, id: null, after: userCount };
     setPending(mine);
+    // Its chat is announced before the answer: no other tab takes it meanwhile.
+    const settled = to
+      ? null
+      : beginStart(tab.id, { provider: providerId, worktree }, useAgentData.getState().chats ?? []);
     try {
       if (to) {
         const item = await sendChatMessage(to.id, value);
@@ -795,6 +805,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setPending((current) => (current === mine ? null : current));
       setError(message(cause));
       return false;
+    } finally {
+      settled?.();
     }
   };
 
@@ -1636,10 +1648,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           />
         ) : provider ? (
           <TerminalAgent
+            tabId={tab.id}
             provider={provider}
             model={modelId}
             worktree={worktree}
             session={terminal}
+            draft={workspace?.draft !== undefined}
             onStarted={(started) => {
               // The list asked for after the start may have lost to a newer request.
               useAgentData.getState().noteSession(started);
