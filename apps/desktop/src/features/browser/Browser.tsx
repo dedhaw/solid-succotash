@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, Plus, RotateCw, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { useShell } from "../../app/store";
+import { type Command, useCommands } from "../../app/commands";
+import { useIsFront, useShell } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { type Bounds, browserCmd, currentWindowLabel, errorText, listenBrowser } from "./native";
 import { normalizeUrl, shortLabel } from "./url";
@@ -50,6 +51,13 @@ function sameBounds(a: Bounds | null, b: Bounds): boolean {
   return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
+/** Brings the Browser tab to the front, past the welcome screen. */
+function showPanel() {
+  const shell = useShell.getState();
+  shell.dismissWelcome();
+  shell.setActiveMain("browser");
+}
+
 /**
  * The Browser panel. In the desktop app each tab is a native webview that
  * floats above this component's empty `.browser-view`, so the panel keeps the
@@ -66,6 +74,9 @@ export function Browser() {
   // Re-render when the shell shows another tab or opens settings.
   const settings = useShell((state) => state.settings);
   const activeMain = useShell((state) => state.activeMain);
+  // The tab shortcuts are shared with the terminal and the editor: whichever
+  // panel is on screen answers them. The welcome screen covers all three.
+  const front = useIsFront("browser");
 
   // There is always at least one tab: closing the last one opens a blank one.
   const active = (tabs.find((tab) => tab.id === activeId) ?? tabs[0]) as Tab;
@@ -318,6 +329,110 @@ export function Browser() {
   const canBack = hasPage && (mode === "native" || active.index > 0);
   const canForward = hasPage && (mode === "native" || active.index < active.history.length - 1);
 
+  const select = (id: string) => {
+    setActiveId(id);
+    setInputError(null);
+  };
+
+  const cycle = (delta: -1 | 1) => {
+    const index = tabs.findIndex((tab) => tab.id === active.id);
+    const next = tabs[(index + delta + tabs.length) % tabs.length];
+    if (next) select(next.id);
+  };
+
+  const commands: Command[] = [
+    {
+      id: "browser.newTab",
+      title: "New browser tab",
+      group: "Browser",
+      keywords: ["open", "page"],
+      run: () => {
+        showPanel();
+        addTab();
+      },
+    },
+    {
+      id: "browser.closeTab",
+      title: "Close browser tab",
+      group: "Browser",
+      shortcut: "Mod+W",
+      // Closing the only tab leaves a blank one: nothing to close once it is blank.
+      enabled: front && (tabs.length > 1 || hasPage),
+      run: () => closeTab(active.id),
+    },
+    {
+      id: "browser.nextTab",
+      title: "Next browser tab",
+      group: "Browser",
+      // With Shift held the key arrives as "}", not "]".
+      shortcut: "Mod+Shift+]",
+      keywords: ["switch"],
+      enabled: front && tabs.length > 1,
+      run: () => cycle(1),
+    },
+    {
+      id: "browser.previousTab",
+      title: "Previous browser tab",
+      group: "Browser",
+      shortcut: "Mod+Shift+[",
+      keywords: ["switch"],
+      enabled: front && tabs.length > 1,
+      run: () => cycle(-1),
+    },
+    {
+      id: "browser.reload",
+      title: "Reload page",
+      group: "Browser",
+      shortcut: "Mod+R",
+      keywords: ["refresh"],
+      enabled: front && hasPage,
+      run: reload,
+    },
+    {
+      id: "browser.back",
+      title: "Back",
+      group: "Browser",
+      shortcut: "Mod+[",
+      keywords: ["history", "previous page"],
+      enabled: front && canBack,
+      run: () => step(-1),
+    },
+    {
+      id: "browser.forward",
+      title: "Forward",
+      group: "Browser",
+      shortcut: "Mod+]",
+      keywords: ["history", "next page"],
+      enabled: front && canForward,
+      run: () => step(1),
+    },
+    {
+      id: "browser.focusAddress",
+      title: "Focus address bar",
+      group: "Browser",
+      shortcut: "Mod+L",
+      keywords: ["url", "location", "go to"],
+      enabled: front,
+      run: () => inputRef.current?.focus(),
+    },
+    ...tabs
+      // A blank tab has nothing to tell it apart by.
+      .filter((tab) => urlOf(tab) !== "")
+      .map(
+        (tab): Command => ({
+          id: `browser.show.${tab.id}`,
+          title: `Switch to browser tab: ${labelOf(tab)}`,
+          group: "Browser",
+          keywords: [urlOf(tab)],
+          run: () => {
+            showPanel();
+            select(tab.id);
+          },
+        }),
+      ),
+  ];
+  useCommands(commands);
+
   return (
     <div className="browser">
       {/* Not a tablist: the shell's main tabs are the only tablist on screen. */}
@@ -330,10 +445,7 @@ export function Browser() {
                 className="browser-tab"
                 aria-current={tab.id === active.id ? "page" : undefined}
                 title={urlOf(tab) || undefined}
-                onClick={() => {
-                  setActiveId(tab.id);
-                  setInputError(null);
-                }}
+                onClick={() => select(tab.id)}
               >
                 {labelOf(tab)}
               </button>

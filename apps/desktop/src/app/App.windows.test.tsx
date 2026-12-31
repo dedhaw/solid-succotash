@@ -77,6 +77,24 @@ describe("pop-out and widget windows", () => {
   });
 });
 
+describe("another full workspace window", () => {
+  it("does not answer a pop-out's request: it may be in another worktree", async () => {
+    vi.stubGlobal("opener", {});
+    const extra = await openWindow();
+    vi.stubGlobal("opener", null);
+    const onFocus = vi.fn();
+    window.addEventListener("workspace:focus-terminal", onFocus);
+    extra.shell.getState().setActiveMain("editor");
+
+    const popOut = new FakeBroadcastChannel("workspace.windows");
+    popOut.postMessage({ type: "intent", event: "workspace:focus-terminal", detail: { id: "t1" } });
+
+    window.removeEventListener("workspace:focus-terminal", onFocus);
+    expect(onFocus).not.toHaveBeenCalled();
+    expect(extra.shell.getState().activeMain).toBe("editor");
+  });
+});
+
 describe("main window top bar", () => {
   it("drags the window from anywhere on the bar, but not from its buttons", async () => {
     const { App } = await openWindow();

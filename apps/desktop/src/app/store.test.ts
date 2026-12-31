@@ -19,6 +19,19 @@ async function openWindow(target: { url: string; embedded?: boolean }, search = 
   return { daemon, shell: useShell, seeded };
 }
 
+/**
+ * A further full workspace window. In a browser that is a tab the app opened
+ * itself (`newWorkspaceWindow`), which is how the store tells it apart.
+ */
+async function openExtraWindow(target: { url: string; embedded?: boolean }) {
+  vi.stubGlobal("opener", {});
+  try {
+    return await openWindow(target);
+  } finally {
+    vi.stubGlobal("opener", null);
+  }
+}
+
 beforeEach(() => {
   FakeBroadcastChannel.reset();
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
@@ -177,5 +190,60 @@ describe("shell state across windows", () => {
       }),
     );
     expect(shell.getState().activeWorktree).toBe("/repo/two");
+  });
+});
+
+describe("another full workspace window", () => {
+  it("starts with no worktree, whatever the first window has selected", async () => {
+    const main = await openWindow({ url: A });
+    main.shell.getState().setActiveWorktree("/repo/one");
+    main.shell.getState().setActiveMain("editor");
+
+    const extra = await openExtraWindow({ url: A });
+    expect(extra.shell.getState().activeWorktree).toBeNull();
+    expect(extra.shell.getState().activeMain).toBe("terminal");
+  });
+
+  it("keeps its own worktree and tab, and leaves the first window's alone", async () => {
+    const main = await openWindow({ url: A });
+    main.shell.getState().setActiveWorktree("/repo/one");
+    main.shell.getState().setActiveMain("editor");
+    const extra = await openExtraWindow({ url: A });
+
+    extra.shell.getState().setActiveWorktree("/repo/two");
+    extra.shell.getState().setActiveMain("browser");
+    expect(main.shell.getState().activeWorktree).toBe("/repo/one");
+
+    main.shell.getState().setActiveWorktree("/repo/three");
+    expect(extra.shell.getState().activeWorktree).toBe("/repo/two");
+
+    // Nothing of it is remembered: a pop-out and a relaunch get the first window's.
+    const popOut = await openWindow({ url: A }, "?view=editor");
+    expect(popOut.shell.getState().activeWorktree).toBe("/repo/three");
+    const relaunched = await openWindow({ url: A });
+    expect(relaunched.shell.getState().activeWorktree).toBe("/repo/three");
+    expect(relaunched.shell.getState().activeMain).toBe("editor");
+  });
+
+  it("drops its worktree when the app is pointed at another daemon", async () => {
+    const extra = await openExtraWindow({ url: A });
+    extra.shell.getState().setActiveWorktree("/home/a/repo");
+    extra.daemon.setDaemon({ url: B });
+    expect(extra.shell.getState().activeWorktree).toBeNull();
+  });
+});
+
+describe("going back to the welcome screen", () => {
+  it("deselects the worktree for pop-outs and for the next launch too", async () => {
+    const main = await openWindow({ url: A });
+    const popOut = await openWindow({ url: A }, "?view=editor");
+    main.shell.getState().setActiveWorktree("/repo");
+    main.shell.getState().dismissWelcome();
+
+    main.shell.getState().showWelcome();
+    expect(main.shell.getState().activeWorktree).toBeNull();
+    expect(main.shell.getState().welcomeDismissed).toBe(false);
+    expect(popOut.shell.getState().activeWorktree).toBeNull();
+    expect((await openWindow({ url: A })).shell.getState().activeWorktree).toBeNull();
   });
 });

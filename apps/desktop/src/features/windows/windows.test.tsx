@@ -1,10 +1,12 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { FakeBroadcastChannel } from "../../test/fakeBroadcastChannel";
 import type { WindowInfo } from "./api";
-import { popOut } from "./index";
+import { WindowsCommands } from "./Background";
+import feature, { newWorkspaceWindow, popOut } from "./index";
 import { WindowsPanel as Panel } from "./Panel";
 import { mountWidgetChrome, WidgetChrome } from "./WidgetChrome";
 
@@ -70,6 +72,18 @@ function fakeNative(initial: WindowInfo[]) {
       const before = open.length;
       open = open.filter((item) => item.kind === "main");
       return { closed: before - open.length };
+    }
+    if (action === "open_main") {
+      const taken = open.filter((item) => item.kind === "main").length;
+      const info: WindowInfo = {
+        label: taken === 0 ? "main" : `main:${taken + 1}`,
+        feature: null,
+        kind: "main",
+        title: "Workspace",
+        focused: true,
+      };
+      open = [...open, info];
+      return info;
     }
     if (action === "open") {
       const info: WindowInfo = {
@@ -166,6 +180,133 @@ describe("popOut in a browser", () => {
   it("explains a blocked pop-up", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     await expect(popOut("terminal")).rejects.toThrow(/blocked the new window/);
+  });
+});
+
+describe("newWorkspaceWindow", () => {
+  it("asks the native side for another full workspace window", async () => {
+    inDesktopApp(true);
+    fakeNative([MAIN]);
+    const open = vi.spyOn(window, "open");
+    await newWorkspaceWindow();
+    expect(tauri.invoke).toHaveBeenCalledWith("windows_cmd", { action: "open_main", args: {} });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("rejects when the native side refuses", async () => {
+    inDesktopApp(true);
+    tauri.invoke.mockRejectedValue("windows: not available on this platform");
+    await expect(newWorkspaceWindow()).rejects.toBe("windows: not available on this platform");
+  });
+
+  it("opens the bare app URL in a new tab in a browser", async () => {
+    // From inside some view: the new tab must still get the whole shell.
+    window.history.replaceState(null, "", "/?view=terminal");
+    const opened = { focus: vi.fn() };
+    const open = vi.spyOn(window, "open").mockReturnValue(opened as unknown as Window);
+    await newWorkspaceWindow();
+    expect(open).toHaveBeenCalledWith("/", "_blank");
+    expect(opened.focus).toHaveBeenCalled();
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  it("explains a blocked pop-up", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    await expect(newWorkspaceWindow()).rejects.toThrow(/blocked the new window/);
+  });
+});
+
+describe("window commands", () => {
+  /** Mounts the commands and waits for the per-feature ones, which load lazily. */
+  async function mount() {
+    const view = render(<WindowsCommands />);
+    await waitFor(() => expect(ids()).toContain("windows.open.terminal"));
+    return view;
+  }
+  const ids = () => listCommands().map((command) => command.id);
+  const find = (id: string) => listCommands().find((command) => command.id === id);
+
+  it("is the feature's Background, so the shell mounts it outside the settings page", () => {
+    expect([feature].flat().map((def) => def.Background)).toEqual([WindowsCommands]);
+  });
+
+  it("registers New window on Mod+Shift+N and no other shortcut", async () => {
+    inDesktopApp(true);
+    await mount();
+    expect(find("windows.new")).toMatchObject({
+      title: "New window",
+      group: "Windows",
+      shortcut: "Mod+Shift+N",
+    });
+    const mine = listCommands().filter((command) => command.id.startsWith("windows."));
+    expect(mine.every((command) => command.group === "Windows")).toBe(true);
+    expect(mine.filter((command) => command.shortcut).map((command) => command.id)).toEqual([
+      "windows.new",
+    ]);
+  });
+
+  it("opens a new workspace window", async () => {
+    inDesktopApp(true);
+    fakeNative([MAIN]);
+    await mount();
+    expect(runCommand("windows.new")).toBe(true);
+    await waitFor(() => expect(calls("open_main")).toHaveLength(1));
+  });
+
+  it("offers every main-area feature as a window and as a widget, and nothing else", async () => {
+    inDesktopApp(true);
+    fakeNative([MAIN]);
+    await mount();
+    const { featuresIn } = await import("../registry");
+    const main = featuresIn("main");
+    expect(main.length).toBeGreaterThan(0);
+    for (const item of main) {
+      expect(find(`windows.open.${item.id}`)?.title).toBe(`Open ${item.title} in a new window`);
+      expect(find(`windows.widget.${item.id}`)?.title).toBe(`Open ${item.title} as a widget`);
+    }
+    // Settings pages and sidebar sections are not offered.
+    expect(ids()).not.toContain("windows.open.windows");
+    expect(ids()).not.toContain("windows.open.agents");
+    expect(ids().filter((id) => id.startsWith("windows.open."))).toHaveLength(main.length);
+
+    runCommand("windows.open.terminal");
+    runCommand("windows.widget.editor");
+    await waitFor(() => expect(calls("open")).toHaveLength(2));
+    expect(calls("open")).toMatchObject([
+      { feature: "terminal", kind: "panel", new: false, title: "Terminal" },
+      { feature: "editor", kind: "widget", new: false, title: "Editor" },
+    ]);
+  });
+
+  it("closes all pop-out windows, in the desktop app only", async () => {
+    inDesktopApp(true);
+    fakeNative([MAIN, TERMINAL, AGENTS]);
+    const { unmount } = await mount();
+    expect(find("windows.closeAll")?.title).toBe("Close all pop-out windows");
+    runCommand("windows.closeAll");
+    await waitFor(() => expect(calls("close_all")).toEqual([{ kind: undefined }]));
+    unmount();
+
+    inDesktopApp(false);
+    await mount();
+    expect(ids()).not.toContain("windows.closeAll");
+    expect(runCommand("windows.closeAll")).toBe(false);
+  });
+
+  it("closes the window it runs in", async () => {
+    inDesktopApp(true);
+    tauri.close.mockResolvedValue(undefined);
+    await mount();
+    expect(find("windows.close")?.title).toBe("Close this window");
+    runCommand("windows.close");
+    await waitFor(() => expect(tauri.close).toHaveBeenCalledTimes(1));
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  it("removes its commands when unmounted", async () => {
+    const { unmount } = await mount();
+    unmount();
+    expect(ids().filter((id) => id.startsWith("windows."))).toEqual([]);
   });
 });
 
@@ -332,7 +473,7 @@ describe("requests for a panel this window does not show", () => {
     received = [];
     other = new FakeBroadcastChannel("workspace.windows");
     other.addEventListener("message", (event) => received.push((event as MessageEvent).data));
-    useShell.setState({ activeMain: "editor" });
+    useShell.setState({ activeMain: "editor", welcomeDismissed: false });
   });
 
   afterEach(() => other.close());
@@ -384,6 +525,8 @@ describe("requests for a panel this window does not show", () => {
     window.removeEventListener("workspace:focus-terminal", onFocus);
     expect(seen).toEqual([{ id: "t1" }]);
     expect(useShell.getState().activeMain).toBe("terminal");
+    // The panels are behind the welcome screen while no worktree is selected.
+    expect(useShell.getState().welcomeDismissed).toBe(true);
     // Raised again for the panel here, not sent round to the other windows.
     expect(received).toEqual([]);
   });

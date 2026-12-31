@@ -151,7 +151,7 @@
 }
 
 .agents-running .agents-dot {
-  background: var(--accent);
+  background: var(--pop);
 }
 
 .agents-finished .agents-dot {

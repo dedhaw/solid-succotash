@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
 import { getConfig, saveConfig, testBackend } from "./api";
+import { useModelsAsk } from "./commands";
 import type { Backend, ModelsConfig, TaskConfig, TestResult } from "./types";
 import { VoiceInput } from "./VoiceInput";
 import "./models.css";
@@ -362,6 +363,16 @@ export function ModelsPanel() {
     load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  // The "Add a speech-to-text backend" command, once there is a list to add to.
+  const addAsked = useModelsAsk((state) => state.addAsked);
+  useEffect(() => {
+    if (!addAsked || !config) return;
+    useModelsAsk.setState({ addAsked: false });
+    setSaveError(null);
+    // A backend being edited is left alone.
+    setEditing((current) => current ?? "new");
+  }, [addAsked, config]);
 
   /** Saves a new speech-to-text section. Returns whether the daemon accepted it. */
   const save = async (next: TaskConfig): Promise<boolean> => {

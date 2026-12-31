@@ -40,12 +40,22 @@
 }
 
 @media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
-  /* One column: top bar, then the main area. */
+  /* One column: top bar, then the main area. No room for a canvas around the
+     panels on a phone, so they run edge to edge. */
   .shell {
     grid-template: "topbar" calc(48px + env(safe-area-inset-top)) "main" minmax(0, 1fr) / minmax(
         0,
         1fr
       );
+    padding: 0;
+  }
+
+  .main {
+    border-radius: var(--radius-l) var(--radius-l) 0 0;
+  }
+
+  .sidebar {
+    border-radius: 0 var(--radius-l) var(--radius-l) 0;
   }
 
   .topbar {
@@ -137,8 +147,6 @@
       calc(var(--space-1) + env(safe-area-inset-bottom))
       max(var(--space-1), env(safe-area-inset-left));
     overflow-x: auto;
-    border-top: 1px solid var(--border);
-    border-bottom: 0;
     background: var(--bg-raised);
     scrollbar-width: none;
   }
@@ -159,7 +167,13 @@
   .settings {
     inset: 0;
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    gap: 0;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+
+  .settings-nav,
+  .settings-body {
+    border-radius: 0;
   }
 
   .settings-nav {
@@ -169,8 +183,6 @@
     /* Leaves room on the right for the close button. */
     padding: var(--space-1) 52px var(--space-1) var(--space-2);
     overflow-x: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
     scrollbar-width: none;
   }
 

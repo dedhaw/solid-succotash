@@ -61,6 +61,9 @@ unchanged.
   `activeMain`, settings).
 - **Pop-out windows**: load `index.html?view=<featureId>[&widget=1]`; `App`
   renders that as a single panel.
+- **Commands**: `useCommands([...])` from `src/app/commands` adds entries to the
+  command palette, with optional shortcuts. Contract and keymap:
+  [features/commands.md](features/commands.md).
 
 ### Event contract
 

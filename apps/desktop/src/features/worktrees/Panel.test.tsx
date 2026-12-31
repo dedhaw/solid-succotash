@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { getDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
@@ -104,8 +105,17 @@ function invalid(message: string): Reply {
 
 beforeEach(() => {
   handlers.clear();
-  useShell.setState({ activeWorktree: null, daemonStatus: "connecting" });
+  useShell.setState({ activeWorktree: null, daemonStatus: "connecting", sidebarHidden: false });
 });
+
+const commandIds = () => listCommands().map((command) => command.id);
+
+/** Runs a command the way the palette does, and waits for what it sets off. */
+async function run(id: string) {
+  await act(async () => {
+    expect(runCommand(id)).toBe(true);
+  });
+}
 
 describe("Worktrees panel", () => {
   it("is registered as a sidebar feature", () => {
@@ -834,5 +844,123 @@ describe("worktreeLabel", () => {
     expect(worktreeLabel(worktree({ branch: null, head: null, path: "/code/thing/" }))).toBe(
       "thing",
     );
+  });
+});
+
+describe("Worktrees commands", () => {
+  const OTHER: RepoWorktrees = {
+    repo: { id: "r2", path: "/code/site", name: "site" },
+    worktrees: [worktree({ repo: "r2", path: "/code/site", main: true })],
+    error: null,
+  };
+
+  it("offers no new worktree without a repository, and focuses the path field to add one", async () => {
+    daemon({ "GET /api/worktrees": { body: [] } });
+    useShell.setState({ sidebarHidden: true });
+    render(<WorktreesPanel />);
+    await screen.findByText(/No repositories yet/);
+
+    expect(commandIds()).not.toContain("worktrees.new");
+    const add = listCommands().find((command) => command.id === "worktrees.addRepo");
+    expect(add).toMatchObject({ title: "Add repository", group: "Worktrees", shortcut: "Mod+O" });
+
+    await run("worktrees.addRepo");
+    expect(screen.getByLabelText("Repository path")).toHaveFocus();
+    // A hidden sidebar is inert: the field could not have taken the keyboard.
+    expect(useShell.getState().sidebarHidden).toBe(false);
+  });
+
+  it("opens the new-worktree form of the active worktree's repository", async () => {
+    daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE]), OTHER] } });
+    useShell.setState({ activeWorktree: "/code/site" });
+    render(<WorktreesPanel />);
+    await screen.findByRole("list", { name: "Worktrees of site" });
+
+    expect(listCommands().find((command) => command.id === "worktrees.new")).toMatchObject({
+      title: "New worktree",
+      shortcut: "Mod+N",
+    });
+    await run("worktrees.new");
+    const form = screen.getByRole("form", { name: "New worktree in site" });
+    expect(within(form).getByLabelText("Branch")).toHaveFocus();
+
+    // Asking again while it is open gives the keyboard back to it.
+    await userEvent.click(screen.getByLabelText("Repository path"));
+    await run("worktrees.new");
+    expect(within(form).getByLabelText("Branch")).toHaveFocus();
+
+    // With several repositories each one has its own command.
+    await run("worktrees.new.r1");
+    expect(screen.getByRole("form", { name: "New worktree in app" })).toBeInTheDocument();
+  });
+
+  it("uses the first repository when no worktree is selected", async () => {
+    daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
+    render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "main" });
+
+    // One repository: no per-repository duplicates.
+    expect(commandIds()).not.toContain("worktrees.new.r1");
+    await run("worktrees.new");
+    expect(screen.getByRole("form", { name: "New worktree in app" })).toBeInTheDocument();
+  });
+
+  it("switches to any worktree that can be opened, except the current one", async () => {
+    const gone = worktree({ path: "/code/app-gone", branch: "gone", prunable: true });
+    daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE, gone])] } });
+    useShell.setState({ activeWorktree: "/code/app" });
+    render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "feature" });
+
+    const switches = listCommands().filter((command) => command.id.startsWith("worktrees.switch."));
+    expect(switches.map((command) => command.title)).toEqual(["Switch to worktree: app / feature"]);
+    expect(switches[0]?.shortcut).toBeUndefined();
+
+    await run("worktrees.switch./code/app-feature");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
+    expect(commandIds()).toContain("worktrees.switch./code/app");
+  });
+
+  it("removes the current worktree only through the row's confirmation", async () => {
+    const fake = daemon({
+      "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] },
+      "DELETE /api/worktrees": { status: 204 },
+    });
+    useShell.setState({ activeWorktree: "/code/app" });
+    render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "feature" });
+    // The main worktree cannot be removed.
+    expect(commandIds()).not.toContain("worktrees.remove");
+
+    act(() => useShell.getState().setActiveWorktree("/code/app-feature"));
+    await run("worktrees.remove");
+    expect(screen.getByRole("group", { name: /Remove worktree feature\?/ })).toBeInTheDocument();
+    expect(fake.to("DELETE", "/api/worktrees")).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(fake.to("DELETE", "/api/worktrees")).toHaveLength(1));
+    expect(useShell.getState().activeWorktree).toBeNull();
+  });
+
+  it("asks before removing a repository, and reloads on refresh", async () => {
+    const fake = daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
+    render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "main" });
+
+    await run("worktrees.removeRepo.r1");
+    expect(screen.getByRole("group", { name: /Remove app from this list\?/ })).toBeInTheDocument();
+    expect(fake.to("DELETE", "/api/worktrees/repos/r1")).toHaveLength(0);
+
+    const before = fake.to("GET", "/api/worktrees").length;
+    await run("worktrees.refresh");
+    await waitFor(() => expect(fake.to("GET", "/api/worktrees")).toHaveLength(before + 1));
+  });
+
+  it("takes its commands away when it is unmounted", async () => {
+    daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
+    const { unmount } = render(<WorktreesPanel />);
+    await screen.findByRole("button", { name: "main" });
+    unmount();
+    expect(commandIds().filter((id) => id.startsWith("worktrees."))).toEqual([]);
   });
 });

@@ -7,7 +7,7 @@
  * such a request to the main window, which shows the panel, raises the event
  * again for it, and comes to the front.
  */
-import { useShell } from "../../app/store";
+import { useShell, windowRole } from "../../app/store";
 import { type WindowChannel, windowChannel } from "../../app/windowChannel";
 import { isTauri } from "../../lib/daemon";
 import { focusWindow } from "./api";
@@ -64,8 +64,12 @@ export function startIntentBridge(channel: WindowChannel = windowChannel): () =>
     const sent = message as Partial<IntentMessage> | null;
     if (sent?.type !== "intent" || typeof sent.event !== "string") return;
     const feature = INTENTS[sent.event];
-    // Only the main window has every panel mounted.
-    if (!feature || singleView() !== null) return;
+    // One window answers: the first workspace window, which is the one a
+    // pop-out's worktree comes from. (A pop-out does not have the panel, and
+    // another workspace window may be in another worktree.)
+    if (!feature || singleView() !== null || windowRole() !== "main") return;
+    // The panels are behind the welcome screen while no worktree is selected.
+    useShell.getState().dismissWelcome();
     useShell.getState().setActiveMain(feature);
     window.dispatchEvent(new CustomEvent(sent.event, { detail: sent.detail }));
   });

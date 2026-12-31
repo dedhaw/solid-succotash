@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
@@ -122,8 +123,20 @@ async function openMain() {
 beforeEach(async () => {
   await resetDaemon();
   useEditor.setState({ tabs: [], activeId: null });
-  useShell.setState({ activeWorktree: "/repo", activeMain: "editor" });
+  useShell.setState({ activeWorktree: "/repo", welcomeDismissed: false, activeMain: "editor" });
 });
+
+const commandIds = () => listCommands().map((command) => command.id);
+const command = (id: string) => listCommands().find((candidate) => candidate.id === id);
+
+/** Runs a command the way the palette does, and waits for what it sets off. */
+async function run(id: string) {
+  let found = false;
+  await act(async () => {
+    found = runCommand(id);
+  });
+  expect(found, `command ${id} is not available`).toBe(true);
+}
 
 describe("Editor panel", () => {
   it("asks for a worktree when none is selected, and calls nothing", () => {
@@ -564,5 +577,108 @@ describe("Editor panel", () => {
     expect(panel).toHaveAttribute("data-pane", "editor");
     await userEvent.click(screen.getByRole("button", { name: "Close main.rs" }));
     expect(panel).toHaveAttribute("data-pane", "files");
+  });
+});
+
+describe("Editor commands", () => {
+  it("saves the file in front, once per key press, only while the Editor tab is showing", async () => {
+    const daemon = repo();
+    render(
+      <>
+        <EditorPanel />
+        <CommandLayer />
+      </>,
+    );
+    const editor = await openMain();
+    expect(command("editor.save")).toMatchObject({ title: "Save file", shortcut: "Mod+S" });
+
+    // The panel has its own Control+S listener: the two must not both save.
+    await userEvent.type(editor, "// one");
+    await userEvent.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(screen.getByRole("tab", { name: "main.rs" })).toBeInTheDocument());
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1);
+
+    await userEvent.type(editor, "!");
+    await run("editor.save");
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(2);
+    expect(daemon.sent("PUT", "/api/fs/file").at(1)?.body?.content).toBe("fn main() {}\n// one!");
+
+    act(() => useShell.setState({ activeMain: "terminal" }));
+    expect(commandIds()).not.toContain("editor.save");
+    expect(commandIds()).not.toContain("editor.close");
+  });
+
+  it("closes and steps through open files", async () => {
+    repo();
+    render(<EditorPanel />);
+    expect(commandIds()).not.toContain("editor.close");
+    expect(commandIds()).not.toContain("editor.save");
+
+    const main = await openMain();
+    expect(commandIds()).toContain("editor.close");
+    // One file: nothing to step to.
+    expect(commandIds()).not.toContain("editor.next");
+
+    await userEvent.click(files().getByRole("button", { name: "README.md" }));
+    await screen.findByLabelText("Contents of README.md");
+    await run("editor.next");
+    expect(screen.getByRole("tab", { name: "main.rs" })).toHaveAttribute("aria-selected", "true");
+    await run("editor.previous");
+    expect(screen.getByRole("tab", { name: "README.md" })).toHaveAttribute("aria-selected", "true");
+
+    await run("editor.close");
+    expect(screen.queryByRole("tab", { name: "README.md" })).not.toBeInTheDocument();
+
+    // A file with unsaved changes asks first, as the close button does.
+    await userEvent.type(main, "x");
+    await run("editor.close");
+    expect(screen.getByRole("alert")).toHaveTextContent("main.rs has unsaved changes.");
+    expect(screen.getByRole("tab", { name: /main.rs/ })).toBeInTheDocument();
+  });
+
+  it("offers each open file and shows it from another tab", async () => {
+    repo();
+    render(<EditorPanel />);
+    await openMain();
+    await userEvent.click(files().getByRole("button", { name: "README.md" }));
+    await screen.findByLabelText("Contents of README.md");
+    expect(command("editor.show./repo/src/main.rs")?.title).toBe("Open file: src/main.rs");
+
+    act(() => useShell.setState({ activeMain: "terminal" }));
+    await run("editor.show./repo/src/main.rs");
+    expect(screen.getByRole("tab", { name: "main.rs" })).toHaveAttribute("aria-selected", "true");
+    expect(useShell.getState().activeMain).toBe("editor");
+  });
+
+  it("starts a new file, refreshes the tree and shows ignored files", async () => {
+    const daemon = repo();
+    useShell.setState({ activeMain: "terminal" });
+    render(<EditorPanel />);
+    await files().findByRole("button", { name: "src" });
+
+    await run("editor.newFile");
+    expect(screen.getByLabelText("New file path")).toBeInTheDocument();
+    expect(useShell.getState().activeMain).toBe("editor");
+
+    const lists = () => daemon.sent("GET", "/api/fs/tree").length;
+    const before = lists();
+    await run("editor.refreshTree");
+    await waitFor(() => expect(lists()).toBe(before + 1));
+
+    const toggle = screen.getByRole("button", { name: "Show ignored files" });
+    await run("editor.toggleIgnored");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() =>
+      expect(daemon.sent("GET", "/api/fs/tree").at(-1)?.query.show_ignored).toBe("true"),
+    );
+    await run("editor.toggleIgnored");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("has no file-tree commands without a worktree", () => {
+    repo();
+    useShell.setState({ activeWorktree: null, welcomeDismissed: true });
+    render(<EditorPanel />);
+    expect(commandIds()).toEqual([]);
   });
 });

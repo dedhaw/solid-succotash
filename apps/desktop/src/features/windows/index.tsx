@@ -1,4 +1,5 @@
 import type { FeatureModule } from "../types";
+import { WindowsCommands } from "./Background";
 import { startIntentBridge } from "./intents";
 import { WindowsPanel } from "./Panel";
 import { mountWidgetChrome } from "./WidgetChrome";
@@ -10,6 +11,7 @@ export {
   closeWindow,
   focusWindow,
   listWindows,
+  newWorkspaceWindow,
   onWindowsChanged,
   popOut,
 } from "./api";
@@ -29,6 +31,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 30,
   Panel: WindowsPanel,
+  Background: WindowsCommands,
 };
 
 export default feature;
