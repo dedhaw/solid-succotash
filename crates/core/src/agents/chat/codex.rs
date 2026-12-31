@@ -38,8 +38,8 @@ use super::{
     Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress, ToolCall, Update,
 };
 use workspace_protocol::agents::{
-    ChatQuestion, DiffHunk, PermissionDecision, PermissionDetail, QuestionOption, ToolKind,
-    ToolStatus,
+    ChatQuestion, ContextUsage, DiffHunk, PermissionDecision, PermissionDetail, QuestionOption,
+    ToolKind, ToolStatus,
 };
 
 const MAX_ERROR_CHARS: usize = 2000;
@@ -798,6 +798,7 @@ impl CodexCodec {
             "item/started" => self.item_started(&params["item"], None),
             "item/commandExecution/terminalInteraction" => self.typed(params, None),
             "item/completed" => self.item_ended(&params["item"]),
+            "thread/tokenUsage/updated" => context(&params["tokenUsage"]).into_iter().collect(),
             "warning" => params["message"]
                 .as_str()
                 // Only about what is switched on here: not the person's doing.
@@ -1642,6 +1643,21 @@ fn output(item: &Value) -> Option<String> {
         .filter_map(|part| part["text"].as_str())
         .collect();
     bounded_output(&texts.join("\n"))
+}
+
+/// How full the context window is: what the last request to the model took
+/// and gave. `total` adds up all requests and can be more than the window.
+fn context(usage: &Value) -> Option<Update> {
+    let used = usage["last"]["totalTokens"].as_u64()?;
+    let max = usage["modelContextWindow"]
+        .as_u64()
+        .filter(|max| *max > 0)?;
+    let percent = (used as f64 * 100.0 / max as f64).min(100.0).round();
+    Some(Update::Context(ContextUsage {
+        used_tokens: used,
+        max_tokens: max,
+        percent: percent as u32,
+    }))
 }
 
 /// The first characters of a line in a unified diff, and of a hunk's header.
