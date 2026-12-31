@@ -4,6 +4,7 @@
 //! - `POST /`: create (body: `CreateTerminal`, every field optional).
 //! - `DELETE /{id}`: kill and remove.
 //! - `POST /{id}/kill`: end the process, keep the terminal and its scrollback.
+//! - `POST /{id}/clear`: forget the output, for every client.
 //! - `POST /{id}/resize`: body `{ cols, rows }`.
 //! - `GET /{id}/ws`: WebSocket. The daemon sends the scrollback, then live
 //!   output, as binary frames, and one text frame `{ "type": "exit",
@@ -37,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list).post(create))
         .route("/{id}", delete(remove))
         .route("/{id}/kill", post(kill))
+        .route("/{id}/clear", post(clear))
         .route("/{id}/resize", post(resize))
         .route("/{id}/ws", get(attach))
 }
@@ -70,6 +72,12 @@ async fn remove(State(core): State<AppState>, Path(id): Path<String>) -> ApiResu
 /// still be read. Answers at once; `terminal` / `exited` follows.
 async fn kill(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     core.terminal.kill(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Attached clients are told to start over from what is left.
+async fn clear(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    core.terminal.clear(&id)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -133,7 +141,7 @@ async fn stream(core: AppState, id: String, attachment: Attachment, mut socket: 
                 let frame = match update {
                     Some(Output::Data(bytes)) => Message::Binary(bytes.into()),
                     // This client fell further behind than the scrollback
-                    // reaches. Tell it to start over from the scrollback, so
+                    // reaches, or the terminal was cleared. Tell it to start over from the scrollback, so
                     // it never shows output with a hole in it.
                     Some(Output::Reset(bytes)) => {
                         if socket.send(text_frame(ServerMessage::Reset)).await.is_err() {

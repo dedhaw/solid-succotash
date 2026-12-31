@@ -121,7 +121,8 @@ pub enum Output {
     /// previous `Data` or `Reset`.
     Data(Vec<u8>),
     /// The client fell further behind than the scrollback reaches, so some
-    /// output can no longer be given to it. These bytes are the whole current
+    /// output can no longer be given to it, or the terminal was cleared
+    /// ([`Service::clear`]). These bytes are the whole current
     /// scrollback: the client should discard what it has shown and start again
     /// from them.
     Reset(Vec<u8>),
@@ -146,6 +147,8 @@ pub struct LiveOutput {
     changed: watch::Receiver<()>,
     /// Position in the terminal's output this client has been given up to.
     position: u64,
+    /// How many times the terminal had been cleared by then.
+    clears: u64,
     /// Whether this client has been told that the process ended.
     exit_seen: bool,
 }
@@ -174,6 +177,12 @@ impl LiveOutput {
     fn take(&mut self) -> Option<Output> {
         let state = lock(&self.state);
         let end = state.scrollback.end();
+        let clears = state.scrollback.clears();
+        if clears != self.clears {
+            self.clears = clears;
+            self.position = end;
+            return Some(Output::Reset(state.scrollback.replay()));
+        }
         if end > self.position {
             let output = match state.scrollback.since(self.position) {
                 Some(bytes) => Output::Data(bytes),
@@ -513,6 +522,28 @@ impl Service {
         })
     }
 
+    /// Forgets the terminal's output but for the line being written, for every
+    /// client and for later ones. Does nothing while a full-screen program is
+    /// shown. The process is not told.
+    pub fn clear(&self, id: &str) -> Result<()> {
+        self.with(id, |terminal| {
+            let shared = &terminal.shared;
+            // Marked unsaved under the lock, as output is: see `read_output`.
+            let first_unsaved = {
+                let mut state = lock(&shared.state);
+                if !state.scrollback.clear() {
+                    return Ok(());
+                }
+                !shared.dirty.swap(true, Ordering::AcqRel)
+            };
+            if first_unsaved {
+                shared.store.wake();
+            }
+            shared.changed.send_replace(());
+            Ok(())
+        })
+    }
+
     /// Ends the process (hang-up, then a forced kill if it ignores that). The
     /// terminal stays listed with its scrollback; `terminal` / `exited` follows
     /// with a null exit code. Does nothing if the process has already ended.
@@ -550,6 +581,7 @@ impl Service {
                     state: terminal.shared.state.clone(),
                     changed: terminal.shared.changed.subscribe(),
                     position: state.scrollback.end(),
+                    clears: state.scrollback.clears(),
                     exit_seen: state.exit.is_some(),
                 },
             })

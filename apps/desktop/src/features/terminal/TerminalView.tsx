@@ -15,7 +15,7 @@ import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
-import { terminalSocketUrl } from "./api";
+import { clearTerminal, terminalSocketUrl } from "./api";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
 
@@ -60,6 +60,11 @@ function openLink(url: string) {
   // The browser feature listens for this. If it is not there, nothing happens.
   window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
   useShell.getState().setActiveMain("browser");
+}
+
+/** The daemon forgets the output and tells every view of the terminal, this one too. */
+function clear(id: string) {
+  clearTerminal(id).catch(() => toast("Could not clear the terminal"));
 }
 
 export function TerminalView({
@@ -241,6 +246,7 @@ export function TerminalView({
         onInput={sendInput}
         onResize={sendResize}
         onLink={openLink}
+        onClear={() => clear(id)}
       />
       {connected === false ? (
         <p className="tl-notice" role="status">
