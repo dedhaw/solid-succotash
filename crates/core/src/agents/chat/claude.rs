@@ -57,6 +57,8 @@ use super::{ChatAdapter, ChatCodec, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
+/// How much of a sub-agent's task, and of one thing it says, is kept.
+const MAX_SUBAGENT_TEXT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 2000;
 /// Longest notice kept, in characters.
 const MAX_NOTICE_CHARS: usize = 2000;
@@ -65,6 +67,8 @@ const MAX_COMMANDS: usize = 1000;
 const MAX_COMMAND_NAME_CHARS: usize = 120;
 const MAX_COMMAND_DESCRIPTION_CHARS: usize = 400;
 const MAX_COMMAND_HINT_CHARS: usize = 200;
+/// Longest name kept for what started a turn.
+const MAX_ORIGIN_CHARS: usize = 64;
 /// Id of the request [`ChatCodec::hello`] sends.
 const HELLO_REQUEST: &str = "hello-1";
 
@@ -282,7 +286,7 @@ impl ClaudeCodec {
     }
 
     fn on_stream_event(&mut self, message: &Value, updates: &mut Vec<Update>) {
-        // A sub-agent's own text is not part of this transcript.
+        // A sub-agent's text comes whole, in its `assistant` lines.
         if !message["parent_tool_use_id"].is_null() {
             return;
         }
@@ -330,10 +334,20 @@ impl ClaudeCodec {
         };
         for block in blocks {
             match block["type"].as_str() {
-                Some("text") if parent.is_none() => {
+                Some("text") => {
                     let Some(text) = block["text"].as_str() else {
                         continue;
                     };
+                    if let Some(parent) = &parent {
+                        // A sub-agent's words: whole blocks, kept with it.
+                        if self.subagents.contains(parent) && !text.trim().is_empty() {
+                            updates.push(Update::SubagentText {
+                                parent: parent.clone(),
+                                text: bounded_text(text),
+                            });
+                        }
+                        continue;
+                    }
                     // The full text of the block that was just streamed, or of
                     // one that was not streamed at all.
                     let key = self
@@ -365,6 +379,10 @@ impl ClaudeCodec {
                                 .unwrap_or(name)
                                 .to_string(),
                             description: input["description"].as_str().map(bounded_target),
+                            prompt: input["prompt"]
+                                .as_str()
+                                .filter(|prompt| !prompt.trim().is_empty())
+                                .map(bounded_text),
                         });
                     } else {
                         updates.push(Update::Tool {
@@ -446,7 +464,15 @@ impl ClaudeCodec {
                 }
                 self.note_mode(message, updates);
             }
-            Some("status") => self.note_mode(message, updates),
+            Some("status") => {
+                self.note_mode(message, updates);
+                // Said before each request to the model, so at least once in
+                // every turn, also one the CLI starts by itself. (`init` is
+                // not the sign: a CLI may print it before any turn.)
+                if message["status"] == "requesting" {
+                    updates.push(Update::TurnStart);
+                }
+            }
             Some("informational") => {
                 let level = match message["level"].as_str() {
                     Some("warning" | "error") => NoticeLevel::Warning,
@@ -566,8 +592,19 @@ impl ClaudeCodec {
             error,
             duration_ms: message["duration_ms"].as_u64(),
             cost_usd: message["total_cost_usd"].as_f64(),
+            origin: turn_origin(&message["origin"]),
         });
     }
+}
+
+/// What a `result` line says started its turn. Absent or null: a user
+/// message. Else the CLI's word for it, `task-notification` so far.
+fn turn_origin(origin: &Value) -> Option<String> {
+    if origin.is_null() {
+        return None;
+    }
+    let kind = origin["kind"].as_str().unwrap_or("other");
+    Some(kind.chars().take(MAX_ORIGIN_CHARS).collect())
 }
 
 impl ChatCodec for ClaudeCodec {
@@ -792,6 +829,11 @@ fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
 
 fn bounded_target(text: &str) -> String {
     text.chars().take(MAX_TARGET_CHARS).collect()
+}
+
+/// A sub-agent's task or words, cut at [`MAX_SUBAGENT_TEXT_CHARS`].
+fn bounded_text(text: &str) -> String {
+    text.chars().take(MAX_SUBAGENT_TEXT_CHARS).collect()
 }
 
 /// Lines added and removed by a file tool, from its structured result.
@@ -1225,6 +1267,7 @@ mod tests {
                 error: None,
                 duration_ms: Some(1200),
                 cost_usd: Some(0.25),
+                origin: None,
             }]
         );
         assert_eq!(
@@ -1238,8 +1281,54 @@ mod tests {
                 error: Some("error_during_execution".into()),
                 duration_ms: None,
                 cost_usd: None,
+                origin: None,
             }]
         );
+        // A turn the CLI started by itself says what woke it.
+        let woken = decode(
+            &mut codec,
+            json!({ "type": "result", "subtype": "success", "is_error": false,
+                    "origin": { "kind": "task-notification", "producer": "session-task",
+                                "runId": "r1" } }),
+        );
+        assert!(
+            matches!(&woken[..], [Update::TurnEnd { origin: Some(origin), .. }]
+                if origin == "task-notification"),
+            "{woken:?}"
+        );
+        let user = decode(
+            &mut codec,
+            json!({ "type": "result", "subtype": "success", "is_error": false, "origin": null }),
+        );
+        assert!(
+            matches!(&user[..], [Update::TurnEnd { origin: None, .. }]),
+            "{user:?}"
+        );
+    }
+
+    #[test]
+    fn a_request_to_the_model_says_a_turn_is_running() {
+        let mut codec = codec();
+        assert_eq!(
+            decode(
+                &mut codec,
+                json!({ "type": "system", "subtype": "status", "status": "requesting",
+                        "session_id": "s1" }),
+            ),
+            vec![Update::TurnStart]
+        );
+        // Not the other status lines, and not `init`: it can come with no turn.
+        let quiet = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "status", "status": null,
+                    "permissionMode": "plan" }),
+        );
+        assert_eq!(quiet, vec![Update::Mode(ChatMode::Plan)]);
+        let init = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m" }),
+        );
+        assert!(!init.contains(&Update::TurnStart), "{init:?}");
     }
 
     #[test]
@@ -1287,7 +1376,8 @@ mod tests {
             &mut codec,
             json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [
                 { "type": "tool_use", "id": "a1", "name": "Agent",
-                  "input": { "subagent_type": "Explore", "description": "List files" } }] } }),
+                  "input": { "subagent_type": "Explore", "description": "List files",
+                             "prompt": "List every file under src" } }] } }),
         );
         assert_eq!(
             started,
@@ -1295,6 +1385,7 @@ mod tests {
                 key: "a1".into(),
                 name: "Explore".into(),
                 description: Some("List files".into()),
+                prompt: Some("List every file under src".into()),
             }]
         );
         let inner = decode(
@@ -1306,8 +1397,16 @@ mod tests {
         );
         assert!(matches!(
             inner.as_slice(),
-            [Update::Tool { parent: Some(parent), .. }] if parent == "a1"
+            [Update::SubagentText { parent: said_by, text }, Update::Tool { parent: Some(parent), .. }]
+                if said_by == "a1" && text == "the sub-agent thinking aloud" && parent == "a1"
         ));
+        // Text under a call that is not a sub-agent is nobody's.
+        let stray = decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": "t7", "message": { "content": [
+                { "type": "text", "text": "not a sub-agent" }] } }),
+        );
+        assert_eq!(stray, vec![]);
         // Sent to the background: not finished until the notification.
         let launched = decode(
             &mut codec,

@@ -241,10 +241,14 @@ pub enum ToolKind {
 pub enum ToolStatus {
     Running,
     Done,
-    /// It reported an error, was interrupted, or the agent died first.
+    /// It reported an error, or the agent died first.
     Failed,
     /// A person (or a permission rule) refused it. It did not run.
     Denied,
+    /// It was cut short while it ran, and not by an error: the user
+    /// interrupted the turn or stopped the chat, or the app restarted. A
+    /// daemon older than this status says `failed` for these.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,9 +286,17 @@ pub struct ChatItem {
 pub enum ChatItemBody {
     /// Something the person said.
     User { text: String },
-    /// Text from the agent. While `streaming` is true more text follows in
-    /// `delta` events.
-    Assistant { text: String, streaming: bool },
+    /// Text from the agent, or from one of its sub-agents. While `streaming`
+    /// is true more text follows in `delta` events.
+    Assistant {
+        text: String,
+        streaming: bool,
+        /// Id of the `subagent` item that said this. Null: the agent itself.
+        /// A client keeps a sub-agent's text out of the conversation and
+        /// shows it with that sub-agent.
+        #[serde(default)]
+        subagent: Option<String>,
+    },
     /// One tool call.
     Tool {
         /// The provider's own name for the tool, e.g. `Bash`.
@@ -311,6 +323,10 @@ pub enum ChatItemBody {
         name: String,
         /// The short task description the agent gave it.
         description: Option<String>,
+        /// The task as the agent wrote it for the sub-agent. Null when the
+        /// provider gave none.
+        #[serde(default)]
+        prompt: Option<String>,
         status: ToolStatus,
     },
     /// The agent asks to be allowed to do something. Answer with
@@ -426,6 +442,14 @@ pub struct ChatSession {
     /// Number of this session's last event. Every `session`, `item` and
     /// `delta` event of a session takes the next number, starting at 1.
     pub seq: u64,
+    /// True for an ended chat (`running: false`) that a message can start
+    /// again: `POST /api/agents/chats/{id}/messages` then runs the agent anew
+    /// on the same conversation, and the transcript goes on. False while the
+    /// agent is alive, and for an ended chat that cannot be carried on (the
+    /// provider is gone or cannot resume, the worktree is gone, the agent
+    /// never said which conversation it was in, or it refused to resume).
+    #[serde(default)]
+    pub resumable: bool,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
@@ -468,6 +492,13 @@ pub struct SetChatModel {
     /// Null or absent: back to the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/title`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameChat {
+    /// The new title: one line, at most 120 characters, not empty.
+    pub title: String,
 }
 
 /// One entry of `GET /api/agents/commands`: a slash command the provider's

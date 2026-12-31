@@ -450,19 +450,13 @@ export function closedTabOf(state: PaneState, paneId: string, tabId: string): Cl
 /**
  * Brings a closed tab back: in the pane it was in and at its old place when
  * that pane is still there, else last in the focused pane. If a tab showing
- * the same thing was opened since (same `ref`; for agents, same `ws` too),
- * that tab is shown instead.
+ * the same thing was opened since (same `ref`: for an agent tab the chat,
+ * whichever workspace either tab is pinned to), that tab is shown instead.
  */
 export function reopenTab(state: PaneState, closed: ClosedTab): PaneState {
   const { tab } = closed;
   if (tab.ref !== undefined) {
-    const open = findTab(
-      state,
-      (other) =>
-        other.kind === tab.kind &&
-        other.ref === tab.ref &&
-        (tab.kind !== "agent" || (other.ws ?? null) === (tab.ws ?? null)),
-    );
+    const open = findTab(state, (other) => other.kind === tab.kind && other.ref === tab.ref);
     if (open) return activateTab(state, open.pane.id, open.tab.id);
   }
   const home = findPane(state, closed.paneId);

@@ -6,7 +6,7 @@
 import { ChevronDown } from "lucide-react";
 import { SparkIcon } from "../../app/icons/ws";
 import { findTab } from "../../app/workspace/model";
-import { tabWorkspace, useWorkspace } from "../../app/workspace/store";
+import { tabHome, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
 import { AgentView } from "./AgentView";
 import { harnessFor, providerName, useAgentData } from "./agentData";
@@ -20,16 +20,42 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   const chat = useAgentData((state) =>
     tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref) : undefined,
   );
+  /** The terminal agent the tab is bound to instead, while it runs. */
+  const terminal = useAgentData((state) =>
+    tab.ref
+      ? state.sessions?.find(
+          (candidate) => candidate.id === tab.ref && candidate.status === "running",
+        )
+      : undefined,
+  );
+  /**
+   * A tab opened for one workspace goes on showing it when another is
+   * selected: it then says which, so its chat does not read as the selected
+   * workspace's.
+   */
+  const elsewhere = useWorkspace((state) => {
+    if (!tab.ws) return undefined;
+    const own = tabWorkspace(state, tab);
+    // Measured against the workspace whose stage the tab is in: the selected
+    // one for a tab on screen.
+    const home = tabHome(state, tab.id) ?? state.workspaceId;
+    return own && own.id !== home ? own.branch : undefined;
+  });
   const providers = useAgentData((state) => state.providers);
   const models = useAgentData((state) => state.models);
   const picked = useAgentData((state) => state.picked);
-  const id = chat?.provider ?? harnessFor(tab.id, { providers, models, picked }, fallback);
+  const id =
+    chat?.provider ??
+    terminal?.provider ??
+    harnessFor(tab.id, { providers, models, picked }, fallback);
   const status =
     chat?.status === "working" || chat?.status === "needs"
       ? chat.status
       : chat?.status === "done" || chat?.status === "failed"
         ? "done"
-        : "idle";
+        : terminal && !chat
+          ? "working"
+          : "idle";
   return (
     <>
       <span className="st-tab-icon">
@@ -37,6 +63,11 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
       </span>
       {/* A name the user typed wins over the harness's. */}
       <span className="st-tab-title">{tab.name ?? providerName(providers, id)}</span>
+      {elsewhere ? (
+        <span className="ag-tab-ws" title={`This tab stays in ${elsewhere}`}>
+          {elsewhere}
+        </span>
+      ) : null}
     </>
   );
 }

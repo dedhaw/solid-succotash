@@ -1,14 +1,17 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
 import type { Tab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { DaemonEvent } from "../../lib/events";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
-import { chatForTab } from "./AgentView";
+import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
+import { draftKey, resetDrafts, useDrafts } from "./drafts";
+import { newAgentTab } from "./show";
+import { useSubagentView } from "./subagent";
 import tabKind from "./tab";
 import type { AgentModel, Provider, ProviderModels, Session } from "./types";
 
@@ -154,6 +157,8 @@ let daemon: {
   /** Changing a chat's model fails with this. */
   modelError?: string;
   commands: ChatCommand[];
+  /** The files of every worktree, as `GET /api/fs/files` lists them. */
+  files: string[];
 };
 
 const calls = (method: string, path: string) =>
@@ -171,6 +176,7 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
     return daemon.models;
   }
   if (path.startsWith("/api/agents/commands?")) return daemon.commands;
+  if (path === "/api/fs/files") return { files: daemon.files, truncated: false };
   if (path === "/api/agents/sessions" && method === "GET") return daemon.sessions;
   if (path === "/api/agents/sessions" && method === "POST") {
     const started: Session = {
@@ -263,14 +269,23 @@ async function show() {
 
 const box = () => screen.getByRole("textbox", { name: "Message" });
 
+/** A test sets `gate` to hold the daemon's answer to a dropped file open. */
+const drops = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
 vi.mock("../../lib/drops", async (original) => ({
   ...(await original<typeof import("../../lib/drops")>()),
-  keepFiles: async (files: File[]) =>
-    files.map((file) => ({ path: `/data/drops/1/${file.name}`, name: file.name, size: file.size })),
+  keepFiles: async (files: File[]) => {
+    await drops.gate;
+    return files.map((file) => ({
+      path: `/data/drops/1/${file.name}`,
+      name: file.name,
+      size: file.size,
+    }));
+  },
 }));
 
 beforeEach(() => {
   handlers.clear();
+  useSubagentView.setState({ open: {} });
   api.mockReset();
   pills.mockReset();
   localStorage.clear();
@@ -280,11 +295,14 @@ beforeEach(() => {
     sessions: [],
     chats: new Map(),
     commands: [],
+    files: [],
   };
   api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) =>
     route(path, options),
   );
   resetAgentData();
+  resetDrafts();
+  drops.gate = null;
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
   workspace().syncDaemon([APP], []);
@@ -378,7 +396,16 @@ describe("a running chat", () => {
       type: "subagent",
       name: "Explore",
       description: "Find the callers",
+      prompt: "Find every caller of redirect()",
       status: "running",
+    },
+    {
+      id: "i5b",
+      at_ms: 5,
+      type: "assistant",
+      text: "Searching the tree first.",
+      streaming: false,
+      subagent: "i5",
     },
     {
       id: "i6",
@@ -444,6 +471,47 @@ describe("a running chat", () => {
     expect(document.querySelector(".ag-tool.ag-sub")).toHaveTextContent("Searching");
   });
 
+  it("shows what a sub-agent is doing when its row is clicked, and the way back", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    // What the sub-agent says is no part of the chat.
+    expect(screen.queryByText("Searching the tree first.")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    const log = screen.getByRole("log", { name: "Explore sub-agent" });
+    const rows = [...log.querySelectorAll(".ag-msg")].map((row) => row.textContent);
+    expect(rows).toEqual([
+      "Find every caller of redirect()",
+      "Searching the tree first.",
+      "Searching...redirect(",
+    ]);
+    // Its call is a plain row here, and the chat's own rows are out of the way.
+    expect(log.querySelector(".ag-sub")).toBeNull();
+    expect(within(log).queryByText("Fix the redirect after login.")).toBeNull();
+    expect(document.querySelector(".ag-body")).toHaveAttribute("data-sub", "true");
+
+    // It follows the sub-agent as it goes on.
+    emit("item", {
+      session_id: "c1",
+      seq: 9,
+      item: {
+        id: "i9",
+        at_ms: 9,
+        type: "assistant",
+        text: "Two callers.",
+        streaming: false,
+        subagent: "i5",
+      },
+    });
+    expect(within(log).getByText("Two callers.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back to Claude Code" }));
+    expect(screen.queryByRole("log", { name: "Explore sub-agent" })).toBeNull();
+    expect(document.querySelector(".ag-body")).not.toHaveAttribute("data-sub");
+    expect(screen.getByRole("log", { name: "Chat" })).toBeInTheDocument();
+  });
+
   it("asks for approval inline, and answers through the daemon", async () => {
     const user = userEvent.setup();
     await show();
@@ -454,12 +522,13 @@ describe("a running chat", () => {
     expect(within(card).getByText("npm install next-auth@latest")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Deny" })).toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "Allow" }));
+    expect(box()).toHaveFocus();
 
     expect(calls("POST", "/api/agents/chats/c1/permissions/r1")[0]?.[1]).toMatchObject({
       body: { decision: "allow" },
     });
 
-    emit("item", { session_id: "c1", seq: 9, item: { ...items[7], status: "allowed" } });
+    emit("item", { session_id: "c1", seq: 9, item: { ...items[8], status: "allowed" } });
     expect(card).toHaveClass("ag-done");
     expect(within(card).getByText("Allowed")).toBeInTheDocument();
     // Once allowed, the command runs under its answered request.
@@ -550,6 +619,15 @@ describe("a running chat", () => {
   });
 
   it("streams the agent's text, and shows how turns end", async () => {
+    // Nothing runs any more: only then do the dots have something to say.
+    hold({
+      session: chat({ status: "needs", seq: 8 }),
+      items: items.map((item) =>
+        (item.type === "tool" || item.type === "subagent") && item.status === "running"
+          ? { ...item, status: "done" }
+          : item,
+      ),
+    });
     await show();
     await screen.findByText("Fix the redirect after login.");
 
@@ -646,18 +724,21 @@ describe("slash commands", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
 
     await user.type(box(), "/");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(5));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(8));
     const [path] =
       api.mock.calls.find(([called]) => called.startsWith("/api/agents/commands")) ?? [];
     expect(new URLSearchParams(String(path).split("?")[1]).get("worktree")).toBe(WT);
     expect(new URLSearchParams(String(path).split("?")[1]).get("provider")).toBe("claude");
-    // The app's `/clear` stands in for the agent's.
+    // The app's `/clear` and `/model` stand in for the agent's.
     expect(options()).toEqual([
       "/clearStart a new chat in this tab",
+      "/model <model>Change the model",
+      "/mode <auto|ask|accept-edits|plan>Change how much the agent does without asking",
+      "/planPlan mode: the agent reads and plans, and changes nothing",
+      "/stopStop the agent's turn",
       "/compact [instructions]Does compact",
       "/usageDoes usage",
       "/contextDoes context",
-      "/model <model>Does model",
     ]);
     expect(box()).toHaveAttribute("aria-activedescendant", selected().id);
 
@@ -717,7 +798,7 @@ describe("slash commands", () => {
     expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
 
     await user.clear(box());
-    await user.type(box(), "/mo");
+    await user.type(box(), "/model");
     await screen.findByRole("option");
     await user.keyboard("{Enter}");
     expect(box()).toHaveValue("/model ");
@@ -864,7 +945,15 @@ describe("slash commands", () => {
 
     await user.type(box(), "/");
     // The app's own are there all the same.
-    await waitFor(() => expect(options()).toEqual(["/clearStart a new chat in this tab"]));
+    await waitFor(() =>
+      expect(options().map((option) => option?.split(/[ A-Z]/)[0])).toEqual([
+        "/clear",
+        "/model",
+        "/mode",
+        "/plan",
+        "/stop",
+      ]),
+    );
     await user.type(box(), "my-skill now{Enter}");
 
     await waitFor(() => expect(onlyTab().ref).toBe("new1"));
@@ -891,6 +980,24 @@ describe("slash commands", () => {
     // The next message starts a chat of its own.
     await user.type(box(), "Hi{Enter}");
     await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+  });
+
+  it("does not run /clear on Enter with only the slash typed", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/");
+    await screen.findByRole("option", { name: /\/clear/ });
+    await user.keyboard("{Enter}");
+    expect(onlyTab().ref).toBe("c1");
+    expect(box()).toHaveValue("/");
+    expect(screen.getByText("Earlier")).toBeInTheDocument();
+
+    // One letter of its name is enough to mean it.
+    await user.keyboard("c{Enter}");
+    expect(onlyTab().ref).toBeUndefined();
   });
 
   it("/clear leaves an agent in the middle of a turn to finish it", async () => {
@@ -957,6 +1064,56 @@ describe("the mode", () => {
     // The agent left the mode by itself.
     emit("session", chat({ status: "idle", mode: "ask", seq: 2 }));
     expect(mode()).toHaveAccessibleName("Mode: Ask");
+  });
+
+  it("is the one picked last in the next empty chat, also after a reload", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    expect(box()).toHaveFocus();
+
+    cleanup();
+    await show();
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+  });
+
+  it("of a chat that has ended is that chat's own", async () => {
+    hold({ session: chat({ status: "done", running: false, mode: "plan" }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    await show();
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: Plan"));
+  });
+
+  it("keeps the second of two quick presses when the daemon's word on the first comes late", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle", mode: "plan" }), items: [] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    const answers: (() => void)[] = [];
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === "/api/agents/chats/c1/mode") {
+        await new Promise<void>((resolve) => answers.push(resolve));
+      }
+      return route(path, options);
+    });
+    await show();
+    await waitFor(() => expect(mode()).toHaveAccessibleName("Mode: Plan"));
+
+    await user.click(mode());
+    await user.click(mode());
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    // The first change, as the daemon publishes it: not a reason to go back.
+    emit("session", chat({ status: "idle", mode: "auto", seq: 2 }));
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+
+    await act(async () => {
+      for (const answer of answers) answer();
+    });
+    expect(mode()).toHaveAccessibleName("Mode: Ask");
+    expect(calls("POST", "/api/agents/chats/c1/mode").map(([, options]) => options)).toMatchObject([
+      { body: { mode: "auto" } },
+      { body: { mode: "ask" } },
+    ]);
   });
 
   it("is not offered for a running chat that has none", async () => {
@@ -1040,6 +1197,48 @@ describe("the tab's chat", () => {
     expect(await screen.findByText("In main")).toBeInTheDocument();
   });
 
+  it("comes back to the chat started after /clear, not to an empty one", async () => {
+    const user = userEvent.setup();
+    hold(
+      { session: chat({ status: "done", updated_at_ms: 0 }), items: [said("i1", "In main")] },
+      {
+        session: chat({ id: "c2", worktree: WT2, status: "done" }),
+        items: [said("i1", "In login")],
+      },
+    );
+    await show();
+    await screen.findByText("In main");
+    await user.type(box(), "/new{Enter}");
+    await user.type(box(), "Start over{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new3"));
+
+    act(() => workspace().selectWorkspace(WT2));
+    await screen.findByText("In login");
+    act(() => workspace().selectWorkspace(WT));
+    await waitFor(() => expect(onlyTab().ref).toBe("new3"));
+  });
+
+  it("keeps a chat that has ended on screen when the next one cannot start", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done", running: false }), items: [said("i1", "Earlier")] });
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === "/api/agents/chats" && options?.method === "POST") {
+        throw new DaemonError(400, "invalid", "Claude Code is not installed");
+      }
+      return route(path, options);
+    });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "Again{Enter}");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Claude Code is not installed");
+    expect(screen.getByText("Earlier")).toBeInTheDocument();
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expect(box()).toHaveValue("Again");
+    expect(onlyTab().ref).toBe("c1");
+  });
+
   it("is one chat per tab: a second agent tab starts empty", async () => {
     hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
     await show();
@@ -1076,19 +1275,402 @@ describe("the tab's chat", () => {
     expect(chatForTab({ id: "t", ws: WT, ref: "c" }, WT, chats, none, false)).toBe("c");
   });
 
-  it("stays with its chat in a workspace that chat's agent created", () => {
+  it("shows a chat in the one workspace it belongs to, not in those its agent created", () => {
     const chats = [
       chat({ id: "a", updated_at_ms: 1, spawned: [`${WT2}/`] }),
       chat({ id: "b", updated_at_ms: 3 }),
+      // The daemon says this one belongs to the worktree it made.
+      chat({ id: "c", updated_at_ms: 2, spawned: [WT2], home: `${WT2}/` }),
     ];
     const none = new Set<string>();
-    // Bound to the agent: the same chat where it started and where it went.
+    // Made a worktree and stayed: it is where it started, and only there.
     expect(chatForTab({ id: "t", ref: "a" }, WT, chats, none, false)).toBe("a");
-    expect(chatForTab({ id: "t", ref: "a" }, WT2, chats, none, false)).toBe("a");
-    // Arriving there with another chat, or none: the agent that made the workspace.
-    expect(chatForTab({ id: "t", ref: "b" }, WT2, chats, none, false)).toBe("a");
-    expect(chatForTab({ id: "t" }, WT2, chats, none, false)).toBe("a");
-    expect(chatForTab({ id: "t" }, WT2, chats, new Set(["a"]), false)).toBeUndefined();
+    expect(chatForTab({ id: "t", ref: "a" }, WT2, chats, none, false)).toBe("c");
+    // Its home is the worktree it made: there, and not where it started.
+    expect(chatForTab({ id: "t", ref: "c" }, WT2, chats, none, false)).toBe("c");
+    expect(chatForTab({ id: "t", ref: "c" }, WT, chats, none, false)).toBe("b");
+    expect(chatForTab({ id: "t" }, WT2, chats, new Set(["c"]), false)).toBeUndefined();
+  });
+});
+
+describe("what a tab shows as the selection and the other tabs change", () => {
+  const tabs = () => workspace().panes.flatMap((pane) => pane.tabs);
+  const settle = () => act(async () => {});
+
+  it("keeps a chat started after /clear as the workspace's chat when it comes back", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    await screen.findByText("Earlier");
+
+    await user.type(box(), "/clear{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    await user.type(box(), "Second{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    // Bound again: the tab no longer asks for an empty chat here.
+    expect(useAgentData.getState().fresh).toEqual({});
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    expect(onlyTab().ref).toBe("new2");
+  });
+
+  it("goes back to the chat it showed in a workspace, not to the one that changed last", async () => {
+    hold(
+      {
+        session: chat({ id: "a", status: "done", updated_at_ms: 1 }),
+        items: [said("i1", "First")],
+      },
+      {
+        session: chat({ id: "b", status: "done", updated_at_ms: 2 }),
+        items: [said("i1", "Newer")],
+      },
+    );
+    await show();
+    expect(await screen.findByText("Newer")).toBeInTheDocument();
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    // Meanwhile the other chat of main finishes something in the background.
+    emit("session", chat({ id: "a", status: "done", updated_at_ms: 9, seq: 2 }));
+
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    expect(onlyTab().ref).toBe("b");
+  });
+
+  it("takes the workspace's chat when the tab that had it closes", async () => {
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    const following = onlyTab();
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    await show();
+    await screen.findByText("Earlier");
+    const pinned = tabs().find((tab) => tab.ref === "c1");
+
+    act(() => workspace().closeTab(workspace().panes[0]?.id ?? "", pinned?.id ?? ""));
+    await settle();
+
+    expect(tabs()).toHaveLength(1);
+    expect(tabs()[0]).toMatchObject({ id: following.id, ref: "c1" });
+  });
+
+  it("does not unbind the other tabs when a chat starts before the list of chats is known", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle" }), items: [said("u1", "Earlier")] });
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    let starting = true;
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (
+        starting &&
+        path.startsWith("/api/agents/chats") &&
+        (options?.method ?? "GET") === "GET"
+      ) {
+        throw new DaemonError(503, "internal", "starting");
+      }
+      return route(path, options);
+    });
+    await show();
+    const restored = () => tabs().find((tab) => tab.ws === WT);
+
+    const [first] = screen.getAllByRole("textbox", { name: "Message" });
+    await user.type(first as HTMLElement, "Hello{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    // One chat is not the list: nothing is known to be gone.
+    expect(useAgentData.getState().chats).toBeNull();
+    expect(restored()?.ref).toBe("c1");
+
+    starting = false;
+    emit("open", {}, "connection");
+    await waitFor(() => expect(useAgentData.getState().chats).toHaveLength(2));
+    expect(restored()?.ref).toBe("c1");
+    expect(onlyTab().ref).toBe("new2");
+  });
+
+  it("says which workspace a tab opened for one stays in, while another is selected", async () => {
+    await show();
+    act(() => newAgentTab());
+    await settle();
+    const own = tabs().find((tab) => tab.ws === WT);
+    const label = (id: string | undefined) =>
+      screen.getByTestId(`view-${id}`).querySelector(".ag-tab-ws")?.textContent ?? null;
+    // In its own workspace it reads like any agent tab.
+    expect(label(own?.id)).toBeNull();
+
+    // Each workspace has its own stage: a tab pinned to main that is open in
+    // another workspace's stage says so there.
+    act(() => workspace().selectWorkspace(WT2));
+    act(() => workspace().openTab("agent", { ws: WT, fresh: true }));
+    await settle();
+    const pinned = tabs().find((tab) => tab.ws === WT);
+    expect(label(pinned?.id)).toBe("main");
+    act(() => workspace().activateTab(workspace().panes[0]?.id ?? "", tabs()[0]?.id ?? ""));
+    // The tab that follows the selection never says one.
+    expect(screen.getByTestId(`view-${onlyTab().id}`).querySelector(".ag-tab-ws")).toBeNull();
+  });
+});
+
+describe("one home per agent, and tabs that outlive their workspace", () => {
+  const tabs = () => workspace().panes.flatMap((pane) => pane.tabs);
+  const paneId = () => workspace().panes[0]?.id ?? "";
+  const settle = () => act(async () => {});
+  /** The view of the tab in front in the only pane. */
+  const front = () => within(screen.getByTestId(`view-${workspace().panes[0]?.active}`));
+
+  it("shows the selected workspace's chat, whatever agent tab was in front", async () => {
+    hold(
+      { session: chat({ status: "done" }), items: [said("i1", "In main")] },
+      {
+        session: chat({ id: "c2", worktree: WT2, status: "done" }),
+        items: [said("i1", "In login")],
+      },
+    );
+    // What "New agent" (Mod+N) leaves behind once it has a chat: a tab pinned to main.
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    await show();
+    expect(await front().findByText("In main")).toBeInTheDocument();
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+
+    // The sidebar has feat/login selected. The tab in front (labelled only
+    // "Claude Code") still shows main's chat.
+    expect(front().queryByText("In main")).toBeNull();
+    expect(front().getByText("In login")).toBeInTheDocument();
+  });
+
+  it("keeps a chat started in a draft out of the main workspace's tab", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "done" }), items: [said("i1", "In main")] });
+    await show();
+    await screen.findByText("In main");
+
+    act(() => void workspace().newDraft());
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    await user.type(box(), "Fix the cart{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    await screen.findByText("Fix the cart");
+
+    // Back to main: the tab stays bound to the draft's chat (it "works in" main,
+    // where its process runs), and main's own chat is no longer shown.
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+
+    expect(screen.queryByText("Fix the cart")).toBeNull();
+    expect(screen.getByText("In main")).toBeInTheDocument();
+  });
+
+  it("does not reopen a closed tab onto a chat that another tab took meanwhile", async () => {
+    const session = chat({ status: "working" });
+    hold({ session, items: [said("i1", "Earlier")] });
+    workspace().openTab("agent", { ws: WT, fresh: true, ref: "c1" });
+    await show();
+    await screen.findByText("Earlier");
+    const pinned = tabs().find((tab) => tab.ref === "c1");
+
+    act(() => workspace().closeTab(paneId(), pinned?.id ?? ""));
+    // The agent goes on working: the tab that follows the workspace takes its chat.
+    emit("session", { ...session, seq: 2 });
+    await waitFor(() => expect(onlyTab().ref).toBe("c1"));
+
+    act(() => workspace().reopenClosedTab());
+    await settle();
+
+    expect(tabs().filter((tab) => tab.ref === "c1")).toHaveLength(1);
+  });
+
+  it("unpins a tab whose worktree was removed: it has a workspace to show again", async () => {
+    await show();
+    // A tab of main's stage, pinned to the other workspace.
+    act(() => workspace().openTab("agent", { ws: WT2, fresh: true }));
+    await settle();
+    const pinned = tabs().find((tab) => tab.ws === WT2);
+    expect(pinned).toBeDefined();
+
+    // `git worktree remove`: the daemon no longer lists it.
+    act(() => workspace().syncDaemon([{ ...APP, worktrees: [worktree(WT, "main", true)] }], []));
+    await settle();
+
+    // The tab is still open, in front, pinned to nothing: no worktree, so nothing can be sent.
+    for (const tab of tabs()) expect(tabWorkspace(workspace(), tab)).toBeDefined();
+  });
+
+  it("does not reopen a tab pinned to a draft that was discarded as pinned to nothing", async () => {
+    hold({ session: chat({ status: "done" }), items: [said("i1", "In main")] });
+    await show();
+    await screen.findByText("In main");
+    let draft: string | null = null;
+    act(() => {
+      draft = workspace().newDraft();
+    });
+    act(() => newAgentTab());
+    const pinned = tabs().find((tab) => tab.ws === draft);
+    expect(pinned).toBeDefined();
+    act(() => workspace().closeTab(paneId(), pinned?.id ?? ""));
+    act(() => workspace().discardDraft(draft ?? ""));
+    await settle();
+
+    act(() => workspace().reopenClosedTab());
+    await settle();
+
+    // It comes back with `ws: "draft:1"`: it shows the selected workspace, and
+    // being "pinned" never takes that workspace's chat. Empty wherever it goes.
+    const known = workspace().workspaces.map((ws) => ws.id);
+    for (const tab of tabs()) expect(tab.ws == null || known.includes(tab.ws)).toBe(true);
+  });
+
+  it("leaves a chat in its home when its agent makes another worktree", async () => {
+    hold(
+      {
+        session: chat({ id: "maker", status: "done", spawned: [WT2], updated_at_ms: 9 }),
+        items: [said("i1", "Made login")],
+      },
+      {
+        session: chat({ id: "own", status: "done", updated_at_ms: 5 }),
+        items: [said("i1", "In main")],
+      },
+    );
+    await show();
+    expect(await screen.findByText("Made login")).toBeInTheDocument();
+
+    // The worktree it made is not its home: no chat there.
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(screen.queryByText("Made login")).toBeNull();
+
+    act(() => workspace().selectWorkspace(WT));
+    expect(await screen.findByText("Made login")).toBeInTheDocument();
+  });
+
+  it("shows a chat in the worktree that became its home, and no longer where it started", async () => {
+    hold({
+      session: chat({ id: "moved", status: "done", home: WT2, spawned: [WT2] }),
+      items: [said("i1", "Works in login")],
+    });
+    await show();
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+
+    act(() => workspace().selectWorkspace(WT2));
+    expect(await screen.findByText("Works in login")).toBeInTheDocument();
+  });
+});
+
+describe("a terminal agent's tab", () => {
+  const tabs = () => workspace().panes.flatMap((pane) => pane.tabs);
+  const settle = () => act(async () => {});
+  const running = (id: string, path: string, started: number, more: Partial<Session> = {}) =>
+    ({
+      id,
+      provider: "codex",
+      worktree: path,
+      terminal_id: id.replace("s", "t"),
+      title: "Codex",
+      status: "running",
+      exit_code: null,
+      started_at_ms: started,
+      spawned: [],
+      model: null,
+      ...more,
+    }) as Session;
+  const signedIn = () => {
+    const usable = { ...codex, auth: "signed_in", chat: false } as Provider;
+    daemon.providers = [claude, usable, gemini];
+    daemon.models = [listed(claude, [FABLE, OPUS], "Opus 5.5"), listed(usable, [GPT])];
+  };
+
+  it("is what a workspace shows when its agent runs in a terminal and it has no chat", async () => {
+    signedIn();
+    daemon.sessions = [running("s2", WT2, 2)];
+    await show();
+    expect(box()).toHaveAttribute("placeholder", "Ask anything");
+
+    act(() => workspace().selectWorkspace(WT2));
+    await settle();
+
+    expect(screen.getByTestId("terminal")).toHaveTextContent("t2");
+    expect(onlyTab().ref).toBe("s2");
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    // Back in main, which has no agent: an empty chat again.
+    act(() => workspace().selectWorkspace(WT));
+    await settle();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(box()).toBeInTheDocument();
+  });
+
+  it("gives way to the workspace's chat", async () => {
+    signedIn();
+    daemon.sessions = [running("s1", WT, 1)];
+    hold({ session: chat({ status: "done" }), items: [said("i1", "Earlier")] });
+    await show();
+    expect(await screen.findByText("Earlier")).toBeInTheDocument();
+    expect(screen.queryByTestId("terminal")).toBeNull();
+  });
+
+  it("is one session per tab: a second tab starts a second agent", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    daemon.sessions = [running("s1", WT, 1)];
+    await show();
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+
+    act(() => newAgentTab());
+    await settle();
+    const second = within(screen.getByTestId(`view-${tabs()[1]?.id}`));
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    await user.click(row("Codex", "Default"));
+    // Not the first tab's terminal again.
+    expect(screen.getAllByTestId("terminal")).toHaveLength(1);
+    await user.click(second.getByRole("button", { name: "Start Codex" }));
+
+    await waitFor(() => expect(tabs().map((tab) => tab.ref)).toEqual(["s1", "s9"]));
+    expect(screen.getAllByTestId("terminal").map((node) => node.textContent)).toEqual(["t1", "t9"]);
+  });
+
+  it("is left for an empty chat when another harness is picked", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    daemon.sessions = [running("s1", WT, 1)];
+    await show();
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+
+    await user.click(selector("Codex, Default"));
+    await user.click(row("Claude Code", "Default, Opus 5.5"));
+
+    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+    expect(box()).toHaveAttribute("placeholder", "Ask anything");
+    expect(screen.queryByTestId("terminal")).toBeNull();
+  });
+
+  it("picks by binding, then the newest free session, and never for a pinned or cleared tab", () => {
+    const sessions = [
+      running("s1", WT, 1),
+      running("s2", WT, 2),
+      running("s3", WT2, 3),
+      running("s4", WT, 4, { status: "finished" }),
+      running("s5", WT, 5, { provider: "gemini" }),
+    ];
+    const choice = { chats: [], sessions, taken: new Set<string>(), fresh: false };
+    expect(agentForTab({ id: "t", ref: "s1" }, WT, choice)).toBe("s1");
+    expect(agentForTab({ id: "t" }, WT, choice)).toBe("s5");
+    expect(agentForTab({ id: "t" }, WT, { ...choice, picked: "codex" })).toBe("s2");
+    expect(agentForTab({ id: "t" }, WT, { ...choice, last: "s1" })).toBe("s1");
+    expect(agentForTab({ id: "t" }, WT, { ...choice, taken: new Set(["s5", "s2"]) })).toBe("s1");
+    // Ended, or of another workspace: not kept.
+    expect(agentForTab({ id: "t", ref: "s4" }, WT, { ...choice, picked: "codex" })).toBe("s2");
+    expect(
+      agentForTab({ id: "t", ref: "s3" }, WT, { ...choice, picked: "claude" }),
+    ).toBeUndefined();
+    expect(agentForTab({ id: "t", ws: WT }, WT, choice)).toBeUndefined();
+    expect(agentForTab({ id: "t" }, WT, { ...choice, fresh: true })).toBeUndefined();
+    // A chat of the workspace comes first.
+    expect(agentForTab({ id: "t" }, WT, { ...choice, chats: [chat()] })).toBe("c1");
+    // Not known yet what the id is: it stays.
+    expect(agentForTab({ id: "t", ref: "s9" }, WT, { ...choice, sessions: null })).toBe("s9");
   });
 });
 
@@ -1173,6 +1755,551 @@ describe("in a workspace with no worktree yet", () => {
     expect(box()).toHaveValue("and the totals");
     expect(pills).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: CART }));
   });
+  it("hands the chat its worktree when the draft was named while the chat was starting", async () => {
+    const user = userEvent.setup();
+    await show();
+    act(() => void workspace().newDraft());
+    let answer: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (path === "/api/agents/chats" && options?.method === "POST") await held;
+      if (path === "/api/agents/chats/new1/worktrees") {
+        const transcript = daemon.chats.get("new1") as ChatTranscript;
+        const session = { ...transcript.session, home: CART, spawned: [CART], seq: 3 };
+        hold({ ...transcript, session });
+        return session;
+      }
+      return route(path, options);
+    });
+    await user.type(box(), "Fix the cart{Enter}");
+
+    // The row's name field was left meanwhile: the draft has its worktree.
+    act(() => {
+      workspace().syncDaemon([withCart], null);
+      expect(workspace().resolveDraft("draft:1", CART)).toBe(true);
+    });
+    await act(async () => answer());
+
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats/new1/worktrees")[0]?.[1]).toMatchObject({
+      body: { path: CART },
+    });
+    expect(workspace().workspaceId).toBe(CART);
+    expect(await screen.findByText("Fix the cart")).toHaveClass("ag-user");
+  });
+});
+
+/** A promise settled by hand, to hold a request of the stand-in daemon open. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (cause: unknown) => void = () => {};
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("the text bar and its queue", () => {
+  const first = said("i1", "Fix the redirect.");
+  const running = (more: Partial<ChatSession> = {}) => chat({ status: "working", seq: 5, ...more });
+
+  beforeEach(() => {
+    hold({ session: running(), items: [first] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  });
+
+  const ends = (seq: number, interrupted = false) => {
+    emit("item", {
+      session_id: "c1",
+      seq,
+      item: {
+        id: `i${seq}`,
+        at_ms: seq,
+        type: "result",
+        ok: !interrupted,
+        interrupted,
+        error: null,
+        duration_ms: null,
+      },
+    });
+    emit("session", chat({ status: "idle", seq: seq + 1 }));
+  };
+  const messages = () => calls("POST", "/api/agents/chats/c1/messages");
+  const queued = () =>
+    [...document.querySelectorAll(".ag-queued-text")].map((row) => row.textContent);
+  const paused = () => screen.queryByRole("group", { name: "Queue paused" });
+  const pausedButton = (name: string) =>
+    within(paused() as HTMLElement).getByRole("button", { name });
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+
+  it("keeps a queued message that cannot be sent: first in the queue again, which waits", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === "/api/agents/chats/c1/messages" && fail) {
+        throw new DaemonError(400, "invalid", "A turn is running");
+      }
+      return route(path, options);
+    });
+    await ready();
+    await user.type(box(), "First{Enter}");
+    await user.type(box(), "Second{Enter}");
+    await user.type(box(), "half a thought");
+
+    ends(6);
+    expect(await screen.findByRole("alert")).toHaveTextContent("A turn is running");
+    // In its place, in order; what is being typed is left alone.
+    expect(queued()).toEqual(["First", "Second"]);
+    expect(box()).toHaveValue("half a thought");
+    expect(paused()).not.toBeNull();
+    expect(messages()).toHaveLength(1);
+
+    fail = false;
+    await user.click(pausedButton("Send"));
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()[1]?.[1]).toMatchObject({ body: { text: "First" } });
+    expect(queued()).toEqual(["Second"]);
+    expect(paused()).toBeNull();
+    expect(box()).toHaveFocus();
+  });
+
+  it("puts a message that cannot be sent first in the queue when the bar has other text by then", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle", seq: 5 }), items: [first] });
+    const gate = deferred<never>();
+    api.mockImplementation(async (path: string, options?: { method?: string }) =>
+      path === "/api/agents/chats/c1/messages" ? gate.promise : route(path, options),
+    );
+    await ready();
+
+    await user.type(box(), "Do this{Enter}");
+    await user.type(box(), "and then");
+    await act(async () => gate.reject(new DaemonError(500, "internal", "No luck")));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("No luck");
+    expect(box()).toHaveValue("and then");
+    expect(queued()).toEqual(["Do this"]);
+    expect(paused()).not.toBeNull();
+  });
+
+  it("holds the queue after Stop, until Send", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(box()).toHaveFocus();
+    ends(6, true);
+    await act(async () => {});
+    expect(messages()).toHaveLength(0);
+    expect(queued()).toEqual(["Later"]);
+    expect(paused()).not.toBeNull();
+
+    // A message written now is not one of the queue: it goes, the queue stays.
+    await user.type(box(), "Not that way{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Not that way" } });
+    expect(queued()).toEqual(["Later"]);
+    expect(paused()).not.toBeNull();
+  });
+
+  it("sends a held queue on Send, and empties it on Clear", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await user.type(box(), "{Escape}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    ends(6, true);
+
+    await user.click(pausedButton("Send"));
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "One" } });
+    expect(queued()).toEqual(["Two"]);
+
+    // Its turn is stopped too: the rest is not wanted after all.
+    emit("item", { session_id: "c1", seq: 8, item: said("u-next", "One") });
+    await user.type(box(), "{Escape}");
+    await user.click(pausedButton("Clear"));
+    expect(queued()).toEqual([]);
+    expect(paused()).toBeNull();
+    expect(box()).toHaveFocus();
+  });
+
+  it("stops the turn on Escape in the text bar, and only a turn", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "{Escape}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveAttribute(
+      "title",
+      expect.stringContaining("Escape"),
+    );
+
+    ends(6, true);
+    await user.type(box(), "{Escape}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+  });
+
+  it("does not start a new chat with a queued message when the agent dies in its turn", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+
+    emit("session", running({ status: "failed", running: false, seq: 6 }));
+    await act(async () => {});
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+    expect(queued()).toEqual(["Later"]);
+    expect(paused()).not.toBeNull();
+
+    // On the person's say-so it is the first message of the next chat.
+    await user.click(pausedButton("Send"));
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({ body: { prompt: "Later" } });
+  });
+
+  it("does not send the next queued message into the turn the one before it began", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    ends(6);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await act(async () => {});
+
+    // The daemon says the message first, and only then that the agent works.
+    emit("item", { session_id: "c1", seq: 8, item: said("u-next", "One") });
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(document.querySelectorAll(".ag-user")).toHaveLength(2);
+
+    emit("session", running({ seq: 9 }));
+    ends(10);
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()[1]?.[1]).toMatchObject({ body: { text: "Two" } });
+  });
+
+  it("queues a message written while the chat still loads, and sends it once it has", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "idle", seq: 5 }), items: [first] });
+    const gate = deferred<void>();
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === "/api/agents/chats/c1" && !options?.method) await gate.promise;
+      return route(path, options);
+    });
+    await show();
+
+    await user.type(box(), "Hello{Enter}");
+    expect(box()).toHaveValue("");
+    expect(queued()).toEqual(["Hello"]);
+    expect(messages()).toHaveLength(0);
+
+    await act(async () => gate.resolve());
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+
+  it("gives the text bar the focus back after a queued message is removed", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await user.click(screen.getByRole("button", { name: /Remove queued message/ }));
+    expect(box()).toHaveFocus();
+  });
+
+  it("keeps what is typed and what is queued for each workspace, over a reload, until the tab closes", async () => {
+    const user = userEvent.setup();
+    hold({
+      session: chat({ id: "c2", worktree: WT2, status: "done" }),
+      items: [said("i1", "In login")],
+    });
+    await ready();
+    await user.type(box(), "And the tests{Enter}");
+    await user.type(box(), "half a thought");
+
+    act(() => workspace().selectWorkspace(WT2));
+    await screen.findByText("In login");
+    expect(box()).toHaveValue("");
+    expect(queued()).toEqual([]);
+    await user.type(box(), "for login");
+
+    act(() => workspace().selectWorkspace(WT));
+    await screen.findByText("Fix the redirect.");
+    expect(box()).toHaveValue("half a thought");
+    expect(queued()).toEqual(["And the tests"]);
+
+    // The window is reloaded: the tab and its drafts are as they were.
+    cleanup();
+    await show();
+    await screen.findByText("Fix the redirect.");
+    expect(box()).toHaveValue("half a thought");
+    expect(queued()).toEqual(["And the tests"]);
+    expect(messages()).toHaveLength(0);
+
+    // Each workspace has its own stage, and so its own agent tab.
+    const tab = onlyTab();
+    const parked = workspace().parked[WT2]?.panes[0];
+    const other = parked?.tabs[0];
+    expect(Object.keys(useDrafts.getState().drafts).sort()).toEqual(
+      [draftKey(tab.id, WT), draftKey(other?.id ?? "", WT2)].sort(),
+    );
+    act(() => workspace().closeTab(workspace().panes[0]?.id ?? "", tab.id));
+    expect(Object.keys(useDrafts.getState().drafts)).toEqual([draftKey(other?.id ?? "", WT2)]);
+    act(() => workspace().closeTab(parked?.id ?? "", other?.id ?? ""));
+    expect(useDrafts.getState().drafts).toEqual({});
+    expect(localStorage.getItem("agents.drafts")).toBeNull();
+  });
+
+  it("shows another chat of the same workspace from its own end", async () => {
+    hold({
+      session: chat({ id: "c3", status: "done", updated_at_ms: 0 }),
+      items: [said("i1", "Another one")],
+    });
+    await ready();
+    const log = screen.getByRole("log");
+
+    act(() => workspace().updateTab(onlyTab().id, { ref: "c3" }));
+    await screen.findByText("Another one");
+    // A new transcript, not the old one's scroll position with other content.
+    expect(screen.getByRole("log")).not.toBe(log);
+  });
+});
+
+describe("what the text bar adds for the keyboard", () => {
+  const first = said("i1", "Fix the redirect.");
+  const idle = (more: Partial<ChatSession> = {}) => chat({ status: "idle", seq: 5, ...more });
+  const messages = () => calls("POST", "/api/agents/chats/c1/messages");
+  const queued = () =>
+    [...document.querySelectorAll(".ag-queued-text")].map((row) => row.textContent);
+  const options = () => screen.getAllByRole("option").map((option) => option.textContent);
+  const bind = (session: ChatSession, items: ChatItem[] = [first]) => {
+    hold({ session, items });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  };
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+
+  it("sends to a chat whose agent has gone when the daemon can start it again", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "done", running: false, resumable: true, mode: "ask" }));
+    await ready();
+
+    await user.type(box(), "And the tests{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests" } });
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+    expect(onlyTab().ref).toBe("c1");
+
+    // Its mode and its model are changed in place too, for when it starts again.
+    await user.click(screen.getByRole("button", { name: /^Mode: / }));
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "accept_edits" },
+    });
+  });
+
+  it("starts a new chat from one that has ended on a daemon that cannot start it again", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "done", running: false }));
+    await ready();
+
+    await user.type(box(), "And the tests{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new2"));
+    expect(messages()).toHaveLength(0);
+  });
+
+  it("goes back through earlier messages with Up, and forward to what was being typed with Down", async () => {
+    const user = userEvent.setup();
+    bind(idle(), [first, said("i2", "Now the tests.")]);
+    await ready();
+    await user.type(box(), "/plan{Enter}");
+    await user.type(box(), "half");
+    const field = box() as HTMLTextAreaElement;
+
+    // Not from the middle of the text: there Up is the caret's.
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("half");
+
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    // What was sent from here counts too, and its menu stays shut.
+    expect(field).toHaveValue("/plan");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{ArrowUp}");
+    expect(field).toHaveValue("Now the tests.");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(field).toHaveValue("Fix the redirect.");
+
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Now the tests.");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(field).toHaveValue("half");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("half");
+
+    // A message brought back and changed is the one being written.
+    field.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}{ArrowUp}!");
+    expect(field).toHaveValue("Now the tests.!");
+    await user.keyboard("{ArrowDown}");
+    expect(field).toHaveValue("Now the tests.!");
+  });
+
+  it("puts a queued message back in the text bar on a press, and what was typed first in the queue", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await user.type(box(), "half a thought");
+
+    await user.click(screen.getByRole("button", { name: "Edit queued message: Two" }));
+    expect(box()).toHaveValue("Two");
+    expect(box()).toHaveFocus();
+    expect(queued()).toEqual(["half a thought", "One"]);
+  });
+
+  it("sends a queued message now from its row: first in the queue, and the turn is stopped", async () => {
+    const user = userEvent.setup();
+    bind(idle({ status: "working" }));
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "Send queued message now: Two" }));
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(queued()).toEqual(["Two", "One"]);
+    expect(messages()).toHaveLength(0);
+
+    emit("session", idle({ seq: 6 }));
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Two" } });
+    expect(queued()).toEqual(["One"]);
+  });
+
+  it("lists the worktree's files for a word that starts with @, and writes the one picked", async () => {
+    const user = userEvent.setup();
+    daemon.files = ["README.md", "src/main.ts", "src/app/main menu.tsx", "docs/plan.md"];
+    bind(idle());
+    await ready();
+
+    await user.type(box(), "Look at @ma");
+    await waitFor(() => expect(screen.getByRole("listbox", { name: "Files" })).toBeInTheDocument());
+    expect(options()).toEqual(["main.tssrc", "main menu.tsxsrc/app"]);
+    expect(box()).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { selected: true }).id,
+    );
+    const asked = api.mock.calls.filter(([path]) => path === "/api/fs/files");
+    expect(asked[0]?.[1]).toMatchObject({ query: { root: WT } });
+
+    // More letters narrow the same list: it is asked for once for each opening.
+    await user.type(box(), "in");
+    expect(api.mock.calls.filter(([path]) => path === "/api/fs/files")).toHaveLength(1);
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" ');
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(messages()).toHaveLength(0);
+
+    // Tab picks too; Escape closes the list and leaves the text.
+    await user.type(box(), "and @read");
+    await screen.findByRole("option", { name: "README.md" });
+    await user.keyboard("{Tab}");
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" and README.md ');
+    await user.type(box(), "@pl");
+    await screen.findByRole("option", { name: "docs/plan.md" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveValue('Look at "src/app/main menu.tsx" and README.md @pl');
+    // An address is not a file.
+    await user.clear(box());
+    await user.type(box(), "mail me@ma");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("runs the app's own commands: /mode, /plan, /stop and /model", async () => {
+    const user = userEvent.setup();
+    bind(idle({ mode: "auto" }));
+    await ready();
+    const mode = () => screen.getByRole("button", { name: /^Mode: / });
+
+    await user.type(box(), "/plan{Enter}");
+    expect(mode()).toHaveAccessibleName("Mode: Plan");
+    expect(calls("POST", "/api/agents/chats/c1/mode")[0]?.[1]).toMatchObject({
+      body: { mode: "plan" },
+    });
+    expect(box()).toHaveValue("");
+
+    // Its choices are the modes, starting on the one in use.
+    await user.type(box(), "/mode ");
+    expect(options()).toEqual(["auto", "ask", "accept-edits", "plan"]);
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("plan");
+    await user.type(box(), "acc{Enter}");
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+    await user.type(box(), "/mode sideways{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent('"sideways" is not a mode');
+    expect(mode()).toHaveAccessibleName("Mode: Accept edits");
+
+    // A model by its name; one the list does not have is the agent's to take.
+    await user.type(box(), "/model fable 5.2{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: FABLE.id },
+    });
+    expect(messages()).toHaveLength(0);
+
+    // /stop is Stop.
+    emit("session", idle({ status: "working", mode: "accept_edits", seq: 6 }));
+    await user.type(box(), "/stop{Enter}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(messages()).toHaveLength(0);
+    expect(queued()).toEqual([]);
+  });
+
+  it("opens the model menu for /model with nothing named", async () => {
+    const user = userEvent.setup();
+    daemon.models = [listed(claude, [], null)];
+    await show();
+    await user.type(box(), "/model");
+    await screen.findByRole("option");
+    // Nothing to choose from in place: Enter completes it, Enter again runs it.
+    await user.keyboard("{Enter}{Enter}");
+    expect(await screen.findByRole("menu", { name: "Agent model" })).toBeInTheDocument();
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+
+  it("says what a command takes while its arguments are typed", async () => {
+    const user = userEvent.setup();
+    daemon.commands = [
+      {
+        name: "compact",
+        description: "Does compact",
+        argument_hint: "[instructions]",
+        aliases: [],
+      },
+    ];
+    await show();
+    await user.type(box(), "/comp");
+    await screen.findByRole("option");
+    await user.keyboard("{Tab}");
+    expect(screen.getByRole("note")).toHaveTextContent("/compact [instructions]Does compact");
+    await user.type(box(), "keep the plan");
+    expect(screen.getByRole("note")).toHaveTextContent("/compact [instructions]");
+    // The room above the bar caps the list's height.
+    const bar = box().closest(".ag-bar") as HTMLElement;
+    expect(bar.style.getPropertyValue("--ag-menu-room")).toMatch(/^\d+px$/);
+  });
 });
 
 /** A second provider that is signed in: Codex, which runs in a terminal unless `chat`. */
@@ -1215,7 +2342,10 @@ describe("the model", () => {
     expect(within(menu).getAllByRole("menuitemradio", { checked: true })).toHaveLength(1);
     expect(row("Claude Code", "Fable 5.2")).toHaveAttribute("title", "Most capable");
 
-    await user.keyboard("{Escape}");
+    // The Escape is the menu's alone: nothing behind it closes with it.
+    expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })).toBe(
+      false,
+    );
     expect(button).toHaveAttribute("aria-expanded", "false");
     // Focus is back on a button that opens the menu.
     expect(document.activeElement).toHaveAttribute("data-ag-menu", onlyTab().id);
@@ -1426,6 +2556,8 @@ describe("the model", () => {
     expect(screen.queryByText("Earlier")).toBeNull();
     expect(onlyTab().ref).toBeUndefined();
     expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+    // The agent it leaves is idle: it is stopped, as `/clear` stops it.
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(1);
     expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
     await user.type(box(), "Hi{Enter}");
     await waitFor(() => expect(onlyTab().ref).toBe("new2"));
@@ -1466,13 +2598,16 @@ describe("the model", () => {
       started_at_ms: started,
       model: GPT.id,
     });
-    daemon.sessions = [running("s1", WT, 1), running("s2", WT2, 2)];
+    daemon.sessions = [running("s2", WT2, 2)];
     await show();
 
     await user.click(selector("Claude Code, Default"));
     await user.click(row("Codex", "Default"));
+    expect(await screen.findByRole("button", { name: "Start Codex" })).toBeInTheDocument();
 
-    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+    act(() => workspace().selectWorkspace(WT2));
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t2");
+    expect(onlyTab().ref).toBe("s2");
     // The session keeps the model it has, whatever is picked for the next one.
     expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
   });
@@ -1610,6 +2745,51 @@ describe("files in a message", () => {
     fireEvent.drop(bar, { dataTransfer: transfer([shot]) });
 
     await waitFor(() => expect(box()).toHaveValue("Look at /data/drops/1/shot.png "));
+  });
+
+  it("puts the caret after the path, and says so when a folder is dropped", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "Look now");
+    const field = box() as HTMLTextAreaElement;
+    field.setSelectionRange(4, 4);
+
+    const bar = field.closest(".ag-bar") as HTMLElement;
+    fireEvent.drop(bar, { dataTransfer: transfer([shot]) });
+    await waitFor(() => expect(field).toHaveValue("Look /data/drops/1/shot.png  now"));
+    expect(field.selectionStart).toBe("Look /data/drops/1/shot.png ".length);
+    expect(field).toHaveFocus();
+
+    const folder = new File([], "src");
+    fireEvent.drop(bar, {
+      dataTransfer: {
+        ...transfer([folder]),
+        items: [{ kind: "file", webkitGetAsEntry: () => ({ isDirectory: true }) }],
+      },
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("A folder cannot be added");
+  });
+
+  it("waits with Enter for a file that is still being added", async () => {
+    const user = userEvent.setup();
+    let added: () => void = () => {};
+    drops.gate = new Promise<void>((resolve) => {
+      added = resolve;
+    });
+    await show();
+    await user.type(box(), "Look at");
+    fireEvent.drop(box().closest(".ag-bar") as HTMLElement, { dataTransfer: transfer([shot]) });
+    expect(screen.getByRole("status")).toHaveTextContent("Adding file…");
+
+    await user.keyboard("{Enter}");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+    expect(screen.getByRole("status")).toHaveTextContent("Adding file, then sending…");
+
+    await act(async () => added());
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { prompt: "Look at /data/drops/1/shot.png" },
+    });
   });
 
   it("adds a pasted picture, quoting a path with a space, and pastes text as text", async () => {

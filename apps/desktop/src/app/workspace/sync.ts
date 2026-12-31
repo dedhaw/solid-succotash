@@ -7,34 +7,72 @@ import { create } from "zustand";
 import { fetchSessions, fetchSpawned } from "../../features/agents/api";
 import { showAgentTab } from "../../features/agents/show";
 import { harnessName, useAttention } from "../../features/attention/store";
+import type { RepoWorktrees } from "../../features/worktrees/api";
 import { addRepo, listWorktrees } from "../../features/worktrees/api";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
 import { toast } from "../overlays";
 import { useShell, windowRole } from "../store";
-import { describeWorktree, draftOfChat, forgetDaemon, useWorkspace } from "./store";
+import {
+  draftOfChat,
+  draftWorktreeAnnounced,
+  draftWorktreeOfChat,
+  forgetDaemon,
+  homeOfAgent,
+  isWorkspace,
+  samePath,
+  selectWorkspace,
+  trimSlash,
+  useWorkspace,
+} from "./store";
 
 let latestWorktrees = 0;
 let latestSessions = 0;
 let latestOpeners = 0;
 
-/** Asks the daemon for its repositories and worktrees again. */
-export async function refreshWorktrees(): Promise<void> {
+/** The request for the list that was made last: what a request it overtook waits for. */
+let newestWorktrees: Promise<void> = Promise.resolve();
+
+/**
+ * Asks the daemon for its repositories and worktrees again. Resolves once the
+ * store holds an answer at least as new as this request: a request that was
+ * overtaken by a later one waits for that one, so what the caller reads next
+ * is never older than its own question.
+ */
+export function refreshWorktrees(): Promise<void> {
   const request = ++latestWorktrees;
   const selected = useShell.getState().activeWorktree;
-  try {
-    const list = await listWorktrees();
-    // Anything that is not a list (an older daemon, a proxy's error page) says nothing.
-    if (request !== latestWorktrees || !Array.isArray(list)) return;
-    // A worktree selected while the list was on its way (restored at launch,
-    // or just created) may be missing from it without being gone: ask again.
-    const fresh = useShell.getState().activeWorktree === selected;
-    useWorkspace.getState().syncDaemon(list, null, fresh);
-    if (!fresh) void refreshWorktrees();
-  } catch {
-    // The status in the top bar already says when the daemon is unreachable.
-  }
+  const mine = (async () => {
+    try {
+      const list = await listWorktrees();
+      if (request !== latestWorktrees) return await newestWorktrees;
+      // Anything that is not a list (an older daemon, a proxy's error page) says nothing.
+      if (!Array.isArray(list)) return;
+      // A worktree selected while the list was on its way (restored at launch,
+      // or just created) may be missing from it without being gone: ask again.
+      const fresh = useShell.getState().activeWorktree === selected;
+      useWorkspace.getState().syncDaemon(list, null, fresh);
+      if (!fresh) await refreshWorktrees();
+    } catch {
+      // The status in the top bar already says when the daemon is unreachable.
+      if (request !== latestWorktrees) await newestWorktrees;
+    }
+  })();
+  newestWorktrees = mine;
+  return mine;
+}
+
+/**
+ * A list of worktrees that another part of the window read itself (the
+ * Worktrees page) reaches the sidebar too. It may be older than what the
+ * store holds, so it cannot say a workspace is gone: the store asks the
+ * daemon again for that.
+ */
+export function offerWorktrees(list: RepoWorktrees[]): void {
+  if (!Array.isArray(list)) return;
+  useWorkspace.getState().syncDaemon(list, null, false);
+  void refreshWorktrees();
 }
 
 /** Asks the daemon for its agent sessions again. */
@@ -65,14 +103,16 @@ export async function refreshOpeners(): Promise<void> {
 }
 
 /**
- * Asks for the list until it holds the worktree at `path`, which was just
- * created: an answer that was already on its way may not have it. False if it
+ * Asks for the list until it holds the worktree at `path` as a workspace
+ * (listed, and not kept out of the app), which was just created: an answer
+ * that was already on its way may not have it, and the daemon marks a
+ * worktree an agent made as shown a moment after it lists it. False if it
  * never shows up.
  */
 export async function worktreeListed(path: string): Promise<boolean> {
   for (let attempt = 0; attempt < 8; attempt++) {
     await refreshWorktrees();
-    if (describeWorktree(path)) return true;
+    if (isWorkspace(path)) return true;
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   return false;
@@ -104,14 +144,6 @@ export const SPAWNED_TOAST_MS = 8000;
  */
 export const SPAWN_SETTLE_MS = 1200;
 
-function trimSlash(path: string): string {
-  return path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
-}
-
-function samePath(a: string, b: string): boolean {
-  return trimSlash(a) === trimSlash(b);
-}
-
 /**
  * Selects the workspace of a worktree, opening its repository if another one
  * is open, and brings the tab of the agent that created it to the front
@@ -122,17 +154,26 @@ async function showWorktree(path: string, agent: SpawningAgent): Promise<boolean
   const store = useWorkspace.getState();
   const here = store.workspaces.find((workspace) => samePath(workspace.id, path));
   if (here) store.selectWorkspace(here.id);
-  else if (describeWorktree(path)) useShell.getState().setActiveWorktree(path);
+  else if (isWorkspace(path)) useShell.getState().setActiveWorktree(path);
   else return false;
   const shown = useWorkspace.getState().workspaceId;
   if (shown !== null && samePath(shown, path)) showAgentTab(shown, agent);
   return true;
 }
 
-/** True if the selected workspace is the one this agent started in. */
-function watching(agent: SpawningAgent): boolean {
-  const selected = useWorkspace.getState().workspaceId;
-  return selected !== null && samePath(selected, agent.worktree);
+/**
+ * True if the person is looking at the agent that made this worktree: the
+ * selected workspace is the agent's home. For a chat that was asked to make
+ * its own worktree and now has (its home is the new worktree), that is the
+ * workspace it was started in. A draft is never it: its own chats are
+ * handled before this is asked.
+ */
+function watching(made: WorktreeSpawned): boolean {
+  const selected = selectWorkspace(useWorkspace.getState());
+  if (!selected || selected.draft) return false;
+  const home = homeOfAgent(made.agent);
+  if (samePath(selected.path, home)) return true;
+  return samePath(home, made.path) && samePath(selected.path, made.agent.worktree);
 }
 
 function sayOpened(made: WorktreeSpawned, show: boolean): void {
@@ -166,7 +207,7 @@ async function settle(agentId: string): Promise<void> {
   if (
     only &&
     batch.made.length === 1 &&
-    watching(only.agent) &&
+    watching(only) &&
     (await showWorktree(only.path, only.agent))
   ) {
     sayOpened(only, false);
@@ -182,11 +223,42 @@ async function settle(agentId: string): Promise<void> {
  */
 async function draftSpawned(draftId: string, made: WorktreeSpawned): Promise<void> {
   const selected = useWorkspace.getState().workspaceId === draftId;
+  // Said to the store first: if the list is late to hold the worktree, the
+  // draft still becomes it when a later list does.
+  const { chats } = useWorkspace.getState().workspaces.find((each) => each.id === draftId)
+    ?.draft ?? { chats: [] };
+  const mine = chats.includes(made.agent.id);
   const resolved =
-    (await worktreeListed(made.path)) && useWorkspace.getState().resolveDraft(draftId, made.path);
+    mine &&
+    (draftWorktreeAnnounced(made.agent.id, made.path) ||
+      ((await worktreeListed(made.path)) && draftWorktreeAnnounced(made.agent.id, made.path)));
   const shown = useWorkspace.getState().workspaceId;
   const here = resolved && selected && shown !== null && samePath(shown, made.path);
   if (here) showAgentTab(shown, made.agent);
+  sayOpened(made, !here);
+}
+
+/** The worktrees of each draft's chats that are being looked at, in the order they were announced. */
+const draftWaits = new Map<string, Promise<void>>();
+
+/** One worktree of a draft's chat at a time: the first one announced is the draft's. */
+function queueDraftSpawned(draftId: string, made: WorktreeSpawned): void {
+  const before = draftWaits.get(draftId) ?? Promise.resolve();
+  const mine = before.then(() => draftSpawned(draftId, made)).catch(() => undefined);
+  draftWaits.set(draftId, mine);
+  void mine.then(() => {
+    if (draftWaits.get(draftId) === mine) draftWaits.delete(draftId);
+  });
+}
+
+/**
+ * The worktree is the one a draft already became (the lists said so before
+ * the event came): the same end as `draftSpawned`, with nothing left to wait for.
+ */
+function draftAlreadyThere(made: WorktreeSpawned): void {
+  const selected = selectWorkspace(useWorkspace.getState());
+  const here = selected !== undefined && samePath(selected.path, made.path);
+  if (here) showAgentTab(selected.id, made.agent);
   sayOpened(made, !here);
 }
 
@@ -216,7 +288,12 @@ function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
   // The first worktree of a chat that began in a draft is that draft's.
   const draft = made.agent.kind === "chat" ? draftOfChat(made.agent.id) : undefined;
   if (draft !== undefined && windowRole() !== "pop-out") {
-    void draftSpawned(draft, made);
+    queueDraftSpawned(draft, made);
+    return;
+  }
+  const born = made.agent.kind === "chat" ? draftWorktreeOfChat(made.agent.id) : undefined;
+  if (born !== undefined && samePath(born, made.path) && windowRole() !== "pop-out") {
+    draftAlreadyThere(made);
     return;
   }
   const waiting = settling.get(made.agent.id);
@@ -225,7 +302,7 @@ function worktreeSpawned(payload: Partial<WorktreeSpawned> | null): void {
     return;
   }
   // A pop-out follows the first window; it never picks a workspace itself.
-  if (windowRole() === "pop-out" || !watching(made.agent)) {
+  if (windowRole() === "pop-out" || !watching(made)) {
     sayOpened(made, true);
     return;
   }
@@ -346,6 +423,7 @@ export function useWorkspaceSync(): void {
       latestOpeners++;
       for (const batch of settling.values()) clearTimeout(batch.timer);
       settling.clear();
+      draftWaits.clear();
       for (const stop of stops) stop();
     };
   }, []);

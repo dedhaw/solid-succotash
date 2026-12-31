@@ -37,8 +37,12 @@ export type ChatStatus = "idle" | "working" | "needs" | "done" | "failed";
  */
 export type ToolKind = "read" | "edit" | "write" | "command" | "search" | "fetch" | "other";
 
-/** `denied`: a person or a rule refused it and it did not run. */
-export type ToolStatus = "running" | "done" | "failed" | "denied";
+/**
+ * `denied`: a person or a rule refused it and it did not run. `stopped`: it
+ * was cut short while it ran (the turn was interrupted, the chat stopped or
+ * the app restarted); not a failure. An older daemon says `failed` for those.
+ */
+export type ToolStatus = "running" | "done" | "failed" | "denied" | "stopped";
 
 /** `cancelled`: the agent withdrew the request before anyone answered. */
 export type PermissionStatus = "pending" | "allowed" | "denied" | "cancelled";
@@ -61,6 +65,11 @@ export interface AssistantItem extends ItemBase {
   text: string;
   /** True while more text is still arriving. */
   streaming: boolean;
+  /**
+   * Id of the `subagent` item that said this. Null or missing: the agent
+   * itself. Shown with that sub-agent, not in the conversation (`./subagent`).
+   */
+  subagent?: string | null;
 }
 
 export interface ToolItem extends ItemBase {
@@ -88,6 +97,8 @@ export interface SubagentItem extends ItemBase {
   /** The sub-agent's type as the provider names it, e.g. `Explore`. */
   name: string;
   description: string | null;
+  /** The task as the agent wrote it. Missing in a transcript saved by an older daemon. */
+  prompt?: string | null;
   status: ToolStatus;
 }
 
@@ -218,6 +229,20 @@ export interface ChatSession {
   seq: number;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
+  /**
+   * The worktree the chat belongs to: `worktree` at the start; for a chat
+   * started with `make_worktree`, the first worktree credited or handed to it.
+   * Missing on an older daemon: `worktree` then.
+   */
+  home?: string;
+  /** Started with `make_worktree` and has no worktree of its own yet. Missing on an older daemon. */
+  awaiting_worktree?: boolean;
+  /**
+   * True for an ended chat (`running` false) that `sendChatMessage` starts
+   * again: the agent runs anew on the same conversation and the transcript
+   * goes on. False while it runs. Missing on an older daemon: read as false.
+   */
+  resumable?: boolean;
 }
 
 export interface ChatTranscript {
@@ -326,8 +351,11 @@ export async function fetchChatCommands(
 }
 
 /**
- * Sends a user message, which starts a turn. Rejects (`invalid`) while a turn
- * is running, and once the session has ended (`running` false).
+ * Sends a user message, which starts a turn. In an ended chat that is
+ * `resumable` the daemon first starts the agent again on the same
+ * conversation: a `session` event (`running` true, `working`) comes before
+ * the message's own item. Rejects (`invalid`) while a turn is running, and in
+ * an ended chat that is not `resumable` ("this chat has ended...").
  */
 export function sendChatMessage(id: string, text: string): Promise<UserItem> {
   return api<UserItem>(`${chatPath(id)}/messages`, { method: "POST", body: { text } });
@@ -340,19 +368,27 @@ export function interruptChat(id: string): Promise<void> {
 
 /**
  * Changes how much the agent does without asking, from its next action on.
- * Works in the middle of a turn. Rejects (`invalid`) once the session has
- * ended.
+ * Works in the middle of a turn. In an ended chat that is `resumable` nothing
+ * is started: the mode is kept for when a message starts it again. Rejects
+ * (`invalid`) in an ended chat that is not `resumable`.
  */
 export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/mode`, { method: "POST", body: { mode } });
 }
 
 /**
- * Changes the model of a live chat; null goes back to the CLI's own default.
- * Rejects (`invalid`) once the session has ended.
+ * Changes the model of a chat; null goes back to the CLI's own default. In an
+ * ended chat that is `resumable` nothing is started: the model is kept for
+ * when a message starts it again. Rejects (`invalid`) in an ended chat that
+ * is not `resumable`.
  */
 export function setChatModel(id: string, model: string | null): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/model`, { method: "POST", body: { model } });
+}
+
+/** Gives the chat another title: one line, at most 120 characters, not empty. */
+export function renameChat(id: string, title: string): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/title`, { method: "POST", body: { title } });
 }
 
 /** Ends the agent's process. The session and its transcript stay listed. */
@@ -407,8 +443,12 @@ export function applyChatEvent(transcript: ChatTranscript, event: DaemonEvent): 
     case "item": {
       const { item } = event.payload as ChatItemEvent;
       const index = items.findIndex((existing) => existing.id === item.id);
+      // A new message from the user starts a turn. The daemon says so with
+      // the `session` event that follows; until it comes the chat must not
+      // look idle, or a queued message would be sent into the turn.
+      const started = index < 0 && item.type === "user";
       return {
-        session: at,
+        session: started ? { ...at, status: "working" } : at,
         items: index < 0 ? [...items, item] : items.map((old, i) => (i === index ? item : old)),
       };
     }
@@ -448,12 +488,20 @@ export function applyChatListEvent(sessions: ChatSession[], event: DaemonEvent):
   return sessions.map((session) => (session === known ? next : session));
 }
 
+/** How long to wait before fetching a transcript again after a failed fetch. */
+const RETRY_FIRST_MS = 500;
+const RETRY_MAX_MS = 15_000;
+/** The most events kept while a fetch is under way. Past it the oldest go. */
+const MAX_WAITING = 2000;
+
 /**
  * Keeps one chat's transcript current: calls `onChange` with the transcript
  * now and after every change, and with `null` once the session is removed.
  * Refetches when the event stream reconnects or an event was missed.
  * `onError` gets a failed fetch (a `DaemonError` with code `not_found` if the
- * session does not exist). Returns a function that stops watching.
+ * session does not exist). A fetch that fails for another reason is tried
+ * again, after 0.5s, 1s, 2s and so on up to every 15s, until it works or
+ * something newer takes its place. Returns a function that stops watching.
  */
 export function watchChat(
   id: string,
@@ -465,23 +513,51 @@ export function watchChat(
   let waiting: DaemonEvent[] = [];
   let load = 0;
   let closed = false;
+  // The session was removed: its events mean nothing until a new fetch.
+  let gone = false;
+  let retry: ReturnType<typeof setTimeout> | null = null;
 
-  const refetch = () => {
-    load += 1;
-    const mine = load;
-    current = null;
-    waiting = [];
+  const fetchNow = (mine: number, delay: number) => {
     fetchChat(id).then(
       (snapshot) => {
         if (closed || mine !== load) return;
-        current = waiting.reduce(applyChatEvent, snapshot);
+        const queued = waiting;
         waiting = [];
-        onChange(current);
+        let next: ChatTranscript = snapshot;
+        for (const event of queued) {
+          const seq = eventPosition(event)?.seq ?? 0;
+          // Events were lost while it loaded (or dropped here): start over.
+          if (seq > next.session.seq + 1) return refetch();
+          next = applyChatEvent(next, event);
+        }
+        current = next;
+        onChange(next);
       },
       (error: unknown) => {
-        if (!closed && mine === load) onError?.(error);
+        if (closed || mine !== load) return;
+        onError?.(error);
+        // The daemon does not have it: asking again will not change that.
+        if ((error as { code?: unknown } | null)?.code === "not_found") return;
+        retry = setTimeout(() => {
+          retry = null;
+          if (!closed && mine === load) fetchNow(mine, Math.min(delay * 2, RETRY_MAX_MS));
+        }, delay);
       },
     );
+  };
+
+  const cancelRetry = () => {
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
+  };
+
+  const refetch = () => {
+    load += 1;
+    current = null;
+    waiting = [];
+    gone = false;
+    cancelRetry();
+    fetchNow(load, RETRY_FIRST_MS);
   };
 
   const unsubscribe = subscribe((event) => {
@@ -492,15 +568,20 @@ export function watchChat(
       if ((event.payload as { id?: string }).id !== id) return;
       load += 1;
       current = null;
+      waiting = [];
+      gone = true;
+      cancelRetry();
       onChange(null);
       return;
     }
+    const position = eventPosition(event);
+    if (!position || position.id !== id || gone) return;
     if (!current) {
       waiting.push(event);
+      // The oldest are dropped; the gap they leave is seen when the fetch lands.
+      if (waiting.length > MAX_WAITING) waiting.splice(0, waiting.length - MAX_WAITING);
       return;
     }
-    const position = eventPosition(event);
-    if (!position || position.id !== id) return;
     // A gap means events were lost on the way (a slow connection can drop
     // some): the transcript is whole again after a refetch.
     if (position.seq > current.session.seq + 1) return refetch();
@@ -514,6 +595,7 @@ export function watchChat(
 
   return () => {
     closed = true;
+    cancelRetry();
     unsubscribe();
   };
 }
@@ -529,28 +611,49 @@ const watchers = new Set<ChatsWatcher>();
 let watched: ChatSession[] | null = null;
 let stopWatching: (() => void) | null = null;
 let reloadWatched: ((force: boolean) => void) | null = null;
+let forgetWatched: ((id: string) => void) | null = null;
+
+/** How long after a failed request for the list the next one goes: doubled each time, to a limit. */
+const LIST_RETRY_MS = 1000;
+const LIST_RETRY_MAX_MS = 30_000;
 
 function startWatching(): () => void {
   let waiting: DaemonEvent[] = [];
   let load = 0;
   let loading = false;
   let closed = false;
+  let failures = 0;
+  let retry: ReturnType<typeof setTimeout> | null = null;
 
   const tell = (sessions: ChatSession[]) => {
     watched = sessions;
     for (const watcher of [...watchers]) watcher.onChange(sessions);
   };
+  forgetWatched = (id) => {
+    if (watched?.some((session) => session.id === id)) {
+      watched = watched.filter((session) => session.id !== id);
+    }
+  };
 
-  const refetch = () => {
+  /**
+   * Asks for the list. The list there was stays, and events go on being
+   * applied to it, until the answer comes: a request that fails (a daemon
+   * still starting) must not leave the window deaf. `drop` forgets it first:
+   * it was another daemon's.
+   */
+  const refetch = (drop = false) => {
     load += 1;
     const mine = load;
-    watched = null;
+    if (drop) watched = null;
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
     waiting = [];
     loading = true;
     fetchChats().then(
       (sessions) => {
         if (closed || mine !== load) return;
         loading = false;
+        failures = 0;
         const next = waiting.reduce(applyChatListEvent, sessions);
         waiting = [];
         tell(next);
@@ -558,23 +661,32 @@ function startWatching(): () => void {
       (error: unknown) => {
         if (closed || mine !== load) return;
         loading = false;
+        waiting = [];
         for (const watcher of [...watchers]) watcher.onError?.(error);
+        // A daemon without chats (404) will not have them later either.
+        if ((error as { status?: unknown } | null)?.status === 404) return;
+        const wait = Math.min(LIST_RETRY_MS * 2 ** failures, LIST_RETRY_MAX_MS);
+        failures += 1;
+        retry = setTimeout(() => {
+          retry = null;
+          if (!closed && mine === load) refetch();
+        }, wait);
       },
     );
   };
   // A watcher that joins after a failed request asks again.
   reloadWatched = (force) => {
-    if (force || (!loading && !watched)) refetch();
+    if (force) refetch(true);
+    else if (!loading && !watched) refetch();
   };
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
     if (event.topic === "connection" && event.kind === "open") return refetch();
     if (event.topic !== CHAT_TOPIC) return;
-    if (!watched) {
-      waiting.push(event);
-      return;
-    }
+    // The answer under way is from before this event: it is applied to that too.
+    if (loading) waiting.push(event);
+    if (!watched) return;
     const next = applyChatListEvent(watched, event);
     if (next !== watched) tell(next);
   });
@@ -584,6 +696,8 @@ function startWatching(): () => void {
     closed = true;
     watched = null;
     reloadWatched = null;
+    forgetWatched = null;
+    if (retry !== null) clearTimeout(retry);
     unsubscribe();
   };
 }
@@ -594,6 +708,24 @@ function startWatching(): () => void {
  */
 export function reloadChats(): void {
   reloadWatched?.(true);
+}
+
+/**
+ * The window's list of chats as far as it is known, or null: for code that
+ * runs once and has no watcher of its own. Fed while anything watches (the
+ * bell does for as long as a workspace window is open).
+ */
+export function knownChats(): ChatSession[] | null {
+  return watched;
+}
+
+/**
+ * A chat's own route said the daemon no longer has it: it leaves the list
+ * too, so the next event does not hand it back to whoever dropped it. The
+ * watchers are not told: the caller already knows.
+ */
+export function forgetChat(id: string): void {
+  forgetWatched?.(id);
 }
 
 /**

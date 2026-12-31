@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatItem, ChatSession, ChatTranscript } from "./chat";
 import type { Provider } from "./types";
@@ -92,6 +92,17 @@ describe("applyChatEvent", () => {
       chat.applyChatEvent(state, { topic: "agents", kind: "item", payload: {}, ts_ms: 0 }),
     ).toBe(state);
     expect(chat.applyChatEvent(state, event("item", null))).toBe(state);
+  });
+
+  it("is working from a new message of the user on, before the daemon says so", () => {
+    const idle = transcript({ status: "idle" });
+    const next: ChatItem = { id: "i9", at_ms: 9, type: "user", text: "And the tests" };
+    const state = chat.applyChatEvent(idle, itemEvent(3, next));
+    expect(state.session).toMatchObject({ status: "working", seq: 3 });
+    expect(idle.session.status).toBe("idle");
+    // Any other item, and a user item it already has, say nothing about a turn.
+    expect(chat.applyChatEvent(idle, itemEvent(3, answer)).session.status).toBe("idle");
+    expect(chat.applyChatEvent(idle, itemEvent(3, user)).session.status).toBe("idle");
   });
 
   it("takes a newer session as it is, and does not mutate its input", () => {
@@ -196,6 +207,106 @@ describe("watchChat", () => {
   });
 });
 
+describe("watchChat, when a fetch fails", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** Lets settled fetches run their callbacks, without moving the clock. */
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+
+  it("fetches again, waiting longer each time, until it works", async () => {
+    api.mockRejectedValueOnce(new Error("offline"));
+    api.mockRejectedValueOnce(new Error("offline"));
+    api.mockResolvedValueOnce(transcript({ seq: 3 }, [user, answer]));
+    const seen: (ChatTranscript | null)[] = [];
+    const onError = vi.fn();
+    const stop = chat.watchChat("c1", (next) => seen.push(next), onError);
+    await flush();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // What arrives meanwhile is kept for the fetch that works.
+    deliver(deltaEvent(4, "king"));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(api).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api).toHaveBeenCalledTimes(2);
+    // The second wait is twice the first.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(api).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.items[1]).toMatchObject({ text: "Looking" });
+
+    // It worked: nothing more is fetched.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("does not ask again for a chat the daemon does not have", async () => {
+    api.mockRejectedValueOnce(Object.assign(new Error("no such chat"), { code: "not_found" }));
+    const onError = vi.fn();
+    chat.watchChat("nope", vi.fn(), onError);
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops trying once it is stopped, the chat is removed, or a newer fetch starts", async () => {
+    api.mockRejectedValue(new Error("offline"));
+    const stop = chat.watchChat("c1", vi.fn());
+    await flush();
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+
+    api.mockClear();
+    const seen: (ChatTranscript | null)[] = [];
+    chat.watchChat("c1", (next) => seen.push(next));
+    await flush();
+    deliver(event("removed", { id: "c1" }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([null]);
+
+    // A reconnect starts a new fetch: the old one's retry is not also run.
+    api.mockClear();
+    const stopThird = chat.watchChat("c1", vi.fn());
+    await flush();
+    api.mockResolvedValue(transcript());
+    deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: 0 });
+    await flush();
+    expect(api).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(2);
+    stopThird();
+  });
+
+  it("keeps a bounded number of events while it waits, and fetches again over the gap", async () => {
+    let resolve: (value: ChatTranscript) => void = () => {};
+    api.mockReturnValueOnce(new Promise<ChatTranscript>((r) => (resolve = r)));
+    const seen: (ChatTranscript | null)[] = [];
+    const stop = chat.watchChat("c1", (next) => seen.push(next));
+    // Other chats' events are not kept at all.
+    for (let seq = 1; seq <= 5000; seq += 1) deliver(itemEvent(seq, answer, "other"));
+    for (let seq = 3; seq <= 2503; seq += 1) deliver(deltaEvent(seq, "."));
+    // The oldest were dropped, so the snapshot does not join up with the rest.
+    api.mockResolvedValueOnce(transcript({ seq: 2503 }, [user, answer]));
+    resolve(transcript({ seq: 2 }, [user, answer]));
+    await flush();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.session.seq).toBe(2503);
+    stop();
+  });
+});
+
 describe("watchChats", () => {
   it("keeps the session list current from events", async () => {
     api.mockResolvedValueOnce([session({ seq: 2 })]);
@@ -250,6 +361,78 @@ describe("watchChats", () => {
   });
 });
 
+describe("watchChats when a request for the list fails", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const ids = (sessions: ChatSession[] | undefined | null) => sessions?.map((each) => each.id);
+
+  it("keeps the list it had and goes on applying events", async () => {
+    api.mockResolvedValueOnce([session()]);
+    const seen: ChatSession[][] = [];
+    const errors: unknown[] = [];
+    const stop = chat.watchChats(
+      (sessions) => seen.push(sessions),
+      (error) => errors.push(error),
+    );
+    await settle();
+    expect(ids(seen.at(-1))).toEqual(["c1"]);
+
+    // The stream reconnects and the one request that follows fails.
+    api.mockRejectedValueOnce(new Error("503"));
+    deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: 2 });
+    await settle();
+    expect(errors).toHaveLength(1);
+    expect(ids(chat.knownChats())).toEqual(["c1"]);
+
+    // The stream itself is fine: a new chat is announced on it.
+    deliver({ topic: chat.CHAT_TOPIC, kind: "session", payload: session({ id: "c2" }), ts_ms: 3 });
+    expect(ids(seen.at(-1))).toEqual(["c1", "c2"]);
+    stop();
+  });
+
+  it("asks again by itself, later each time, until the daemon answers", async () => {
+    vi.useFakeTimers();
+    try {
+      api.mockRejectedValue(new Error("starting"));
+      const seen: ChatSession[][] = [];
+      const stop = chat.watchChats((sessions) => seen.push(sessions));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(api).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(api).toHaveBeenCalledTimes(2);
+      api.mockResolvedValue([session()]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(ids(seen.at(-1))).toEqual(["c1"]);
+      // Answered: nothing more is asked.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api).toHaveBeenCalledTimes(3);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hand back a chat its own route said is gone", async () => {
+    api.mockResolvedValueOnce([session(), session({ id: "c2" })]);
+    const seen: ChatSession[][] = [];
+    const stop = chat.watchChats((sessions) => seen.push(sessions));
+    await settle();
+
+    chat.forgetChat("c1");
+    deliver({
+      topic: chat.CHAT_TOPIC,
+      kind: "session",
+      payload: session({ id: "c2", seq: 9 }),
+      ts_ms: 3,
+    });
+    expect(ids(seen.at(-1))).toEqual(["c2"]);
+    stop();
+    expect(chat.knownChats()).toBeNull();
+  });
+});
+
 describe("fetchChatCommands", () => {
   it("asks for a provider's commands in a worktree", async () => {
     const commands = [{ name: "compact", description: "", argument_hint: null, aliases: [] }];
@@ -275,6 +458,7 @@ describe("chat API calls", () => {
     await chat.removeChat("c1");
     await chat.answerPermission("c1", "r 1", "allow");
     await chat.answerPermission("c1", "r1", "deny", "not now");
+    await chat.renameChat("c1", "A new name");
     expect(api.mock.calls).toEqual([
       [
         "/api/agents/chats",
@@ -290,6 +474,7 @@ describe("chat API calls", () => {
         "/api/agents/chats/c1/permissions/r1",
         { method: "POST", body: { decision: "deny", message: "not now" } },
       ],
+      ["/api/agents/chats/c1/title", { method: "POST", body: { title: "A new name" } }],
     ]);
   });
 

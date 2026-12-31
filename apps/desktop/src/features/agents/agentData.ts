@@ -9,13 +9,24 @@ import { create } from "zustand";
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { fetchModels, fetchProviders, fetchSessions } from "./api";
-import { type ChatSession, providerSupportsChat, watchChats } from "./chat";
+import {
+  CHAT_MODES,
+  type ChatMode,
+  type ChatSession,
+  DEFAULT_CHAT_MODE,
+  forgetChat,
+  providerSupportsChat,
+  watchChats,
+} from "./chat";
 import type { Provider, ProviderModels, Session } from "./types";
 
 /** The harness picked last, offered first in the next empty chat. */
 const LAST_KEY = "agents.harness";
 /** The model picked with it. Absent: the harness's own default. */
 const LAST_MODEL_KEY = "agents.model";
+
+/** The mode picked last, which the next empty chat starts in. */
+const LAST_MODE_KEY = "agents.mode";
 
 /** A model picked for a tab. It counts only while the tab's harness is `provider`. */
 export interface ModelPick {
@@ -48,7 +59,10 @@ interface AgentData {
   picked: Record<string, string>;
   /** The model picked with it, by tab id. */
   pickedModel: Record<string, ModelPick>;
-  /** Tab and worktree pairs (`freshKey`) that asked for a new chat: not given an older one. */
+  /**
+   * Tab and worktree pairs (`freshKey`) that asked for a new chat: not given
+   * an older one. It holds until the tab is bound to a chat again there.
+   */
   fresh: Record<string, true>;
   /** Id of the tab whose model menu is open. */
   menu: string | null;
@@ -56,6 +70,8 @@ interface AgentData {
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
   loadSessions: () => Promise<void>;
+  /** Adds a terminal session ahead of the list that has it, e.g. the answer of `startSession`. */
+  noteSession: (session: Session) => void;
   /** Adds or updates a chat ahead of its event, e.g. the answer of `startChat`. */
   noteChat: (chat: ChatSession) => void;
   /** Drops a chat the daemon no longer has. */
@@ -81,6 +97,26 @@ function withNoted(chats: ChatSession[]): ChatSession[] {
   return noted.size > 0 ? [...chats, ...noted.values()] : chats;
 }
 
+/** Numbers the requests for the terminal sessions: only the newest one's answer counts. */
+let sessionsAsked = 0;
+
+/**
+ * What each tab showed last in each workspace (a chat's or a terminal
+ * session's id), so that going back to a workspace goes back to what was on
+ * screen there, not to whatever changed last. This window's own, not saved.
+ */
+const lastShown = new Map<string, string>();
+
+/** `scope` is the workspace's id: a draft shares its path with the main worktree. */
+export const lastShownIn = (tabId: string, scope: string): string | undefined =>
+  lastShown.get(freshKey(tabId, scope));
+
+/** Notes what a tab shows in a workspace; `undefined` forgets it (the tab was cleared there). */
+export function noteShown(tabId: string, scope: string, id: string | undefined): void {
+  if (id === undefined) lastShown.delete(freshKey(tabId, scope));
+  else lastShown.set(freshKey(tabId, scope), id);
+}
+
 export const freshKey = (tabId: string, worktree: string) => `${tabId}\n${worktree}`;
 
 function stored(key: string): string | null {
@@ -92,6 +128,21 @@ function stored(key: string): string | null {
 }
 
 const lastPicked = () => stored(LAST_KEY);
+
+/** The mode an empty chat starts in: the one picked last, else the default. */
+export function lastMode(): ChatMode {
+  const mode = stored(LAST_MODE_KEY) as ChatMode | null;
+  return mode !== null && CHAT_MODES.includes(mode) ? mode : DEFAULT_CHAT_MODE;
+}
+
+/** The person picked a mode: the next empty chat starts in it. */
+export function rememberMode(mode: ChatMode): void {
+  try {
+    localStorage.setItem(LAST_MODE_KEY, mode);
+  } catch {
+    // Private mode: the choice lasts for this tab.
+  }
+}
 
 /**
  * What a daemon from before models can say: one section for each provider
@@ -141,14 +192,31 @@ export const useAgentData = create<AgentData>((set, get) => ({
     }
   },
   loadSessions: async () => {
+    sessionsAsked += 1;
+    const mine = sessionsAsked;
     try {
-      set({ sessions: await fetchSessions() });
+      const sessions = await fetchSessions();
+      // An answer from before a newer request was sent may be from before what it was sent for.
+      if (mine === sessionsAsked) set({ sessions });
     } catch {
       // As above.
     }
   },
+  noteSession: (session) => {
+    const sessions = get().sessions ?? [];
+    if (!sessions.some((other) => other.id === session.id)) {
+      set({ sessions: [...sessions, session] });
+    }
+  },
   noteChat: (chat) => {
-    const chats = get().chats ?? [];
+    const listed = get().chats;
+    // The list is not known yet: the chat joins it when it is. One chat is
+    // not the list, and must not read as "the daemon has no other".
+    if (listed === null) {
+      noted.set(chat.id, chat);
+      return;
+    }
+    const chats = listed;
     const known = chats.find((other) => other.id === chat.id);
     if (known && known.seq >= chat.seq) return;
     if (!known) noted.set(chat.id, chat);
@@ -158,6 +226,8 @@ export const useAgentData = create<AgentData>((set, get) => ({
   },
   dropChat: (id) => {
     noted.delete(id);
+    // Not handed back by the next event either.
+    forgetChat(id);
     const chats = get().chats;
     if (chats?.some((chat) => chat.id === id)) {
       set({ chats: chats.filter((chat) => chat.id !== id) });
@@ -198,6 +268,8 @@ export const useAgentData = create<AgentData>((set, get) => ({
 /** For tests. */
 export function resetAgentData(): void {
   noted.clear();
+  lastShown.clear();
+  sessionsAsked = 0;
   useAgentData.setState({
     providers: null,
     models: null,

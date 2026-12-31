@@ -629,31 +629,45 @@ describe("a worktree an agent created", () => {
 
   beforeEach(() => workspace().openRepo("r1"));
 
-  it("gets its own row, showing the agent that made it as working there", () => {
+  it("gets its own row, opened by the agent that made it, which stays where it belongs", () => {
     workspace().syncDaemon(
       [SPAWNED, SITE],
       [{ ...session("/code/app", "running", 7), spawned: ["/code/app-cart/"] }],
     );
+    // Making a worktree does not move the agent there: one agent, one workspace.
     expect(cart()).toMatchObject({
       branch: "fix/cart",
+      harness: null,
+      status: "idle",
+      since: null,
+      opener: "claude",
+    });
+    // The agent counts where it started, and nobody opened that one.
+    expect(workspace().workspaces[0]).toMatchObject({
       harness: "claude",
       status: "working",
       since: 7,
-      opener: "claude",
+      opener: null,
     });
-    // The agent still counts where it started, and nobody opened that one.
-    expect(workspace().workspaces[0]).toMatchObject({ status: "working", opener: null });
     expect(workspace().workspaces[1]).toMatchObject({ harness: null, opener: null });
   });
 
-  it("follows a chat that made it: waiting there too, and done when it ends", () => {
+  it("has the chat whose home it is, and only that workspace has it", () => {
     workspace().syncDaemon([SPAWNED, SITE], []);
     expect(cart()).toMatchObject({ harness: null, status: "idle", opener: null });
 
+    // Made by a chat that stays in main: main waits, the new row says who opened it.
     workspace().syncChats([chat("/code/app", "needs", { spawned: ["/code/app-cart"] })]);
-    expect(cart()).toMatchObject({ harness: "codex", status: "needs", opener: "codex" });
+    expect(cart()).toMatchObject({ harness: null, status: "idle", opener: "codex" });
+    expect(workspace().workspaces[0]).toMatchObject({ harness: "codex", status: "needs" });
 
-    workspace().syncChats([chat("/code/app", "done", { spawned: ["/code/app-cart"] })]);
+    // The daemon says the chat belongs to the worktree it made (`home`).
+    const moved = { spawned: ["/code/app-cart"], home: "/code/app-cart/" };
+    workspace().syncChats([chat("/code/app", "needs", moved)]);
+    expect(cart()).toMatchObject({ harness: "codex", status: "needs", opener: "codex" });
+    expect(workspace().workspaces[0]).toMatchObject({ harness: null, status: "idle" });
+
+    workspace().syncChats([chat("/code/app", "done", moved)]);
     expect(cart()).toMatchObject({ status: "done", since: null, opener: "codex" });
   });
 

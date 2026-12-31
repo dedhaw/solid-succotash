@@ -465,6 +465,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "started_at_ms": session["started_at_ms"],
             "updated_at_ms": session["updated_at_ms"],
             "seq": session["seq"],
+            "resumable": false,
         })
     );
     let items = waiting["items"].as_array().unwrap();
@@ -514,7 +515,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(
         done["items"][3],
         json!({ "id": "i4", "at_ms": done["items"][3]["at_ms"], "type": "assistant",
-                "text": "Installed", "streaming": false })
+                "text": "Installed", "streaming": false, "subagent": null })
     );
     assert_eq!(
         done["items"][4],
@@ -662,15 +663,33 @@ async fn a_chat_can_be_interrupted_stopped_and_removed() {
     assert_eq!(stopped["session"]["running"], false);
     assert_eq!(stopped["session"]["status"], "idle");
     assert_eq!(stopped["items"], idle["items"]);
-    let (status, error) = h
+
+    // A message to the ended chat starts its agent again, on the same
+    // conversation and under the same id.
+    assert_eq!(stopped["session"]["resumable"], true);
+    let (status, said) = h
         .send(
             "POST",
             &format!("{chat}/messages"),
-            Some(json!({ "text": "hello" })),
+            Some(json!({ "text": "which one" })),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(error["message"].as_str().unwrap().contains("ended"));
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    assert_eq!(said["type"], "user");
+    let revived = h.wait_for_chat(&id, "done").await;
+    assert_eq!(revived["session"]["running"], true);
+    assert_eq!(revived["session"]["resumable"], false);
+    let items = revived["items"].as_array().unwrap();
+    assert_eq!(
+        items[..idle["items"].as_array().unwrap().len()],
+        idle["items"].as_array().unwrap()[..]
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item["text"] == "resumed fake-session-1"),
+        "{items:?}"
+    );
 
     let (status, _) = h.send("DELETE", &chat, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -679,6 +698,44 @@ async fn a_chat_can_be_interrupted_stopped_and_removed() {
     assert_eq!(error["code"], "not_found");
     let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
     assert_eq!(chats, json!([]));
+}
+
+#[tokio::test]
+async fn a_chat_is_renamed_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = json!({ "provider": "claude", "worktree": h.worktree(), "title": "First" });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    assert_eq!(session["title"], "First");
+    let id = session["id"].as_str().unwrap();
+    let path = format!("/api/agents/chats/{id}/title");
+
+    let (status, renamed) = h
+        .send("POST", &path, Some(json!({ "title": " Second " })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["title"], "Second");
+    assert_eq!(renamed["id"], id);
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats[0]["title"], "Second");
+
+    for bad in [
+        json!({ "title": "" }),
+        json!({ "title": "x".repeat(121) }),
+        json!({}),
+    ] {
+        let (status, error) = h.send("POST", &path, Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(error["code"], "invalid", "{bad}");
+    }
+    let (status, error) = h
+        .send(
+            "POST",
+            "/api/agents/chats/nope/title",
+            Some(json!({ "title": "Third" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
 }
 
 #[tokio::test]

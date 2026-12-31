@@ -2,6 +2,13 @@ import { Plus, RefreshCw, Square, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useShell } from "../../app/store";
+import {
+  baseName,
+  homeOf,
+  samePath,
+  trimSlash,
+  useSelectedWorkspace,
+} from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { revealSidebar } from "../mobile/drawer";
@@ -31,15 +38,6 @@ function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
 }
 
-function baseName(path: string): string {
-  return (
-    path
-      .replace(/[\\/]+$/, "")
-      .split(/[\\/]/)
-      .pop() || path
-  );
-}
-
 function stateLabel(session: Session): string {
   if (session.status === "running") return "Running";
   if (session.status === "finished") return "Finished";
@@ -53,15 +51,20 @@ function providerState(provider: Provider): string {
   return "Installed, sign-in unknown";
 }
 
-/** Sessions grouped by worktree, the active worktree first, newest session first. */
+/**
+ * Sessions grouped by the worktree that is their home (one group however the
+ * path is written), the active worktree first, newest session first.
+ */
 function groupByWorktree(sessions: Session[], active: string | null) {
   const groups = new Map<string, Session[]>();
   for (const session of [...sessions].sort((a, b) => b.started_at_ms - a.started_at_ms)) {
-    const group = groups.get(session.worktree);
+    const home = trimSlash(homeOf(session));
+    const group = groups.get(home);
     if (group) group.push(session);
-    else groups.set(session.worktree, [session]);
+    else groups.set(home, [session]);
   }
-  return [...groups.entries()].sort(([a], [b]) => Number(b === active) - Number(a === active));
+  const first = (path: string) => Number(active !== null && samePath(path, active));
+  return [...groups.entries()].sort(([a], [b]) => first(b) - first(a));
 }
 
 interface NewAgentProps {
@@ -81,6 +84,8 @@ function NewAgent({
   worktree,
   onStarted,
 }: NewAgentProps) {
+  /** The selected workspace has no worktree yet: `worktree` is the main one it stands on. */
+  const draft = useSelectedWorkspace()?.draft !== undefined;
   const [open, setOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -211,6 +216,8 @@ function NewAgent({
           </label>
           <p className="agents-hint" title={worktree}>
             Runs in {baseName(worktree)}
+            {/* A workspace with no worktree yet stands on the main one: say where this goes. */}
+            {draft ? ", the main worktree: this workspace has no worktree yet" : null}
           </p>
           {error ? (
             <p className="agents-error" role="alert">
@@ -412,7 +419,7 @@ export function AgentsPanel() {
           id: `agents.show.${session.id}`,
           title: `Show agent's terminal: ${session.title}`,
           group: "Agents",
-          keywords: [providerName(session.provider), baseName(session.worktree)],
+          keywords: [providerName(session.provider), baseName(homeOf(session))],
           run: () => focusTerminal(session.terminal_id),
         },
         session.status === "running"

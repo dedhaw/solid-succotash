@@ -10,12 +10,27 @@
  *     const query = slashQuery(text);            // "co" for "/co"; null for "fix /co"
  *     const shown = query === null ? [] : matchCommands(all, query);
  *     const own = appCommand(text);              // "/new" -> the app's `clear`
+ *     const at = mentionQuery("see @src/ma", 11); // { query: "src/ma", start: 4 }
+ *
+ * To add a command of the app: an entry in `APP_COMMANDS` with a new `run`
+ * id, and a case for that id where the view runs them (`runApp`,
+ * AgentView.tsx).
  */
-import type { ChatCommand } from "./chat";
+import { CHAT_MODES, type ChatCommand, type ChatMode } from "./chat";
+
+/** What a command of the app does. The view switches on it. */
+export type AppRun = "clear" | "model" | "mode" | "plan" | "stop";
 
 export interface SlashCommand extends ChatCommand {
   /** The app runs it; it is not sent to the agent. */
   app?: true;
+  /** What it does, for a command of the app. */
+  run?: AppRun;
+  /**
+   * It throws work away (the chat on screen, the queue): Enter does not run
+   * it from the list before a letter of its name is typed.
+   */
+  discards?: true;
 }
 
 /** Commands the app runs itself. They win over a provider's of the same name. */
@@ -26,6 +41,40 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     argument_hint: null,
     aliases: ["new", "reset"],
     app: true,
+    run: "clear",
+    discards: true,
+  },
+  {
+    name: "model",
+    description: "Change the model",
+    argument_hint: "<model>",
+    aliases: [],
+    app: true,
+    run: "model",
+  },
+  {
+    name: "mode",
+    description: "Change how much the agent does without asking",
+    argument_hint: "<auto|ask|accept-edits|plan>",
+    aliases: [],
+    app: true,
+    run: "mode",
+  },
+  {
+    name: "plan",
+    description: "Plan mode: the agent reads and plans, and changes nothing",
+    argument_hint: null,
+    aliases: [],
+    app: true,
+    run: "plan",
+  },
+  {
+    name: "stop",
+    description: "Stop the agent's turn",
+    argument_hint: null,
+    aliases: ["interrupt"],
+    app: true,
+    run: "stop",
   },
 ];
 
@@ -95,4 +144,32 @@ export function appCommand(text: string): SlashCommand | null {
  */
 export function needsArguments(command: ChatCommand): boolean {
   return /^\s*<(?!optional\b)/i.test(command.argument_hint ?? "");
+}
+
+const plain = (word: string) => word.toLowerCase().replace(/[\s_-]+/g, "");
+
+/**
+ * The mode a word names, as `/mode` takes it: `accept-edits`, `accept_edits`
+ * and `Accept edits` are one mode, and the first letters are enough when
+ * only one mode starts with them. Null when it names none.
+ */
+export function modeNamed(word: string): ChatMode | null {
+  const wanted = plain(word);
+  if (wanted === "") return null;
+  const exact = CHAT_MODES.find((mode) => plain(mode) === wanted);
+  if (exact) return exact;
+  const starts = CHAT_MODES.filter((mode) => plain(mode).startsWith(wanted));
+  return starts.length === 1 ? (starts[0] ?? null) : null;
+}
+
+/**
+ * The file being named at the caret: the word that starts with `@` and ends
+ * at the caret, when the `@` begins the text or follows white space (so an
+ * e-mail address is not one). `start` is where the `@` is. Null otherwise.
+ */
+export function mentionQuery(text: string, caret: number): { query: string; start: number } | null {
+  const match = /(?:^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
+  if (!match) return null;
+  const query = match[1] ?? "";
+  return { query, start: caret - query.length - 1 };
 }

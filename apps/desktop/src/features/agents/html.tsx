@@ -23,11 +23,20 @@ import {
 import { useShell } from "../../app/store";
 import { readImage } from "./files";
 
+/** A place in a file. Both numbers count from 1. */
+export interface FilePosition {
+  line: number;
+  column?: number;
+}
+
 export interface RichContext {
   /** The chat's worktree: what a relative path is relative to. Null: none known. */
   root: string | null;
-  /** Shows a local file: a page as a preview, anything else in the editor. */
-  openFile: (path: string) => void;
+  /**
+   * Shows a local file: a page as a preview, anything else in the editor,
+   * with the cursor at `position` when one is given.
+   */
+  openFile: (path: string, position?: FilePosition) => void;
 }
 
 /** Tags that are drawn, and the attributes each may keep besides `title`. */

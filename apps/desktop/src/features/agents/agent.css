@@ -106,9 +106,19 @@
   animation: ws-rise var(--med) var(--ease) both;
 }
 
-.ag-user {
+/* A message the reader sent: the bubble, "Show more" under a long one, and
+   Copy to its left when it is pointed at. */
+.ag-user-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   align-self: flex-end;
   max-width: 80%;
+}
+
+.ag-user {
+  max-width: 100%;
   padding: 9px 14px;
   border-radius: 16px 16px 4px 16px;
   background: var(--ag-bubble);
@@ -116,17 +126,180 @@
   white-space: pre-wrap;
 }
 
+/* A very long message shows about its first twelve lines and fades out. */
+.ag-user.ag-clamp {
+  max-height: 17em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 4em), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 4em), transparent);
+}
+
+.ag-user-more {
+  margin-top: 2px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: 500 12px var(--font-ui);
+  cursor: pointer;
+}
+
+.ag-user-more:hover {
+  color: var(--text);
+}
+
+/* A small quiet button: "Copy", then "Copied" for a moment. */
+.ag-copy {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: 500 11.5px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease,
+    opacity var(--fast) ease;
+}
+
+.ag-copy::before {
+  content: "Copy";
+}
+
+.ag-copy[data-said]::before {
+  content: none;
+}
+
+.ag-copy:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ag-copy[data-said="copied"] {
+  color: var(--ok);
+}
+
+.ag-copy[data-said="failed"] {
+  color: var(--danger);
+}
+
+.ag-copy:focus-visible,
+.ag-user-more:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+/* Left of the bubble, touching it, so the pointer can go from one to the other. */
+.ag-user-copy {
+  position: absolute;
+  right: 100%;
+  bottom: 2px;
+  margin-right: 4px;
+  opacity: 0;
+}
+
+.ag-user-copy::after {
+  position: absolute;
+  inset: 0 -4px 0 0;
+  content: "";
+}
+
+.ag-user-copy:focus-visible,
+.ag-user-copy[data-said] {
+  opacity: 1;
+}
+
+.ag-user-box:hover .ag-user-copy {
+  opacity: 1;
+}
+
 /* Level with the Environment tray: left of it, and still no wider than 80%. */
 .ag-scroll
   [data-tray-wrap]
-  > .ag-user:not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
+  > .ag-user-box:not([data-tray-wrap], [data-tray-free], [data-tray-free] ~ *) {
   /* biome-ignore lint/complexity/noImportantStyles: beats the rule for every block level with the tray. */
   max-width: min(80%, calc(100% - var(--ag-tray-clear, 0px))) !important;
 }
 
 .ag-say {
+  position: relative;
   color: var(--text-soft);
   overflow-wrap: anywhere;
+}
+
+/* Copy for the whole message: just under its text, in the gap before the
+   next row, and seen only while the message is pointed at. */
+.ag-say-actions {
+  position: absolute;
+  top: 100%;
+  left: -8px;
+  z-index: 1;
+  display: flex;
+  margin: 0;
+  border-radius: 6px;
+  background: var(--ag-ring);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--fast) ease;
+}
+
+.ag-say-actions:focus-within,
+.ag-say-actions:has([data-said]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ag-say:hover > .ag-say-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* No pointer to hover with (a phone): the buttons are always there, in the flow. */
+@media (hover: none) {
+  .ag-say-actions {
+    position: static;
+    margin-top: 4px;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .ag-user-copy {
+    position: static;
+    margin: 2px 0 0;
+    opacity: 1;
+  }
+}
+
+/* A block of code: a bar with the language's name and Copy, over the code. */
+.ag-codeblock {
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--bg-sunken);
+}
+
+.ag-codeblock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ag-codeblock-lang {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font: 11px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-p,
@@ -295,7 +468,7 @@
 
 /* Blocks inside a list item, a quote or a fold sit closer than paragraphs do. */
 .ag-list .ag-list,
-.ag-list .ag-pre,
+.ag-list .ag-codeblock,
 .ag-list .ag-table-wrap,
 .ag-list .ag-quote,
 .ag-quote > * + *,
@@ -592,6 +765,127 @@
   }
 }
 
+/* A sub-agent's row is a button: it opens what the sub-agent says and does. */
+.ag-agent-open {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* An arrow to the right: it shows when the row is pointed at. */
+.ag-go {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-top: 1px solid currentcolor;
+  border-right: 1px solid currentcolor;
+  opacity: 0;
+  transform: rotate(45deg);
+  transition: opacity var(--fast) ease;
+}
+
+.ag-agent-open:hover .ag-go,
+.ag-agent-open:focus-visible .ag-go {
+  opacity: 0.7;
+}
+
+.ag-agent-open:hover .ag-verb,
+.ag-agent-open:hover .ag-what,
+.ag-agent-open:focus-visible .ag-verb,
+.ag-agent-open:focus-visible .ag-what {
+  color: var(--text);
+}
+
+/* A sub-agent on show: its transcript covers the chat's, which keeps its place. */
+.ag-body[data-sub] > .ag-scroll:first-child {
+  visibility: hidden;
+}
+
+/* Who it is and the way back. It stays at the top while its transcript scrolls. */
+.ag-subhead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  margin: -22px -24px 0;
+  padding: 14px 24px 10px;
+  background: var(--ag-ring);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.ag-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  margin-left: -6px;
+  padding: 3px 8px 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color var(--fast) ease,
+    background-color var(--fast) ease;
+}
+
+.ag-back:hover {
+  background: var(--ag-chip);
+  color: var(--text);
+}
+
+.ag-subhead-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.ag-subhead[data-status="running"] .ag-subhead-dot {
+  background: var(--pop);
+  animation: ws-pulse 1.2s ease-in-out infinite;
+}
+
+.ag-subhead[data-status="failed"] .ag-subhead-dot,
+.ag-subhead[data-status="denied"] .ag-subhead-dot {
+  background: var(--danger);
+}
+
+.ag-subhead-name {
+  flex: none;
+  color: var(--text);
+}
+
+.ag-subhead-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+}
+
+.ag-agent-open:focus-visible,
+.ag-back:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
 /* A command's row says what it is for; a click shows the command. */
 .ag-more {
   padding: 0;
@@ -609,20 +903,36 @@
 }
 
 .ag-cmd {
-  max-height: 132px;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
   margin-bottom: 4px;
   margin-left: 15px;
-  padding: 6px 9px;
-  overflow: auto;
+  padding: 2px 2px 2px 9px;
   border-radius: 6px;
   background: var(--ag-bubble);
+  animation: ag-unfold var(--fast) ease;
+}
+
+.ag-cmd-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 132px;
+  margin: 0;
+  padding: 4px 0;
+  overflow: auto;
   color: var(--text-soft);
   font: 12px / 1.5 var(--font-mono);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
-  animation: ag-unfold var(--fast) ease;
+}
+
+/* "Read lib/auth.ts": the path opens the file. */
+.ag-path:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .ag-cmd.ag-sub {
@@ -674,12 +984,18 @@
   font-weight: 600;
 }
 
+/* What is asked for, all of it: a long command wraps, and a very long one scrolls. */
 .ag-approval-cmd {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: block;
+  max-height: 132px;
+  overflow-x: hidden;
+  overflow-y: auto;
   color: var(--accent);
-  font: 12px var(--font-mono);
+  font: 12px / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 .ag-approval-btns {
@@ -689,6 +1005,84 @@
   justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
+}
+
+/* Deny was pressed: a line for what the agent should do instead, the whole
+   width of the card, then Back and Deny. */
+.ag-approval-deny {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ag-approval-reason {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--ag-ring);
+  color: var(--text);
+  font: 12.5px var(--font-ui);
+}
+
+.ag-approval-reason:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.ag-approval-reason::placeholder {
+  color: var(--text-faint);
+}
+
+/* "Jump to latest": over the bottom of the transcript while the reader is
+   somewhere else. The dock has no height; it sticks to the bottom of what
+   is on screen, and the button stays clear of the Environment tray. */
+.ag-latest-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  height: 0;
+}
+
+.ag-latest {
+  position: absolute;
+  bottom: 12px;
+  left: calc((100% - var(--ag-tray-clear, 0px)) / 2);
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--ag-bubble);
+  color: var(--text-soft);
+  font: 500 12px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  transform: translateX(-50%);
+  animation: ws-fade var(--fast) ease;
+}
+
+.ag-latest:hover {
+  color: var(--text);
+}
+
+.ag-latest:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+/* A request waits for an answer further down. */
+.ag-latest[data-asking] {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
 }
 
 .ag-btn {
@@ -725,6 +1119,11 @@
   background: var(--accent);
   color: var(--accent-contrast);
   filter: brightness(1.06);
+}
+
+.ag-btn:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
 }
 
 .ag-approval.ag-done {
@@ -890,6 +1289,51 @@
   list-style: none;
 }
 
+/* The queue waits for the person: say so, with what can be done about it. */
+.ag-queue-paused {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0 6px 0 12px;
+  color: var(--text-muted);
+  font: 11.5px / 18px var(--font-ui);
+}
+
+.ag-queue-paused-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-queue-act {
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--ag-chip);
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ag-queue-act:hover,
+.ag-queue-act:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* A dropped or pasted file is on its way into the message. */
+.ag-adding {
+  margin: 0 0 6px;
+  padding: 0 12px;
+  color: var(--text-muted);
+  font: 11.5px / 18px var(--font-ui);
+}
+
 .ag-queued {
   display: flex;
   align-items: center;
@@ -908,13 +1352,26 @@
   font-size: 11px;
 }
 
+/* A press on the text puts the message back in the text bar. */
 .ag-queued-text {
   flex: 1;
   min-width: 0;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
+  border: 0;
+  background: none;
   color: var(--text-soft);
+  font: inherit;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: text;
+}
+
+.ag-queued-text:hover,
+.ag-queued-text:focus-visible {
+  color: var(--text);
 }
 
 .ag-queued-x {
@@ -1085,13 +1542,24 @@
   bottom: calc(100% + 8px);
   left: 0;
   z-index: 6;
-  max-height: min(292px, 50vh);
+  /* `--ag-menu-room`: the room above the bar in this pane (AgentView.tsx). */
+  max-height: min(292px, 50vh, var(--ag-menu-room, 292px));
   overflow-y: auto;
   cursor: default;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
   transform-origin: bottom left;
   animation-name: ag-pop-up;
+}
+
+/* What the command being typed takes: one quiet row, nothing to choose. */
+.ag-slash-usage {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 14px;
+  color: var(--text-soft);
+  font: 12.5px / 18px var(--font-ui);
 }
 
 .ag-slash-item {
@@ -1421,6 +1889,19 @@
 }
 
 /* The model menu's button on the agent's tab (its place and size: .st-tab-btn in app/shell/stage.css). */
+/* The workspace a pinned tab stays in, said while another one is selected. */
+.ag-tab-ws {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .ag-tab-chev {
   margin-left: -4px;
   color: var(--text-muted);
@@ -1457,6 +1938,13 @@
 
   .shell[data-tray="shown"] .ag-root:not([data-solo="true"]) .ag-term {
     right: 0;
+  }
+
+  /* app/mobile.css makes every button at least 44px tall: these stay small,
+     so a code block's bar and a bubble keep their height. */
+  .ag-copy,
+  .ag-user-more {
+    min-height: 0;
   }
 
   /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */

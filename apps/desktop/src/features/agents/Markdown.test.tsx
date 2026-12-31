@@ -1,6 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Markdown, parseBlocks } from "./Markdown";
+import { fileTarget, Markdown, parseBlocks } from "./Markdown";
+
+const openInEditor = vi.fn();
+vi.mock("./files", async (original) => ({
+  ...(await original<typeof import("./files")>()),
+  openInEditor: (...args: unknown[]) => openInEditor(...args),
+}));
 
 const item = (text: string, checked: boolean | null = null) => ({
   checked,
@@ -70,6 +76,21 @@ describe("parseBlocks", () => {
     expect(parseBlocks("| Category | Tokens |")).toEqual([
       { type: "p", text: "| Category | Tokens |" },
     ]);
+  });
+
+  it("takes the first word of a fence's line as the language, whatever follows it", () => {
+    const fences = ['```ts title="x.ts"', "```diff a/b", "```python main.py", "~~~sh {1,3}"];
+    for (const open of fences) {
+      const close = open.startsWith("~") ? "~~~" : "```";
+      const lang = /[a-z]+/.exec(open)?.[0];
+      expect(parseBlocks(`Before\n${open}\nx = 1\n${close}\nAfter **all**`)).toEqual([
+        { type: "p", text: "Before" },
+        { type: "code", lang, text: "x = 1", closed: true },
+        { type: "p", text: "After **all**" },
+      ]);
+    }
+    // Code in backticks at the start of a line is not a fence.
+    expect(parseBlocks("```a``` and `b`")).toEqual([{ type: "p", text: "```a``` and `b`" }]);
   });
 
   it("shows a fence that is still streaming as code to the end", () => {
@@ -217,6 +238,43 @@ describe("Markdown", () => {
       "href",
       "https://example.com/a",
     );
+  });
+
+  it("draws emphasis written with underscores and with three stars", () => {
+    const { container } = render(
+      <Markdown text={"_one_ and __two__ and ***three*** and _four words_, (__five__)."} />,
+    );
+    const texts = (selector: string) =>
+      [...container.querySelectorAll(selector)].map((node) => node.textContent);
+    expect(texts("em")).toEqual(["one", "three", "four words"]);
+    expect(texts("strong")).toEqual(["two", "three", "five"]);
+    expect(container.querySelector("strong > em")).toHaveTextContent("three");
+    expect(container).toHaveTextContent("one and two and three and four words, (five).");
+  });
+
+  it("leaves underscores inside names and paths alone", () => {
+    const text =
+      "Set snake_case_name and other_name_ in pkg/__init__.py, __init__.py, _private.ts, a_b and MAX_RETRY_COUNT or 2_000 * 3_000.";
+    const { container } = render(<Markdown text={text} />);
+    expect(container.querySelector("em, strong")).toBeNull();
+    expect(container).toHaveTextContent(text);
+  });
+
+  it("hides a comment only when it is closed", () => {
+    const { container, rerender } = render(
+      <Markdown text={"Use <!-- to open a comment. This stays.\n\nSo does this."} />,
+    );
+    expect(container).toHaveTextContent("Use <!-- to open a comment. This stays.");
+    expect(container).toHaveTextContent("So does this.");
+    rerender(<Markdown text={"<!-- never closed\nstill here"} />);
+    expect(container).toHaveTextContent("<!-- never closed still here");
+    rerender(<Markdown text={"Kept <!-- a note --> too.\n\n<!-- gone\n-->\nEnd"} />);
+    expect(container).toHaveTextContent("Kept too.End");
+    expect(container).not.toHaveTextContent("note");
+    // One that is still being written is not shown half done.
+    rerender(<Markdown streaming text={"Kept <!-- a no"} />);
+    expect(container).toHaveTextContent("Kept");
+    expect(container).not.toHaveTextContent("a no");
   });
 
   it("opens web links in the browser tab, bare addresses too", () => {
@@ -384,5 +442,96 @@ describe("Markdown", () => {
       "",
     ]);
     expect(screen.getByText("a").tagName).toBe("STRONG");
+  });
+
+  it("gives a code block a bar with its language and a Copy button", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { container } = render(
+      <Markdown text={'```ts title="a.ts"\nconst a = 1;\n```\n\n```\nplain\n```'} />,
+    );
+    const names = [...container.querySelectorAll(".ag-codeblock-lang")].map((n) => n.textContent);
+    expect(names).toEqual(["ts", "text"]);
+    const [copy] = screen.getAllByRole("button", { name: "Copy code" });
+    fireEvent.click(copy as HTMLElement);
+    expect(writeText).toHaveBeenCalledWith("const a = 1;");
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+    // The code's own text is the code alone.
+    expect(container.querySelector("pre")?.textContent).toBe("const a = 1;");
+  });
+
+  it("says so when the clipboard cannot be written", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+    render(<Markdown text={"```\nx\n```"} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(await screen.findByText("Could not copy")).toBeInTheDocument();
+  });
+
+  it("opens the files the agent names, at the line it gives", () => {
+    openInEditor.mockClear();
+    render(
+      <Markdown
+        root="/repo/wt"
+        text={
+          "Fixed `lib/auth.ts:42` and src/app/main.rs:10:4, see ./docs/notes.md and `/repo/wt/a/b.py`."
+        }
+      />,
+    );
+    for (const name of [
+      "lib/auth.ts:42",
+      "src/app/main.rs:10:4",
+      "./docs/notes.md",
+      "/repo/wt/a/b.py",
+    ]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+    }
+    expect(openInEditor.mock.calls).toEqual([
+      ["/repo/wt", "lib/auth.ts", { line: 42 }],
+      ["/repo/wt", "src/app/main.rs", { line: 10, column: 4 }],
+      ["/repo/wt", "docs/notes.md", undefined],
+      ["/repo/wt", "a/b.py", undefined],
+    ]);
+  });
+
+  it("does not take words with a slash for files", () => {
+    const text =
+      "Use and/or, 1/2, v1.2/3.4, node/v18.x, example.com/docs/a.html, w/o.it, `and/or`, `origin/main` and `text/plain`.";
+    const { container } = render(<Markdown root="/repo/wt" text={text} />);
+    expect(container.querySelector("button")).toBeNull();
+  });
+});
+
+describe("fileTarget", () => {
+  it("reads a path with its line and column", () => {
+    expect(fileTarget("lib/auth.ts")).toEqual({ path: "lib/auth.ts" });
+    expect(fileTarget("./a/b.rs:12")).toEqual({ path: "./a/b.rs", position: { line: 12 } });
+    expect(fileTarget("/abs/a/b.rs:12:5")).toEqual({
+      path: "/abs/a/b.rs",
+      position: { line: 12, column: 5 },
+    });
+    expect(fileTarget("src/.env.local")).toEqual({ path: "src/.env.local" });
+  });
+
+  it("wants a folder and an extension, and no scheme or domain", () => {
+    for (const not of [
+      "auth.ts",
+      "and/or",
+      "1/2",
+      "a/b.",
+      "github.com/a/b.md",
+      "www.x.y/a.md",
+      "a b/c.ts",
+      "https://x.y/a.ts",
+      "a/b.ts:x",
+    ]) {
+      expect(fileTarget(not)).toBeNull();
+    }
+    // Text that is not marked as code needs an ending that is known.
+    expect(fileTarget("node/v18.x")).not.toBeNull();
+    expect(fileTarget("node/v18.x", true)).toBeNull();
+    expect(fileTarget("crates/core/Cargo.toml", true)).not.toBeNull();
   });
 });

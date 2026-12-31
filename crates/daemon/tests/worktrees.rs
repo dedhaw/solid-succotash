@@ -536,6 +536,7 @@ async fn worktrees_made_through_the_api_and_outside_it_are_both_announced() {
             "path": made.path,
             "branch": "from-app",
             "origin": "app",
+            "shown": true,
             "worktrees": [dir, made.path],
         })
     );
@@ -561,6 +562,7 @@ async fn worktrees_made_through_the_api_and_outside_it_are_both_announced() {
             "path": outside,
             "branch": "from-agent",
             "origin": "external",
+            "shown": false,
             "worktrees": [dir, made.path, outside],
         })
     );
@@ -616,4 +618,108 @@ async fn worktrees_removed_through_the_api_and_outside_it_are_both_announced() {
         next_event(&mut events, "removed").await.payload,
         json!({ "repo": repo.path, "repo_id": repo.id, "path": outside })
     );
+}
+
+#[tokio::test]
+async fn worktrees_made_outside_the_app_are_listed_but_not_shown_until_asked() {
+    let fx = Fixture::new();
+    let dir = fx.repo("alpha");
+    let repo = fx.add_repo(&dir).await;
+    let outside = fx.root.join("outside");
+    git(
+        &dir,
+        &["worktree", "add", "-b", "theirs", outside.to_str().unwrap()],
+    );
+    let made: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees",
+            Some(json!({ "repo": repo.id, "branch": "mine" })),
+        )
+        .await;
+    assert!(made.shown);
+
+    let shown = |listed: Vec<RepoWorktrees>| -> Vec<(String, bool)> {
+        let worktrees = listed.into_iter().next().unwrap().worktrees;
+        worktrees
+            .into_iter()
+            .map(|worktree| {
+                let name = Path::new(&worktree.path).file_name().unwrap();
+                (name.to_str().unwrap().to_string(), worktree.shown)
+            })
+            .collect()
+    };
+    let flags = |list: &[(&str, bool)]| -> Vec<(String, bool)> {
+        list.iter()
+            .map(|(name, shown)| (name.to_string(), *shown))
+            .collect()
+    };
+    let listed = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(
+        shown(listed),
+        flags(&[("alpha", true), ("alpha-mine", true), ("outside", false)])
+    );
+
+    let mut events = fx.core.ctx.events.subscribe();
+    let now: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees/show",
+            Some(json!({ "path": outside })),
+        )
+        .await;
+    assert_eq!(
+        (now.path.as_str(), now.shown),
+        (outside.to_str().unwrap(), true)
+    );
+    let changed = next_event(&mut events, "changed").await;
+    assert_eq!(changed.payload, json!({ "repo": repo.path }));
+    let listed = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(
+        shown(listed),
+        flags(&[("alpha", true), ("alpha-mine", true), ("outside", true)])
+    );
+
+    let now: Worktree = fx
+        .ok(
+            Method::POST,
+            "/api/worktrees/hide",
+            Some(json!({ "path": made.path })),
+        )
+        .await;
+    assert!(!now.shown);
+    let listed = fx.ok(Method::GET, "/api/worktrees", None).await;
+    assert_eq!(
+        shown(listed),
+        flags(&[("alpha", true), ("alpha-mine", false), ("outside", true)])
+    );
+
+    // A main worktree is always shown; anything else is not a worktree.
+    let error = fx
+        .fails(
+            Method::POST,
+            "/api/worktrees/hide",
+            Some(json!({ "path": dir })),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert_eq!(error.code, "invalid");
+    for route in ["/api/worktrees/show", "/api/worktrees/hide"] {
+        let error = fx
+            .fails(
+                Method::POST,
+                route,
+                Some(json!({ "path": fx.root.join("nowhere") })),
+                StatusCode::NOT_FOUND,
+            )
+            .await;
+        assert_eq!(error.code, "not_found");
+        fx.fails(
+            Method::POST,
+            route,
+            Some(json!({})),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
 }

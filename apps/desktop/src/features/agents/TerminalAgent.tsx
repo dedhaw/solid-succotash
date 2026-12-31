@@ -1,12 +1,12 @@
 /**
  * An agent tab for a provider that cannot run as a chat (Codex, Gemini,
- * opencode, …): its terminal session in this worktree, or a button to start
- * one. There is no text bar: the provider's own prompt is in the terminal.
+ * opencode, …): the terminal session the tab is bound to (AgentView.tsx binds
+ * it, as it binds a chat), or a button to start one. There is no text bar: the
+ * provider's own prompt is in the terminal.
  */
 import { useState } from "react";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
-import { worksIn } from "../../app/workspace/store";
 import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { useAgentData } from "./agentData";
 import { startLogin, startSession } from "./api";
@@ -16,43 +16,34 @@ function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
 }
 
-/**
- * The provider's running session in the worktree, newest first. An agent is
- * in the worktree it started in and in every worktree it created.
- */
-export function runningSession(
-  sessions: Session[] | null,
-  providerId: string,
-  worktree: string | null,
-): Session | undefined {
-  return (sessions ?? [])
-    .filter(
-      (session) =>
-        session.status === "running" &&
-        session.provider === providerId &&
-        worktree !== null &&
-        worksIn(session, worktree),
-    )
-    .sort((a, b) => b.started_at_ms - a.started_at_ms)[0];
-}
-
 export interface TerminalAgentProps {
   provider: Provider;
   /** The model to start it with. Null: the provider's own default. */
   model?: string | null;
   worktree: string | null;
+  /** The running session the tab is bound to, if any: one session shows in one tab. */
+  session?: Session | undefined;
+  /** The tab started a session: it is that tab's. */
+  onStarted?: (session: Session) => void;
   /** The tab is on screen. */
   visible: boolean;
   /** On screen, in the pane the keyboard acts on. */
   focused: boolean;
 }
 
-export function TerminalAgent({ provider, model, worktree, visible, focused }: TerminalAgentProps) {
+export function TerminalAgent({
+  provider,
+  model,
+  worktree,
+  session,
+  onStarted,
+  visible,
+  focused,
+}: TerminalAgentProps) {
   const sessions = useAgentData((state) => state.sessions);
   const loadSessions = useAgentData((state) => state.loadSessions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const session = runningSession(sessions, provider.id, worktree);
 
   if (session) {
     return (
@@ -73,8 +64,13 @@ export function TerminalAgent({ provider, model, worktree, visible, focused }: T
     setBusy(true);
     setError(null);
     try {
-      await startSession({ provider: provider.id, worktree, ...(model ? { model } : {}) });
+      const started = await startSession({
+        provider: provider.id,
+        worktree,
+        ...(model ? { model } : {}),
+      });
       await loadSessions();
+      onStarted?.(started);
     } catch (cause) {
       setError(message(cause));
     } finally {

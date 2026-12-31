@@ -3,7 +3,8 @@
 What is uncommitted in a worktree: every file that differs from HEAD, with
 lines added and removed, and the diff of any one of them. It is the data
 behind the Environment tray's **Changes** tab ("4 files changed +86 −12", one
-row per file, **Review changes**) and the change dots in the file tree.
+row per file, **Review changes**), the review tab that button opens, and the
+change dots in the file tree.
 
 This is an API with a TypeScript client. The tab itself is built on top of it.
 
@@ -184,6 +185,8 @@ From Rust: `core.changes.list(worktree)` and
 - `crates/daemon/tests/changes.rs`: the routes end to end, including the exact
   JSON the client mirrors.
 - `apps/desktop/src/features/environment/changes.test.ts`: the client.
+- `apps/desktop/src/features/environment/environment.test.tsx`: the Changes
+  tab. `apps/desktop/src/features/editor/ReviewView.test.tsx`: the review tab.
 
 ## The Changes tab
 
@@ -198,7 +201,8 @@ read too).
 - A click on a row folds its diff open under it (`fileDiff`, asked for when
   the row opens and again when its counts change): the hunks without git's
   header, added and removed lines coloured, the first 60 lines.
-  **Review changes** opens every row's diff, and closes them when all are open.
+  **Review changes** opens the review tab (below) for the worktree; the rows
+  stay as they are.
 - Refetching, while the tray is on screen: when it appears or the workspace
   changes; 400 ms after `connection`/`open`, `worktrees`/`changed`,
   `terminal`/`exited`, an `agents` event or an `agent_chat`/`session` event
@@ -207,10 +211,67 @@ read too).
   every 20 s otherwise (which is what catches an editor's save). Nothing is
   asked while the tray is hidden.
 
+## The review tab
+
+`apps/desktop/src/features/editor/ReviewView.tsx` (data: `reviewData.ts`,
+styles: `review.css`). **Review changes** calls `openReview(worktree)`
+(`features/editor/open.ts`), which shows the editor tab whose `ref` is
+`review:<worktree path>`, or opens it: one per worktree, remembered with the
+layout like any tab. It is the "Files changed" page of a pull request, for
+what is uncommitted:
+
+- **Header**: "N files changed +A −R", the branch (the folder's name for a
+  worktree the window does not list), **Collapse all** / **Expand all** and
+  **Refresh**. "N+" and a line under the header when the list is `truncated`.
+- **Changed files** (a `nav` on the left, hidden when the tab is narrower
+  than 620px): one button per file with a status letter (`A M D R U !`, the
+  word for screen readers), name, folder and counts. A click scrolls to the
+  file's section and moves focus to its heading.
+- **One section per file**, in the list's order: a heading that is a button
+  (`aria-expanded`) and folds the section, the path (`old → new` for a
+  rename), the status in words, the counts (or `binary`), and **Open file**,
+  which opens the file in an editor tab (`openFile`); a deleted file and a
+  nested repository have none. The heading stays at the top of the page while
+  its diff scrolls.
+- **The diff** is a table: old line number, new line number, the sign
+  (`+`, `-`, or `\` for git's "No newline at end of file") and the text, in a
+  monospace font; hunk headers as rows of their own. Added and removed lines
+  are coloured as in the tray (`--ok`, `--danger`), and the sign is always
+  there, so colour is not the only mark. Numbers and signs are not selected
+  when text is copied. `parseDiff` in `features/environment/diff.ts` reads the
+  diff for both the tab and the tray's preview (`diffLines`).
+- **Instead of a diff**: "Binary file…" for a file with `binary` set and "A
+  folder with a repository of its own…" for a path ending in `/` (neither is
+  asked for); "Empty file." or "No text changes." for an empty diff; "This
+  file was deleted." and **Load diff** for a deleted file; "Large diff: N
+  lines changed." and **Load diff** when more than 1000 lines changed
+  (`LARGE_CHANGE`). A diff longer than 2000 rows (`ROW_LIMIT`) shows those and
+  **Show N more lines**. A diff the daemon cut says "Truncated: …".
+- **Asking for diffs**: per file (`fileDiff`), at most four at a time
+  (`MAX_FLIGHTS`), in the list's order, and only for a section that is
+  unfolded and within 600px of the visible page (`IntersectionObserver`;
+  where there is none, every unfolded section). A diff is asked for again
+  when its file's status or counts change, and all of them on **Refresh**;
+  the diff shown before stays until the new one arrives. An edit that leaves
+  a file's counts as they were is therefore only picked up by **Refresh**. A
+  failed diff says why in its section, with **Try again**; the others are not
+  affected.
+- **Staying current**: the list is the `useEnv` store's (`changes` by
+  worktree), so the tray and the tab agree. While the tab is the visible one
+  it asks for the list itself, at the moments the tray does (the list above:
+  on showing, 400 ms after the events, on focus, and every 4 s / 20 s),
+  because the tray only asks for the selected worktree while it is on screen.
+  Sections are keyed by path and what is folded, loaded or expanded is kept by
+  path, so a refresh changes only the sections whose file changed and the page
+  stays where it was. A hidden review tab asks for nothing.
+- If the list cannot be read (the worktree is gone, the daemon is away) the
+  page says so with **Try again**; once a list is shown, a failed refresh
+  keeps it and the header says "Could not refresh".
+
 ## Not built yet
 
-- A full-size review view: the diff is only shown in the tray.
-
+- The review tab has no syntax colours, no side-by-side view, no word-level
+  marks, and no way to stage, discard or comment on a change.
 - No staged/unstaged split, and no comparison with anything but HEAD (a
   branch's changes against `main`, say).
 - No whole-worktree diff in one call: **Review changes** asks per file.

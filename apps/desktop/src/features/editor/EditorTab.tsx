@@ -1,7 +1,8 @@
 /**
  * The editor tab: one tab is one file. The header names the file and says
  * whether it is saved; the body is the code. The file tree is not here: it is
- * the Environment tray's Files tab. A tab with no file yet is `UntitledView`. After `design/prototype/js/editor.js`.
+ * the Environment tray's Files tab. A tab with no file yet is `UntitledView`;
+ * one whose `ref` names a worktree to review is `ReviewView`. After `design/prototype/js/editor.js`.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -14,7 +15,8 @@ import { CodeEditor } from "./CodeEditor";
 import { useTabRoot } from "./home";
 import { languageLabel, languageName } from "./language";
 import { type LineMark, marksFromDiff } from "./marks";
-import { fileRef, parseFileRef } from "./open";
+import { fileRef, parseFileRef, parseReviewRef } from "./open";
+import { ReviewTabLabel, ReviewView } from "./ReviewView";
 import { type Tab as Doc, isDirty, rootName, sameRoot, tabId, useEditor } from "./store";
 import { UntitledView } from "./UntitledView";
 import { dropUntitled, untitledText } from "./untitled";
@@ -416,14 +418,23 @@ function FileView({
 }
 
 export function EditorTabView(props: TabViewProps) {
+  // A worktree's changes, not a file (`open.ts`).
+  const review = parseReviewRef(props.tab.ref);
+  if (review) return <ReviewView key={props.tab.ref} {...props} worktree={review} />;
   const file = parseFileRef(props.tab.ref);
   if (!file) return <UntitledView {...props} />;
   // Keyed: a tab shows one file for its whole life, but be safe if a ref changes.
   return <FileView key={props.tab.ref} {...props} root={file.root} path={file.path} />;
 }
 
-/** In the tab strip: the file's name, where it lives if not in this worktree, and the unsaved mark. */
-export function EditorTabLabel({ tab }: TabLabelProps) {
+/** In the tab strip: what the tab shows, a file or a worktree's changes. */
+export function EditorTabLabel(props: TabLabelProps) {
+  const review = parseReviewRef(props.tab.ref);
+  return review ? <ReviewTabLabel worktree={review} /> : <FileTabLabel {...props} />;
+}
+
+/** The file's name, where it lives if not in this worktree, and the unsaved mark. */
+function FileTabLabel({ tab }: TabLabelProps) {
   const file = parseFileRef(tab.ref);
   const doc = useDoc(tab.ref);
   const worktree = useTabRoot(tab);

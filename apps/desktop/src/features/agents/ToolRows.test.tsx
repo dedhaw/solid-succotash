@@ -1,8 +1,13 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatItem, SubagentItem, ToolItem } from "./chat";
-import { runRows } from "./ToolRows";
+
+const openInEditor = vi.fn();
+vi.mock("./files", () => ({ openInEditor: (...args: unknown[]) => openInEditor(...args) }));
+
+const { runRows } = await import("./ToolRows");
+
 import { blocks } from "./tools";
 
 const tool = (id: string, more: Partial<ToolItem> = {}): ToolItem => ({
@@ -29,7 +34,12 @@ const agent = (id: string, status: SubagentItem["status"]): SubagentItem => ({
 });
 
 /** Draws a transcript that is tool activity only. `over`: something came after it. */
-function show(items: ChatItem[], over = false) {
+function show(
+  items: ChatItem[],
+  over = false,
+  onAgent?: (id: string) => void,
+  root: string | null = null,
+) {
   const block = blocks(items)[0];
   if (block?.type !== "run") throw new Error("expected a run");
   return render(
@@ -43,6 +53,8 @@ function show(items: ChatItem[], over = false) {
             Allowed {item.target}
           </div>
         ),
+        onAgent,
+        root,
       })}
     </div>,
   );
@@ -86,6 +98,13 @@ describe("a command's row", () => {
   it("says that a described command was refused", () => {
     show([tool("a", { description: "Delete the build", status: "denied" })]);
     expect(rows()).toEqual(["Denied...Delete the build"]);
+  });
+
+  it("says that a command was cut short, which is not a failure", () => {
+    show([tool("a", { target: "npm test", status: "stopped" })]);
+    expect(rows()).toEqual(["Stopped...npm test"]);
+    expect(document.querySelector(".ag-tool")).toHaveAttribute("data-status", "stopped");
+    expect(document.querySelector(".ag-tool")).not.toHaveClass("ag-live");
   });
 });
 
@@ -210,5 +229,71 @@ describe("a sub-agent", () => {
     const group = document.querySelector(".ag-group-rows .ag-group") as HTMLElement;
     await user.click(within(group).getByRole("button"));
     expect(within(group).getByText("lib/session.ts")).toBeInTheDocument();
+  });
+
+  it("is a button that shows it, while it works and inside a fold", async () => {
+    const user = userEvent.setup();
+    const onAgent = vi.fn();
+    const { unmount } = show([agent("g", "running"), ...calls], false, onAgent);
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    expect(onAgent).toHaveBeenLastCalledWith("g");
+    unmount();
+
+    show([tool("x", { target: "npm test" }), agent("h", "done"), ...calls], true, onAgent);
+    await user.click(screen.getByRole("button", { name: /Ran 1 command, ran 1 agent/ }));
+    await user.click(screen.getByRole("button", { name: "Show Explore: Find the callers" }));
+    expect(onAgent).toHaveBeenLastCalledWith("h");
+  });
+
+  it("is a plain row when nothing can show it", () => {
+    show([agent("g", "running")]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("a row that names a file", () => {
+  it("opens the file from a Read, Edited or Wrote row", async () => {
+    const user = userEvent.setup();
+    openInEditor.mockClear();
+    show(
+      [
+        tool("a", { tool: "Read", kind: "read", target: "lib/auth.ts", status: "running" }),
+        tool("b", { tool: "Edit", kind: "edit", target: "/repo/wt/src/a.rs", status: "running" }),
+        tool("c", { tool: "Write", kind: "write", target: "/tmp/out.txt", status: "running" }),
+        tool("d", { tool: "Grep", kind: "search", target: "lib/auth.ts", status: "running" }),
+      ],
+      false,
+      undefined,
+      "/repo/wt",
+    );
+    await user.click(screen.getByRole("button", { name: "lib/auth.ts" }));
+    await user.click(screen.getByRole("button", { name: "/repo/wt/src/a.rs" }));
+    await user.click(screen.getByRole("button", { name: "/tmp/out.txt" }));
+    expect(openInEditor.mock.calls).toEqual([
+      ["/repo/wt", "lib/auth.ts"],
+      ["/repo/wt", "src/a.rs"],
+      ["/tmp", "out.txt"],
+    ]);
+    // A search is not a file, whatever it searched for.
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("is plain text when nothing says where a relative path is", () => {
+    show([tool("a", { tool: "Read", kind: "read", target: "lib/auth.ts", status: "running" })]);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(rows()).toEqual(["Reading...lib/auth.ts"]);
+  });
+});
+
+describe("an opened command", () => {
+  it("can be copied as it is shown", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    show([tool("a", { target: "cd /repo && npm test | tail -20", description: "Run the tests" })]);
+    await user.click(screen.getByRole("button", { name: "Run the tests" }));
+    await user.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenCalledWith("npm test | tail -20");
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 });

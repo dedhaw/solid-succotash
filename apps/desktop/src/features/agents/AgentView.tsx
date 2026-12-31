@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, Play, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -21,29 +21,37 @@ import {
 } from "react";
 import { formatShortcut, useCommands } from "../../app/commands";
 import { useUnderTray } from "../../app/shell/useUnderTray";
-import { paneRects, type Tab } from "../../app/workspace/model";
+import { type PaneState, paneRects, type Tab } from "../../app/workspace/model";
 import {
+  agentsOf,
+  chatsOf,
   draftBecame,
+  findTabAnywhere,
   tabWorkspace,
   useSolo,
   useWorkspace,
   type Workspace,
-  worksIn,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
+import { rankPaths } from "../editor/quickOpen";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import {
   freshKey,
   harnessFor,
+  lastMode,
+  lastShownIn,
   modelFor,
   modelName,
+  noteShown,
   providerName,
+  rememberMode,
   useAgentData,
   useAgentFeed,
 } from "./agentData";
 import {
+  adoptWorktree,
   answerPermission,
   type ChatMode,
   type ChatSession,
@@ -67,16 +75,31 @@ import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } fro
 import {
   appCommand,
   matchCommands,
+  mentionQuery,
+  modeNamed,
   needsArguments,
+  parseSlash,
   type SlashCommand,
   slashCommands,
   slashQuery,
 } from "./commands";
+import { inputHistory, menuRoom, showsThinking } from "./composer";
+import {
+  draftKey,
+  draftOf,
+  EMPTY_DRAFT,
+  editDraft,
+  type QueuedMessage,
+  queuedMessage,
+  useDrafts,
+} from "./drafts";
+import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
-import { runningSession, TerminalAgent } from "./TerminalAgent";
+import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
+import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
-import type { AgentModel, ProviderModels } from "./types";
+import type { AgentModel, ProviderModels, Session } from "./types";
 import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
@@ -85,85 +108,199 @@ const MODE_SHORTCUT = "Mod+Shift+M";
 /** The text bar grows with its text up to this height, then scrolls. */
 const INPUT_MAX_PX = 160;
 
+/**
+ * A message on its way to the daemon, shown at the end of the transcript
+ * until the transcript has it.
+ */
+interface Pending {
+  text: string;
+  /** The chat it goes to. Null while that chat is being started. */
+  chat: string | null;
+  /** The message's `user` item, once the daemon has answered with it. */
+  id: string | null;
+  /** Until then: the transcript has it once it has more `user` items than this. */
+  after: number;
+}
+
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
 }
 
 /**
- * Chat ids the other agent tabs of the same workspace show: a tab does not
- * take the chat of another tab beside it. The stage is the tab's own, which
- * is a parked one while another workspace is selected; a chat that belongs
- * in two workspaces (its agent created the second) can show in both.
+ * What the other agent tabs of the same stage show (chat ids and terminal
+ * session ids), sorted: a tab does not take the agent of another tab beside
+ * it, and looks again when one is let go. The stage is the tab's own, which
+ * is a parked one while another workspace is selected.
  */
-function takenChats(exceptTabId: string): Set<string> {
-  const taken = new Set<string>();
-  const state = useWorkspace.getState();
-  const stages = [state.panes, ...Object.values(state.parked).map((stage) => stage.panes)];
-  const own =
-    stages.find((panes) => panes.some((pane) => pane.tabs.some((tab) => tab.id === exceptTabId))) ??
-    state.panes;
-  for (const pane of own) {
+function takenBy(
+  state: { panes: PaneState["panes"]; parked: Record<string, PaneState> },
+  exceptTabId: string,
+): string[] {
+  const holds = (panes: { tabs: Tab[] }[]) =>
+    panes.some((pane) => pane.tabs.some((tab) => tab.id === exceptTabId));
+  const panes = holds(state.panes)
+    ? state.panes
+    : (Object.values(state.parked).find((stage) => holds(stage.panes))?.panes ?? state.panes);
+  const taken: string[] = [];
+  for (const pane of panes) {
     for (const other of pane.tabs) {
-      if (other.kind === "agent" && other.id !== exceptTabId && other.ref) taken.add(other.ref);
+      if (other.kind === "agent" && other.id !== exceptTabId && other.ref) taken.push(other.ref);
     }
   }
-  return taken;
+  return taken.sort();
 }
 
+/** A workspace as the choice needs it; a bare path stands for a worktree's workspace. */
+type Place = Pick<Workspace, "path" | "draft"> | string;
+
+const placeOf = (place: Place): Pick<Workspace, "path" | "draft"> =>
+  typeof place === "string" ? { path: place } : place;
+
 /**
- * The chat a tab shows for a worktree: the one it is bound to; else, for the
- * tab that follows the selected workspace, the newest chat of that worktree
- * that no other tab shows (so going back to a workspace goes back to its
- * chat); else none. A tab opened for one workspace (`ws`) starts empty: it
- * never takes up an older chat nobody asked it to show.
+ * The chat a tab shows for a workspace: the one it is bound to; else, for the
+ * tab that follows the selected workspace, the chat it showed there last
+ * (`last`), else the newest chat of that workspace that no other tab shows (so
+ * going back to a workspace goes back to its chat); else none. A tab opened
+ * for one workspace (`ws`) starts empty: it never takes up an older chat
+ * nobody asked it to show.
  *
- * A chat is of the worktree it started in and of every worktree it created,
- * so the tab keeps its chat when the selection moves to a workspace that
- * agent opened.
+ * A chat has one home workspace (`chatsOf`): a draft has the chats started in
+ * it, a worktree the chats whose home it is, less those a draft still holds.
  */
 export function chatForTab(
   tab: Pick<Tab, "id" | "ref" | "ws">,
-  worktree: string,
+  place: Place,
   chats: ChatSession[],
   taken: Set<string>,
   fresh: boolean,
+  last?: string,
 ): string | undefined {
-  const bound = tab.ref ? chats.find((chat) => chat.id === tab.ref) : undefined;
-  if (bound && worksIn(bound, worktree)) return bound.id;
+  const own = chatsOf(placeOf(place), chats);
+  if (tab.ref && own.some((chat) => chat.id === tab.ref)) return tab.ref;
   if (fresh || tab.ws) return undefined;
-  return chats
-    .filter((chat) => worksIn(chat, worktree) && !taken.has(chat.id))
-    .sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
+  const free = own.filter((chat) => !taken.has(chat.id));
+  if (last !== undefined && free.some((chat) => chat.id === last)) return last;
+  return free.sort((a, b) => b.updated_at_ms - a.updated_at_ms)[0]?.id;
+}
+
+export interface AgentChoice {
+  /** Every chat the daemon lists. */
+  chats: ChatSession[];
+  /** The terminal agents. Null: not known yet, so an id that is no chat's may be one of theirs. */
+  sessions: Session[] | null;
+  /** What the other agent tabs show. */
+  taken: Set<string>;
+  /** The tab asked for a new chat here. */
+  fresh: boolean;
+  /** What the tab showed in this workspace last. */
+  last?: string | undefined;
+  /** The harness picked for the tab by hand, if any. */
+  picked?: string | undefined;
+}
+
+/** The terminal agents that run in a workspace. A draft has none. */
+function runningIn(place: Place, sessions: Session[] | null): Session[] {
+  return agentsOf(placeOf(place), { chats: [], sessions: sessions ?? [] }).sessions.filter(
+    (session) => session.status === "running",
+  );
 }
 
 /**
- * Keeps `tab.ref` on the right chat, and that chat's transcript current.
+ * The agent a tab shows for a workspace, as the id `tab.ref` holds: a chat's
+ * (`chatForTab`), or a terminal agent session's. A terminal session is bound
+ * to its tab like a chat: the tab keeps it while it runs there, two tabs never
+ * embed the same one, and the tab that follows the selected workspace takes
+ * the newest free one when the workspace has no chat for it, unless another
+ * harness was picked for the tab by hand.
+ */
+export function agentForTab(
+  tab: Pick<Tab, "id" | "ref" | "ws">,
+  place: Place,
+  { chats, sessions, taken, fresh, last, picked }: AgentChoice,
+): string | undefined {
+  const running = runningIn(place, sessions);
+  const isChat = tab.ref !== undefined && chats.some((chat) => chat.id === tab.ref);
+  if (tab.ref !== undefined && !isChat) {
+    // Not known yet whether it is a terminal agent's: it stays until it is.
+    if (sessions === null) return tab.ref;
+    if (running.some((session) => session.id === tab.ref)) return tab.ref;
+  }
+  const lastChat = last !== undefined && chats.some((chat) => chat.id === last) ? last : undefined;
+  const chat = chatForTab(tab, place, chats, taken, fresh, lastChat);
+  if (chat !== undefined || fresh || tab.ws) return chat;
+  const free = running.filter(
+    (session) => !taken.has(session.id) && (picked === undefined || picked === session.provider),
+  );
+  if (last !== undefined && free.some((session) => session.id === last)) return last;
+  return free.sort((a, b) => b.started_at_ms - a.started_at_ms)[0]?.id;
+}
+
+/**
+ * Keeps `tab.ref` on the right agent, and a chat's transcript current.
  *
  * A draft workspace stands on the main worktree's path until it has a
  * worktree of its own, but it is not the main workspace: only the chats that
- * were started in it are its chats.
+ * were started in it are its chats, and no terminal agent is. The store's
+ * `chatsOf` / `agentsOf` say which agents are a workspace's.
  */
-function useTabChat(tab: Tab, workspace: Workspace | undefined) {
+function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const worktree = workspace?.path ?? null;
-  const all = useAgentData((state) => state.chats);
-  const own = workspace?.draft?.chats;
-  const chats = useMemo(
-    () => (all && own ? all.filter((chat) => own.includes(chat.id)) : all),
-    [all, own],
-  );
+  const scope = workspace?.id ?? null;
+  const chats = useAgentData((state) => state.chats);
+  const sessions = useAgentData((state) => state.sessions);
+  // Which chat is whose changes with the drafts too: they are in the list of workspaces.
+  const workspaces = useWorkspace((state) => state.workspaces);
   const fresh = useAgentData((state) =>
     worktree ? state.fresh[freshKey(tab.id, worktree)] === true : false,
   );
+  const picked = useAgentData((state) => state.picked[tab.id]);
+  /** What the other agent tabs show: this tab looks again when one of them lets go. */
+  const others = useWorkspace((state) => takenBy(state, tab.id).join("\n"));
   const dropChat = useAgentData((state) => state.dropChat);
+  const setFresh = useAgentData((state) => state.setFresh);
   const updateTab = useWorkspace((state) => state.updateTab);
   const [loaded, setLoaded] = useState<ChatTranscript | null>(null);
-  const chatId = tab.ref;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `workspaces` says which chat is whose (`chatsOf` reads the drafts)
   useEffect(() => {
-    if (chats === null || !worktree) return;
-    const next = chatForTab(tab, worktree, chats, takenChats(tab.id), fresh);
+    if (chats === null || !workspace || !worktree || !scope) return;
+    const next = agentForTab(tab, workspace, {
+      chats,
+      sessions,
+      taken: new Set(others === "" ? [] : others.split("\n")),
+      fresh,
+      last: lastShownIn(tab.id, scope),
+      picked,
+    });
+    if (next !== undefined) {
+      noteShown(tab.id, scope, next);
+      // Bound again (a chat was started, or the tab was shown one): the next
+      // visit here goes back to it.
+      if (fresh) setFresh(tab.id, worktree, false);
+    }
     if (next !== tab.ref) updateTab(tab.id, { ref: next });
-  }, [chats, worktree, tab, fresh, updateTab]);
+  }, [
+    chats,
+    sessions,
+    workspace,
+    workspaces,
+    worktree,
+    scope,
+    tab,
+    fresh,
+    picked,
+    others,
+    updateTab,
+    setFresh,
+  ]);
+
+  /** The terminal agent the tab is bound to, while it runs here. */
+  const terminal =
+    tab.ref !== undefined && workspace
+      ? runningIn(workspace, sessions).find((session) => session.id === tab.ref)
+      : undefined;
+  // A terminal agent's id is no chat's: there is no transcript to ask for.
+  const chatId = terminal ? undefined : tab.ref;
 
   useEffect(() => {
     if (!chatId) return;
@@ -181,16 +318,17 @@ function useTabChat(tab: Tab, workspace: Workspace | undefined) {
     );
   }, [chatId, dropChat]);
 
-  const here = (session: ChatSession) => worktree !== null && worksIn(session, worktree);
+  const here = (session: ChatSession) =>
+    workspace !== undefined && chatsOf(workspace, [session]).length > 0;
   const transcript = loaded && loaded.session.id === chatId && here(loaded.session) ? loaded : null;
   const listed = chatId ? chats?.find((chat) => chat.id === chatId && here(chat)) : undefined;
   return {
     transcript,
     /** The session as far as it is known: from the transcript, else from the list. */
     session: transcript?.session ?? listed ?? null,
+    terminal,
     /** A chat is bound and its transcript has not come yet. */
     loading: chatId !== undefined && transcript === null,
-    clear: () => setLoaded(null),
   };
 }
 
@@ -206,34 +344,60 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const updateTab = useWorkspace((state) => state.updateTab);
   const providers = useAgentData((state) => state.providers);
   const models = useAgentData((state) => state.models);
-  const sessions = useAgentData((state) => state.sessions);
   const picked = useAgentData((state) => state.picked);
   const pickedModel = useAgentData((state) => state.pickedModel);
   const menuOpen = useAgentData((state) => state.menu === tab.id);
+  /** The daemon's list of chats has come: which chat the tab shows is settled. */
+  const chatsKnown = useAgentData((state) => state.chats !== null);
   const { toggleMenu, pick, noteModel, setFresh, noteChat } = useAgentData.getState();
 
   const worktree = workspace?.path ?? null;
   /** What the tab shows the chat of: a draft shares its path with the main worktree. */
   const scope = workspace?.id ?? null;
-  const { transcript, session, loading, clear } = useTabChat(tab, workspace);
+  const { transcript, session, terminal, loading } = useTabAgent(tab, workspace);
 
-  const [text, setText] = useState("");
-  /** A message on its way: shown until the transcript has more user messages than `after`. */
-  const [pending, setPending] = useState<{ text: string; after: number } | null>(null);
+  // The text bar and the queue of this tab in this workspace (`drafts.ts`):
+  // what is typed for one workspace stays there, and is there after a reload.
+  // `text`: what is in the bar. `queue`: messages written while the agent
+  // worked, oldest first, each sent when the turn before it ends; the daemon
+  // knows nothing of it. `held`: the queue is paused.
+  const key = draftKey(tab.id, scope);
+  const { text, queue, held } = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
+  const setText = useCallback(
+    (next: string) =>
+      editDraft(key, (draft) => (draft.text === next ? draft : { ...draft, text: next })),
+    [key],
+  );
+  const setHeld = (next: boolean) =>
+    editDraft(key, (draft) => (draft.held === next ? draft : { ...draft, held: next }));
+  /** A message that could not be sent is first in the queue again, and the queue waits. */
+  const putBack = (entry: QueuedMessage) =>
+    editDraft(key, (draft) => ({ ...draft, queue: [entry, ...draft.queue], held: true }));
+
+  const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /**
-   * Messages written while the agent was working, oldest first: each is sent
-   * when the turn before it ends. Kept by this view only, not by the daemon.
-   */
-  const [queue, setQueue] = useState<{ id: number; text: string }[]>([]);
-  const queued = useRef(0);
-  /** A queued message could not be sent: the rest wait until the next message goes. */
-  const [held, setHeld] = useState(false);
   const [sent, setSent] = useState(0);
   const [focus, setFocus] = useState(false);
   /** Files are being dragged over the text bar. */
   const [dropping, setDropping] = useState(false);
+  /** Files dropped or pasted whose paths are not in the text yet. */
+  const [adding, setAdding] = useState(0);
+  /** Enter was pressed meanwhile: the message goes when they are. True: at once (Control+Enter). */
+  const [sendAfterAdding, setSendAfterAdding] = useState<boolean | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  /** Where the caret goes once the text bar has drawn the text just set. */
+  const caret = useRef<number | null>(null);
+  /** Where the caret is, for what is typed there (a file named with `@`). */
+  const [caretAt, setCaretAt] = useState(0);
+  /** What was sent from this view, oldest first: Up in the text bar brings it back. */
+  const [sentHere, setSentHere] = useState<string[]>([]);
+  /**
+   * Going back through earlier messages with Up: how far back (0 is the
+   * newest), and what was being typed, which Down past the newest brings back.
+   */
+  const [recall, setRecall] = useState<{ back: number; typed: string } | null>(null);
+  // Typing goes on in the text bar after a press on anything else here.
+  const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
   const [layer, setLayer] = useState({ scope, count: 0 });
@@ -245,17 +409,33 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setLayer({ scope, count: layer.count + 1 });
       setPending(null);
       setError(null);
-      setQueue([]);
-      setHeld(false);
+      setAdding(0);
+      setSendAfterAdding(null);
+      setSentHere([]);
+      setRecall(null);
     }
+  }
+  // Another chat in the same workspace starts at its own end, not where the
+  // last one was scrolled to. The first message of an empty chat is no move.
+  const [shown, setShown] = useState({ chat: tab.ref, count: 0 });
+  if (shown.chat !== tab.ref) {
+    setShown({ chat: tab.ref, count: shown.count + (shown.chat === undefined ? 0 : 1) });
   }
 
   const providerId =
-    session?.provider ?? harnessFor(tab.id, { providers, models, picked }, workspace?.harness);
+    session?.provider ??
+    terminal?.provider ??
+    harnessFor(tab.id, { providers, models, picked }, workspace?.harness);
   const provider = providers?.find((candidate) => candidate.id === providerId);
   const name = providerName(providers, providerId);
-  const chatMode = session !== null || !provider || providerSupportsChat(provider);
+  // A terminal agent bound to the tab shows its terminal, whatever its harness could do.
+  const chatMode = session !== null || (!terminal && (!provider || providerSupportsChat(provider)));
   const alive = session?.running === true;
+  /**
+   * The chat takes a message, a mode and a model: its agent is alive, or the
+   * daemon starts it again on the same conversation when one comes (`resumable`).
+   */
+  const live = alive || session?.resumable === true;
 
   // The model. A chat's own is the daemon's (`requested_model`); it is kept
   // for the tab too, so a pick shows at once and the tab's next chat starts
@@ -266,7 +446,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   useLayoutEffect(() => {
     if (chatId && chatProvider && asked !== undefined) noteModel(tab.id, chatProvider, asked);
   }, [chatId, chatProvider, asked, tab.id, noteModel]);
-  const inTerminal = chatMode ? undefined : runningSession(sessions, providerId, worktree);
+  const inTerminal = chatMode ? undefined : terminal;
   const modelId = inTerminal
     ? (inTerminal.model ?? null)
     : alive && asked === undefined
@@ -276,61 +456,85 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** What the selector says: the model, or the harness when the model is its default. */
   const selected = modelId === null ? name : modelName(models, providerId, modelId);
 
-  const items = transcript?.items ?? [];
+  // What its sub-agents say is shown with each of them, not in the chat.
+  const every = transcript?.items;
+  const items = useMemo(() => mainItems(every ?? []), [every]);
+  /** The sub-agent on show in place of the chat, after a click on it. */
+  const subId = useSubagentView((state) => (chatId ? state.open[chatId] : undefined));
+  const sub = useMemo(() => (every && subId ? subagentView(every, subId) : null), [every, subId]);
   const userCount = useMemo(
     () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
     [items],
   );
-  const pendingShown = pending !== null && userCount <= pending.after;
+  // The pending message shows until the transcript of its chat has it: by
+  // its item's id once the daemon has answered, by count until then (the
+  // item's event can come before the answer).
+  const pendingShown =
+    pending !== null &&
+    (pending.chat === null ||
+      transcript?.session.id !== pending.chat ||
+      (pending.id !== null
+        ? !items.some((item) => item.id === pending.id)
+        : userCount <= pending.after));
   useEffect(() => {
     if (pending !== null && !pendingShown) setPending(null);
   }, [pending, pendingShown]);
 
-  // The mode switch. A running chat's mode is the daemon's; it is kept here
-  // too, so a press shows at once and the next chat of this tab starts in it.
-  const [mode, setMode] = useState<ChatMode>(DEFAULT_CHAT_MODE);
+  // The mode switch. A chat's mode is the daemon's, also once the chat has
+  // ended; it is kept here too, so a press shows at once and the next chat of
+  // this tab starts in it. An empty chat starts in the mode picked last.
+  const [mode, setMode] = useState<ChatMode>(lastMode);
   const liveMode = alive ? session?.mode : undefined;
+  const sessionMode = session?.mode ?? undefined;
+  /** Mode changes of this tab the daemon has not answered yet. */
+  const modeChanges = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat in the same mode says it again
   useEffect(() => {
-    if (liveMode) setMode(liveMode);
-  }, [liveMode]);
+    // Not while a change of this tab is on its way: the daemon still says the
+    // mode before it, and a second press would start from that one.
+    if (sessionMode && modeChanges.current === 0) setMode(sessionMode);
+  }, [sessionMode, chatId]);
   // A running chat without a mode: its provider has none, or the daemon is older.
   const hasModes = chatMode && worktree !== null && (alive ? liveMode != null : true);
-  const cycleMode = () => {
+  const pickMode = (next: ChatMode) => {
     if (!hasModes) return;
-    const next = nextChatMode(mode);
     setMode(next);
-    if (!session || !alive) return;
+    rememberMode(next);
+    if (!session || !live) return;
     setError(null);
-    setChatMode(session.id, next).catch((cause: unknown) => {
-      setMode(session.mode ?? DEFAULT_CHAT_MODE);
-      setError(message(cause));
-    });
+    modeChanges.current += 1;
+    setChatMode(session.id, next).then(
+      (changed) => {
+        modeChanges.current -= 1;
+        // The last answer is what the daemon has.
+        if (modeChanges.current === 0 && changed?.mode) setMode(changed.mode);
+      },
+      (cause: unknown) => {
+        modeChanges.current -= 1;
+        if (modeChanges.current === 0) setMode(session.mode ?? DEFAULT_CHAT_MODE);
+        setError(message(cause));
+      },
+    );
   };
-  useCommands([
-    {
-      id: "agents.cycleMode",
-      title: "Change agent mode",
-      group: "Agents",
-      shortcut: MODE_SHORTCUT,
-      keywords: ["auto", "ask", "plan", "accept edits", "permission", "approve"],
-      enabled: focused && visible && hasModes,
-      run: cycleMode,
-    },
-  ]);
+  const cycleMode = () => pickMode(nextChatMode(mode));
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
-  const last = items[items.length - 1];
-  const thinking =
-    pendingShown ||
-    (session?.status === "working" &&
-      !(last?.type === "tool" && last.status === "running") &&
-      !(last?.type === "assistant" && last.streaming && last.text !== ""));
+  const thinking = pendingShown || showsThinking(items, session?.status);
+  /** A call of the sub-agent on show is running: its row says that it works. */
+  const subLast = sub?.items[sub.items.length - 1];
+  const subBusy = subLast?.type === "tool" && subLast.status === "running";
   const ended = session?.status === "done" || session?.status === "failed";
   const status =
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const ready = worktree !== null && !loading;
-  const canSend = ready && !busy && text.trim() !== "";
+  const canSend = worktree !== null && !busy && text.trim() !== "";
+  /**
+   * The chat cannot be trusted with the queue: its agent has gone, or its
+   * last turn failed. A queued message is not sent into that by itself.
+   */
+  const stalled = session !== null && (!session.running || session.status === "failed");
+  const paused = queue.length > 0 && (held || stalled);
 
   // The slash menu: open while a command's name is being typed, until Escape.
   const slashId = useId();
@@ -371,8 +575,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     const all = ofModel
       ? modelChoices(models, providerId, modelId)
       : hintChoices(argued.argument_hint);
-    return matchChoices(all, argument.arg);
-  }, [argued, argument, ofModel, models, providerId, modelId]);
+    // The app's `/mode` starts on the mode in use.
+    const marked =
+      argued.run === "mode"
+        ? all.map((choice) =>
+            modeNamed(choice.value) === mode ? { ...choice, current: true as const } : choice,
+          )
+        : all;
+    return matchChoices(marked, argument.arg);
+  }, [argued, argument, ofModel, models, providerId, modelId, mode]);
   // A command that needs its argument starts on a row: the model in use, else
   // the first. One that runs without starts on none, and Enter sends what is typed.
   const choiceStart =
@@ -390,6 +601,61 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     choiceAt.key === choiceKey ? Math.min(choiceAt.index, choices.length - 1) : choiceStart;
   const choosing = choices.length > 0;
 
+  // Its arguments are being typed and there is nothing to choose from: the
+  // command's hint says what it takes.
+  const named =
+    chatMode && focus && slashClosed !== text
+      ? (/^\/(\S+)\s/.exec(text)?.[1]?.toLowerCase() ?? null)
+      : null;
+  const hinted = useMemo(
+    () =>
+      named === null
+        ? null
+        : (slashCommands(listed).find((command) =>
+            [command.name, ...command.aliases].some((name) => name.toLowerCase() === named),
+          ) ?? null),
+    [named, listed],
+  );
+
+  // The file picker: open while a file is named with `@` at the caret.
+  const mention = chatMode && focus && slashClosed !== text ? mentionQuery(text, caretAt) : null;
+  const mentionOpen = mention !== null;
+  const mentionText = mention?.query ?? null;
+  const files = useWorktreeFiles(session?.worktree ?? worktree, mentionOpen);
+  const found = useMemo(
+    () => (mentionText !== null && files ? rankPaths(files, mentionText, MENTION_ROWS) : []),
+    [mentionText, files],
+  );
+  const [mentionAt, setMentionAt] = useState({ query: mentionText, index: 0 });
+  if (mentionAt.query !== mentionText) setMentionAt({ query: mentionText, index: 0 });
+  const mentionIndex = Math.min(mentionAt.index, Math.max(found.length - 1, 0));
+  /** The highlighted file; none when the picker is closed. */
+  const mentioned = mention ? found[mentionIndex] : undefined;
+
+  const history = useMemo(() => inputHistory(items, sentHere), [items, sentHere]);
+
+  // A list over the text bar is as tall as the room above the bar allows: in
+  // a short pane it scrolls instead of being cut off at the pane's top.
+  const bar = useRef<HTMLDivElement>(null);
+  const menuShown =
+    chosen !== undefined || choosing || mentioned !== undefined || Boolean(hinted?.argument_hint);
+  useLayoutEffect(() => {
+    const node = bar.current;
+    const root = node?.closest(".ag-root");
+    if (!menuShown || !node || !root) return;
+    const measure = () => {
+      const room = node.getBoundingClientRect().top - root.getBoundingClientRect().top;
+      node.style.setProperty("--ag-menu-room", `${menuRoom(room)}px`);
+    };
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    // The pane was resized, or the bar grew a line.
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [menuShown]);
+
   const fitInput = useCallback(() => {
     const node = input.current;
     if (!node) return;
@@ -401,6 +667,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the height follows the text
   useLayoutEffect(fitInput, [text, chatMode]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the caret is put once the text is drawn
+  useLayoutEffect(() => {
+    const at = caret.current;
+    if (at === null) return;
+    caret.current = null;
+    input.current?.setSelectionRange(at, at);
+  }, [text]);
 
   // A narrower or wider pane wraps the text differently: the height follows that too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text bar is there in chat mode only
@@ -421,25 +695,32 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // away): typing goes to the text bar.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `paneId` is the move
   useEffect(() => {
-    if (focused && chatMode) input.current?.focus({ preventScroll: true });
-  }, [focused, chatMode, paneId]);
+    if (focused && chatMode) focusInput();
+  }, [focused, chatMode, paneId, focusInput]);
 
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
   const send = async (value: string): Promise<boolean> => {
     if (!worktree) return false;
+    // The message goes to the agent itself: back to where its answer comes.
+    if (session) closeSubagent(session.id);
     setError(null);
     setSent((count) => count + 1);
+    setSentHere((earlier) => [...earlier, value]);
+    // A chat whose agent has gone and can be started again takes it too.
+    const to = session && live ? session : null;
+    const mine: Pending = { text: value, chat: to?.id ?? null, id: null, after: userCount };
+    setPending(mine);
     try {
-      if (session?.running) {
-        setPending({ text: value, after: userCount });
-        await sendChatMessage(session.id, value);
+      if (to) {
+        const item = await sendChatMessage(to.id, value);
+        const id = typeof item?.id === "string" ? item.id : null;
+        setPending((current) => (current === mine ? { ...mine, id } : current));
       } else {
-        // The first message starts the chat. So does one after the agent has gone.
-        clear();
-        setPending({ text: value, after: 0 });
+        // The first message starts the chat. So does one after the agent has
+        // gone for good: the chat it leaves stays on screen until the new one is there.
         // In a workspace with no worktree yet the agent is asked to make one.
         const draft = workspace?.draft ? workspace.id : null;
-        const started = await startChat({
+        let started = await startChat({
           provider: providerId,
           worktree,
           prompt: value,
@@ -448,17 +729,54 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           ...(modelId ? { model: modelId } : {}),
         });
         // Before the tab is bound to it: in a draft only the draft's own chats show.
-        if (draft) useWorkspace.getState().noteDraftChat(draft, started.id);
+        if (draft) {
+          const became = draftBecame(draft);
+          if (became === undefined) useWorkspace.getState().noteDraftChat(draft, started.id);
+          else {
+            // The draft was named while the chat was starting: nobody handed
+            // the chat its worktree, as the chats it already had were.
+            try {
+              started = await adoptWorktree(started.id, became);
+            } catch {
+              // The daemon is older: the chat stays in the main worktree.
+            }
+          }
+        }
         noteChat(started);
+        setPending((current) =>
+          current === mine ? { ...mine, chat: started.id, after: 0 } : current,
+        );
+        // The tab has its chat: "new chat" (`/clear`) is over for it here.
+        setFresh(tab.id, worktree, false);
         updateTab(tab.id, { ref: started.id });
       }
       return true;
     } catch (cause) {
-      setPending(null);
-      setText((current) => current || value);
+      setPending((current) => (current === mine ? null : current));
       setError(message(cause));
       return false;
     }
+  };
+
+  /**
+   * Sends what was typed, at once. If it cannot be sent it goes back to the
+   * text bar; if something else was typed meanwhile, to the head of the
+   * queue, which then waits. It is never dropped.
+   */
+  const sendTyped = async (value: string) => {
+    if (await send(value)) return;
+    editDraft(key, (draft) =>
+      draft.text.trim() === ""
+        ? { ...draft, text: value }
+        : { ...draft, queue: [queuedMessage(value), ...draft.queue], held: true },
+    );
+  };
+
+  /** Sends a message that has left the queue. If it cannot be sent it is first in it again. */
+  const sendQueued = (entry: QueuedMessage) => {
+    void send(entry.text).then((went) => {
+      if (!went) putBack(entry);
+    });
   };
 
   /**
@@ -467,56 +785,224 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * puts it first and stops the turn, so it goes as soon as the agent lets go.
    */
   const submit = async (now = false, typed?: string) => {
-    const value = (typed ?? text).trim();
-    if (!ready || value === "") return;
+    const value = (typed ?? draftOf(key).text).trim();
+    if (!worktree || value === "") return;
+    // A file is still on its way into the message: it goes with it.
+    if (adding > 0 && typed === undefined) {
+      setSendAfterAdding(now);
+      return;
+    }
     // The app's own commands act on the tab at once and are never sent.
-    if (appCommand(value)) {
+    const own = appCommand(value);
+    if (own && runApp(own, parseSlash(value)?.args ?? "")) {
+      setSentHere((earlier) => [...earlier, value]);
       setText("");
-      newChat();
       return;
     }
-    setHeld(false);
-    if (!busy && queue.length === 0) {
-      setText("");
-      await send(value);
+    const waiting = draftOf(key).queue.length;
+    // A paused queue stays where it is: this message is not one of it.
+    if (ready && !busy && (waiting === 0 || paused)) {
+      editDraft(key, (draft) => ({ ...draft, text: "", held: draft.queue.length > 0 }));
+      await sendTyped(value);
       return;
     }
-    setText("");
     setError(null);
-    const entry = { id: ++queued.current, text: value };
-    setQueue((current) => (now ? [entry, ...current] : [...current, entry]));
+    const entry = queuedMessage(value);
+    editDraft(key, (draft) => ({
+      text: "",
+      queue: now ? [entry, ...draft.queue] : [...draft.queue, entry],
+      held: now ? false : draft.held,
+    }));
     if (now && turn && session) {
       interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
     }
   };
 
-  // The turn is over: the oldest queued message goes, then the next after its turn.
-  const next = queue[0];
-  const sendNext = useRef(send);
-  sendNext.current = send;
+  // The files are in: the Enter that waited for them goes.
+  const submitNext = useRef(submit);
+  submitNext.current = submit;
   useEffect(() => {
-    if (!next || busy || !ready || held) return;
-    setQueue((current) => current.filter((entry) => entry.id !== next.id));
-    void sendNext.current(next.text).then((went) => {
-      if (!went) setHeld(true);
-    });
-  }, [next, busy, ready, held]);
+    if (adding > 0 || sendAfterAdding === null) return;
+    setSendAfterAdding(null);
+    void submitNext.current(sendAfterAdding);
+  }, [adding, sendAfterAdding]);
+
+  // The turn is over: the oldest queued message goes, then the next after its
+  // turn. Not while the queue is paused, and not into a chat whose agent has
+  // gone or whose turn failed: there the person says when (`resumeQueue`).
+  const next = queue[0];
+  const sendNext = useRef(sendQueued);
+  sendNext.current = sendQueued;
+  useEffect(() => {
+    if (!next || busy || !ready || held || stalled || !chatsKnown) return;
+    // The tab is about to show another chat (the one it had before a reload,
+    // say): the message is for that one, once it is here.
+    const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
+    if (bound !== tab.ref) return;
+    editDraft(key, (draft) => ({
+      ...draft,
+      queue: draft.queue.filter((entry) => entry.id !== next.id),
+    }));
+    sendNext.current(next);
+  }, [next, busy, ready, held, stalled, chatsKnown, key, tab.id, tab.ref]);
+
+  /** "Send" on a paused queue: its first message goes now, or when the turn that runs ends. */
+  const resumeQueue = () => {
+    focusInput();
+    const head = draftOf(key).queue[0];
+    if (!head) return;
+    if (busy || !ready) {
+      setHeld(false);
+      return;
+    }
+    editDraft(key, (draft) => ({
+      ...draft,
+      held: false,
+      queue: draft.queue.filter((entry) => entry.id !== head.id),
+    }));
+    sendQueued(head);
+  };
+
+  const clearQueue = () => {
+    editDraft(key, (draft) => ({ ...draft, queue: [], held: false }));
+    focusInput();
+  };
 
   /**
-   * `/clear`: the tab is an empty chat again, with the same harness. The chat
-   * it showed stays on the daemon; its agent is stopped unless it is in the
-   * middle of a turn, which it finishes.
+   * The tab lets go of its chat and is an empty one again. The chat stays on
+   * the daemon; its agent is stopped unless it is in the middle of a turn,
+   * which it finishes.
    */
+  const leaveChat = () => {
+    if ((!session && !terminal) || !worktree) return;
+    // Already gone is as good as stopped. A terminal agent goes on in its terminal.
+    if (session?.running && !turn) stopChat(session.id).catch(() => {});
+    setFresh(tab.id, worktree, true);
+    if (scope) noteShown(tab.id, scope, undefined);
+    updateTab(tab.id, { ref: undefined });
+  };
+
+  /** `/clear`: the tab is an empty chat again, with the same harness, and nothing waits. */
   const newChat = () => {
     setError(null);
     setPending(null);
-    setQueue([]);
-    setHeld(false);
-    if (!session || !worktree) return;
-    // Already gone is as good as stopped.
-    if (session.running && !turn) stopChat(session.id).catch(() => {});
-    setFresh(tab.id, worktree, true);
-    updateTab(tab.id, { ref: undefined });
+    editDraft(key, (draft) => ({ ...draft, queue: [], held: false }));
+    leaveChat();
+  };
+
+  /**
+   * Runs a command of the app (`APP_COMMANDS`, commands.ts): one case for
+   * each `run` id. False when the message is the agent's to deal with after
+   * all, and is sent as it stands.
+   */
+  const runApp = (command: SlashCommand, args: string): boolean => {
+    switch (command.run) {
+      case "clear":
+        newChat();
+        return true;
+      case "stop":
+        if (turn) stopTurn();
+        return true;
+      case "plan":
+      case "mode": {
+        const wanted = command.run === "plan" ? "plan" : modeNamed(args);
+        if (!hasModes) setError(`${name} has no modes.`);
+        else if (wanted) pickMode(wanted);
+        else setError(`"${args}" is not a mode: auto, ask, accept-edits or plan.`);
+        return true;
+      }
+      case "model": {
+        // Nothing named: the model menu has them all.
+        if (args === "") {
+          if (!menuOpen) toggleMenu(tab.id);
+          return true;
+        }
+        const section = models?.find((entry) => entry.provider === providerId);
+        const wanted = args.toLowerCase();
+        const model =
+          section?.models.find(
+            (entry) => entry.id.toLowerCase() === wanted || entry.name.toLowerCase() === wanted,
+          ) ??
+          section?.models.find(
+            (entry) =>
+              entry.id.toLowerCase().includes(wanted) || entry.name.toLowerCase().includes(wanted),
+          ) ??
+          null;
+        // A name only the agent's CLI knows (`sonnet`) is the agent's to take.
+        if (!section || (!model && wanted !== "default")) return false;
+        if (busy) setError("The model can be changed when the agent is done.");
+        else if ((model?.id ?? null) !== modelId) pickModel(section, model);
+        return true;
+      }
+      default:
+        return false;
+    }
+  };
+
+  /**
+   * A queued row's text was pressed: it is back in the text bar to be
+   * changed. What was being typed there goes first in the queue, not away.
+   */
+  const editQueued = (entry: QueuedMessage) => {
+    editDraft(key, (draft) => {
+      const rest = draft.queue.filter((other) => other.id !== entry.id);
+      const typed = draft.text.trim();
+      return {
+        ...draft,
+        text: entry.text,
+        queue: typed === "" ? rest : [queuedMessage(typed), ...rest],
+      };
+    });
+    setRecall(null);
+    caret.current = entry.text.length;
+    focusInput();
+  };
+
+  /** "Send now" on a queued row: as Control+Enter does with what is typed. */
+  const sendQueuedNow = (entry: QueuedMessage) => {
+    focusInput();
+    if (ready && !busy) {
+      editDraft(key, (draft) => ({
+        ...draft,
+        queue: draft.queue.filter((other) => other.id !== entry.id),
+      }));
+      sendQueued(entry);
+      return;
+    }
+    editDraft(key, (draft) => ({
+      ...draft,
+      queue: [entry, ...draft.queue.filter((other) => other.id !== entry.id)],
+      held: false,
+    }));
+    if (turn && session) {
+      interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
+    }
+  };
+
+  /** A file of the picker was chosen: its path takes the place of the `@` word. */
+  const pickMention = (path: string) => {
+    if (!mention) return;
+    const current = draftOf(key).text;
+    // In quotes when it has a space, so the agent reads it as one path.
+    const written = /\s/.test(path) ? `"${path}"` : path;
+    const head = `${current.slice(0, mention.start)}${written} `;
+    caret.current = head.length;
+    setText(`${head}${current.slice(caretAt)}`);
+    setCaretAt(head.length);
+    focusInput();
+  };
+
+  /** Up and Down through the earlier messages. `step` 1 is one further back. */
+  const recallBy = (step: 1 | -1) => {
+    const back = (recall?.back ?? -1) + step;
+    if (back >= history.length) return;
+    const typed = recall?.typed ?? draftOf(key).text;
+    const shown = back < 0 ? typed : (history[history.length - 1 - back] ?? "");
+    setRecall(back < 0 ? null : { back, typed });
+    // A command brought back does not open its menu: the arrows go on through the messages.
+    setSlashClosed(shown);
+    caret.current = shown.length;
+    setText(shown);
   };
 
   /**
@@ -527,7 +1013,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const pickSlash = (command: SlashCommand, complete: boolean, now = false) => {
     if (complete || needsArguments(command)) {
       setText(`/${command.name} `);
-      input.current?.focus({ preventScroll: true });
+      focusInput();
       return;
     }
     void submit(now, `/${command.name}`);
@@ -560,13 +1046,39 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     void submit(now, `/${argued.name} ${choice.value}`);
   };
 
+  /** Stop: the turn ends, and what is queued waits for the person to say so. */
   const stopTurn = () => {
     if (!session) return;
+    if (draftOf(key).queue.length > 0) setHeld(true);
     interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
+    focusInput();
   };
 
+  useCommands([
+    {
+      id: "agents.cycleMode",
+      title: "Change agent mode",
+      group: "Agents",
+      shortcut: MODE_SHORTCUT,
+      keywords: ["auto", "ask", "plan", "accept edits", "permission", "approve"],
+      enabled: focused && visible && hasModes,
+      run: cycleMode,
+    },
+    {
+      id: "agents.stop",
+      title: "Stop agent",
+      group: "Agents",
+      keywords: ["interrupt", "cancel", "escape", "halt"],
+      enabled: focused && visible && turn,
+      run: stopTurn,
+    },
+  ]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (chosen && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+    // A key that belongs to the input method (picking a word while typing
+    // Japanese or Chinese). Safari reports it as not composing, with key code 229.
+    const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+    if (chosen && !composing) {
       const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
       if (step !== 0) {
         event.preventDefault();
@@ -581,11 +1093,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       }
       if ((event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
         event.preventDefault();
+        // Only "/" is typed: Enter does not throw the chat away on the first row's say-so.
+        if (event.key === "Enter" && slash === "" && chosen.discards) return;
         pickSlash(chosen, event.key === "Tab", event.ctrlKey || event.metaKey);
         return;
       }
     }
-    if (choosing && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+    if (choosing && !composing) {
       const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
       if (step !== 0) {
         event.preventDefault();
@@ -606,15 +1120,52 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         return;
       }
     }
+    if (mentioned !== undefined && !composing) {
+      const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (step !== 0) {
+        event.preventDefault();
+        const index = (mentionIndex + step + found.length) % found.length;
+        setMentionAt({ query: mentionText, index });
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashClosed(text);
+        return;
+      }
+      if ((event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
+        event.preventDefault();
+        pickMention(mentioned);
+        return;
+      }
+    }
+    // Up at the very start of the text goes back through earlier messages;
+    // once there, Up and Down move through them until another key is pressed.
+    const plain = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && plain && !composing) {
+      const field = event.currentTarget;
+      const atStart = field.selectionStart === 0 && field.selectionEnd === 0;
+      if (recall !== null || (event.key === "ArrowUp" && atStart && history.length > 0)) {
+        event.preventDefault();
+        recallBy(event.key === "ArrowUp" ? 1 : -1);
+        return;
+      }
+    } else if (recall !== null && !["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+      // Any other key: the message brought back is now the one being written.
+      setRecall(null);
+    }
+    // Escape stops the turn. The model menu, when open, takes it for itself.
+    if (event.key === "Escape" && turn && !menuOpen && !composing) {
+      event.preventDefault();
+      stopTurn();
+      return;
+    }
     if (event.key === "Tab" && event.shiftKey && hasModes) {
       event.preventDefault();
       cycleMode();
       return;
     }
-    if (event.key !== "Enter" || event.shiftKey) return;
-    // The Return that picks a word while typing Japanese or Chinese. Safari
-    // reports it as not composing, with key code 229.
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key !== "Enter" || event.shiftKey || composing) return;
     event.preventDefault();
     // Control+Enter (Command+Enter too) does not wait for the agent to finish.
     void submit(event.ctrlKey || event.metaKey);
@@ -624,28 +1175,37 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * A file dropped or pasted into the message goes in as its path, which is
    * how the agent is given a file: it reads the path with its own tools. The
    * daemon keeps the file first, so the path is one the agent can read.
+   * Enter waits for it (`adding`).
    */
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
     const node = input.current;
     const at = node ? { start: node.selectionStart, end: node.selectionEnd } : null;
     setError(null);
+    setAdding((count) => count + 1);
     keepFiles(files)
       .then((kept) => {
         // In quotes when it has a space, so the agent reads it as one path.
         const paths = kept
           .map((file) => (/\s/.test(file.path) ? `"${file.path}"` : file.path))
           .join(" ");
-        setText((current) => {
-          const start = Math.min(at?.start ?? current.length, current.length);
-          const end = Math.min(at?.end ?? current.length, current.length);
-          const before = current.slice(0, start);
-          const lead = before && !/\s$/.test(before) ? " " : "";
-          return `${before}${lead}${paths} ${current.slice(end)}`;
-        });
-        input.current?.focus({ preventScroll: true });
+        const current = draftOf(key).text;
+        const start = Math.min(at?.start ?? current.length, current.length);
+        const end = Math.min(at?.end ?? current.length, current.length);
+        const before = current.slice(0, start);
+        const lead = before && !/\s$/.test(before) ? " " : "";
+        const head = `${before}${lead}${paths} `;
+        // Typing goes on right after the path.
+        caret.current = head.length;
+        setText(`${head}${current.slice(end)}`);
+        focusInput();
       })
-      .catch((cause: unknown) => setError(dropFailure(cause)));
+      .catch((cause: unknown) => {
+        // The message would go without its file: it waits for another Enter.
+        setSendAfterAdding(null);
+        setError(dropFailure(cause));
+      })
+      .finally(() => setAdding((count) => Math.max(0, count - 1)));
   };
 
   const onDragOver = (event: DragEvent) => {
@@ -658,7 +1218,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (!hasFiles(event.dataTransfer)) return;
     event.preventDefault();
     setDropping(false);
-    addFiles(filesOf(event.dataTransfer));
+    const files = filesOf(event.dataTransfer);
+    addFiles(files);
+    // A folder has no bytes to keep, so it has no path to give the agent.
+    if (files.length < (event.dataTransfer.files?.length ?? 0)) {
+      setError("A folder cannot be added to a message. Drop its files instead.");
+    }
   };
 
   // Text pastes as text, also when a file comes with it (a table copied from
@@ -671,31 +1236,35 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const answer = useCallback(
-    (item: PermissionItem, decision: PermissionDecision) => {
+    (item: PermissionItem, decision: PermissionDecision, reason?: string) => {
       if (!session) return;
       setError(null);
-      answerPermission(session.id, item.request_id, decision).catch((cause: unknown) => {
+      answerPermission(session.id, item.request_id, decision, reason).catch((cause: unknown) => {
         // Answered in another window, or withdrawn: the transcript already says so.
         if (cause instanceof DaemonError && cause.code === "not_found") return;
         setError(message(cause));
       });
+      // The button pressed goes away with the request: typing goes on in the text bar.
+      focusInput();
     },
-    [session],
+    [session, focusInput],
   );
 
   const pickModel = (next: ProviderModels, model: AgentModel | null) => {
     const id = model?.id ?? null;
     pick(tab.id, next.provider, id);
-    if (next.provider !== providerId) {
-      if (!session || !worktree) return;
-      // A chat keeps its harness: another one means a new, empty chat.
-      setFresh(tab.id, worktree, true);
-      updateTab(tab.id, { ref: undefined });
+    if (next.provider !== providerId || terminal) {
+      // A chat keeps its harness, and a terminal agent is what it is: another
+      // pick means a new, empty tab. What is queued was written for the chat
+      // it leaves: it waits to be sent on.
+      if (draftOf(key).queue.length > 0) setHeld(true);
+      leaveChat();
       return;
     }
-    // Another model of the same harness. A chat that has ended, or none: the
-    // next one starts with it. A chat that runs changes its model in place.
-    if (!session || !alive) return;
+    // Another model of the same harness. A chat that has ended for good, or
+    // none: the next one starts with it. A chat that runs, or can be started
+    // again, changes its model in place.
+    if (!session || !live) return;
     setError(null);
     setChatModel(session.id, id)
       .then(noteChat)
@@ -704,9 +1273,6 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         setError(message(cause));
       });
   };
-
-  // The menu's item had the focus and goes away with it: typing goes on in the text bar.
-  const focusInput = () => input.current?.focus({ preventScroll: true });
 
   const current = { provider: providerId, model: modelId };
 
@@ -721,10 +1287,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       data-visible={visible}
       data-mode={chatMode ? "chat" : "terminal"}
     >
-      <div className="ag-body">
+      <div className="ag-body" data-sub={sub ? "true" : undefined}>
         {chatMode ? (
+          // Stays under a sub-agent's view, so the reader comes back to the same place.
           <Transcript
-            key={layer.count}
+            key={`${layer.count}:${shown.count}`}
             paneId={paneId}
             items={items}
             loaded={transcript !== null}
@@ -733,40 +1300,138 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             thinking={thinking}
             error={error}
             harness={name}
-            visible={visible}
+            visible={visible && !sub}
             sent={sent}
             entering={layer.count > 0}
             root={session?.worktree ?? worktree}
             onAnswer={answer}
+            onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
           />
         ) : provider ? (
           <TerminalAgent
             provider={provider}
             model={modelId}
             worktree={worktree}
+            session={terminal}
+            onStarted={(started) => {
+              // The list asked for after the start may have lost to a newer request.
+              useAgentData.getState().noteSession(started);
+              if (worktree) setFresh(tab.id, worktree, false);
+              updateTab(tab.id, { ref: started.id });
+            }}
             visible={visible}
             focused={focused}
           />
         ) : null}
+        {chatMode && sub && session ? (
+          <Transcript
+            key={`${layer.count}:${sub.agent.id}`}
+            paneId={paneId}
+            label={`${sub.agent.name} sub-agent`}
+            head={
+              <div className="ag-subhead" data-status={sub.agent.status}>
+                <button
+                  type="button"
+                  className="ag-back"
+                  aria-label={`Back to ${name}`}
+                  onClick={() => closeSubagent(session.id)}
+                >
+                  <ChevronLeft size={14} aria-hidden="true" />
+                  <span>{name}</span>
+                </button>
+                <span className="ag-subhead-dot" aria-hidden="true" />
+                <span className="ag-subhead-name">{sub.agent.name}</span>
+                {sub.agent.description ? (
+                  <span className="ag-subhead-what" title={sub.agent.description}>
+                    {sub.agent.description}
+                  </span>
+                ) : null}
+              </div>
+            }
+            items={sub.items}
+            loaded
+            pending={null}
+            thinking={sub.agent.status === "running" && !subBusy}
+            error={null}
+            harness={name}
+            visible={visible}
+            sent={0}
+            entering
+            root={session.worktree ?? worktree}
+            onAnswer={answer}
+          />
+        ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
+        {chatMode && paused ? (
+          // biome-ignore lint/a11y/useSemanticElements: a line of status with its two buttons, not a form
+          <div className="ag-queue-paused" role="group" aria-label="Queue paused">
+            <span className="ag-queue-paused-what" role="status">
+              Queue paused
+            </span>
+            <button
+              type="button"
+              className="ag-queue-act"
+              title="Send the first queued message; the rest follow, one per turn"
+              onClick={resumeQueue}
+            >
+              Send
+            </button>
+            <button
+              type="button"
+              className="ag-queue-act"
+              title="Remove every queued message"
+              onClick={clearQueue}
+            >
+              Clear
+            </button>
+          </div>
+        ) : null}
         {chatMode && queue.length > 0 ? (
           <ul className="ag-queue" aria-label="Queued messages">
             {queue.map((entry) => (
               <li key={entry.id} className="ag-queued">
                 <span className="ag-queued-tag">Queued</span>
-                <span className="ag-queued-text">{entry.text}</span>
+                <button
+                  type="button"
+                  className="ag-queued-text"
+                  aria-label={`Edit queued message: ${entry.text}`}
+                  title="Put it back in the text bar to change it"
+                  onClick={() => editQueued(entry)}
+                >
+                  {entry.text}
+                </button>
+                <button
+                  type="button"
+                  className="ag-queued-x"
+                  aria-label={`Send queued message now: ${entry.text}`}
+                  title={turn ? "Stop the agent and send this now" : "Send this now"}
+                  onClick={() => sendQueuedNow(entry)}
+                >
+                  <Play size={11} aria-hidden="true" />
+                </button>
                 <button
                   type="button"
                   className="ag-queued-x"
                   aria-label={`Remove queued message: ${entry.text}`}
-                  onClick={() => setQueue((current) => current.filter((other) => other !== entry))}
+                  onClick={() => {
+                    editDraft(key, (draft) => ({
+                      ...draft,
+                      queue: draft.queue.filter((other) => other.id !== entry.id),
+                    }));
+                    focusInput();
+                  }}
                 >
                   <X size={12} aria-hidden="true" />
                 </button>
               </li>
             ))}
           </ul>
+        ) : null}
+        {chatMode && adding > 0 ? (
+          <div className="ag-adding" role="status">
+            {sendAfterAdding === null ? "Adding file…" : "Adding file, then sending…"}
+          </div>
         ) : null}
         <div className="ag-row">
           <div className="ag-selwrap">
@@ -803,7 +1468,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 data-mode={mode}
                 aria-label={`Mode: ${chatModeName(mode)}`}
                 title={`${chatModeDoes(mode)}. ${formatShortcut(MODE_SHORTCUT)} or ${formatShortcut("Shift+Tab")} changes it.`}
-                onClick={cycleMode}
+                onClick={() => {
+                  cycleMode();
+                  focusInput();
+                }}
               >
                 <span className="ag-mode-dot" aria-hidden="true" />
                 {chatModeName(mode)}
@@ -825,6 +1493,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           // A press on the bar's padding goes to its text field.
           // biome-ignore lint/a11y/noStaticElementInteractions: a drop target around the text field, which is the control
           <div
+            ref={bar}
             className="ag-bar"
             data-dropping={dropping || undefined}
             onDragEnter={(event) => hasFiles(event.dataTransfer) && setDropping(true)}
@@ -859,31 +1528,63 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onHover={(index) => setChoiceAt({ key: choiceKey, index })}
                 onPick={(choice) => pickChoice(choice, false)}
               />
+            ) : mentioned !== undefined ? (
+              <MentionMenu
+                id={slashId}
+                files={found}
+                active={mentionIndex}
+                onHover={(index) => setMentionAt({ query: mentionText, index })}
+                onPick={pickMention}
+              />
+            ) : hinted?.argument_hint ? (
+              <div className="ws-menu ag-slash ag-slash-usage" role="note">
+                <span className="ag-slash-name">
+                  /{hinted.name}
+                  <span className="ag-slash-hint"> {hinted.argument_hint}</span>
+                </span>
+                <span className="ag-slash-what">{hinted.description}</span>
+              </div>
             ) : null}
             <textarea
               ref={input}
               className="ag-input"
               rows={1}
               value={text}
-              placeholder={turn ? "Queue a message" : "Ask anything"}
+              placeholder={
+                worktree === null
+                  ? "Open a repository to start"
+                  : turn
+                    ? "Queue a message"
+                    : "Ask anything"
+              }
               title={
                 turn
-                  ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now.`
+                  ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
                   : undefined
               }
               aria-label="Message"
               aria-autocomplete="list"
-              aria-controls={chosen || choosing ? slashId : undefined}
+              aria-controls={chosen || choosing || mentioned !== undefined ? slashId : undefined}
               aria-activedescendant={
                 chosen
                   ? slashOptionId(slashId, slashIndex)
-                  : choosing && choiceIndex >= 0
-                    ? slashOptionId(slashId, choiceIndex)
-                    : undefined
+                  : choosing
+                    ? choiceIndex >= 0
+                      ? slashOptionId(slashId, choiceIndex)
+                      : undefined
+                    : mentioned !== undefined
+                      ? slashOptionId(slashId, mentionIndex)
+                      : undefined
               }
               autoComplete="off"
               spellCheck={false}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setText(event.target.value);
+                setCaretAt(event.target.selectionStart);
+                setRecall(null);
+              }}
+              onSelect={(event) => setCaretAt(event.currentTarget.selectionStart)}
+              onPointerDown={() => setRecall(null)}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
               onFocus={() => setFocus(true)}
@@ -895,6 +1596,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 className="ag-send"
                 data-working="true"
                 aria-label="Stop"
+                title="Stop the agent (Escape)"
                 onClick={stopTurn}
               >
                 <ArrowUp size={14} aria-hidden="true" />

@@ -3,6 +3,7 @@
  * docs/features/statusline.md.
  */
 import { useEffect, useRef, useState } from "react";
+import { samePath } from "../../app/workspace/store";
 import { subscribe } from "../../lib/events";
 import {
   fetchStatusLine,
@@ -134,7 +135,9 @@ export function useStatusLine(worktree: string, context: StatusLineContext): Pil
       if (event.topic !== "agents") return;
       if (event.kind !== "started" && event.kind !== "finished") return;
       const payload = event.payload as { worktree?: unknown } | null;
-      if (payload?.worktree === worktree) request(true);
+      if (typeof payload?.worktree === "string" && samePath(payload.worktree, worktree)) {
+        request(true);
+      }
     });
 
     return () => {

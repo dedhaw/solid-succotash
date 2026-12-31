@@ -184,3 +184,70 @@ async fn events_websocket_streams_bus_events() {
     publisher.abort();
     server.abort();
 }
+
+async fn next_frame<S>(socket: &mut S) -> Event
+where
+    S: futures_util::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .expect("an event within 10s")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+
+/// The bus keeps a limited number of events for a client that is slow to
+/// read. What it missed is not sent later; it is told that there was a gap.
+#[tokio::test]
+async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
+    let (core, _tmp) = core();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(workspace_daemon::serve(
+        core.clone(),
+        listener,
+        Some("secret".into()),
+    ));
+    let url = format!("ws://{addr}/api/events?token=secret");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    // Wait until the daemon forwards to this client.
+    let publisher = tokio::spawn({
+        let core = core.clone();
+        async move {
+            loop {
+                core.ctx.events.publish("test", "ready", ());
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    });
+    next_frame(&mut socket).await;
+    publisher.abort();
+    let _ = publisher.await;
+
+    // Far more at once than the bus keeps: the forwarder cannot keep up.
+    for number in 0..5000 {
+        core.ctx
+            .events
+            .publish("test", "burst", serde_json::json!({ "n": number }));
+    }
+
+    let lagged = loop {
+        let event = next_frame(&mut socket).await;
+        if event.topic == "connection" {
+            break event;
+        }
+        assert_ne!(event.kind, "burst", "nothing was missed");
+    };
+    assert_eq!(lagged.kind, "lagged");
+    let missed = lagged.payload["missed"].as_u64().unwrap();
+    assert!(missed > 0 && missed <= 5000, "{missed}");
+    // What the bus still had follows.
+    assert_eq!(next_frame(&mut socket).await.kind, "burst");
+    server.abort();
+}
