@@ -14,19 +14,28 @@ import { Transcript } from "./Transcript";
 
 /** At most one request in this time, however often the agent's entry changes. */
 const EVERY_MS = 1500;
+/** Nothing new comes after an agent's end: how long to wait before the one more request then. */
+const ONCE_MORE_MS = 3000;
 
 interface Told {
   transcript: WorkflowTranscript | null;
   error: string | null;
 }
 
-/** The transcript, asked for again whenever something is new about the agent. */
+/**
+ * The transcript, asked for again whenever something is new about the agent.
+ * After its end nothing is, so when the answer then failed, or may have come
+ * before the last lines were written, it is asked for once more.
+ */
 export function useWorkflowAgent(chatId: string, itemId: string, agent: WorkflowAgent): Told {
   const [told, setTold] = useState<Told>({ transcript: null, error: null });
   const { index, id, status, tool, activity, tool_uses, tokens } = agent;
   const stamp = [id, status, tool, activity, tool_uses, tokens].join("\n");
   const asked = useRef({ at: 0, count: 0, shown: 0 });
   const mounted = useRef(true);
+  const over = status !== "running" && status !== "waiting";
+  /** The agent was seen at work here, so its last lines may be on their way. */
+  const seen = useRef(!over);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -36,29 +45,43 @@ export function useWorkflowAgent(chatId: string, itemId: string, agent: Workflow
   // biome-ignore lint/correctness/useExhaustiveDependencies: `stamp` says that something is new
   useEffect(() => {
     const now = asked.current;
-    const timer = setTimeout(
-      () => {
+    if (!over) seen.current = true;
+    let again = over;
+    let timer: ReturnType<typeof setTimeout>;
+    let gone = false;
+    const ask = (wait: number) => {
+      timer = setTimeout(() => {
         now.at = Date.now();
         now.count += 1;
         const mine = now.count;
         // An answer that comes after a newer one is old news.
-        const show = (next: (was: Told) => Told) => {
+        const show = (next: (was: Told) => Told, incomplete: boolean) => {
           if (!mounted.current || mine < now.shown) return;
           now.shown = mine;
           setTold(next);
+          if (gone || !again || !incomplete) return;
+          again = false;
+          ask(ONCE_MORE_MS);
         };
         fetchWorkflowAgent(chatId, itemId, index).then(
-          (transcript) => show(() => ({ transcript, error: null })),
+          (transcript) =>
+            show(
+              () => ({ transcript, error: null }),
+              seen.current || transcript.missing === "no_file",
+            ),
           (error: unknown) =>
-            show((was) => ({
-              ...was,
-              error: error instanceof Error ? error.message : String(error),
-            })),
+            show(
+              (was) => ({ ...was, error: error instanceof Error ? error.message : String(error) }),
+              true,
+            ),
         );
-      },
-      Math.max(0, now.at + EVERY_MS - Date.now()),
-    );
-    return () => clearTimeout(timer);
+      }, wait);
+    };
+    ask(Math.max(0, now.at + EVERY_MS - Date.now()));
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
   }, [chatId, itemId, index, stamp]);
   return told;
 }

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2727,6 +2728,41 @@ describe("the text bar and its queue", () => {
     await show();
     await screen.findByText("Fix the redirect.");
   };
+
+  it("has the agents' panel and the paused queue where a short window limits them", async () => {
+    const user = userEvent.setup();
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === "/api/agents/chats/c1/messages") throw new DaemonError(400, "invalid", "No");
+      return route(path, options);
+    });
+    await ready();
+    await user.type(box(), "First{Enter}");
+    emit("item", {
+      session_id: "c1",
+      seq: 6,
+      item: {
+        id: "wf",
+        at_ms: 5,
+        type: "workflow",
+        name: "audit",
+        description: null,
+        status: "done",
+        phases: [],
+        agents: [{ index: 1, label: "read:a", status: "done" }],
+      },
+    });
+    ends(7);
+    await vi.waitFor(() => expect(paused()).not.toBeNull());
+
+    const foot = document.querySelector(".ag-foot");
+    expect(screen.getByRole("region", { name: "Agents at work" }).parentElement).toBe(foot);
+    expect(paused()?.parentElement).toBe(foot);
+    // jsdom has no layout: these are the rules that leave the chat its room (#407).
+    const css = readFileSync("src/features/agents/agent.css", "utf8");
+    const short = css.split("@media (max-height: 500px) {")[1];
+    expect(short).toMatch(/\.ag-foot > \.sw \{\s+max-height: 28vh;\s+overflow: hidden auto;/);
+    expect(short).toMatch(/\.ag-foot:has\(> \[role="group"\]\) > \.sw \{\s+max-height: max\(/);
+  });
 
   it("keeps a queued message that cannot be sent: first in the queue again, which waits", async () => {
     const user = userEvent.setup();
