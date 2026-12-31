@@ -76,6 +76,31 @@ pub struct AgentModel {
     /// when the CLI does not say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_only: bool,
+    /// False when the model menu leaves it out: it is not one of the first
+    /// three of its provider, or the person took it out, and it was not added
+    /// (`PUT /api/agents/models/shown`). Absent when true, and from a daemon
+    /// older than this field, which shows every model.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub shown: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// Body of `PUT /api/agents/models/shown`: whether the model menu shows one
+/// model of a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowModel {
+    /// Provider id.
+    pub provider: String,
+    /// The model's id, as `GET /api/agents/models` lists it.
+    pub model: String,
+    pub shown: bool,
 }
 
 /// One entry of `GET /api/agents/models`: a provider that is installed and
@@ -1570,6 +1595,7 @@ mod tests {
                     description: Some("Most efficient for simpler tasks".into()),
                     effort_levels: vec!["low".into(), "high".into()],
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "ollama/qwen".into(),
@@ -1577,6 +1603,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: false,
+                    shown: true,
                 },
             ],
             default_effort_levels: Vec::new(),

@@ -7,7 +7,7 @@ use axum::{
         Path, Query, State,
     },
     http::StatusCode,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use workspace_protocol::agents::{
@@ -15,7 +15,7 @@ use workspace_protocol::agents::{
     ChatCommandsQuery, ChatItem, ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript,
     ForkChat, LoginStarted, OpenChats, PermissionDetail, Provider, ProviderModels, RefreshMcp,
     RenameChat, RunShell, SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel,
-    SetContinueAtReset, SpawnedWorktree, StartChat, StartSession,
+    SetContinueAtReset, ShowModel, SpawnedWorktree, StartChat, StartSession,
 };
 
 use workspace_core::agents::now_ms;
@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/providers", get(providers))
         .route("/models", get(models))
+        .route("/models/shown", put(show_model))
         .route("/providers/{id}/login", post(login))
         .route("/providers/{id}/logout", post(logout))
         .route("/sessions", get(sessions).post(start))
@@ -91,6 +92,16 @@ async fn models(
 ) -> ApiResult<Json<Vec<ProviderModels>>> {
     let Query(query) = query.map_err(|rejection| ApiFailure::invalid(rejection.body_text()))?;
     Ok(Json(core.agents.models(query.refresh).await))
+}
+
+async fn show_model(
+    State(core): State<AppState>,
+    body: Result<Json<ShowModel>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let request = json(body)?;
+    core.agents
+        .show_model(&request.provider, &request.model, request.shown)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn login(

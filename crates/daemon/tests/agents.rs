@@ -791,6 +791,78 @@ async fn slash_commands_are_listed_once_a_chat_has_started() {
 }
 
 #[tokio::test]
+async fn the_model_menu_shows_what_was_chosen_for_it() {
+    let h = Harness::new();
+    let shown = |models: &Value| -> Vec<(String, bool)> {
+        models[0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| {
+                let id = model["id"].as_str().unwrap().to_string();
+                (id, model["shown"].as_bool().unwrap_or(true))
+            })
+            .collect()
+    };
+    let choose =
+        |model: &str, shown: bool| json!({ "provider": "claude", "model": model, "shown": shown });
+
+    let (status, body) = h
+        .send(
+            "PUT",
+            "/api/agents/models/shown",
+            Some(choose("sonnet", false)),
+        )
+        .await;
+    assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+    let (_, models) = h.send("GET", "/api/agents/models", None).await;
+    assert_eq!(
+        shown(&models),
+        [
+            ("opus".into(), true),
+            ("sonnet".into(), false),
+            ("small".into(), true)
+        ]
+    );
+    // Only a model that is left out says so.
+    assert_eq!(models[0]["models"][1]["shown"], false);
+    assert!(models[0]["models"][0].get("shown").is_none());
+
+    let (status, _) = h
+        .send(
+            "PUT",
+            "/api/agents/models/shown",
+            Some(choose("sonnet", true)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, models) = h.send("GET", "/api/agents/models", None).await;
+    assert!(shown(&models).iter().all(|(_, shown)| *shown));
+
+    for (body, status, code) in [
+        (
+            json!({ "provider": "nope", "model": "x", "shown": true }),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+        (choose("--flag", true), StatusCode::BAD_REQUEST, "invalid"),
+        (
+            choose("two words", true),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (
+            json!({ "provider": "claude", "model": "x" }),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+    ] {
+        let (answered, error) = h.send("PUT", "/api/agents/models/shown", Some(body)).await;
+        assert_eq!((answered, error["code"].as_str()), (status, Some(code)));
+    }
+}
+
+#[tokio::test]
 async fn a_chat_can_be_interrupted_stopped_and_removed() {
     let h = Harness::with_scripted_chat();
     let (_, session) = h

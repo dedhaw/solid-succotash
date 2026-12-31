@@ -156,6 +156,7 @@ fn add(models: &mut Vec<AgentModel>, id: &str, name: Option<&str>, description: 
         description: description.and_then(|text| bounded(text, MAX_DESCRIPTION_CHARS)),
         effort_levels: Vec::new(),
         text_only: false,
+        shown: true,
     });
 }
 
@@ -479,6 +480,7 @@ mod tests {
                     description: Some("For complex work and everyday tasks".into()),
                     effort_levels: vec!["low".into(), "medium".into(), "max".into()],
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "sonnet".into(),
@@ -487,6 +489,7 @@ mod tests {
                     // Only what can be the name of a level, once.
                     effort_levels: vec!["low".into(), "high".into()],
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "claude-haiku-4-5-20251001".into(),
@@ -494,6 +497,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: false,
+                    shown: true,
                 },
             ]
         );
@@ -604,6 +608,7 @@ mod tests {
                     description: Some("Fast and affordable model for easier tasks.".into()),
                     effort_levels: vec!["low".into(), "xhigh".into()],
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "gpt-plain".into(),
@@ -611,6 +616,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "gpt-sees".into(),
@@ -618,6 +624,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "gpt-reads".into(),
@@ -625,6 +632,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: true,
+                    shown: true,
                 },
             ]
         );
@@ -648,6 +656,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: false,
+                    shown: true,
                 },
                 AgentModel {
                     id: "gemini-4-neon-low".into(),
@@ -655,6 +664,7 @@ mod tests {
                     description: None,
                     effort_levels: Vec::new(),
                     text_only: false,
+                    shown: true,
                 },
             ]
         );
