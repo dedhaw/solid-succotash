@@ -1,20 +1,24 @@
 /**
  * Tool activity in a chat's transcript. A call is one quiet row: a dot, a
- * verb and what it is about. A command says what it is for, and shows its
- * shell line on demand. Calls that are over fold into one summary row
+ * verb and what it is about. A row opens to what happened: a command's shell
+ * line and what it printed, an edit's diff, a search's hits, a sub-agent's
+ * task and report. Calls that are over fold into one summary row
  * ("Ran 3 commands, read 2 files") that opens to the rows. What folds is
  * decided in `./tools`.
  *
  *     {runRows({ units: block.units, active: block.active, isFresh, permission, onAgent })}
  *
- * With `onAgent` a sub-agent's row is a button that shows the sub-agent.
+ * With `onAgent` a sub-agent's row is a button that shows the sub-agent; the
+ * arrow after it opens its detail in place.
  */
-import { memo, type ReactNode, useRef, useState } from "react";
+import { type CSSProperties, memo, type ReactNode, useMemo, useRef, useState } from "react";
 import { CopyButton } from "./Copy";
 import type { PermissionItem, SubagentItem, ToolItem, ToolKind, ToolStatus } from "./chat";
+import { DiffView } from "./Diff";
 import { openInEditor } from "./files";
 import { locateFile } from "./html";
-import { fold, summarize, toolLabel, type Unit } from "./tools";
+import { Markdown } from "./Markdown";
+import { agentStats, fold, stripAnsi, stripCd, summarize, toolLabel, type Unit } from "./tools";
 
 const VERBS: Record<ToolKind, [running: string, done: string]> = {
   read: ["Reading", "Read"],
@@ -27,10 +31,11 @@ const VERBS: Record<ToolKind, [running: string, done: string]> = {
 };
 
 /** "Read lib/auth.ts", "Running npm test": the verb says what the call does and how far it is. */
-export function toolVerb(kind: ToolKind, status: ToolStatus): string {
+export function toolVerb(kind: ToolKind, status: ToolStatus, background = false): string {
   if (status === "denied") return "Denied";
   // Cut short by the user or a restart: no failure, so the dot stays plain.
   if (status === "stopped") return "Stopped";
+  if (background && status === "running") return "Running in the background:";
   const [running, done] = VERBS[kind] ?? VERBS.other;
   // A failed call keeps its verb; its dot says how it went.
   return status === "running" ? running : done;
@@ -64,11 +69,40 @@ export function rowClass(base: string, fresh: boolean, more?: string | false): s
 
 interface RowProps {
   fresh: boolean;
-  /** Drawn under a sub-agent's row, or inside its fold. */
-  sub?: boolean;
+  /** How many sub-agents it is drawn under: 1 for a sub-agent's own call. */
+  depth: number;
   /** The folder the agent works in: where the file a row names is. */
   root?: string | null;
 }
+
+/** For agent.css, which moves a row to the right by it. */
+const at = (depth: number) => ({ "--ag-depth": depth }) as CSSProperties;
+
+/** The arrow of a row that opens: right when shut, down when open. */
+function Chevron() {
+  return <span className="ag-chev" aria-hidden="true" />;
+}
+
+/** What a call printed or answered, as plain text, with Copy. `peek`: a few lines of it. */
+const Output = memo(function Output({
+  text,
+  depth,
+  peek,
+}: {
+  text: string;
+  depth: number;
+  peek: boolean;
+}) {
+  const plain = useMemo(() => stripAnsi(text), [text]);
+  return (
+    <div className="ag-msg ag-cmd ag-out" style={at(depth)}>
+      <pre className={peek ? "ag-cmd-text ag-out-text ag-peek" : "ag-cmd-text ag-out-text"}>
+        {plain}
+      </pre>
+      <CopyButton text={plain} what="output" className="ag-cmd-copy" />
+    </div>
+  );
+});
 
 /** Kinds of call whose target is a file. */
 const FILE_KINDS = new Set<ToolKind>(["read", "edit", "write"]);
@@ -76,30 +110,59 @@ const FILE_KINDS = new Set<ToolKind>(["read", "edit", "write"]);
 const ToolRow = memo(function ToolRow({
   item,
   fresh,
-  sub = false,
+  depth,
   root = null,
-}: RowProps & { item: ToolItem }) {
-  const [open, setOpen] = useState(false);
-  const live = item.status === "running";
+  reveal,
+}: RowProps & {
+  item: ToolItem;
+  /** Should the call have failed, its row opens by itself, once. */
+  reveal: boolean;
+}) {
+  /** `peek`: opened by itself, so only a few lines of why the call failed. */
+  const [open, setOpen] = useState<false | "peek" | "all">(false);
+  const [revealed, setRevealed] = useState(false);
+  const running = item.status === "running";
+  // Left in the background it is no sign that the agent works.
+  const behind = running && item.background === true;
   const counted = item.added !== null || item.removed !== null;
   const label = toolLabel(item);
   // The agent's own words need no verb, unless the call did not run.
-  const verb = !label.described || item.status === "denied";
+  const verb = !label.described || item.status === "denied" || behind;
   // "Read lib/auth.ts": the file opens from its row.
   const file =
     FILE_KINDS.has(item.kind) && item.target !== null ? locateFile(item.target, root) : null;
+
+  const output = item.output?.trim() ? item.output : null;
+  const diff = item.diff?.length ? item.diff : null;
+  const opens = output !== null || diff !== null || label.command !== null;
+  if (reveal && !revealed && item.status === "failed" && output !== null) {
+    setRevealed(true);
+    if (!open) setOpen("peek");
+  }
+  const toggle = () => setOpen((was) => (was ? false : "all"));
+  const command =
+    item.kind === "command" && item.target !== null
+      ? (label.command ?? stripCd(item.target))
+      : null;
+  // "lines 10-59", "in src, *.ts". A tool without a target has it in its text.
+  const more = item.target !== null ? item.summary?.trim() : null;
+  // How a command left in the background ended.
+  const closing = item.background && !running ? output : null;
   return (
     <>
       <div
         className={rowClass(
           "ag-tool",
           fresh,
-          [live && "ag-live", (sub || item.subagent) && "ag-sub"].filter(Boolean).join(" "),
+          [running && (behind ? "ag-behind" : "ag-live"), depth > 0 && "ag-sub"]
+            .filter(Boolean)
+            .join(" "),
         )}
+        style={at(depth)}
         data-status={item.status}
       >
         <span className="ag-dot" />
-        {verb ? <Verb text={toolVerb(item.kind, item.status)} /> : null}
+        {verb ? <Verb text={toolVerb(item.kind, item.status, item.background)} /> : null}
         {file ? (
           <button
             type="button"
@@ -109,22 +172,25 @@ const ToolRow = memo(function ToolRow({
           >
             {label.text}
           </button>
-        ) : label.command === null ? (
+        ) : opens ? (
+          // The row says what the call is for; what happened opens under it.
+          <button
+            type="button"
+            className="ag-more ag-opens"
+            title={label.title}
+            aria-expanded={open !== false}
+            onClick={toggle}
+          >
+            <span className="ag-what">{label.text}</span>
+            <Chevron />
+          </button>
+        ) : (
           <span className="ag-what" title={label.title}>
             {label.text}
           </span>
-        ) : (
-          // The row says what the command is for; the command opens under it.
-          <button
-            type="button"
-            className="ag-what ag-more"
-            title={label.title}
-            aria-expanded={open}
-            onClick={() => setOpen((was) => !was)}
-          >
-            {label.text}
-          </button>
         )}
+        {more ? <span className="ag-note">{more}</span> : null}
+        {closing ? <span className="ag-note">{stripAnsi(closing).trim()}</span> : null}
         {verb ? null : <Ellipsis />}
         {counted ? (
           <span className="ag-counts">
@@ -132,12 +198,32 @@ const ToolRow = memo(function ToolRow({
             <span className="ag-del">−{item.removed ?? 0}</span>
           </span>
         ) : null}
+        {file && opens ? (
+          // The path opens the file, so what happened has a button of its own.
+          <button
+            type="button"
+            className="ag-toggle"
+            aria-label={`${diff ? "Changes to" : "Output for"} ${label.text}`}
+            aria-expanded={open !== false}
+            onClick={toggle}
+          >
+            <Chevron />
+          </button>
+        ) : null}
       </div>
-      {open && label.command !== null ? (
-        <div className={sub || item.subagent ? "ag-msg ag-cmd ag-sub" : "ag-msg ag-cmd"}>
-          <pre className="ag-cmd-text">{label.command}</pre>
-          <CopyButton text={label.command} what="command" className="ag-cmd-copy" />
+      {open === "all" && command !== null ? (
+        <div className="ag-msg ag-cmd" style={at(depth)}>
+          <pre className="ag-cmd-text">{command}</pre>
+          <CopyButton text={command} what="command" className="ag-cmd-copy" />
         </div>
+      ) : null}
+      {open === "all" && diff ? (
+        <div className="ag-msg ag-change" style={at(depth)}>
+          <DiffView hunks={diff} truncated={item.diff_truncated} />
+        </div>
+      ) : null}
+      {open && output !== null ? (
+        <Output text={output} depth={depth} peek={open === "peek"} />
       ) : null}
     </>
   );
@@ -146,10 +232,18 @@ const ToolRow = memo(function ToolRow({
 const SubagentRow = memo(function SubagentRow({
   item,
   fresh,
-  sub = false,
+  depth,
+  root = null,
   onAgent,
 }: RowProps & { item: SubagentItem; onAgent?: (id: string) => void }) {
-  const live = item.status === "running";
+  const [open, setOpen] = useState(false);
+  const running = item.status === "running";
+  const live = running && !item.background;
+  const prompt = item.prompt?.trim();
+  const activity = running ? item.activity?.trim() : undefined;
+  const stats = running ? null : agentStats(item);
+  const report = item.result?.trim();
+  const opens = Boolean(prompt || activity || stats || report);
   const said = (
     <>
       <span className="ag-verb">
@@ -157,15 +251,19 @@ const SubagentRow = memo(function SubagentRow({
         {live ? <Ellipsis /> : null}
       </span>
       {item.description ? <span className="ag-what">{item.description}</span> : null}
+      {item.background ? <span className="ag-note">in the background</span> : null}
     </>
   );
-  return (
+  const row = (
     <div
       className={rowClass(
         "ag-tool ag-agent",
         fresh,
-        [live && "ag-live", sub && "ag-sub"].filter(Boolean).join(" "),
+        [running && (live ? "ag-live" : "ag-behind"), depth > 0 && "ag-sub"]
+          .filter(Boolean)
+          .join(" "),
       )}
+      style={at(depth)}
       data-status={item.status}
       title={item.description ?? undefined}
     >
@@ -186,7 +284,40 @@ const SubagentRow = memo(function SubagentRow({
       ) : (
         said
       )}
+      {opens ? (
+        <button
+          type="button"
+          className="ag-toggle"
+          aria-label={
+            item.description
+              ? `Details of ${item.name}: ${item.description}`
+              : `Details of ${item.name}`
+          }
+          aria-expanded={open}
+          onClick={() => setOpen((was) => !was)}
+        >
+          <Chevron />
+        </button>
+      ) : null}
     </div>
+  );
+  return (
+    <>
+      {row}
+      {open && opens ? (
+        // One box, so the Environment tray moves it as a whole.
+        <div className="ag-msg ag-detail" style={at(depth)} data-tray-whole="">
+          {prompt ? <div className="ag-detail-task">{prompt}</div> : null}
+          {activity ? <div className="ag-detail-line">{activity}</div> : null}
+          {stats ? <div className="ag-detail-line">{stats}</div> : null}
+          {report ? (
+            <div className="ag-detail-report">
+              <Markdown text={report} root={root} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 });
 
@@ -201,12 +332,15 @@ export interface RunProps {
   permission: (item: PermissionItem, fresh: boolean) => ReactNode;
   /** Shows a sub-agent. Given, a sub-agent's row is a button. */
   onAgent?: (id: string) => void;
-  /** These are a sub-agent's own calls. */
-  sub?: boolean;
+  /**
+   * How many sub-agents these are drawn under. Left out, for a transcript's
+   * own rows, a call whose sub-agent is not in the run is set in by one.
+   */
+  depth?: number | undefined;
   /** The folder the agent works in: a row that names a file opens it from there. */
   root?: string | null;
-  /** False: every unit is a row. For the inside of an open fold. */
-  cut?: boolean;
+  /** The inside of an open fold: every unit is a row, and calls that failed say why. */
+  unfolded?: boolean;
 }
 
 /**
@@ -221,11 +355,11 @@ export function runRows({
   isFresh,
   permission,
   onAgent,
-  sub = false,
+  depth,
   root = null,
-  cut = true,
+  unfolded = false,
 }: RunProps): ReactNode[] {
-  const { folded, shown } = cut ? fold(units, active) : { folded: [], shown: units };
+  const { folded, shown } = unfolded ? { folded: [], shown: units } : fold(units, active);
   const first = folded[0];
   const rows: ReactNode[] = [];
   if (first) {
@@ -235,16 +369,29 @@ export function runRows({
         units={folded}
         permission={permission}
         onAgent={onAgent}
-        sub={sub}
+        depth={depth}
         root={root}
       />,
     );
   }
+  // The newest call of the transcript. Not a sub-agent's: its agent deals with it.
+  const newest = active && depth === undefined ? shown[shown.length - 1]?.item : undefined;
   for (const { item, children } of shown) {
-    if (item.type === "permission") rows.push(permission(item, isFresh(item.id)));
-    else if (item.type === "tool") {
+    if (item.type === "permission") {
+      rows.push(permission(item, isFresh(item.id)));
+      continue;
+    }
+    const level = depth ?? (item.subagent ? 1 : 0);
+    if (item.type === "tool") {
       rows.push(
-        <ToolRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} root={root} />,
+        <ToolRow
+          key={item.id}
+          item={item}
+          fresh={isFresh(item.id)}
+          depth={level}
+          root={root}
+          reveal={unfolded || item === newest}
+        />,
       );
     } else {
       rows.push(
@@ -252,14 +399,23 @@ export function runRows({
           key={item.id}
           item={item}
           fresh={isFresh(item.id)}
-          sub={sub}
+          depth={level}
+          root={root}
           onAgent={onAgent}
         />,
       );
       // Its own calls, under it.
       const active = item.status === "running";
       rows.push(
-        ...runRows({ units: children, active, isFresh, permission, onAgent, sub: true, root }),
+        ...runRows({
+          units: children,
+          active,
+          isFresh,
+          permission,
+          onAgent,
+          depth: level + 1,
+          root,
+        }),
       );
     }
   }
@@ -281,10 +437,10 @@ function sameUnits(a: Unit[], b: Unit[]): boolean {
   );
 }
 
-type FoldProps = Pick<RunProps, "units" | "permission" | "onAgent" | "sub" | "root">;
+type FoldProps = Pick<RunProps, "units" | "permission" | "onAgent" | "depth" | "root">;
 
 /** The summary row of calls that are over. It opens to their rows. */
-const Fold = memo(function Fold({ units, permission, onAgent, sub, root }: FoldProps) {
+const Fold = memo(function Fold({ units, permission, onAgent, depth, root }: FoldProps) {
   const [open, setOpen] = useState(false);
   const summary = summarize(units);
   const bad = [
@@ -292,7 +448,7 @@ const Fold = memo(function Fold({ units, permission, onAgent, sub, root }: FoldP
     summary.denied > 0 && `${summary.denied} denied`,
   ].filter(Boolean);
   return (
-    <div className={sub ? "ag-msg ag-group ag-sub" : "ag-msg ag-group"}>
+    <div className={depth ? "ag-msg ag-group ag-sub" : "ag-msg ag-group"} style={at(depth ?? 0)}>
       <button
         type="button"
         className={open ? "ag-tool ag-fold ag-open" : "ag-tool ag-fold"}
@@ -309,11 +465,21 @@ const Fold = memo(function Fold({ units, permission, onAgent, sub, root }: FoldP
             <span className="ag-del">−{summary.removed ?? 0}</span>
           </span>
         ) : null}
-        <span className="ag-chev" aria-hidden="true" />
+        <Chevron />
       </button>
       {open ? (
         <div className="ag-group-rows">
-          {runRows({ units, active: false, isFresh: never, permission, onAgent, cut: false, root })}
+          {runRows({
+            units,
+            active: false,
+            isFresh: never,
+            permission,
+            onAgent,
+            // Inside a sub-agent's fold the fold is what is set in.
+            depth: depth === undefined ? undefined : 0,
+            root,
+            unfolded: true,
+          })}
         </div>
       ) : null}
     </div>
@@ -324,7 +490,7 @@ function sameFold(before: FoldProps, after: FoldProps): boolean {
   return (
     before.permission === after.permission &&
     before.onAgent === after.onAgent &&
-    before.sub === after.sub &&
+    before.depth === after.depth &&
     before.root === after.root &&
     sameUnits(before.units, after.units)
   );

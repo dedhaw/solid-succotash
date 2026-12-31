@@ -1532,12 +1532,35 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
     "Running npm test", "Edited lib/auth.ts +9 −4". A command with a
     `description` shows that and no verb ("Run the unit tests"). One without
-    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. In
-    both cases the row is then a button that opens the command under it,
-    with Copy beside it, and its tooltip is the stored `target`. Nothing
-    stored is changed. The path of a Read, Edited or Wrote row is a button
-    that opens the file in an editor tab (a relative path is in the chat's
-    worktree).
+    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. The
+    row's tooltip is the stored `target`. Nothing stored is changed. The path
+    of a Read, Edited or Wrote row is a button that opens the file in an
+    editor tab (a relative path is in the chat's worktree). A `summary` is a
+    quiet word after the target ("in src, *.ts"). A tool of kind `other` has
+    no target and says its name and its `summary`: "Used Skill · review"; an
+    MCP tool's name is made readable (`mcp__github__create_issue` is "github
+    · create_issue").
+  - **A row opens to what happened** (`aria-expanded`), when there is
+    something to show: a command to the command and, under it, its `output`;
+    an edit or a write to its `diff` (`DiffView` in `Diff.tsx`); anything
+    else to its `output`. The text of the row is the button; where it is a
+    path that opens the file, the arrow after it is. Command and output each
+    have Copy. Output is plain monospaced text without its terminal escape
+    codes (`stripAnsi`: the daemon keeps them) and, like a diff, scrolls in
+    its own box. Whether a row is open is kept in the row and is not saved.
+  - **A call that `failed` opens by itself**, once, to about three lines of
+    its `output` (they scroll; closing and opening the row shows all of it).
+    It does so when it is the last call of the run that ends the transcript,
+    and in a fold when the fold is opened. The few lines are a compromise
+    with "keeps its height" below: the reason is in sight, and little moves
+    when it comes and when the row folds away. A row that stays keeps them
+    open when the next call starts. A sub-agent's own failed call does not
+    open under its row: the sub-agent deals with it.
+  - **In the background**: a command with `background: true` that still runs
+    reads "Running in the background: npm run dev", with a steady dot, not
+    the pulsing one of a call the agent waits for, and it does not hide the
+    thinking dots. Once it has ended the row has its closing line (`output`)
+    after the command.
   - A run is tool calls, sub-agents and allowed requests with nothing else
     between them. In a run, everything before the first call that is still
     `running` folds into one row, "Ran 3 commands, read 2 files, edited 1
@@ -1554,20 +1577,25 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     short by Stop, an interrupt or a restart) reads "Stopped npm test" with
     a plain dot, and is not counted as failed. A request that is pending,
     denied or withdrawn is never folded: it ends the run.
-  - A sub-agent's calls are drawn under its row and fold there by the same
-    rules while it works. Once it is over it folds with the calls around it
+  - A sub-agent's calls, and the sub-agents it started (`subagent` on their
+    items), are drawn under its row, one step further in, and fold there by
+    the same rules while it works. Once it is over it folds with the calls around it
     as "ran 1 agent"; opened, its row is followed by its own folded calls.
     Calls that failed inside it count on every fold above them.
   - A sub-agent's row is a button (`onAgent`), in a fold too: it shows the
-    sub-agent. See "A sub-agent's view" below.
+    sub-agent. See "A sub-agent's view" below. The arrow after it opens the
+    sub-agent's detail in place: the task (`prompt`); while it runs, what it
+    does now (`activity`); once it is over "12 tool uses · 18.4k tokens · 1m
+    02s" and its report (`result`, as markdown). One with `background: true`
+    is marked "in the background" and has the steady dot.
 - **A sub-agent's view** (`subagent.ts`): a click on a sub-agent, on its row
   in the transcript or in Environment > Agents, shows what it is doing in the
   chat's agent tab. `showSubagent(chatId, itemId)` sets it, by chat
   (`useSubagentView`); it is not saved. The view is a second `Transcript`
   over the chat's own, made by `subagentView(items, id)`: the task (`prompt`,
-  else `description`) as a message, then the sub-agent's text, its calls and
-  the requests about them in the order they came, then "Done", or why it
-  did not finish. It follows the sub-agent live and has the thinking dots
+  else `description`) as a message, then the sub-agent's text, its calls, the
+  sub-agents it started with their calls, and the requests about them in the
+  order they came, then "Done", or why it did not finish. It follows the sub-agent live and has the thinking dots
   while the sub-agent runs and no call of its is running. A bar that stays at
   its top (`.ag-subhead`) has the way back ("‹ Claude Code") and the
   sub-agent's status dot, type and description. The chat's transcript stays

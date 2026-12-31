@@ -589,9 +589,10 @@
   white-space: nowrap;
 }
 
-/* A sub-agent's own calls sit under its row. */
+/* A sub-agent's own calls sit under its row. --ag-depth: how many
+   sub-agents a row is under (ToolRows.tsx sets it on every row). */
 .ag-tool.ag-sub {
-  padding-left: 15px;
+  padding-left: calc(15px * var(--ag-depth, 1));
 }
 
 .ag-dot {
@@ -606,6 +607,11 @@
 .ag-tool.ag-live .ag-dot {
   background: var(--pop);
   animation: ws-pulse 1.2s ease-in-out infinite;
+}
+
+/* Left running in the background: a steady dot, as the agent is not at it. */
+.ag-tool.ag-behind .ag-dot {
+  background: var(--pop);
 }
 
 .ag-tool[data-status="failed"] .ag-dot,
@@ -628,6 +634,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-soft);
+}
+
+/* A word more after what a row says: where a search looks, how a command ended. */
+.ag-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ag-ell {
@@ -684,7 +698,7 @@
 }
 
 .ag-group.ag-sub {
-  padding-left: 15px;
+  padding-left: calc(15px * var(--ag-depth, 1));
 }
 
 .ag-tool + .ag-group,
@@ -693,6 +707,14 @@
 .ag-tool + .ag-cmd,
 .ag-cmd + .ag-tool,
 .ag-cmd + .ag-group,
+.ag-cmd + .ag-cmd,
+.ag-change + .ag-cmd,
+.ag-tool + .ag-change,
+.ag-change + .ag-tool,
+.ag-change + .ag-group,
+.ag-tool + .ag-detail,
+.ag-detail + .ag-tool,
+.ag-detail + .ag-group,
 .ag-group-rows .ag-msg {
   margin-top: 0;
 }
@@ -745,18 +767,14 @@
   transition: transform var(--fast) ease;
 }
 
-.ag-fold.ag-open .ag-chev {
+.ag-fold.ag-open .ag-chev,
+[aria-expanded="true"] > .ag-chev {
   transform: translateY(-1px) rotate(45deg);
 }
 
 .ag-group-rows {
   padding-left: 15px;
   animation: ag-unfold var(--fast) ease;
-}
-
-/* Inside a sub-agent's fold the fold is what is indented. */
-.ag-group.ag-sub .ag-group-rows .ag-sub {
-  padding-left: 0;
 }
 
 @keyframes ag-unfold {
@@ -886,7 +904,7 @@
   outline-offset: 2px;
 }
 
-/* A command's row says what it is for; a click shows the command. */
+/* A call's row says what it is for; a click shows what happened. */
 .ag-more {
   padding: 0;
   border: 0;
@@ -902,12 +920,69 @@
   color: var(--text);
 }
 
+/* The text and its arrow, which shows when the row is pointed at or open. */
+.ag-opens {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: inherit;
+}
+
+.ag-opens:hover .ag-what,
+.ag-opens[aria-expanded="true"] .ag-what {
+  color: var(--text);
+}
+
+.ag-opens > .ag-chev {
+  margin-right: 3px;
+  opacity: 0;
+}
+
+.ag-tool:hover .ag-opens > .ag-chev,
+.ag-opens:focus-visible > .ag-chev,
+.ag-opens[aria-expanded="true"] > .ag-chev {
+  opacity: 0.7;
+}
+
+/* No pointer to hover with: the arrow is always there. */
+@media (hover: none) {
+  .ag-opens > .ag-chev {
+    opacity: 0.7;
+  }
+}
+
+/* The arrow by itself, on a row whose text does something else. */
+.ag-toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ag-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ag-toggle:focus-visible {
+  outline: 1px solid var(--border-strong);
+}
+
 .ag-cmd {
   display: flex;
   align-items: flex-start;
   gap: 4px;
   margin-bottom: 4px;
-  margin-left: 15px;
+  margin-left: calc(15px * (1 + var(--ag-depth, 0)));
   padding: 2px 2px 2px 9px;
   border-radius: 6px;
   background: var(--ag-bubble);
@@ -929,14 +1004,72 @@
   scrollbar-color: var(--border-strong) transparent;
 }
 
+/* What a call printed. It is laid out by itself: 8 KiB of it moves nothing else. */
+.ag-out-text {
+  max-height: 240px;
+  contain: content;
+  color: var(--text-muted);
+}
+
+/* A call that failed opened by itself: about three lines, so little moves. */
+.ag-out-text.ag-peek {
+  max-height: 62px;
+}
+
+.ag-change {
+  min-width: 0;
+  margin-bottom: 4px;
+  margin-left: calc(15px * (1 + var(--ag-depth, 0)));
+  animation: ag-unfold var(--fast) ease;
+}
+
+/* A sub-agent's task, how far it is, and its report. */
+.ag-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
+  margin-left: calc(15px * (1 + var(--ag-depth, 0)));
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ag-bubble);
+  color: var(--text-soft);
+  animation: ag-unfold var(--fast) ease;
+}
+
+.ag-detail-task,
+.ag-detail-report {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-detail-task {
+  max-height: 132px;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+
+.ag-detail-line {
+  color: var(--text-faint);
+  font: 12px / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.ag-detail-report {
+  max-height: 360px;
+}
+
+.ag-detail-report > * + * {
+  margin-top: 8px;
+}
+
 /* "Read lib/auth.ts": the path opens the file. */
 .ag-path:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.ag-cmd.ag-sub {
-  margin-left: 30px;
 }
 
 /* A change to a file as unified-diff lines (Diff.tsx). A long line scrolls
@@ -2231,6 +2364,7 @@
   /* app/mobile.css makes every button at least 44px tall: these stay small,
      so a code block's bar and a bubble keep their height. */
   .ag-copy,
+  .ag-toggle,
   .ag-user-more {
     min-height: 0;
   }

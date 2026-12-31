@@ -74,6 +74,13 @@ describe("showsThinking", () => {
   it("does not mind a tool left running by an earlier turn", () => {
     expect(showsThinking([user("a"), tool("b", "running"), user("c")], "working")).toBe(true);
   });
+
+  it("shows while something is left running in the background: the agent has gone on", () => {
+    const behind = (item: ChatItem) => ({ ...item, background: true }) as ChatItem;
+    expect(showsThinking([user("u"), behind(tool("t", "running"))], "working")).toBe(true);
+    expect(showsThinking([user("u"), behind(subagent("g", "running"))], "working")).toBe(true);
+    expect(showsThinking([user("u"), behind(tool("t", "running"))], "idle")).toBe(false);
+  });
 });
 
 describe("inputHistory", () => {
