@@ -1,6 +1,8 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetAgentData, STAY_MS, useAgentData } from "../../features/agents/agentData";
+import type { ChatSession } from "../../features/agents/chat";
 import type { Session, SpawnedWorktree } from "../../features/agents/types";
 import { chatSession } from "../../features/attention/testing";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
@@ -10,7 +12,7 @@ import * as native from "../../lib/native";
 import { useOverlays } from "../overlays";
 import { Overlays } from "../overlays/Overlays";
 import { useShell } from "../store";
-import { focusedTab } from "./model";
+import { focusedTab, type Tab } from "./model";
 import { resetWorkspace, useWorkspace } from "./store";
 import {
   askForRepository,
@@ -31,6 +33,13 @@ vi.mock("../../lib/events", () => ({
     events.handlers.add(wrapped);
     return () => events.handlers.delete(wrapped);
   },
+}));
+
+/** What this window is: a test may make it a pop-out. */
+const role = vi.hoisted(() => ({ now: "main" }));
+vi.mock("../store", async (original) => ({
+  ...(await original<typeof import("../store")>()),
+  windowRole: () => role.now,
 }));
 
 function emit(topic: string, kind: string, payload: unknown) {
@@ -102,6 +111,43 @@ const byChat = (path: string, branch: string | null, from: string) => ({
   agent: { kind: "chat", id: "c1", provider: "claude", worktree: from },
 });
 
+/** The same event from a daemon that says this made the worktree the agent's home, which was `from`. */
+const moving = <T extends ReturnType<typeof spawned>>(event: T, from: string) => ({
+  ...event,
+  moved: true,
+  from,
+});
+
+/** The chat `c1`, by Claude Code, at work. */
+const chatIn = (path: string, home?: string): ChatSession =>
+  chatSession({ provider: "claude", worktree: path, ...(home ? { home } : {}) });
+
+/** The window knows the chat `c1`, as the daemon's list of chats has it. */
+function knowChat(chat: ChatSession) {
+  act(() => {
+    useAgentData.setState({ chats: [chat] });
+    useWorkspace.getState().syncChats([chat]);
+  });
+}
+
+const tabs = () => useWorkspace.getState().panes.flatMap((pane) => pane.tabs);
+const agentTab = (): Tab => {
+  const tab = tabs().find((each) => each.kind === "agent");
+  if (!tab) throw new Error("no agent tab");
+  return tab;
+};
+const rowOf = (path: string) =>
+  useWorkspace.getState().workspaces.find((workspace) => workspace.id === path);
+const staying = () => useAgentData.getState().staying;
+/** The tabs of a workspace's stage, shown or parked. */
+const stageTabs = (id: string): Tab[] =>
+  (useWorkspace.getState().workspaceId === id
+    ? useWorkspace.getState().panes
+    : (useWorkspace.getState().parked[id]?.panes ?? [])
+  ).flatMap((pane) => pane.tabs);
+/** The toast's Show, which comes once the window has waited to see whether more worktrees follow. */
+const showButton = () => screen.findByRole("button", { name: "Show" }, { timeout: 3000 });
+
 function Window() {
   useWorkspaceSync();
   return <Overlays />;
@@ -144,7 +190,9 @@ beforeEach(() => {
     }),
   );
   useShell.setState({ activeWorktree: null, welcomeDismissed: false, daemonStatus: "online" });
+  role.now = "main";
   resetWorkspace();
+  resetAgentData();
 });
 
 afterEach(() => {
@@ -237,6 +285,93 @@ describe("a worktree that is gone", () => {
 });
 
 describe("an agent creating a worktree", () => {
+  it("names a provider of the user's own as the rest of the window does", async () => {
+    await openWindow();
+    act(() => {
+      useAgentData.setState({
+        providers: [{ id: "standin", name: "Stand-in agent" }] as never,
+      });
+    });
+    listed = [app(MAIN, LOGIN, CART)];
+    const event = spawned("/code/app-cart", "fix/cart");
+    emit("agents", "worktree_spawned", {
+      ...event,
+      agent: { ...event.agent, provider: "standin" },
+    });
+
+    expect(await screen.findByText("Stand-in agent opened fix/cart")).toBeInTheDocument();
+  });
+
+  it("lists a terminal agent that moved into it there only, before any list says so", async () => {
+    sessions = [running("/code/app")];
+    await openWindow();
+    await waitFor(() => expect(rowOf("/code/app")).toMatchObject({ status: "working" }));
+
+    listed = [app(MAIN, LOGIN, CART)];
+    sessions = [{ ...running("/code/app", ["/code/app-cart"]), home: "/code/app-cart" }];
+    emit("agents", "moved", { id: "s1", provider: "claude", home: "/code/app-cart" });
+    // At once: no list has been answered yet, and the worktree is not listed either.
+    expect(rowOf("/code/app")).toMatchObject({ harness: null, status: "idle" });
+    emit("agents", "worktree_spawned", moving(spawned("/code/app-cart", "fix/cart"), "/code/app"));
+
+    await waitFor(() =>
+      expect(rowOf("/code/app-cart")).toMatchObject({
+        harness: "claude",
+        status: "working",
+        opener: "claude",
+      }),
+    );
+    expect(rowOf("/code/app")).toMatchObject({ harness: null, status: "idle" });
+    // Another workspace is selected: the window stays, and the toast offers to show it.
+    expect(await showButton()).toBeInTheDocument();
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("a list that was asked for before the move does not take the agent back", async () => {
+    sessions = [running("/code/app")];
+    listed = [app(MAIN, LOGIN, CART)];
+    await openWindow();
+    await waitFor(() => expect(rowOf("/code/app")).toMatchObject({ status: "working" }));
+
+    // The sessions are asked for, and that answer is held back.
+    let answer: (() => void) | null = null;
+    const fetched = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (answer === null && String(input).endsWith("/api/agents/sessions")) {
+        const old = JSON.stringify(sessions);
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return new Response(old, { status: 200 });
+      }
+      return fetched(input, init);
+    });
+    emit("agents", "started", {});
+    await waitFor(() => expect(answer).not.toBeNull());
+
+    sessions = [{ ...running("/code/app", ["/code/app-cart"]), home: "/code/app-cart" }];
+    emit("agents", "moved", { id: "s1", provider: "claude", home: "/code/app-cart" });
+    await waitFor(() => expect(rowOf("/code/app-cart")).toMatchObject({ status: "working" }));
+    await act(async () => answer?.());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(rowOf("/code/app-cart")).toMatchObject({ harness: "claude", status: "working" });
+    expect(rowOf("/code/app")).toMatchObject({ harness: null, status: "idle" });
+  });
+
+  it("takes the agent back where it was when the worktree it moved into is removed", async () => {
+    sessions = [{ ...running("/code/app", ["/code/app-cart"]), home: "/code/app-cart" }];
+    listed = [app(MAIN, LOGIN, CART)];
+    await openWindow();
+    await waitFor(() => expect(rowOf("/code/app-cart")).toMatchObject({ status: "working" }));
+
+    listed = [app(MAIN, LOGIN)];
+    sessions = [{ ...running("/code/app"), home: "/code/app" }];
+    emit("worktrees", "removed", { repo: "/code/app", repo_id: "r1", path: "/code/app-cart" });
+    emit("agents", "moved", { id: "s1", provider: "claude", home: "/code/app" });
+    expect(rowOf("/code/app")).toMatchObject({ harness: "claude", status: "working" });
+    await waitFor(() => expect(ids()).toEqual(["/code/app", "/code/app-login"]));
+    expect(rowOf("/code/app")).toMatchObject({ harness: "claude", status: "working" });
+  });
   it("adds its row, opened by the agent, and says so without switching to it", async () => {
     await openWindow();
     const before = { worktrees: count("/api/worktrees"), sessions: count("/api/agents/sessions") };
@@ -304,7 +439,42 @@ describe("an agent creating a worktree", () => {
     expect(useOverlays.getState().toasts).toEqual([]);
   });
 
-  it("brings the agent's tab to the front there on Show", async () => {
+  it("brings the tab of an agent that moved there to the front on Show", async () => {
+    await openWindow();
+    knowChat(chatIn("/code/app"));
+    act(() => store().openTab("term"));
+    listed = [app(MAIN, LOGIN, CART)];
+    knowChat(chatIn("/code/app", "/code/app-cart"));
+    emit(
+      "agents",
+      "worktree_spawned",
+      moving(byChat("/code/app-cart", "fix/cart", "/code/app"), "/code/app"),
+    );
+
+    await userEvent.click(await showButton());
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+  });
+
+  it("shows the workspace alone on Show when the agent did not move there", async () => {
+    await openWindow();
+    knowChat(chatIn("/code/app"));
+    act(() => store().openTab("term"));
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", {
+      ...byChat("/code/app-cart", "fix/cart", "/code/app"),
+      moved: false,
+      from: "/code/app",
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    // Its chat is still main's: no tab here is given it, and the workspace has its own stage.
+    expect(focusedTab(store())).toMatchObject({ kind: "agent" });
+    expect(tabs().some((tab) => tab.ref === "c1")).toBe(false);
+  });
+
+  it("shows the workspace alone on Show for an agent the window does not know either", async () => {
     await openWindow();
     act(() => store().openTab("term"));
     listed = [app(MAIN, LOGIN, CART)];
@@ -312,7 +482,7 @@ describe("an agent creating a worktree", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Show" }));
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
-    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    expect(tabs().some((tab) => tab.ref === "c1")).toBe(false);
   });
 
   it("is still marked as the agent's when the daemon has forgotten the session", async () => {
@@ -328,58 +498,303 @@ describe("an agent creating a worktree", () => {
   });
 });
 
-describe("the agent on screen creating a worktree", () => {
+describe("the agent in front moving into a worktree it created", () => {
+  const DOCS = worktree("/code/app-docs", "docs");
   const settled = async () => {
     await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
     vi.useRealTimers();
   };
+  /** The chat `c1` made fix/cart for itself: the daemon says so in its session first, then here. */
+  const toCart = () =>
+    moving(byChat("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login/");
+  /** The daemon's order for a chat: its session with the new home, then the event. */
+  const chatMoves = (event: ReturnType<typeof toCart>) => {
+    knowChat(chatIn("/code/app-login", event.path));
+    emit("agents", "worktree_spawned", event);
+  };
+
+  /** A window on feat/login whose agent tab, in front, shows the chat `c1` that lives there. */
+  async function watchChat() {
+    await openWindow();
+    knowChat(chatIn("/code/app-login"));
+    act(() => store().updateTab(agentTab().id, { ref: "c1" }));
+  }
 
   it("takes the window to the new workspace, with the agent's tab in front", async () => {
-    await openWindow();
-    act(() => store().openTab("term"));
+    await watchChat();
+    const id = agentTab().id;
     listed = [app(MAIN, LOGIN, CART)];
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login/"));
+    chatMoves(toCart());
 
-    // Not at once: more worktrees may follow.
+    // Not at once: more worktrees may follow. Its tab keeps the chat meanwhile.
     expect(store().workspaceId).toBe("/code/app-login");
     expect(useOverlays.getState().toasts).toEqual([]);
+    expect(staying()).toEqual({ c1: "/code/app-login/" });
+    // The agent is not listed where it was any more.
+    expect(rowOf("/code/app-login")).toMatchObject({ harness: null, status: "idle" });
 
     await settled();
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
     expect(useShell.getState().activeWorktree).toBe("/code/app-cart");
-    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    // The same tab: it went with its agent into the new workspace's stage.
+    expect(focusedTab(store())).toMatchObject({ id, kind: "agent", ref: "c1" });
+    expect(tabs()).toHaveLength(1);
+    expect(stageTabs("/code/app-login").some((tab) => tab.ref === "c1")).toBe(false);
+    expect(stageTabs("/code/app-login")).toHaveLength(1);
+    expect(rowOf("/code/app-cart")).toMatchObject({ harness: "claude", status: "working" });
+    expect(staying()).toEqual({});
     // It says why the view changed; there is nothing left to show.
     expect(screen.getByText("Claude Code opened fix/cart")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
   });
 
-  it("stays where it is when the agent creates several at once", async () => {
-    const DOCS = worktree("/code/app-docs", "docs");
-    await openWindow();
+  it("does so when only the event says the agent moved: no list has it yet", async () => {
+    await watchChat();
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", toCart());
+
+    // Both stores heard it from the event.
+    expect(rowOf("/code/app-login")).toMatchObject({ harness: null, status: "idle" });
+    expect(useAgentData.getState().chats?.[0]).toMatchObject({ home: "/code/app-cart" });
+    expect(staying()).toEqual({ c1: "/code/app-login/" });
+
+    await settled();
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+  });
+
+  it("follows it again from there when it moves on", async () => {
+    await watchChat();
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+    await settled();
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+
     listed = [app(MAIN, LOGIN, CART, DOCS)];
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
-    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS / 2));
+    chatMoves(moving(byChat("/code/app-docs", "docs", "/code/app-login"), "/code/app-cart"));
+    expect(store().workspaceId).toBe("/code/app-cart");
+    await settled();
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-docs"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    // A → B → C: the tab is in C only.
+    expect(stageTabs("/code/app-cart").some((tab) => tab.ref === "c1")).toBe(false);
+    expect(stageTabs("/code/app-login").some((tab) => tab.ref === "c1")).toBe(false);
+    expect(rowOf("/code/app-cart")).toMatchObject({ harness: null, status: "idle" });
+    expect(rowOf("/code/app-docs")).toMatchObject({ harness: "claude", status: "working" });
+  });
+
+  it("stays when another tab is in front of the agent's, and the agent's tab goes alone", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    act(() => store().openTab("term"));
+    listed = [app(MAIN, LOGIN, CART)];
+    chatMoves(toCart());
+
+    expect(await showButton()).toBeInTheDocument();
+    await waitFor(() => expect(rowOf("/code/app-cart")).toMatchObject({ status: "working" }));
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(focusedTab(store())).toMatchObject({ kind: "term" });
+    expect(tabs().map((tab) => tab.kind)).toEqual(["term"]);
+    expect(stageTabs("/code/app-cart").map((tab) => [tab.id, tab.ref])).toEqual([[id, "c1"]]);
+    expect(staying()).toEqual({});
+
+    // Show: the new workspace, with the same tab in front.
+    await userEvent.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ id, ref: "c1" });
+  });
+
+  it("stays when another workspace is selected; the agent's tab moves all the same", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    act(() => store().selectWorkspace("/code/app"));
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+
+    await settled();
+    expect(await showButton()).toBeInTheDocument();
+    expect(store().workspaceId).toBe("/code/app");
+    expect(stageTabs("/code/app-login").some((tab) => tab.ref === "c1")).toBe(false);
+    expect(stageTabs("/code/app-cart").map((tab) => tab.id)).toEqual([id]);
+  });
+
+  it("stays when the agent is fanning out, or the daemon does not say it moved", async () => {
+    await watchChat();
+    listed = [app(MAIN, LOGIN, CART, DOCS)];
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", { ...toCart(), moved: false });
+    await settled();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Show" })).toHaveLength(1));
+    expect(store().workspaceId).toBe("/code/app-login");
+
+    vi.useFakeTimers();
     emit("agents", "worktree_spawned", byChat("/code/app-docs", "docs", "/code/app-login"));
+    await settled();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Show" })).toHaveLength(2));
+    expect(store().workspaceId).toBe("/code/app-login");
+    // The agent is where it was.
+    expect(rowOf("/code/app-login")).toMatchObject({ harness: "claude", status: "working" });
+    expect(rowOf("/code/app-cart")).toMatchObject({ harness: null, status: "idle" });
+    expect(agentTab().ref).toBe("c1");
+    expect(staying()).toEqual({});
+  });
+
+  it("stays in a pop-out, which never picks a workspace nor moves a tab", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    role.now = "pop-out";
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+
+    await settled();
+    expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument();
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(agentTab().id).toBe(id);
+  });
+
+  it("stays where it is when the agent creates several at once", async () => {
+    await watchChat();
+    listed = [app(MAIN, LOGIN, CART, DOCS)];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS / 2));
+    // A swarm: the daemon takes the agent back home, and says the second one moved nobody.
+    knowChat(chatIn("/code/app-login", "/code/app-login"));
+    emit("agents", "worktree_spawned", {
+      ...byChat("/code/app-docs", "docs", "/code/app-login"),
+      moved: false,
+      from: "/code/app-login",
+    });
 
     await settled();
     await waitFor(() => expect(screen.getAllByRole("button", { name: "Show" })).toHaveLength(2));
     expect(screen.getByText("Claude Code opened fix/cart")).toBeInTheDocument();
     expect(screen.getByText("Claude Code opened docs")).toBeInTheDocument();
     expect(store().workspaceId).toBe("/code/app-login");
+    expect(agentTab().ref).toBe("c1");
+    // Nothing moved: the tab is still the old workspace's.
+    expect(stageTabs("/code/app-cart").some((tab) => tab.ref === "c1")).toBe(false);
+    expect(rowOf("/code/app-login")).toMatchObject({ harness: "claude", status: "working" });
+    await waitFor(() => expect(staying()).toEqual({}));
   });
 
-  it("stays where the user went in the meantime", async () => {
-    await openWindow();
+  it("stays when the daemon took the agent back home before the wait was over", async () => {
+    await watchChat();
     listed = [app(MAIN, LOGIN, CART)];
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    chatMoves(toCart());
+    knowChat(chatIn("/code/app-login", "/code/app-login"));
+
+    await settled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument());
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("stays where the user went in the meantime; the agent's tab still goes along", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    chatMoves(toCart());
     act(() => store().selectWorkspace("/code/app"));
+    // The tab, parked now, keeps its agent until it has moved.
+    expect(staying()).toEqual({ c1: "/code/app-login/" });
 
     await settled();
     await waitFor(() => expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument());
     expect(store().workspaceId).toBe("/code/app");
+    expect(stageTabs("/code/app-cart").map((tab) => [tab.id, tab.ref])).toEqual([[id, "c1"]]);
+    expect(staying()).toEqual({});
+  });
+
+  it("stays when the user brought another tab to the front in the meantime", async () => {
+    await watchChat();
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+    act(() => store().openTab("term"));
+
+    await settled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument());
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("lets go of an agent nobody decided about, after a while", async () => {
+    await watchChat();
+    vi.useFakeTimers();
+    // Its session says it moved; the event never comes.
+    act(() => {
+      useAgentData.setState({ chats: [] });
+      useAgentData.getState().noteChat(chatIn("/code/app-login"));
+      useAgentData.getState().noteChat({ ...chatIn("/code/app-login", "/code/app-cart"), seq: 2 });
+    });
+    expect(staying()).toEqual({ c1: "/code/app-login" });
+    await act(() => vi.advanceTimersByTimeAsync(STAY_MS));
+    expect(staying()).toEqual({});
+  });
+
+  describe("in a terminal", () => {
+    /** The terminal agent `s1` made fix/cart for itself: `moved`, then the worktree. */
+    const termMoves = () => {
+      emit("agents", "moved", { id: "s1", provider: "claude", home: "/code/app-cart" });
+      emit(
+        "agents",
+        "worktree_spawned",
+        moving(spawned("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login"),
+      );
+    };
+    const inCart = (): Session => ({
+      ...running("/code/app-login", ["/code/app-cart"]),
+      home: "/code/app-cart",
+    });
+
+    /** A window on feat/login whose agent tab, in front, shows the terminal agent `s1`. */
+    async function watchTerminal() {
+      sessions = [running("/code/app-login")];
+      await openWindow();
+      act(() => {
+        useAgentData.setState({ sessions, chats: [] });
+        store().updateTab(agentTab().id, { ref: "s1" });
+      });
+    }
+
+    it("takes the window along, the tab still on its terminal", async () => {
+      await watchTerminal();
+      listed = [app(MAIN, LOGIN, CART)];
+      sessions = [inCart()];
+      vi.useFakeTimers();
+      termMoves();
+      // Before any list is answered: it lives in the new worktree, and is still on show in the old.
+      expect(useAgentData.getState().sessions?.[0]).toMatchObject({ home: "/code/app-cart" });
+      expect(staying()).toEqual({ s1: "/code/app-login" });
+      expect(rowOf("/code/app-login")).toMatchObject({ harness: null, status: "idle" });
+      expect(store().workspaceId).toBe("/code/app-login");
+
+      await settled();
+      await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+      expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "s1" });
+      expect(tabs().filter((tab) => tab.kind === "agent")).toHaveLength(1);
+      expect(rowOf("/code/app-cart")).toMatchObject({ harness: "claude", status: "working" });
+      expect(rowOf("/code/app-login")).toMatchObject({ harness: null, status: "idle" });
+      expect(staying()).toEqual({});
+    });
+
+    it("stays when the tab in front shows another agent", async () => {
+      await watchTerminal();
+      act(() => store().updateTab(agentTab().id, { ref: "s2" }));
+      listed = [app(MAIN, LOGIN, CART)];
+      sessions = [inCart()];
+      termMoves();
+      expect(await showButton()).toBeInTheDocument();
+      expect(store().workspaceId).toBe("/code/app-login");
+      await waitFor(() => expect(staying()).toEqual({}));
+    });
   });
 });
 
@@ -491,13 +906,20 @@ describe("who is told of a new worktree", () => {
 
   it("follows a chat that made a worktree to work in itself, from where it was started", async () => {
     await openWindow();
+    // The person watches the chat: its tab is in front where it was started.
+    knowChat(chatIn("/code/app-login"));
+    act(() => store().updateTab(agentTab().id, { ref: "c1" }));
     listed = [app(MAIN, LOGIN, CART)];
     // The daemon already says the chat belongs to the worktree it made.
     act(() =>
       store().syncChats([chatSession({ worktree: "/code/app-login", home: "/code/app-cart" })]),
     );
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    emit(
+      "agents",
+      "worktree_spawned",
+      moving(byChat("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login"),
+    );
     await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
     vi.useRealTimers();
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
@@ -511,9 +933,16 @@ describe("who is told of a new worktree", () => {
       store().openRepo("r1");
       store().selectWorkspace("/code/app-login");
     });
+    // Watched, so the window waits before it follows.
+    knowChat(chatIn("/code/app-login"));
+    act(() => store().updateTab(agentTab().id, { ref: "c1" }));
     listed = [app(MAIN, LOGIN, CART)];
     vi.useFakeTimers();
-    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    emit(
+      "agents",
+      "worktree_spawned",
+      moving(byChat("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login"),
+    );
     unmount();
     await vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS * 2);
     expect(store().workspaceId).toBe("/code/app-login");

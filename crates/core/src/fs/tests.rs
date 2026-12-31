@@ -466,6 +466,26 @@ fn listing_a_file_or_a_missing_folder_fails_clearly() {
 
 #[cfg(unix)]
 #[test]
+fn a_folder_that_cannot_be_read_is_an_error_not_an_empty_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture();
+    fx.put("locked/a.txt", "a");
+    let dir = fx.path("locked");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let root_can_read_it = fs::read_dir(&dir).is_ok();
+    let listed = fx.list("locked", false);
+    let beside = fx.list("", false);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    if root_can_read_it {
+        return;
+    }
+    assert!(invalid(listed).contains("locked could not be read"));
+    // The folder that holds it is still listed.
+    assert!(beside.unwrap().iter().any(|name| name.contains("locked")));
+}
+
+#[cfg(unix)]
+#[test]
 fn listing_reports_symlinks_with_the_kind_of_their_target() {
     use std::os::unix::fs::symlink;
     let fx = fixture();

@@ -50,6 +50,7 @@ import {
   noteShown,
   providerName,
   rememberMode,
+  staysIn,
   useAgentData,
   useAgentFeed,
 } from "./agentData";
@@ -68,10 +69,12 @@ import {
   DEFAULT_CHAT_MODE,
   dismissQuestion,
   interruptChat,
+  type McpServer,
   nextChatMode,
   type PermissionDecision,
   type PermissionItem,
   providerSupportsChat,
+  refreshMcp,
   removeChat,
   renameChat,
   runShell,
@@ -116,6 +119,7 @@ import { canRewindTo, copyChat, rewindPoints } from "./fork";
 
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
+import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import {
@@ -144,6 +148,8 @@ import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
 const MODE_SHORTCUT = "Mod+Shift+M";
+
+const NO_SERVERS: readonly McpServer[] = [];
 
 /** The text bar grows with its text up to this height, then scrolls. */
 const INPUT_MAX_PX = 160;
@@ -240,6 +246,12 @@ export interface AgentChoice {
   last?: string | undefined;
   /** The harness picked for the tab by hand, if any. */
   picked?: string | undefined;
+  /**
+   * The tab's agent has just left this workspace for a worktree it made and
+   * is still on show here (`staysIn`, agentData.ts): the tab keeps it until
+   * the window has followed it or decided not to.
+   */
+  held?: boolean | undefined;
 }
 
 /** The terminal agents that run in a workspace. A draft has none. */
@@ -260,8 +272,9 @@ function runningIn(place: Place, sessions: Session[] | null): Session[] {
 export function agentForTab(
   tab: Pick<Tab, "id" | "ref" | "ws">,
   place: Place,
-  { chats, sessions, taken, fresh, last, picked }: AgentChoice,
+  { chats, sessions, taken, fresh, last, picked, held }: AgentChoice,
 ): string | undefined {
+  if (held && tab.ref !== undefined) return tab.ref;
   const running = runningIn(place, sessions);
   const isChat = tab.ref !== undefined && chats.some((chat) => chat.id === tab.ref);
   if (tab.ref !== undefined && !isChat) {
@@ -286,6 +299,11 @@ export function agentForTab(
  * worktree of its own, but it is not the main workspace: only the chats that
  * were started in it are its chats, and no terminal agent is. The store's
  * `chatsOf` / `agentsOf` say which agents are a workspace's.
+ *
+ * An agent that makes a worktree for itself belongs there from then on, and
+ * its tabs move to that workspace's stage with it (`worktreeSpawned`,
+ * app/workspace/sync.ts). Until they have, the tab keeps the agent (`held`)
+ * instead of letting go of one that is no longer its workspace's.
  */
 function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const worktree = workspace?.path ?? null;
@@ -304,6 +322,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const dropChat = useAgentData((state) => state.dropChat);
   const setFresh = useAgentData((state) => state.setFresh);
   const updateTab = useWorkspace((state) => state.updateTab);
+  const held = useAgentData((state) => staysIn(tab.ref, workspace, state.staying));
   const [loaded, setLoaded] = useState<ChatTranscript | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `workspaces` says which chat is whose (`chatsOf` reads the drafts)
@@ -319,6 +338,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
       fresh,
       last: lastShownIn(tab.id, scope),
       picked,
+      held,
     });
     if (next !== undefined) {
       noteShown(tab.id, scope, next);
@@ -338,15 +358,19 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
     fresh,
     picked,
     others,
+    held,
     starts,
     updateTab,
     setFresh,
   ]);
 
-  /** The terminal agent the tab is bound to, while it runs here. */
+  /** The terminal agent the tab is bound to, while it runs here (or has just left: `held`). */
   const terminal =
     tab.ref !== undefined && workspace
-      ? runningIn(workspace, sessions).find((session) => session.id === tab.ref)
+      ? (held
+          ? (sessions ?? []).filter((session) => session.status === "running")
+          : runningIn(workspace, sessions)
+        ).find((session) => session.id === tab.ref)
       : undefined;
   // A terminal agent's id is no chat's: there is no transcript to ask for.
   const chatId = terminal ? undefined : tab.ref;
@@ -368,9 +392,13 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   }, [chatId, dropChat]);
 
   const here = (session: ChatSession) =>
-    workspace !== undefined && chatsOf(workspace, [session]).length > 0;
-  const transcript = loaded && loaded.session.id === chatId && here(loaded.session) ? loaded : null;
-  const listed = chatId ? chats?.find((chat) => chat.id === chatId && here(chat)) : undefined;
+    workspace !== undefined &&
+    ((held && session.id === tab.ref) || chatsOf(workspace, [session]).length > 0);
+  const known = chatId ? chats?.find((chat) => chat.id === chatId) : undefined;
+  const listed = known && here(known) ? known : undefined;
+  // Where the chat belongs, the list says first: it hears of a move before the transcript does.
+  const transcript =
+    loaded && loaded.session.id === chatId && here(known ?? loaded.session) ? loaded : null;
   return {
     transcript,
     /** The session as far as it is known: from the transcript, else from the list. */
@@ -478,13 +506,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
-  const [layer, setLayer] = useState({ scope, count: 0 });
-  if (layer.scope !== scope) {
-    if (scope !== null && draftBecame(layer.scope) === scope) {
-      // The draft got its worktree: the same workspace and the same chat, under its name.
-      setLayer({ scope, count: layer.count });
+  const agentId = session?.id ?? terminal?.id;
+  const [layer, setLayer] = useState({ scope, count: 0, agent: agentId });
+  if (layer.scope === scope) {
+    if (layer.agent !== agentId) setLayer({ ...layer, agent: agentId });
+  } else {
+    // The draft got its worktree: the same workspace and the same chat, under its name.
+    const named = scope !== null && draftBecame(layer.scope) === scope;
+    // The tab went with its agent into the worktree that agent made: the same agent.
+    const followed = agentId !== undefined && agentId === layer.agent;
+    if (named || followed) {
+      setLayer({ ...layer, scope });
     } else {
-      setLayer({ scope, count: layer.count + 1 });
+      setLayer({ scope, count: layer.count + 1, agent: agentId });
       setPending(null);
       setError(null);
       setAdding(0);
@@ -663,14 +697,21 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const argument = chatMode ? choiceQuery(text) : null;
   const choiceWanted = argument !== null && focus && slashClosed !== text;
   const listed = useChatCommands(providerId, worktree, slashWanted || choiceWanted);
+  // The chat's MCP servers. None: neither the list nor its command.
+  const servers = session?.mcp_servers ?? NO_SERVERS;
+  const noServers = !alive || servers.length === 0;
+  /** The chat whose list of servers is open over the text bar. */
+  const [mcpOf, setMcpOf] = useState<string | null>(null);
+  const mcpOpen = mcpOf !== null && mcpOf === session?.id && !noServers;
   const noEffort = levels.length === 0;
   const commands = useMemo(
     () =>
       slashCommands(listed, [
         ...(noEffort ? (["effort"] as const) : []),
+        ...(noServers ? (["mcp"] as const) : []),
         ...(canFork ? [] : (["fork", "rewind"] as const)),
       ]),
-    [listed, noEffort, canFork],
+    [listed, noEffort, canFork, noServers],
   );
   const matches = useMemo(
     () => (slashWanted ? matchCommands(commands, slash ?? "") : []),
@@ -769,6 +810,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     mentioned !== undefined ||
     Boolean(hinted?.argument_hint) ||
     chatList !== null ||
+    mcpOpen ||
     rewinding;
   useLayoutEffect(() => {
     const node = bar.current;
@@ -1154,9 +1196,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     leaveChat();
   };
 
+  /** Opens the list of the chat's MCP servers over the text bar. */
+  const showServers = () => {
+    setChatList(null);
+    setRewinding(false);
+    if (session) setMcpOf(session.id);
+  };
+  const lookAtServers = (reconnect?: string) => {
+    if (!session) return;
+    refreshMcp(session.id, reconnect)
+      .then(noteChat)
+      .catch((cause: unknown) => setError(message(cause)));
+  };
+
   /** Opens the chat history over the text bar, its filter starting with `filter`. */
-  const showHistory = (filter = "") =>
+  const showHistory = (filter = "") => {
+    setMcpOf(null);
     setChatList((open) => ({ filter, count: (open?.count ?? 0) + 1 }));
+  };
 
   /**
    * The history is closed, and typing goes on in the text bar; not after a
@@ -1279,7 +1336,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       noCopy("rewind") ??
       (busy ? "The agent is still working. Stop it first (Escape), then rewind." : null);
     setError(why);
-    if (why === null) setRewinding(true);
+    if (why !== null) return;
+    setMcpOf(null);
+    setRewinding(true);
   };
 
   /** Gives a chat another title. The daemon's `session` event says so everywhere. */
@@ -1438,6 +1497,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
         return true;
       }
+      case "mcp":
+        // With words after it (`/mcp enable x`), or without servers: the agent's.
+        if (noServers || args !== "") return false;
+        showServers();
+        return true;
       case "effort": {
         const wanted = args.toLowerCase();
         // What is not a level of this model is the agent's to take.
@@ -1616,6 +1680,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       keywords: ["resume", "chats", "sessions", "earlier", "previous", "switch", "delete", "open"],
       enabled: focused && visible && chatMode && worktree !== null,
       run: () => showHistory(),
+    },
+    {
+      id: "agents.mcp",
+      title: "Show MCP servers",
+      group: "Agents",
+      keywords: ["tools", "connect", "reconnect", "failed", "plugins"],
+      enabled: focused && visible && chatMode && !noServers,
+      run: showServers,
     },
     {
       id: "agents.rename",
@@ -2165,6 +2237,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onDone={focusInput}
               />
             ) : null}
+            {chatMode && !noServers ? <McpNote servers={servers} onOpen={showServers} /> : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {chatMode ? <ContextNote context={session?.context} /> : null}
             {worktree && chatMode ? (
@@ -2212,6 +2285,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onRename={rename}
                 onRemove={deleteChat}
                 onClose={closeHistory}
+              />
+            ) : mcpOpen ? (
+              <McpList
+                servers={servers}
+                onRefresh={lookAtServers}
+                onClose={(away) => {
+                  setMcpOf(null);
+                  if (!away) focusInput();
+                }}
               />
             ) : rewinding ? (
               <RewindList

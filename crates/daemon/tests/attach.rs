@@ -313,6 +313,10 @@ async fn a_worktree_one_agent_made_is_not_handed_to_another() {
         .spawned_becomes(&json!([made]), Duration::from_secs(30))
         .await;
     assert_eq!(spawned, json!([made]), "setup: the worktree was not linked");
+    // The agent made it to work in: that is its home now.
+    let sessions = daemon.sessions().await;
+    assert_eq!(sessions[0]["home"], json!(made), "{sessions}");
+    assert_eq!(sessions[0]["worktree"], json!(listed[0]), "{sessions}");
 
     // Two chats are each handed that same worktree.
     let mut holders = vec!["terminal session".to_string()];

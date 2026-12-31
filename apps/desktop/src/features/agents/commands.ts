@@ -20,7 +20,17 @@ import { CHAT_MODES, type ChatCommand, type ChatMode } from "./chat";
 
 /** What a command of the app does. The view switches on it. */
 export type AppRun =
-  "clear" | "model" | "effort" | "mode" | "plan" | "rename" | "resume" | "stop" | "fork" | "rewind";
+  | "clear"
+  | "model"
+  | "effort"
+  | "mcp"
+  | "mode"
+  | "plan"
+  | "rename"
+  | "resume"
+  | "stop"
+  | "fork"
+  | "rewind";
 
 export interface SlashCommand extends ChatCommand {
   /** The app runs it; it is not sent to the agent. */
@@ -60,6 +70,14 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     aliases: [],
     app: true,
     run: "effort",
+  },
+  {
+    name: "mcp",
+    description: "Show this chat's MCP servers",
+    argument_hint: null,
+    aliases: [],
+    app: true,
+    run: "mcp",
   },
   {
     name: "mode",

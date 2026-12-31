@@ -138,6 +138,15 @@ fn list(query: &ListQuery) -> Result<Listing> {
         )));
     }
 
+    // The walk below skips what it cannot read, this folder too: it would look
+    // empty.
+    fs::read_dir(&dir).map_err(|error| {
+        Error::Invalid(format!(
+            "{} could not be read: {error}",
+            paths::display(&rel)
+        ))
+    })?;
+
     let mut walk = WalkBuilder::new(&dir);
     walk.max_depth(Some(1))
         .follow_links(false)

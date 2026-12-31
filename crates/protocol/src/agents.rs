@@ -113,16 +113,19 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
-    /// The worktree whose workspace the session belongs to: `worktree`, or
-    /// the repository's main worktree once `worktree` has been removed.
-    /// Empty only in a file saved before there was one; the daemon always
-    /// answers with it set.
+    /// The one worktree whose workspace the session belongs to. It is
+    /// `worktree` at the start, and becomes a worktree the agent creates to
+    /// work in (not one of several made at once). If the home worktree is
+    /// removed it falls back to `worktree`, or to the repository's main
+    /// worktree when that is gone too. Empty only in a file saved before
+    /// there was one; the daemon always answers with it set.
     #[serde(default)]
     pub home: String,
 }
 
 /// Payload of the `agents`/`moved` event: a terminal session's `home`
-/// changed, because the worktree it was in is gone.
+/// changed, because the agent created a worktree to work in or because the
+/// worktree it was in is gone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMoved {
     /// Id of the `Session`.
@@ -192,7 +195,8 @@ pub struct SpawningAgent {
     /// Id of the `Session` or `ChatSession`.
     pub id: String,
     pub provider: String,
-    /// The worktree the agent itself runs in.
+    /// The worktree the agent was started in. Where it belongs now is
+    /// `home` of its session; see `moved` and `from` of the event.
     pub worktree: String,
 }
 
@@ -207,6 +211,15 @@ pub struct WorktreeSpawned {
     /// Null when the new worktree has no branch checked out.
     pub branch: Option<String>,
     pub agent: SpawningAgent,
+    /// True when this made `path` the agent's `home`: it created the
+    /// worktree to work in. False when the agent stays where it was (the
+    /// worktree is for a sub-agent, or one of several made at once).
+    #[serde(default)]
+    pub moved: bool,
+    /// The agent's `home` just before this. Empty only in a payload from a
+    /// daemon that did not say it.
+    #[serde(default)]
+    pub from: String,
 }
 
 /// One entry of `GET /api/agents/spawned`: a worktree an agent created, and
@@ -770,8 +783,10 @@ pub struct ChatSession {
     /// daemon's machine.
     pub worktree: String,
     /// The one worktree whose workspace the chat belongs to. It is `worktree`
-    /// at the start. A chat started with `make_worktree` moves, once, to the
-    /// first worktree it creates or is handed. If the home worktree is
+    /// at the start, and becomes a worktree the chat creates to work in or is
+    /// handed. A worktree made for a sub-agent, or one of several made at
+    /// once, does not change it, except that the first worktree of a chat
+    /// started with `make_worktree` always does. If the home worktree is
     /// removed it falls back to `worktree`, or to the repository's main
     /// worktree when that is gone too. Empty only in a file saved before
     /// there was one; the daemon always answers with it set.
@@ -851,6 +866,11 @@ pub struct ChatSession {
     /// is known. Absent until it has said so, or when the model has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_in_use: Option<String>,
+    /// The MCP servers of the running agent, as of the start or end of the
+    /// last turn or the last `POST /api/agents/chats/{id}/mcp`. Empty when it
+    /// has none, and once it has ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServer>,
     /// True if the provider can copy a conversation, so that this chat can
     /// be forked: `POST /api/agents/chats/{id}/fork`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -884,6 +904,33 @@ pub struct ForkChat {
     /// chat, or while a turn runs all that came before that turn.
     #[serde(default)]
     pub before_item: Option<String>,
+}
+
+/// An MCP server of a chat. Its command, URL, headers and environment are
+/// never told: they can hold credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    /// `connected`, `connecting`, `failed`, `needs_sign_in` or `off`; any
+    /// other word is the provider's own.
+    pub status: String,
+    /// Where it is set up, in the provider's word (`project`, `user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// How many tools it has. Absent unless it is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
+    /// Why it failed: one short line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/mcp`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshMcp {
+    /// Name of a server to connect to again first. Omit to only look again.
+    #[serde(default)]
+    pub reconnect: Option<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
@@ -1184,6 +1231,8 @@ mod tests {
                 provider: "claude".into(),
                 worktree: "/repo".into(),
             },
+            moved: true,
+            from: "/repo-wt/earlier".into(),
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -1197,8 +1246,22 @@ mod tests {
                     "provider": "claude",
                     "worktree": "/repo",
                 },
+                "moved": true,
+                "from": "/repo-wt/earlier",
             })
         );
+    }
+
+    #[test]
+    fn worktree_spawned_from_an_older_daemon_moved_nobody() {
+        let event: WorktreeSpawned = serde_json::from_str(
+            r#"{ "repo": "/repo", "path": "/repo-wt/fix", "branch": "fix",
+                 "agent": { "kind": "terminal", "id": "s1", "provider": "claude",
+                            "worktree": "/repo" } }"#,
+        )
+        .unwrap();
+        assert!(!event.moved);
+        assert_eq!(event.from, "");
     }
 
     #[test]
