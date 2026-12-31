@@ -102,6 +102,9 @@ impl ChatAdapter for Memory {
     fn fork_args(&self, session_id: &str, at: Option<&str>) -> Option<Vec<String>> {
         ClaudeAdapter.fork_args(session_id, at)
     }
+    fn takes_images(&self) -> bool {
+        true
+    }
     fn default_mode(&self) -> Option<ChatMode> {
         ClaudeAdapter.default_mode()
     }

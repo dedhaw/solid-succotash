@@ -619,8 +619,9 @@ that made it) and its cost starts at nothing.
 - **Files are not touched.** The worktree stays as it is, also what the agent
   did to it after the message gone back to.
 - **While a turn runs** (also one that waits for an answer) a fork has what
-  came before that turn, and a `notice` item that says so; the source goes on. In a chat's first turn
-  there is nothing to copy: `400 invalid`. A rewind works at any time.
+  came before that turn, and a `notice` item that says so; the source goes
+  on. In a chat's first turn there is nothing to copy: `400 invalid`. A
+  rewind works at any time.
 - **Sub-agents and background commands** that still run belong to the
   source. In the copy they are `stopped`, and its agent is told with the
   first message not to wait for them.
@@ -1640,8 +1641,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   tab shows, what the chat is doing (`chatMark`: "Working", "Needs you" for
   a request nobody answered, "Ended" once its agent has gone; nothing for a
   chat that waits for a message, or for a copy nobody has written in yet),
-  "Copy" or "Rewound" on a copy of another chat (its tooltip names that one), its harness and when it last changed
-  ("3m ago"). The list has a filter field, which has the keyboard: typing
+  "Copy" or "Rewound" on a copy of another chat (its tooltip names that
+  one), its harness and when it last changed ("3m ago"). The list has a filter field, which has the keyboard: typing
   keeps the chats with that in their title (`/resume login` opens the list
   with `login` typed), Up and Down move the highlight, Enter opens the
   highlighted chat, and Escape or a press anywhere else closes the list;
