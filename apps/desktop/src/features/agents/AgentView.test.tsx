@@ -503,9 +503,9 @@ describe("a running chat", () => {
     emit("delta", { session_id: "c1", seq: 11, item_id: "i9", text: "Upda" });
     emit("delta", { session_id: "c1", seq: 12, item_id: "i9", text: "ting <b>auth</b>" });
     // A tag from the short list the transcript draws; see Markdown.tsx.
-    const said = document.querySelector(".ag-say .ag-p");
+    const said = screen.getByText("auth", { selector: "b" }).parentElement;
+    expect(said).toHaveClass("ag-p");
     expect(said).toHaveTextContent("Updating auth");
-    expect(said?.querySelector("b")).toHaveTextContent("auth");
     expect(document.querySelector(".ag-thinking")).not.toHaveClass("ag-on");
 
     emit("item", {
