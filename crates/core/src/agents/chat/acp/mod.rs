@@ -16,8 +16,6 @@
 //! A request for permission is shown with all that its call is given. What
 //! this file does not know is shown as it came, and what cannot be read is
 //! refused.
-//!
-//! The chat is offered with a later change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -649,5 +647,7 @@ impl ChatCodec for AcpCodec {
     }
 }
 
+#[cfg(all(test, unix))]
+mod run_tests;
 #[cfg(test)]
 mod tests;
