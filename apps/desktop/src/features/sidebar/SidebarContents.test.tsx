@@ -518,7 +518,7 @@ describe("Workspaces", () => {
     expect(rows("Workspaces")).toHaveLength(2);
   });
 
-  it("does not collapse a row whose worktree came back", async () => {
+  it("keeps a row whose worktree came back, and collapses it in full if it goes again", async () => {
     vi.useFakeTimers();
     open();
     render(<SidebarContents />);
@@ -526,9 +526,15 @@ describe("Workspaces", () => {
     expect(document.querySelector(".sb-leaving")).toHaveTextContent("feat/login");
     act(() => store().syncDaemon(listing(MAIN, LOGIN), null));
     expect(document.querySelector(".sb-leaving")).toBeNull();
-    act(() => vi.advanceTimersByTime(ROW_MS * 2));
     expect(rows("Workspaces")).toHaveLength(2);
-    expect(rows("Workspaces")[1]).toHaveTextContent("feat/login");
+
+    // Gone again at half time: it has its whole collapse, not what was left of the first.
+    act(() => vi.advanceTimersByTime(ROW_MS / 2));
+    act(() => store().syncDaemon(listing(MAIN), null));
+    act(() => vi.advanceTimersByTime(ROW_MS / 2 + 1));
+    expect(document.querySelector(".sb-leaving")).toHaveTextContent("feat/login");
+    act(() => vi.advanceTimersByTime(ROW_MS / 2));
+    expect(document.querySelector(".sb-leaving")).toBeNull();
   });
 
   it("grows a new row in, and does not animate the rows it starts with", () => {
