@@ -14,15 +14,15 @@ import { click, clickText, fill, open, press, q, read, see } from "./page.js";
 // stage's `.st-view[data-tab][data-kind]` (a tab's view, with the kind's label
 // as its `aria-label`) and `.st-tab[data-tab]` (the tab in the strip).
 
-const SHELL = ".shell";
+export const SHELL = ".shell";
 /** The connection status of the top bar. Its class says which: `status-online` while connected. */
 const STATUS = `${SHELL} [role="status"].status`;
 const WELCOME = `${SHELL} [aria-label="Welcome"]`;
-const SWITCHER = `${SHELL} button[aria-label="Switch repository"]`;
-const REPO_MENU = `${SHELL} [role="menu"][aria-label="Repositories"]`;
+export const SWITCHER = `${SHELL} button[aria-label="Switch repository"]`;
+export const REPO_MENU = `${SHELL} [role="menu"][aria-label="Repositories"]`;
 /** The sidebar's list of the open repository's workspaces. */
 export const WORKSPACES = `${SHELL} nav[aria-label="Workspace"] section[aria-label="Workspaces"]`;
-const SETTINGS = '[role="dialog"][aria-label="Settings"]';
+export const SETTINGS = '[role="dialog"][aria-label="Settings"]';
 
 /**
  * The rows under Workspaces, wherever the list nests them. A workspace's own
@@ -82,7 +82,7 @@ async function shellState(ctx: VerbContext, label: string, done?: string): Promi
 }
 
 /** Waits until the top bar names `name` as the open repository. */
-async function repositoryOpen(ctx: VerbContext, name: string): Promise<void> {
+export async function repositoryOpen(ctx: VerbContext, name: string): Promise<void> {
   const state = await shellState(
     ctx,
     `Wait for ${name} to be the open repository`,
