@@ -102,6 +102,10 @@ unchanged.
   (`crates/core/src/blocking.rs`), and never with a lock held that requests
   take. As a net under this, `serve()` wakes the runtime every second, so one
   stuck call costs its own request and at most a second for the others.
+- **Starting a program**: with `process::spawn` or `process::start`
+  (`crates/core/src/process.rs`), one at a time, or a pipe can leak into
+  another program and stay open (macOS). `make ci-guard` fails otherwise. A
+  start that hangs loses its turn after a second.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
   `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
   in `src/app/workspace/store.ts` (open repository, workspaces, split layout,

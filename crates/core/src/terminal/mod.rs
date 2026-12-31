@@ -112,13 +112,6 @@ const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 #[cfg(unix)]
 const KILL_GRACE: Duration = Duration::from_millis(250);
 
-/// Held while a pty is opened and its process started. Opening a pty is not
-/// safe to do from several threads at once on macOS (it fails now and then),
-/// and between opening and starting, the new pty's descriptors could leak into
-/// another terminal's process being started at the same moment, which would
-/// keep the pty open after its own process ended.
-static PTY_SETUP: Mutex<()> = Mutex::new(());
-
 /// Something a terminal emitted, as one attached client receives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
@@ -674,12 +667,14 @@ impl Service {
             )));
         }
 
-        let (pair, child) = blocking("open a terminal", || {
-            let _one_at_a_time = lock(&PTY_SETUP);
+        // Opening a pty is not safe to do from several threads at once on
+        // macOS either: it fails now and then.
+        let (pair, child) = crate::process::start("open a terminal", || {
             let pair = native_pty_system()
                 .openpty(size)
                 .map_err(|error| Error::other(format!("could not open a pty: {error}")))?;
-            let child = pair.slave.spawn_command(command).map_err(|error| {
+            let child = pair.slave.spawn_command(command); // inside process::start
+            let child = child.map_err(|error| {
                 let what = spec.program.as_deref().unwrap_or("the default shell");
                 Error::Invalid(format!("could not start {what}: {error}"))
             })?;
@@ -1034,7 +1029,7 @@ impl Shared {
         let (command, named) = match job {
             None => (None, None),
             // Seen twice running: it is what the terminal is busy with.
-            Some(pid) if before.seen == Some(pid) => match activity::command_line(pid) {
+            Some(pid) if before.seen == Some(pid) => match activity::command_line(pid, own) {
                 Some(command) => (Some(command), Some(pid)),
                 // It can no longer be read, and its group is still in front:
                 // the first program of a pipeline ended and the rest runs
