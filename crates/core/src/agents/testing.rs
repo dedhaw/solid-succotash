@@ -332,6 +332,11 @@ impl ChatAdapter for ScriptedClaude {
         ClaudeAdapter.resume_args(session_id)
     }
 
+    /// The script takes these for `--resume`.
+    fn fork_args(&self, session_id: &str, at: Option<&str>) -> Option<Vec<String>> {
+        ClaudeAdapter.fork_args(session_id, at)
+    }
+
     fn default_mode(&self) -> Option<ChatMode> {
         ClaudeAdapter.default_mode()
     }
