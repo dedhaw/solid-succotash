@@ -25,7 +25,7 @@ impl Harness {
     }
 
     /// Waits until the agent says it works at `level`.
-    async fn until_effort(&self, id: &str, level: &str) -> ChatTranscript {
+    pub(super) async fn until_effort(&self, id: &str, level: &str) -> ChatTranscript {
         self.until(id, |transcript| {
             transcript.session.effort_in_use.as_deref() == Some(level)
         })
