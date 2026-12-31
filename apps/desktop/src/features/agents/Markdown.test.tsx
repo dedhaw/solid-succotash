@@ -146,6 +146,11 @@ describe("parseBlocks", () => {
       { type: "page", text: "<!doctype html>\n<html><body>x</body></html>", closed: true },
       { type: "p", text: "End" },
     ]);
+    // A tag that is never closed ends at the blank line, not at the end of the message.
+    expect(parseBlocks("<div> is a tag\nmore\n\n**after**")).toEqual([
+      { type: "html", text: "<div> is a tag\nmore" },
+      { type: "p", text: "**after**" },
+    ]);
     expect(parseBlocks("<div>\n\n<b>x</b>\n</div>\ntail")).toEqual([
       { type: "html", text: "<div>\n\n<b>x</b>\n</div>" },
       { type: "p", text: "tail" },

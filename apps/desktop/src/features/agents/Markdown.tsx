@@ -144,7 +144,8 @@ function alignOf(cell: string): Align {
 
 /**
  * The index of the line that closes the tag opened on line `from`: the same
- * tag may nest. The last line if it is never closed (still streaming).
+ * tag may nest. -1 if it is never closed (still streaming, or not a tag at
+ * all but a sentence that starts with one).
  */
 function closingLine(lines: string[], from: number, tag: string): number {
   const tags = new RegExp(`<(/?)${tag}(?=[\\s/>])[^<>]*>`, "gi");
@@ -155,7 +156,7 @@ function closingLine(lines: string[], from: number, tag: string): number {
       if (depth <= 0) return index;
     }
   }
-  return lines.length - 1;
+  return -1;
 }
 
 /** Splits text into blocks. Pure, and total: any string gives some blocks. */
@@ -247,7 +248,9 @@ export function parseBlocks(source: string, nesting = 0): Block[] {
     }
     if (DETAILS.test(line)) {
       flush();
-      const end = closingLine(lines, index, "details");
+      const closes = closingLine(lines, index, "details");
+      // Not closed yet (still streaming): everything so far is inside it.
+      const end = closes < 0 ? lines.length - 1 : closes;
       const whole = lines.slice(index, end + 1).join("\n");
       index = end;
       const opening = DETAILS.exec(whole)?.[0] ?? "";
@@ -269,7 +272,12 @@ export function parseBlocks(source: string, nesting = 0): Block[] {
     if (html) {
       flush();
       const tag = (html[1] ?? "").toLowerCase();
-      const end = tag === "hr" ? index : closingLine(lines, index, tag);
+      let end = tag === "hr" ? index : closingLine(lines, index, tag);
+      if (end < 0) {
+        // Never closed: it ends at the next blank line, not at the end of the message.
+        end = index;
+        while (end + 1 < lines.length && (lines[end + 1] ?? "").trim() !== "") end += 1;
+      }
       blocks.push({ type: "html", text: lines.slice(index, end + 1).join("\n") });
       index = end;
       continue;
