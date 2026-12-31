@@ -46,6 +46,19 @@ pub enum ModelSource {
     ClaudeInitialize(Vec<String>),
 }
 
+/// A model that is offered although the provider's CLI does not list it: the
+/// CLI starts with it all the same. See [`ProviderDef::also_offer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlsoOffer {
+    /// What follows the CLI's model flag.
+    pub id: String,
+    pub name: String,
+    /// The id of a listed model that this one goes right after, and whose
+    /// effort levels it is given. That they are the same is an assumption:
+    /// the CLI tells none for a model it does not list.
+    pub like: String,
+}
+
 /// Stands for the level in [`ProviderDef::effort_args`].
 const EFFORT: &str = "{effort}";
 
@@ -82,6 +95,9 @@ pub struct ProviderDef {
     pub effort_args: Option<Vec<String>>,
     /// How the models this CLI offers are listed.
     pub models: ModelSource,
+    /// Models added to the CLI's list when it does not have them itself. Empty
+    /// for all but [`claude_also_offers`].
+    pub also_offer: Vec<AlsoOffer>,
     /// How it is started with a model. `None`: it cannot be, so none is
     /// offered.
     pub model_pick: Option<ModelPick>,
@@ -227,6 +243,22 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
 
+/// The models Claude Code starts with (`claude --model <id>`) but does not
+/// name in its own list, so that they can be picked from the menu anyway.
+///
+/// This is here because a model can be out before the installed Claude Code
+/// lists it: 2.1.352 answers `initialize` without Opus 5.6, yet `--model
+/// claude-opus-5-6` gets an answer from that model. An entry is left out of
+/// the menu by itself once the CLI lists its model, under any name: **delete
+/// it here then.** Do not add what the CLI lists.
+fn claude_also_offers() -> Vec<AlsoOffer> {
+    vec![AlsoOffer {
+        id: "claude-opus-5-6".into(),
+        name: "Opus 5.6".into(),
+        like: "opus".into(),
+    }]
+}
+
 /// The providers the app ships with.
 ///
 /// Checked against `--help` of Claude Code 2.1, Codex CLI 0.179, opencode 2.5
@@ -264,6 +296,7 @@ pub fn builtin() -> Vec<ProviderDef> {
                 "stream-json",
                 "--verbose",
             ])),
+            also_offer: claude_also_offers(),
             model_pick: Some(ModelPick::Flag("--model".into())),
             own_server_flag: None,
             builtin: true,
@@ -287,6 +320,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             effort_args: Some(strings(&["-c", "model_reasoning_effort={effort}"])),
             models: ModelSource::CodexJson(strings(&["debug", "models"])),
             // Also accepted after `resume --last`.
+            also_offer: Vec::new(),
             model_pick: Some(ModelPick::Flag("--model".into())),
             // "Run without the shared background server, even if it is
             // already running".
@@ -312,6 +346,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             effort_args: None,
             // No command that lists its models is known.
             models: ModelSource::None,
+            also_offer: Vec::new(),
             model_pick: Some(ModelPick::Flag("--model".into())),
             own_server_flag: None,
             builtin: true,
@@ -336,6 +371,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             // One `provider/model` per line.
             models: ModelSource::Lines(strings(&["models"])),
             // Its interactive session has no flag for a model (see above).
+            also_offer: Vec::new(),
             model_pick: Some(ModelPick::OpencodeConfig),
             // "Run with a private server instead of the background service",
             // which has an environment of its own.
@@ -362,6 +398,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             effort_args: None,
             // `id<TAB>name` per line.
             models: ModelSource::Lines(strings(&["models"])),
+            also_offer: Vec::new(),
             model_pick: Some(ModelPick::Flag("--model".into())),
             // "Run with an embedded language server instead of attaching to
             // or starting a shared server".
@@ -555,6 +592,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
                 .unwrap_or_else(|| strings(&["--version"])),
             effort_args: None,
             models,
+            also_offer: Vec::new(),
             model_pick: model_flag.map(ModelPick::Flag),
             own_server_flag: None,
             builtin: false,

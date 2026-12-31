@@ -824,12 +824,14 @@ async fn the_model_menu_shows_what_was_chosen_for_it() {
         shown(&models),
         [
             ("opus".into(), true),
+            // Not in the CLI's list, and offered all the same.
+            ("claude-opus-5-6".into(), true),
             ("sonnet".into(), false),
             ("small".into(), true)
         ]
     );
     // Only a model that is left out says so.
-    assert_eq!(models[0]["models"][1]["shown"], false);
+    assert_eq!(models[0]["models"][2]["shown"], false);
     assert!(models[0]["models"][0].get("shown").is_none());
 
     let (status, _) = h
@@ -1389,6 +1391,10 @@ async fn models_lists_what_each_usable_provider_offers() {
                 "default_label": "Opus 5.5",
                 "models": [
                     { "id": "opus", "name": "Opus 5.5", "description": "For complex work",
+                      "effort_levels": ["low", "high", "max"] },
+                    // Claude Code starts with it and does not list it: it
+                    // is given the levels of "opus".
+                    { "id": "claude-opus-5-6", "name": "Opus 5.6", "description": null,
                       "effort_levels": ["low", "high", "max"] },
                     { "id": "sonnet", "name": "Sonnet 5.5", "description": null,
                       "effort_levels": ["low", "high"] },

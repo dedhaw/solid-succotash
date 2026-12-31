@@ -186,6 +186,17 @@ whose sign-in state is `unknown` has.
 - The list is the CLI's own: the daemon runs the provider's listing command
   (see [Built-in providers](#built-in-providers)) in the data directory, so no
   worktree's settings apply, and keeps each model's id, name and description.
+- **Models a CLI starts with but does not list.** A model can be out before
+  the installed CLI names it: Claude Code 2.1.352 lists no Opus 5.6, yet
+  `--model claude-opus-5-6` and a live chat's model change both get that
+  model. A built-in provider can name such models (`also_offer`, in
+  `crates/core/src/agents/providers.rs`; today only Claude Code's
+  `claude-opus-5-6`, "Opus 5.6"). Each is added to the list right after the
+  listed model it is like (`opus`), with **that model's effort levels**: an
+  assumption, as the CLI tells none for it. It is not added when the CLI
+  lists it, by that id or as the `resolvedModel` of any entry (a date or
+  `[1m]` after the id is the same model), nor when the CLI gave no list. An
+  entry is to be deleted once the CLI lists its model.
 - `models` is empty when nothing lists the provider's models (Gemini CLI, a
   provider of yours without `models_args` or `models`), when the provider
   cannot be started with a model (one of yours without `model_flag`), and when the listing failed. A failure is never an
@@ -206,6 +217,9 @@ ones the model menu leaves out with `shown: false`:
 - With nothing chosen, the menu has the **first three** models of a provider,
   in the order its CLI lists them. No CLI says which of its models are its
   best; the order of its own list is the nearest thing to that.
+- A model the daemon added to the list (see above) is in the menu **besides**
+  those three, and is not counted as one of them: Opus 5.5, Opus 5.6, Fable,
+  Sonnet. It can be taken out like any other.
 - Ids that differ only in the effort level they end in (`gemini-4-neon-high`,
   `gemini-4-neon-low`; the words are `minimal`, `none`, `low`, `medium`,
   `high`, `xhigh`, `max`) are one model, and only the first listed of them is

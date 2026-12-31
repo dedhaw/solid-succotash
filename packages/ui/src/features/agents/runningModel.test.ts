@@ -22,6 +22,7 @@ const on = (chat: { model: string | null; running: boolean } | null, picked: str
 describe("the name of a reported model", () => {
   it.each([
     ["claude-opus-5-5", "Opus 5.5"],
+    ["claude-opus-5-6", "Opus 5.6"],
     ["claude-haiku-5-5-20260101", "Haiku 5.5"],
     ["claude-opus-6", "Opus 6"],
     ["claude-opus-5-20260101", "Opus 5"],

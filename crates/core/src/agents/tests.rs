@@ -2357,11 +2357,14 @@ async fn models_are_listed_per_provider_as_each_cli_reports_them() {
     assert_eq!(claude.name, "Claude Code");
     assert!(claude.chat);
     // Its `default` entry is not a model; it says what the default is.
-    assert_eq!(model_ids(claude), ["opus", "sonnet"]);
+    // Opus 5.6 is not in this CLI's list, and is offered all the same.
+    assert_eq!(model_ids(claude), ["opus", "claude-opus-5-6", "sonnet"]);
     assert_eq!(claude.default_label.as_deref(), Some("Opus 5.5"));
-    assert_eq!(claude.models[1].name, "Sonnet 5.5");
+    assert_eq!(claude.models[1].name, "Opus 5.6");
+    assert!(claude.models[1].shown);
+    assert_eq!(claude.models[2].name, "Sonnet 5.5");
     assert_eq!(
-        claude.models[1].description.as_deref(),
+        claude.models[2].description.as_deref(),
         Some("Most efficient")
     );
     assert!(!format!("{models:?}").contains("someone@example.com"));
