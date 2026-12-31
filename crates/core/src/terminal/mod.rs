@@ -32,6 +32,28 @@ mod scrollback;
 pub(crate) mod signal;
 mod store;
 
+/// Variables by which other terminals tell programs who they are.
+const FOREIGN_TERMINAL_VARS: &[&str] = &[
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "TERM_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "ITERM_PROFILE",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "WEZTERM_PANE",
+    "WEZTERM_EXECUTABLE",
+    "GHOSTTY_RESOURCES_DIR",
+    "GHOSTTY_BIN_DIR",
+    "ALACRITTY_WINDOW_ID",
+    "VSCODE_INJECTION",
+    "VSCODE_GIT_IPC_HANDLE",
+    "VTE_VERSION",
+    "WT_SESSION",
+];
+
 #[cfg(test)]
 mod tests;
 
@@ -841,6 +863,21 @@ fn build_command(
     command.cwd(cwd);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    // Programs ask which terminal they are in. A daemon started from another
+    // terminal inherited that one's answers, and would pass them on.
+    for name in FOREIGN_TERMINAL_VARS {
+        command.env_remove(name);
+    }
+    command.env("TERM_PROGRAM", "Workspace");
+    command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    // An app opened from the Finder has no locale, and without one a shell
+    // shows every character outside ASCII as an escape code.
+    if !["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        command.env("LANG", "en_US.UTF-8");
+    }
     for (key, value) in env {
         if key.is_empty() || key.contains('=') || has_nul(key) || has_nul(value) {
             return Err(Error::Invalid(format!(

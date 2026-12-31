@@ -201,6 +201,17 @@
   height: 100%;
 }
 
+/* Files are being dragged over the terminal: dropping them types their paths. */
+.tl-term[data-dropping]::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  z-index: 3;
+  border: 1.5px dashed var(--accent);
+  border-radius: var(--radius-s);
+  pointer-events: none;
+}
+
 /* xterm paints its viewport black and draws whole rows on top, so the height
    left over under the last row showed as a black bar along the bottom. It
    also gives the viewport a scrollbar that nothing uses (xterm scrolls with

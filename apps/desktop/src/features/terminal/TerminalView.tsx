@@ -3,9 +3,18 @@
  * terminal. The daemon replays recent output on every connection, so a view
  * can be mounted, unmounted or reconnected at any time without losing state.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
+import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
 import { terminalSocketUrl } from "./api";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
@@ -160,8 +169,72 @@ export function TerminalView({
     if (visible) xterm.current?.fit();
   }, [visible]);
 
+  // Files being dragged over the terminal; a drag over a child fires its own
+  // enter and leave, so they are counted.
+  const [dropping, setDropping] = useState(false);
+  const dragDepth = useRef(0);
+
+  /**
+   * Types the path of each file at the prompt, as a terminal does for a file
+   * dropped on it. The daemon keeps the file first, so the path is one the
+   * program can read, whichever machine the app is on.
+   */
+  const typeFiles = useCallback((files: File[]) => {
+    if (files.length === 0 || exited.current) return;
+    keepFiles(files)
+      .then((kept) => {
+        // A space after, so the next thing typed is not part of the path.
+        xterm.current?.paste(`${kept.map((file) => shellQuote(file.path)).join(" ")} `);
+        xterm.current?.focus();
+      })
+      .catch((cause: unknown) => toast(dropFailure(cause)));
+  }, []);
+
+  const onDragEnter = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    dragDepth.current += 1;
+    setDropping(true);
+  };
+  const onDragLeave = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropping(false);
+  };
+  const onDragOver = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    // This is what tells the browser that a drop is welcome here.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+  const onDrop = (event: DragEvent) => {
+    if (!hasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDropping(false);
+    typeFiles(filesOf(event.dataTransfer));
+  };
+  // Before xterm sees it: xterm pastes text only, so a copied picture did
+  // nothing. Text is left to xterm, also when a file comes with it (a table
+  // copied from a spreadsheet is both its text and a picture of it).
+  const onPaste = (event: ClipboardEvent) => {
+    const files = filesOf(event.clipboardData);
+    if (files.length === 0 || event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    typeFiles(files);
+  };
+
   return (
-    <div className="tl-term">
+    // biome-ignore lint/a11y/noStaticElementInteractions: a drop target, not a control; the terminal inside takes the keyboard
+    <div
+      className="tl-term"
+      data-dropping={dropping || undefined}
+      onDragEnter={onDragEnter}
+      onDragLeave={onDragLeave}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onPasteCapture={onPaste}
+    >
       <Xterm
         ref={xterm}
         label={`Terminal: ${title}`}

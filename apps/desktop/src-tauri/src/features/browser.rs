@@ -490,6 +490,8 @@ mod native {
         let new_window_dev = dev.clone();
 
         let builder = WebviewBuilder::new(label_for(id), WebviewUrl::External(url))
+            // Or a file dropped on a web page (an upload field) never reaches it.
+            .disable_drag_drop_handler()
             .on_navigation(move |target| navigation_allowed(target, dev.as_ref()))
             .on_page_load(move |_, payload| {
                 let loading = matches!(payload.event(), PageLoadEvent::Started);

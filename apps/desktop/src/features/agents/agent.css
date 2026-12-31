@@ -648,6 +648,12 @@
     border-radius var(--med) var(--ease);
 }
 
+/* Files are being dragged over the bar: dropping them adds their paths. */
+.ag-bar[data-dropping] {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1.5px;
+}
+
 .ag-root[data-solo="true"] .ag-bar {
   border-top-left-radius: 0;
 }

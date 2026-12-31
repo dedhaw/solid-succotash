@@ -358,3 +358,61 @@ async fn fs_routes_require_the_token() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+impl Harness {
+    /// Sends raw bytes, as the app does for a dropped file.
+    async fn drop_file(&self, name: &str, bytes: Vec<u8>) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/fs/drop?name={}", encode(name)))
+            .header("content-type", "image/png")
+            .body(Body::from(bytes))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_file_is_kept_and_its_path_returned() {
+    let h = harness();
+    let image = vec![0x89, b'P', b'N', b'G', 0, 0xff, 0xfe];
+    let (status, body) = h.drop_file("Screen Shot 1.png", image.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Screen Shot 1.png");
+    assert_eq!(body["size"], 7);
+    let path = std::path::Path::new(body["path"].as_str().unwrap());
+    assert!(path.is_absolute());
+    assert!(path.starts_with(h._data.path()));
+    assert_eq!(std::fs::read(path).unwrap(), image);
+}
+
+#[tokio::test]
+async fn a_dropped_file_cannot_be_written_outside_the_drops_directory() {
+    let h = harness();
+    let (status, body) = h.drop_file("../../../escape.png", vec![1]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "escape.png");
+    let path = std::path::Path::new(body["path"].as_str().unwrap());
+    assert!(path.starts_with(h._data.path().join("drops")));
+}
+
+#[tokio::test]
+async fn a_dropped_file_over_the_limit_or_empty_is_refused_as_json() {
+    let h = harness();
+    let (status, body) = h.drop_file("empty.png", Vec::new()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+
+    let big = vec![0u8; workspace_core::fs::MAX_DROP_BYTES + 1];
+    let (status, body) = h.drop_file("big.png", big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "too_large");
+
+    // Larger than the editor's own body limit, which must not apply here.
+    let fine = vec![7u8; 20 * 1024 * 1024];
+    let (status, _) = h.drop_file("fine.bin", fine).await;
+    assert_eq!(status, StatusCode::OK);
+}

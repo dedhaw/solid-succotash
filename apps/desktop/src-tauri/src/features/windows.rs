@@ -295,6 +295,7 @@ pub fn base_main_config(configured: &[WindowConfig]) -> WindowConfig {
             min_height: Some(480.0),
             title_bar_style: TitleBarStyle::Overlay,
             hidden_title: true,
+            drag_drop_enabled: false,
             ..WindowConfig::default()
         })
 }
@@ -614,7 +615,10 @@ mod native {
             .inner_size(width, height)
             .min_inner_size(min_width, min_height)
             .resizable(true)
-            .focused(true);
+            .focused(true)
+            // Tauri's own handler takes every file dropped on the window and
+            // the page never hears of it. The page handles drops itself.
+            .disable_drag_drop_handler();
         if let Some((x, y)) = position {
             builder = builder.position(x, y);
         }
