@@ -4217,6 +4217,8 @@ async fn supervise(
                 Ok(status) => status,
                 Err(_) => {
                     killed = true;
+                    #[cfg(unix)]
+                    leftovers.hold_and_look().await;
                     let _ = child.start_kill();
                     child.wait().await
                 }
