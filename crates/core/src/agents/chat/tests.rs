@@ -22,6 +22,8 @@ use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::Service;
 use crate::{Context, Error, EventBus};
 
+mod effort;
+
 struct Harness {
     agents: Service,
     spawner: Arc<FakeSpawner>,

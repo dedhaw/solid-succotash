@@ -39,7 +39,7 @@ use workspace_protocol::agents::{
     QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
-use super::models::validate_model;
+use super::models::{check_effort, validate_effort, validate_model};
 use super::{
     find_definition, locate_installed, now_ms, real_if_there, same_place, takes_model,
     validate_title, validate_worktree, CommandRunner, ProviderDef,
@@ -109,6 +109,13 @@ pub enum Update {
         model: Option<String>,
         accepted: bool,
     },
+    /// The same for a change of effort.
+    EffortChange {
+        effort: Option<String>,
+        accepted: bool,
+    },
+    /// The effort level the agent says it works at. `None`: its model has none.
+    EffortInUse(Option<String>),
     /// The mode the agent says it is in now.
     Mode(ChatMode),
     /// The provider's own id for this conversation: what
@@ -283,6 +290,15 @@ pub trait ChatAdapter: Send + Sync {
     fn takes_images(&self) -> bool {
         false
     }
+    /// The effort levels the CLI has, for a model whose own are not known.
+    /// Empty: this provider has no such thing.
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Arguments added after [`ChatAdapter::args`] to start at a level.
+    fn effort_args(&self, _effort: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
 }
@@ -315,6 +331,11 @@ pub trait ChatCodec: Send {
     /// The line that changes the model of the running agent (`None`: back to
     /// its default), if the provider can change it while it runs.
     fn set_model(&mut self, _model: Option<&str>) -> Option<String> {
+        None
+    }
+    /// The line that changes the effort level of the running agent (`None`:
+    /// back to its default), if the provider can change it while it runs.
+    fn set_effort(&mut self, _effort: Option<&str>) -> Option<String> {
         None
     }
     /// The line that answers a permission request. `None` if the request is
@@ -522,6 +543,7 @@ impl Launcher {
         worktree: &str,
         saved_mode: Option<ChatMode>,
         saved_model: Option<&str>,
+        saved_effort: Option<&str>,
     ) -> std::result::Result<(Agent, Option<ChatMode>), String> {
         let Prepared {
             provider,
@@ -540,7 +562,12 @@ impl Launcher {
             .chain(resume_args.iter().cloned())
             .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
             // The model that was asked for, as when it was first started.
-            .chain(provider.model_args(saved_model));
+            .chain(provider.model_args(saved_model))
+            .chain(
+                saved_effort
+                    .map(|effort| adapter.effort_args(effort))
+                    .unwrap_or_default(),
+            );
         self.spawn(&provider.name, program, args, worktree)
             .map(|agent| (agent, mode))
             .map_err(|error| reason(&error))
@@ -653,6 +680,11 @@ struct State {
     /// The model last asked for that the agent did not refuse: what
     /// `requested_model` goes back to when it refuses another.
     settled_model: Option<String>,
+    /// The same for `effort`.
+    settled_effort: Option<String>,
+    /// A model that was asked for and lacks the effort level the chat is at:
+    /// once the agent takes it, the effort goes back to the default.
+    effort_ends_with: Option<Option<String>>,
     /// The agent's latest calls that create worktrees, oldest first.
     worktree_calls: Vec<WorktreeCall>,
     /// Something the app has to tell the agent: it goes with the next user
@@ -820,7 +852,8 @@ impl Service {
     }
 
     /// Starts a provider as a chat in a worktree, with a first message if
-    /// `prompt` is given.
+    /// `prompt` is given. An `effort` is only checked to be one the CLI has:
+    /// [`crate::agents::Service::start_chat`] knows the model's own.
     pub async fn start(&self, request: StartChat) -> Result<ChatSession> {
         let provider = find_definition(&self.launcher.agents_dir, request.provider.trim())?;
         let worktree = validate_worktree(&request.worktree).await?;
@@ -837,6 +870,14 @@ impl Service {
             )));
         };
         takes_model(&provider, model.as_deref())?;
+        let effort = validate_effort(request.effort)?;
+        if let Some(effort) = &effort {
+            takes_effort(&provider.name, adapter.as_ref(), effort, None)?;
+        }
+        let effort_args = effort
+            .as_deref()
+            .map(|effort| adapter.effort_args(effort))
+            .unwrap_or_default();
         if !request.images.is_empty() && !adapter.takes_images() {
             return Err(no_images(&provider.name));
         }
@@ -866,7 +907,8 @@ impl Service {
                 .cloned()
                 .chain(adapter.args())
                 .chain(mode_args)
-                .chain(provider.model_args(model.as_deref())),
+                .chain(provider.model_args(model.as_deref()))
+                .chain(effort_args),
             &worktree,
         )?;
 
@@ -904,6 +946,8 @@ impl Service {
                     context: None,
                     limits: Vec::new(),
                     other_mode: None,
+                    effort: effort.clone(),
+                    effort_in_use: None,
                 },
                 published: None,
                 items: Vec::new(),
@@ -915,6 +959,8 @@ impl Service {
                 commands: self.commands.clone(),
                 provider_session: None,
                 settled_model: model,
+                settled_effort: effort,
+                effort_ends_with: None,
                 worktree_calls: Vec::new(),
                 note: request.make_worktree.then(make_worktree_note),
                 quiet: false,
@@ -1131,15 +1177,35 @@ impl Service {
     /// chat that has ended and is resumable the model is only kept: the agent
     /// is started with it by the next message.
     pub fn set_model(&self, id: &str, model: Option<String>) -> Result<ChatSession> {
+        self.set_model_with(id, model, None)
+    }
+
+    /// [`Service::set_model`] with `levels`, the new model's effort levels, if they are known. When the
+    /// level the chat is at is not one of them, the effort goes back to the
+    /// default together with the change, and the transcript says so.
+    pub(super) fn set_model_with(
+        &self,
+        id: &str,
+        model: Option<String>,
+        levels: Option<&[String]>,
+    ) -> Result<ChatSession> {
         let entry = self.entry(id)?;
         let model = validate_model(model)?;
         let mut state = entry.state.lock().unwrap();
+        let effort_ends = match (&state.session.effort, levels) {
+            (Some(effort), Some(levels)) => !levels.contains(effort),
+            _ => false,
+        };
         if !state.session.running {
             // Nothing is started: the model is kept for when a message is.
             let prepared = self.ended_but_resumable(&mut state)?;
             takes_model(&prepared.provider, model.as_deref())?;
             state.settled_model = model.clone();
             state.session.requested_model = model;
+            state.session.effort_in_use = None;
+            if effort_ends {
+                state.end_effort();
+            }
             state.publish_session();
             return Ok(state.session.clone());
         }
@@ -1153,7 +1219,52 @@ impl Service {
             )));
         };
         state.write(line);
+        state.effort_ends_with = effort_ends.then(|| model.clone());
         state.session.requested_model = model;
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// Changes how hard the agent of a chat thinks, from its next request to
+    /// the model on. `None` goes back to the CLI's own default. Otherwise the
+    /// level must be one of `levels`, those of the chat's model, or, when
+    /// they are not known, one the CLI has. In a chat that has ended and is
+    /// resumable it is only kept, like the model.
+    pub fn set_effort(
+        &self,
+        id: &str,
+        effort: Option<String>,
+        levels: Option<&[String]>,
+    ) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let effort = validate_effort(effort)?;
+        let mut state = entry.state.lock().unwrap();
+        // Also checked for a chat that runs: its agent takes any word.
+        if let Some(effort) = &effort {
+            if let Some(adapter) = self.adapter(&state.session.provider, true) {
+                takes_effort(&state.provider_name, adapter.as_ref(), effort, levels)?;
+            }
+        }
+        if !state.session.running {
+            let prepared = self.ended_but_resumable(&mut state)?;
+            if prepared.adapter.effort_levels().is_empty() {
+                return Err(no_effort(&state.provider_name));
+            }
+            state.settled_effort = effort.clone();
+            state.session.effort = effort;
+            state.session.effort_in_use = None;
+            state.publish_session();
+            return Ok(state.session.clone());
+        }
+        if state.stdin.is_none() {
+            return Err(ended_for_good(None));
+        }
+        let Some(line) = state.codec.set_effort(effort.as_deref()) else {
+            return Err(no_effort(&state.provider_name));
+        };
+        state.write(line);
+        state.effort_ends_with = None;
+        state.session.effort = effort;
         state.publish_session();
         Ok(state.session.clone())
     }
@@ -1861,13 +1972,35 @@ impl State {
         }
     }
 
+    /// The chat's model does not have the effort level it was at.
+    fn end_effort(&mut self) {
+        self.effort_ends_with = None;
+        self.settled_effort = None;
+        if let Some(effort) = self.session.effort.take() {
+            self.push(ChatItemBody::Notice {
+                text: format!(
+                    "This model has no effort level \"{effort}\": it works at its default."
+                ),
+                level: NoticeLevel::Info,
+            });
+        }
+    }
+
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
             Update::ModelChange {
                 model,
                 accepted: true,
-            } => self.settled_model = model,
+            } => {
+                if self.effort_ends_with.as_ref() == Some(&model) {
+                    if let Some(line) = self.codec.set_effort(None) {
+                        self.write(line);
+                    }
+                    self.end_effort();
+                }
+                self.settled_model = model;
+            }
             Update::ModelChange {
                 model,
                 accepted: false,
@@ -1875,8 +2008,22 @@ impl State {
                 // Unless another one has been asked for since.
                 if self.session.requested_model == model {
                     self.session.requested_model = self.settled_model.clone();
+                    self.effort_ends_with = None;
                 }
             }
+            Update::EffortChange {
+                effort,
+                accepted: true,
+            } => self.settled_effort = effort,
+            Update::EffortChange {
+                effort,
+                accepted: false,
+            } => {
+                if self.session.effort == effort {
+                    self.session.effort = self.settled_effort.clone();
+                }
+            }
+            Update::EffortInUse(effort) => self.session.effort_in_use = effort,
             Update::Commands(commands) => {
                 self.commands
                     .set(&self.session.provider, &self.session.worktree, commands);
@@ -2606,6 +2753,7 @@ fn restore(
     let id = saved.session.id.clone();
     let asked = next_item > 1;
     let settled_model = saved.session.requested_model.clone();
+    let settled_effort = saved.session.effort.clone();
     let mut state = State {
         events: events.clone(),
         provider_name: saved.provider_name,
@@ -2620,6 +2768,8 @@ fn restore(
         commands: commands.clone(),
         provider_session: saved.provider_session,
         settled_model,
+        settled_effort,
+        effort_ends_with: None,
         worktree_calls: Vec::new(),
         // Also for a chat that has ended: it is told when it is continued.
         note: saved.note,
@@ -2711,7 +2861,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         mid_turn,
         asked,
     } = resume;
-    let (provider_id, worktree, provider_session, saved_mode, saved_model) = {
+    let (provider_id, worktree, provider_session, saved_mode, saved_model, saved_effort) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
@@ -2719,6 +2869,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             state.provider_session.clone(),
             state.session.mode,
             state.session.requested_model.clone(),
+            state.session.effort.clone(),
         )
     };
     // Stopped or removed by the user in the meantime: it stays ended.
@@ -2729,7 +2880,13 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
     let started = launcher
         .prepare(&provider_id, &worktree, provider_session.as_deref(), asked)
         .and_then(|prepared| {
-            launcher.launch(&prepared, &worktree, saved_mode, saved_model.as_deref())
+            launcher.launch(
+                &prepared,
+                &worktree,
+                saved_mode,
+                saved_model.as_deref(),
+                saved_effort.as_deref(),
+            )
         });
     let agent = match started {
         Ok((agent, mode)) => {
@@ -2776,6 +2933,7 @@ fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Re
                 &state.session.worktree,
                 state.session.mode,
                 model.as_deref(),
+                state.session.effort.as_deref(),
             )
             .map(|(agent, mode)| (agent, mode, prepared.adapter))
             .map_err(Some)
@@ -2819,6 +2977,33 @@ fn ended_for_good(why: Option<String>) -> Error {
         }
         None => "this chat has ended; start a new one".to_string(),
     })
+}
+
+/// Checks an effort level against the model's own (`levels`) or, when those
+/// are not known, against all the provider has.
+fn takes_effort(
+    provider_name: &str,
+    adapter: &dyn ChatAdapter,
+    effort: &str,
+    levels: Option<&[String]>,
+) -> Result<()> {
+    let every = adapter.effort_levels();
+    if every.is_empty() {
+        return Err(no_effort(provider_name));
+    }
+    match levels {
+        Some(levels) => check_effort(effort, levels),
+        None => {
+            let every: Vec<String> = every.iter().map(|level| level.to_string()).collect();
+            check_effort(effort, &every)
+        }
+    }
+}
+
+fn no_effort(provider_name: &str) -> Error {
+    Error::Invalid(format!(
+        "{provider_name} has no effort levels to choose from"
+    ))
 }
 
 /// An error as the end of a sentence: without its final full stop.

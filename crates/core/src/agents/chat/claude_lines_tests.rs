@@ -222,6 +222,8 @@ fn a_context_window_of_no_size_is_not_divided_by() {
             percent,
         })]
     };
+    // The first answer also brings the question of the effort level.
+    assert!(matches!(usage(json!({}))[..], [Update::Send(_)]));
     assert_eq!(
         usage(json!({ "totalTokens": 10, "maxTokens": 0 })),
         context(10, 0, 0)
