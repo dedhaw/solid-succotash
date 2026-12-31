@@ -76,6 +76,7 @@ pub(super) fn of_command(command: &str) -> Option<PullStep> {
     Some(PullStep {
         kind,
         number: of_pull.or_else(|| words.iter().copied().find_map(from_url)),
+        checks: None,
     })
 }
 

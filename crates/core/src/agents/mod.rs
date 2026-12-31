@@ -38,6 +38,7 @@ mod menu;
 pub mod models;
 pub mod providers;
 pub mod runner;
+pub mod skills;
 pub mod testing;
 
 use std::collections::{HashMap, HashSet};

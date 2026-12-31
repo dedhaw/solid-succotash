@@ -74,6 +74,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("could not listen on {addr}"))?;
     let core = Arc::new(Core::new(&data_dir)?);
+    // `/monitor-pr` of a chat runs it (ADR-025).
+    workspace_core::agents::skills::install_at_start();
     let (token, made) = match token {
         Some(token) => (token, false),
         None => {

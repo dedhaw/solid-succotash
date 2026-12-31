@@ -1235,9 +1235,25 @@ pub struct ChatSession {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullStep {
     pub kind: PullStepKind,
-    /// The pull request's number, when the command names it.
+    /// The pull request's number, when the command names it, or once the
+    /// app has looked it up for a chat that monitors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
+    /// How its checks stand, while the chat monitors it and once the app has
+    /// read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<PullStepChecks>,
+}
+
+/// The checks of a monitored pull request's head commit, counted. Only the
+/// newest run of each check counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullStepChecks {
+    pub total: u32,
+    /// Not finished yet.
+    pub pending: u32,
+    /// Failed, timed out, cancelled or in need of action.
+    pub failed: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1247,6 +1263,9 @@ pub enum PullStepKind {
     Checks,
     /// It merges the pull request.
     Merging,
+    /// It was asked to monitor the pull request (`/monitor-pr`) and is at it:
+    /// it waits for the checks and looks into the ones that fail.
+    Monitoring,
 }
 
 /// Where a chat was copied from.

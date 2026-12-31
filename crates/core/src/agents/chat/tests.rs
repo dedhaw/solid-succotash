@@ -2752,6 +2752,7 @@ async fn a_chat_says_that_its_agent_waits_for_a_pull_requests_checks() {
         Some(PullStep {
             kind: PullStepKind::Checks,
             number: Some(12),
+            checks: None,
         })
     );
     // The command ended: nothing is waited for any more.
