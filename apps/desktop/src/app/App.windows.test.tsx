@@ -170,6 +170,6 @@ describe("main window top bar", () => {
     await waitFor(() => expect(useWorkspace.getState().repo?.id).toBe("r1"));
     expect(useWorkspace.getState().layout).toBe("cols2");
     expect(container.querySelectorAll(".st-pane")).toHaveLength(2);
-    expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Untitled" })).toHaveAttribute("aria-selected", "true");
   });
 });

@@ -647,20 +647,6 @@
   font-weight: 500;
 }
 
-.ed-blank {
-  align-items: center;
-  justify-content: center;
-}
-
-.ed-new {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  width: min(420px, calc(100% - 32px));
-  animation: ws-rise var(--med) var(--ease) both;
-}
-
 .ed-new-input {
   flex: 1;
   min-width: 0;
@@ -688,4 +674,47 @@
 .ed-tab-root {
   margin-left: 6px;
   color: var(--text-faint);
+}
+
+/* ---------- a tab with no file yet: the files beside an untitled buffer ---------- */
+.ed-split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ed-tree {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: clamp(160px, 28%, 240px);
+  min-height: 0;
+  padding-bottom: var(--ed-pad-bottom);
+  border-right: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.ed-tree .tree {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
+}
+
+/* The header's path field, while a save asks where to. */
+.ed-saveas {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ed-saveas .ed-new-input {
+  height: 26px;
+  border-radius: 8px;
+}
+
+.ed-saveas-error {
+  flex: none;
+  padding: 0 16px 8px;
 }

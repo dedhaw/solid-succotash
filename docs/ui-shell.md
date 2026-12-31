@@ -344,10 +344,11 @@ parseFileRef(tab.ref);                      // { root, path } | null
 ```
 
 `openFile` is `openTab("editor", { ref: fileRef(root, path) })` plus one
-thing: an editor tab with no file is used up. The `workspace:open-file` window
-event (docs/features/editor.md) still works and does the same, from any
-window. An editor tab with no `ref` (the new-tab menu, `openTab("editor")`)
-shows a path field that opens or creates a file in the selected worktree.
+thing: an editor tab with no file is used up, unless text was typed into it.
+The `workspace:open-file` window event (docs/features/editor.md) still works
+and does the same, from any window. An editor tab with no `ref` (the new-tab
+menu, `openTab("editor")`) is an untitled buffer beside the worktree's file
+tree; saving it names the file and sets the tab's `ref`.
 
 The tab's label is the file name (plus the worktree's name for a file outside
 the selected one). While the file has unsaved changes the tab's view calls
