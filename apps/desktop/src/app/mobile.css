@@ -132,6 +132,17 @@
     height: 44px;
   }
 
+  /* An agent's row is as tall as the buttons in it, which would stick out over the next. */
+  .env-arow {
+    min-height: 44px;
+  }
+
+  .env-atoggle,
+  .env-aclose {
+    min-width: 44px;
+    margin-right: 0;
+  }
+
   .shell[data-tray="shown"] .st-strip {
     padding-right: 0;
   }
