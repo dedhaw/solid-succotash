@@ -375,8 +375,11 @@ describe("Machines panel", () => {
     await user.click(within(current).getByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(getDaemon().url).toBe(LOCAL));
     expect(localStorage.getItem("workspace.daemon")).toBeNull();
+    await waitFor(() =>
+      expect(within(current).queryByRole("button", { name: "Disconnect" })).not.toBeInTheDocument(),
+    );
     // Nothing was chosen any more, so there is nothing left to undo.
-    await waitFor(() => expect(within(current).queryByRole("button")).not.toBeInTheDocument());
+    expect(within(current).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("a browser tab on the local daemon is told so, and is not sent Back to this Mac", async () => {
