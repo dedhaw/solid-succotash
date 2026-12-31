@@ -117,7 +117,10 @@ untitled text stay in the code editor. All of it is in `markdown/`.
   header's columns, which are not shown. A table inside a list or a quote is
   shown as text. Leaving a table does not change the file, except that Enter
   or Down adds the line below when there is none. The blank line Markdown needs
-  after a table is written with the first letter typed there.
+  after a table is written with the first letter typed there. CodeMirror gives
+  the parse after a change 20 ms and ends it in the background; tables it has
+  not got to again stay drawn meanwhile, so the cell being typed in keeps the
+  keyboard (`keepUnparsed`; tests make a parse slow with `slowParsing`).
 - **Links** open with Command/Control+click: a web address in a browser tab, a
   file in an editor tab, `#heading` by going there.
 - **Rendered / Source** on the bar switches to the markdown itself, with line
