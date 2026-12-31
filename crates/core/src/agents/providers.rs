@@ -46,6 +46,9 @@ pub enum ModelSource {
     ClaudeInitialize(Vec<String>),
 }
 
+/// Stands for the level in [`ProviderDef::effort_args`].
+const EFFORT: &str = "{effort}";
+
 /// Everything needed to detect, sign in to and start one agent CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDef {
@@ -74,6 +77,9 @@ pub struct ProviderDef {
     pub status_args: Option<Vec<String>>,
     /// Arguments that print the version.
     pub version_args: Vec<String>,
+    /// The arguments that pick an effort level, with [`EFFORT`] where its name
+    /// goes. `None`: it cannot be started with one.
+    pub effort_args: Option<Vec<String>>,
     /// How the models this CLI offers are listed.
     pub models: ModelSource,
     /// How it is started with a model. `None`: it cannot be, so none is
@@ -127,6 +133,16 @@ pub enum ModelPick {
 const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 impl ProviderDef {
+    /// This provider, started and resumed with `effort` from now on. The same
+    /// for no effort, and for a provider that cannot be told one.
+    pub fn with_effort(mut self, effort: Option<&str>) -> Self {
+        if let (Some(args), Some(effort)) = (&self.effort_args, effort) {
+            let args = args.iter().map(|arg| arg.replace(EFFORT, effort));
+            self.args.extend(args);
+        }
+        self
+    }
+
     /// The arguments that pick `model`. Empty for no model, and for a provider
     /// that has no flag for one.
     pub fn model_args(&self, model: Option<&str>) -> Vec<String> {
@@ -237,6 +253,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: Some(strings(&["auth", "logout"])),
             status_args: Some(strings(&["auth", "status"])),
             version_args: strings(&["--version"]),
+            effort_args: Some(strings(&["--effort", EFFORT])),
             // The start of a chat without a message: nothing is asked of a
             // model, and the process is ended once it has answered.
             models: ModelSource::ClaudeInitialize(strings(&[
@@ -265,6 +282,9 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "status"])),
             version_args: strings(&["--version"]),
+            // It has no flag of its own, and takes any word: levels are checked
+            // against its list first.
+            effort_args: Some(strings(&["-c", "model_reasoning_effort={effort}"])),
             models: ModelSource::CodexJson(strings(&["debug", "models"])),
             // Also accepted after `resume --last`.
             model_pick: Some(ModelPick::Flag("--model".into())),
@@ -289,6 +309,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: None,
             status_args: None,
             version_args: strings(&["--version"]),
+            effort_args: None,
             // No command that lists its models is known.
             models: ModelSource::None,
             model_pick: Some(ModelPick::Flag("--model".into())),
@@ -311,6 +332,7 @@ pub fn builtin() -> Vec<ProviderDef> {
             // answering yes or no, so it is not used.
             status_args: None,
             version_args: strings(&["--version"]),
+            effort_args: None,
             // One `provider/model` per line.
             models: ModelSource::Lines(strings(&["models"])),
             // Its interactive session has no flag for a model (see above).
@@ -335,6 +357,9 @@ pub fn builtin() -> Vec<ProviderDef> {
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "--status"])),
             version_args: strings(&["--version"]),
+            // Its models say their level (`gemini-4-neon-high`), and `--effort`
+            // beside one picks another model.
+            effort_args: None,
             // `id<TAB>name` per line.
             models: ModelSource::Lines(strings(&["models"])),
             model_pick: Some(ModelPick::Flag("--model".into())),
@@ -528,6 +553,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             version_args: entry
                 .version_args
                 .unwrap_or_else(|| strings(&["--version"])),
+            effort_args: None,
             models,
             model_pick: model_flag.map(ModelPick::Flag),
             own_server_flag: None,
@@ -585,6 +611,18 @@ mod tests {
     fn builtins_are_the_five_known_agents() {
         let ids: Vec<String> = builtin().into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["claude", "codex", "gemini", "opencode", "agy"]);
+    }
+
+    #[test]
+    fn an_effort_is_part_of_the_arguments_every_session_begins_with() {
+        let effort = |id: &str| def(id).with_effort(Some("high"));
+        assert_eq!(effort("claude").args, ["--effort", "high"]);
+        assert_eq!(effort("codex").args, ["-c", "model_reasoning_effort=high"]);
+        // None asked for, or no way to ask: as if there were no effort.
+        assert_eq!(def("codex").with_effort(None), def("codex"));
+        for id in ["gemini", "opencode", "agy"] {
+            assert_eq!(effort(id), def(id), "{id}");
+        }
     }
 
     #[test]
