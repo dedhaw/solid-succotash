@@ -1,4 +1,5 @@
 import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -86,9 +87,7 @@ describe("typing in a table", () => {
     act(() => view.dispatch({ changes: { from: 0, insert: "New\n\n" } }));
     typeIn(cell, "3");
     await userEvent.click(await button("Delete row"));
-    expect(doc()).toBe(
-      "New\n\nAbove  \n\n| Name | Use |\n| :--- | ---: |\n| a \\| b | 1 |\n\n* Below\n",
-    );
+    expect(doc()).toBe(`New\n\n${TEXT.replace("\n|c|2|", "")}`);
   });
 });
 
@@ -143,9 +142,7 @@ describe("keys in a table", () => {
     await enterCell(2, 1);
     press("Tab");
     expect(focused()).toEqual([3, 0]);
-    expect(doc()).toBe(
-      "Above  \n\n| Name | Use |\n| :--- | ---: |\n| a \\| b | 1 |\n| c | 2 |\n|  |  |\n\n* Below\n",
-    );
+    expect(doc()).toBe(TEXT.replace("|c|2|", "|c|2|\n|  |  |"));
     act(() => void undo(view));
     expect(doc()).toBe(TEXT);
     // The row with the keyboard is gone: the one before it has it.
@@ -192,6 +189,85 @@ describe("keys in a table", () => {
     await enterCell(1, 0);
     press("Enter", { isComposing: true });
     expect(focused()).toEqual([1, 0]);
+  });
+});
+
+describe("leaving a table at the end of the file", () => {
+  const LAST = "| a |\n| - |\n| 1 |";
+  const leave = async (text: string, key: string) => {
+    const editor = openMarkdown(text);
+    await editor.enterCell(1, 0);
+    press(key);
+    expect(document.activeElement).toBe(editor.view.contentDOM);
+    return editor;
+  };
+  /** What CodeMirror does with a letter typed at the caret. */
+  const type = (view: EditorView, text: string) =>
+    act(() => {
+      const { head } = view.state.selection.main;
+      const insert = () => view.state.update(view.state.replaceSelection(text));
+      const handlers = view.state.facet(EditorView.inputHandler);
+      if (!handlers.some((handle) => handle(view, head, head, text, insert))) {
+        view.dispatch(insert());
+      }
+    });
+
+  it("changes nothing on Escape", async () => {
+    const { doc, onChange } = await leave(LAST, "Escape");
+    expect(doc()).toBe(LAST);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(["Enter", "ArrowDown"])("adds the one line the caret needs on %s", async (key) => {
+    const { doc, view } = await leave(LAST, key);
+    expect(doc()).toBe(`${LAST}\n`);
+    expect(view.state.selection.main.head).toBe(LAST.length + 1);
+  });
+
+  it.each(["Enter", "ArrowDown", "Escape"])(
+    "adds nothing on %s when a line is there",
+    async (key) => {
+      const { onChange, view } = await leave(`${LAST}\n`, key);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(view.state.selection.main.head).toBe(LAST.length + 1);
+    },
+  );
+
+  it.each([
+    [LAST, "Escape"],
+    [LAST, "Enter"],
+    [`${LAST}\n`, "Enter"],
+  ])("keeps what is typed next out of the table: %j, %s", async (text, key) => {
+    const { doc, view, container } = await leave(text, key);
+    type(view, "x");
+    type(view, "y");
+    expect(doc()).toBe(`${LAST}\n\nxy`);
+    expect(view.state.selection.main.head).toBe(doc().length);
+    expect(container.querySelectorAll(".md-table tr")).toHaveLength(2);
+  });
+
+  it("takes a pipe typed under the table as its next row", async () => {
+    const { doc, view } = await leave(`${LAST}\n`, "Enter");
+    type(view, "|");
+    expect(doc()).toBe(`${LAST}\n|`);
+  });
+});
+
+describe("cells beyond the header's columns", () => {
+  const LONG = "| a | b |\n|-|-|\n|1|2| hidden |\n";
+
+  it("stay in the file and out of sight through every edit", async () => {
+    const { doc, enterCell, container } = openMarkdown(LONG);
+    const shown = () => container.querySelector(".md-table")?.textContent;
+    await enterCell(1, 1);
+    press("Tab");
+    expect(doc()).toBe(`${LONG}|  |  |\n`);
+    await enterCell(1, 1);
+    await userEvent.click(await button("Add column"));
+    expect(doc()).toBe("| a | b |  |\n|-|-| --- |\n|1|2|  | hidden |\n|  |  |  |\n");
+    await userEvent.click(await button("Delete column"));
+    expect(doc()).toBe(`${LONG}|  |  |\n`);
+    expect(shown()).not.toContain("hidden");
   });
 });
 
