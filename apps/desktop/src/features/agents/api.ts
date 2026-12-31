@@ -50,6 +50,14 @@ export function stopTerminal(terminalId: string): Promise<void> {
 }
 
 /**
+ * Removes a terminal, ending whatever still runs in it. For the short-lived
+ * sign-in and sign-out terminals, which have nothing worth keeping.
+ */
+export function removeTerminal(terminalId: string): Promise<void> {
+  return api<void>(`/api/terminal/${encodeURIComponent(terminalId)}`, { method: "DELETE" });
+}
+
+/**
  * Ids of the terminals that still exist (the terminal feature's list). A
  * session outlives its terminal when the user closes the terminal's tab.
  */
