@@ -49,3 +49,14 @@ Feature: Agents
     Then Dana stays in the "main" workspace of "repo-39" and is offered to show "probe"
     And Dana can show the "probe" workspace of "repo-39" from that offer and finds the agent at work in front
     And Dana finds the agent of "repo-39" listed in the "probe" workspace and no longer in the main one
+
+  Scenario: Dana finds the agent in its new workspace after reloading Workspace
+    Given Dana has the repository "repo-40" in Workspace
+    And Dana has a stand-in agent in "repo-40" that makes a worktree when told to
+    And Dana has Workspace open and connected to the machine
+    And Dana is watching the stand-in agent of "repo-40" in its main workspace
+    When Dana tells the stand-in agent of "repo-40" to open a worktree for the new branch "harbor"
+    Then Dana is taken to the "harbor" workspace of "repo-40" with the agent at work in front
+    When Dana reloads the Workspace window
+    Then Dana finds the "harbor" workspace of "repo-40" still selected with the agent at work in front
+    And Dana finds the agent of "repo-40" listed in the "harbor" workspace and no longer in the main one

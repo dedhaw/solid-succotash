@@ -134,6 +134,18 @@ impl Harness {
         }
         events
     }
+
+    /// Drains until the agents have been quiet for a moment: a turn that
+    /// has just ended can still say so once more.
+    async fn drain_quiet(&mut self) {
+        loop {
+            self.settle().await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            if self.drain().is_empty() && self.events.is_empty() {
+                return;
+            }
+        }
+    }
 }
 
 fn bodies(transcript: &ChatTranscript) -> Vec<&ChatItemBody> {
@@ -3220,7 +3232,7 @@ async fn a_chat_moves_to_the_worktree_it_makes() {
         (h.dir("a").as_str(), false)
     );
     h.until_status(&chat.id, ChatStatus::Done).await;
-    h.drain();
+    h.drain_quiet().await;
     std::fs::create_dir_all(h.new_worktree()).unwrap();
     h.worktree_created();
 
@@ -3378,7 +3390,7 @@ async fn a_chat_moves_to_the_worktree_it_enters() {
     let mut h = Harness::new();
     let chat = h.start_in("a", Some("enterwt")).await;
     h.until_status(&chat.id, ChatStatus::Done).await;
-    h.drain();
+    h.drain_quiet().await;
     h.worktree_created();
 
     let said = h.whereabouts().await;
@@ -3400,7 +3412,7 @@ async fn a_chat_does_not_move_to_a_worktree_it_gave_a_sub_agent() {
     let mut h = Harness::new();
     let chat = h.start_in("a", Some("start a swarm")).await;
     h.until_status(&chat.id, ChatStatus::Done).await;
-    h.drain();
+    h.drain_quiet().await;
     h.worktree_created();
 
     let said = h.whereabouts().await;
@@ -3438,7 +3450,7 @@ async fn a_chat_that_makes_several_worktrees_at_once_stays_where_it_was() {
     let mut h = Harness::new();
     let chat = h.start_in("b", Some("add a worktree")).await;
     h.until_status(&chat.id, ChatStatus::Done).await;
-    h.drain();
+    h.drain_quiet().await;
 
     h.worktree_created();
     h.other_worktree_created("wt-2", "feat/new");
@@ -3506,7 +3518,7 @@ async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_first_worktree_it
         .unwrap();
     h.until(&chat.id, |transcript| texts(transcript).len() == 2)
         .await;
-    h.drain();
+    h.drain_quiet().await;
     std::fs::create_dir_all(h.new_worktree()).unwrap();
     h.worktree_created();
     h.until(&chat.id, |t| !t.session.spawned.is_empty()).await;
@@ -3578,7 +3590,7 @@ async fn a_chat_of_a_workspace_without_a_worktree_moves_to_the_worktree_it_is_ha
     h.removed(&second);
     h.settle().await;
     assert_eq!(h.session_of(&chat.id).home, h.dir("a"));
-    h.drain();
+    h.drain_quiet().await;
     let handed = h.agents.adopt_worktree(&other.id, &second).await.unwrap();
     assert_eq!(handed.home, second);
     assert_eq!(handed.spawned, std::slice::from_ref(&second));
