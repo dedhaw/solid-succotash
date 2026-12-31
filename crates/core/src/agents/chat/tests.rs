@@ -22,8 +22,8 @@ use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::Service;
 use crate::{Context, Error, EventBus};
 
-struct Harness {
-    agents: Service,
+pub(super) struct Harness {
+    pub(super) agents: Service,
     spawner: Arc<FakeSpawner>,
     bus: EventBus,
     events: Receiver<Event>,
@@ -31,7 +31,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::at(Arc::new(tempfile::tempdir().unwrap()), true)
     }
 
@@ -66,15 +66,15 @@ impl Harness {
 
     /// The temporary directory as the file system names it, which is how
     /// the service names worktrees.
-    fn root(&self) -> std::path::PathBuf {
+    pub(super) fn root(&self) -> std::path::PathBuf {
         self.tmp.path().canonicalize().unwrap()
     }
 
-    fn worktree(&self) -> String {
+    pub(super) fn worktree(&self) -> String {
         self.root().to_str().unwrap().to_string()
     }
 
-    async fn start(&self, prompt: Option<&str>) -> ChatSession {
+    pub(super) async fn start(&self, prompt: Option<&str>) -> ChatSession {
         self.agents
             .chat
             .start(StartChat {
@@ -107,7 +107,11 @@ impl Harness {
 
     /// Polls until the session looks like `wanted`. The limit only stops a
     /// test that will never get there; a busy machine needs far less.
-    async fn until(&self, id: &str, wanted: impl Fn(&ChatTranscript) -> bool) -> ChatTranscript {
+    pub(super) async fn until(
+        &self,
+        id: &str,
+        wanted: impl Fn(&ChatTranscript) -> bool,
+    ) -> ChatTranscript {
         for _ in 0..12_000 {
             let transcript = self.agents.chat.transcript(id).unwrap();
             if wanted(&transcript) {
@@ -121,13 +125,13 @@ impl Harness {
         );
     }
 
-    async fn until_status(&self, id: &str, status: ChatStatus) -> ChatTranscript {
+    pub(super) async fn until_status(&self, id: &str, status: ChatStatus) -> ChatTranscript {
         self.until(id, |transcript| transcript.session.status == status)
             .await
     }
 
     /// Every chat event published so far.
-    fn drain(&mut self) -> Vec<Event> {
+    pub(super) fn drain(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
         while let Ok(event) = self.events.try_recv() {
             if event.topic == TOPIC {
@@ -142,7 +146,7 @@ fn bodies(transcript: &ChatTranscript) -> Vec<&ChatItemBody> {
     transcript.items.iter().map(|item| &item.body).collect()
 }
 
-fn texts(transcript: &ChatTranscript) -> Vec<&str> {
+pub(super) fn texts(transcript: &ChatTranscript) -> Vec<&str> {
     transcript
         .items
         .iter()
@@ -162,7 +166,7 @@ fn allow() -> AnswerPermission {
 }
 
 /// Rebuilds a transcript from events alone, the way a client does.
-fn replay(events: &[Event]) -> Vec<ChatItem> {
+pub(super) fn replay(events: &[Event]) -> Vec<ChatItem> {
     let mut items: Vec<ChatItem> = Vec::new();
     let mut last_seq = 0;
     for event in events {
@@ -1302,7 +1306,7 @@ fn a_name_is_only_found_as_a_whole_word() {
 
 impl Harness {
     /// The daemon after a restart: what a new one finds on this one's disk.
-    fn restarted(&self) -> Harness {
+    pub(super) fn restarted(&self) -> Harness {
         Harness::at(self.tmp.clone(), true)
     }
 

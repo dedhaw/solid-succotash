@@ -82,6 +82,11 @@ pub trait CommandRunner: Send + Sync {
     fn env(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// The shell that runs the person's own commands: their login shell.
+    fn shell(&self) -> PathBuf {
+        crate::terminal::login_shell()
+    }
 }
 
 /// Runs real commands.

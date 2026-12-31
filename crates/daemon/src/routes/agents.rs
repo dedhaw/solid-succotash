@@ -12,7 +12,7 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCommand, ChatCommandsQuery, ChatItem,
-    ChatSession, ChatTranscript, LoginStarted, Provider, ProviderModels, RenameChat,
+    ChatSession, ChatTranscript, LoginStarted, Provider, ProviderModels, RenameChat, RunShell,
     SendChatMessage, Session, SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
@@ -42,6 +42,8 @@ pub fn router() -> Router<AppState> {
             post(answer_permission),
         )
         .route("/chats/{id}/questions/{request_id}", post(answer_question))
+        .route("/chats/{id}/shell", post(run_shell))
+        .route("/chats/{id}/shell/{item_id}/stop", post(stop_shell))
 }
 
 /// A JSON body, with a malformed one answered in the usual error shape.
@@ -223,5 +225,23 @@ async fn answer_question(
     core.agents
         .chat
         .answer_question(&id, &request_id, json(body)?)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Runs a shell command of the person's in the chat's workspace.
+async fn run_shell(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<RunShell>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<ChatItem>)> {
+    let item = core.agents.chat.run_shell(&id, &json(body)?.command)?;
+    Ok((StatusCode::CREATED, Json(item)))
+}
+
+async fn stop_shell(
+    State(core): State<AppState>,
+    Path((id, item_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.stop_shell(&id, &item_id)?;
     Ok(StatusCode::NO_CONTENT)
 }

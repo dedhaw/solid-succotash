@@ -20,6 +20,7 @@
 
 pub mod claude;
 mod images;
+mod shell;
 mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -338,6 +339,12 @@ pub trait ChatCodec: Send {
     ) -> Option<String> {
         None
     }
+    /// `line`, a user message made by [`ChatCodec::user_message`], with
+    /// something for the agent to read before the user's words, kept apart
+    /// from them (a slash command stays one). `None`: this provider cannot.
+    fn add_context(&mut self, _line: &str, _context: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The providers that can chat, by provider id. Only built-in providers are
@@ -550,14 +557,17 @@ impl Launcher {
     /// done. `None` as the reason: there is no conversation to go back to.
     fn revivable(&self, state: &State) -> std::result::Result<Prepared, Option<String>> {
         let session = state.provider_session.as_deref();
-        if state.session.running || state.resume_refused || session.is_none() {
+        // Only shell commands of the person: a new conversation is the same
+        // chat, and the agent is told of them.
+        let unsaid = state.nothing_said() && !state.items.is_empty();
+        if state.session.running || state.resume_refused || (session.is_none() && !unsaid) {
             return Err(None);
         }
         self.prepare(
             &state.session.provider,
             &state.session.worktree,
             session,
-            true,
+            !unsaid,
         )
         .map_err(Some)
     }
@@ -685,6 +695,8 @@ struct State {
     resume_refused: bool,
     /// When a `session` event last told what the agent is doing.
     activity_told: Option<Instant>,
+    /// The commands the person runs from the chat (see [`shell`]).
+    shell: shell::Shell,
 }
 
 impl Service {
@@ -768,6 +780,7 @@ impl Service {
         save_dirty(&self.store, &self.sessions, true);
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
+            entry.kill_shell();
             entry.ask_to_leave();
         }
     }
@@ -931,6 +944,7 @@ impl Service {
                 unproven: false,
                 resume_refused: false,
                 activity_told: None,
+                shell: shell::Shell::default(),
             }),
         });
 
@@ -1306,6 +1320,7 @@ impl Service {
     /// Stops the session if it is running, then forgets it.
     pub async fn remove(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
+        entry.close_shell().await;
         entry.stop().await;
         let removed = {
             let mut sessions = self.sessions.lock().unwrap();
@@ -1725,6 +1740,7 @@ impl State {
         );
         saved.resume_refused = self.resume_refused;
         saved.note = self.note.clone();
+        saved.untold = self.shell.untold.clone();
         saved
     }
 
@@ -1843,6 +1859,15 @@ impl State {
             self.codec.user_message(&text)
         } else {
             self.codec.message_with_images(&text, &data)
+        };
+        // And what the user ran in a shell since their last message.
+        let told = self.shell.untold.context();
+        let line = match told.and_then(|told| self.codec.add_context(&line, &told)) {
+            Some(line) => {
+                self.shell.untold.clear();
+                line
+            }
+            None => line,
         };
         self.write(line);
         self.turn_active = true;
@@ -2604,7 +2629,6 @@ fn restore(
     let first_item = saved.first_item.max(1);
     let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
     let id = saved.session.id.clone();
-    let asked = next_item > 1;
     let settled_model = saved.session.requested_model.clone();
     let mut state = State {
         events: events.clone(),
@@ -2638,12 +2662,16 @@ fn restore(
         unproven: false,
         resume_refused: saved.resume_refused,
         activity_told: None,
+        shell: shell::Shell::default(),
     };
+    state.shell.untold = saved.untold;
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, true);
+    state.settle_shell();
+    let asked = !state.nothing_said();
     if mid_turn {
         state.push(ChatItemBody::Result {
             ok: false,
@@ -2887,6 +2915,7 @@ fn detail_size(body: &ChatItemBody) -> usize {
             | PermissionDetail::Json { text, .. } => text.len(),
         },
         ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
+        ChatItemBody::Shell { output, .. } => output.as_ref().map_or(0, String::len),
         _ => 0,
     }
 }
@@ -2922,6 +2951,7 @@ fn drop_detail(body: &mut ChatItemBody) {
         } => (*output, *diff, *diff_truncated) = (None, None, false),
         ChatItemBody::Permission { detail, .. } => *detail = None,
         ChatItemBody::Subagent { result, .. } => *result = None,
+        ChatItemBody::Shell { output, .. } => *output = None,
         _ => {}
     }
 }

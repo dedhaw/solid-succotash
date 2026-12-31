@@ -52,6 +52,10 @@ pub(super) struct Saved {
     /// make a worktree for the work, or that the work was given one.
     #[serde(default)]
     pub note: Option<String>,
+    /// The shell commands the person ran that the agent is told of with its
+    /// next message.
+    #[serde(default)]
+    pub untold: super::shell::Untold,
 }
 
 impl Saved {
@@ -75,6 +79,7 @@ impl Saved {
             next_item,
             items,
             note: None,
+            untold: super::shell::Untold::default(),
         }
     }
 }

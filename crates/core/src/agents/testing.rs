@@ -121,6 +121,11 @@ impl FakeRunner {
 
 #[async_trait]
 impl CommandRunner for FakeRunner {
+    /// Not the developer's own, which reads their profile.
+    fn shell(&self) -> PathBuf {
+        PathBuf::from("/bin/sh")
+    }
+
     fn locate(&self, program: &str) -> Option<PathBuf> {
         if let Some(path) = self.paths.get(program) {
             return Some(path.clone());
@@ -358,6 +363,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 ///
 /// | word | behaviour |
 /// |---|---|
+/// | `<bash-input>` | answers "Saw " and what each command of the user's printed, one after the other (what they ran in a shell since their last message) |
 /// | `has no worktree yet` | answers "Asked to make a worktree" (the note of a chat started with `make_worktree`) |
 /// | `now has its own worktree` | answers "Told where to work" (the note after `adopt`) |
 /// | `hello` | streams "Hello", ends the turn |
@@ -482,6 +488,13 @@ while IFS= read -r line; do
   esac
   init
   case "$line" in
+    *'<bash-input>'*)
+      saw=''; rest="$line"
+      while :; do
+        case "$rest" in *'<bash-stdout>'*) ;; *) break ;; esac
+        rest="${rest#*<bash-stdout>}"; saw="$saw[${rest%%</bash-stdout>*}]"
+      done
+      text_start; text_end "Saw $saw"; ok ;;
     *'has no worktree yet'*)
       text_start; text_end 'Asked to make a worktree'; ok ;;
     *'now has its own worktree'*)
