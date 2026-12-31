@@ -64,6 +64,37 @@
   pointer-events: none;
 }
 
+/* "Uncommitted | Branch" */
+.rv-against {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+}
+
+.rv-against button {
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.rv-against button:hover {
+  color: var(--text);
+}
+
+.rv-against button[aria-pressed="true"] {
+  background: var(--bg);
+  color: var(--text);
+}
+
 /* Only where the list of files has no column of its own. */
 .rv-list-btn {
   display: none;
@@ -224,6 +255,19 @@
 
 /* A phone: the header keeps the file count and its buttons. */
 @container rv (max-width: 460px) {
+  .rv-head {
+    flex-wrap: wrap;
+  }
+
+  .rv-against {
+    order: 1;
+    width: 100%;
+  }
+
+  .rv-against button {
+    flex: 1;
+  }
+
   .rv-title {
     flex: 1;
   }
