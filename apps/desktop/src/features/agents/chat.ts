@@ -452,7 +452,8 @@ export interface SubagentSummary {
  * How much the agent does without asking first. `auto`: it acts by itself and
  * the provider's own safety check stops what looks risky. `ask`: edits and
  * commands are asked about. `accept_edits`: file edits are made, also with
- * commands such as `mv` and `mkdir`, and the rest is asked about. `plan`: it reads and plans, and changes nothing.
+ * commands such as `mv` and `mkdir`, and the rest is asked about. `plan`: it
+ * reads and plans, and changes nothing.
  */
 export type ChatMode = "auto" | "ask" | "accept_edits" | "plan";
 
