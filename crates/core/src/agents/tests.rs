@@ -385,6 +385,19 @@ async fn finished_has_the_name_a_user_provider_has_now_or_its_id() {
 }
 
 #[tokio::test]
+async fn finished_says_when_an_agent_crashed() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.service.start(fx.request("codex")).await.unwrap();
+    let mut events = fx.events.subscribe();
+    let exited = json!({ "id": session.terminal_id, "exit_code": null, "crashed": true });
+    fx.events.publish("terminal", "exited", exited);
+    let finished = next_agents_event(&mut events, "finished").await;
+    assert_eq!(finished.payload["crashed"], true);
+    assert_eq!(finished.payload["exit_code"], json!(null));
+    assert_eq!(fx.service.sessions().await[0].status, SessionStatus::Failed);
+}
+
+#[tokio::test]
 async fn a_clean_exit_finishes_the_session_and_publishes_finished() {
     let fx = Fixture::new(all_installed());
     let session = fx.service.start(fx.request("claude")).await.unwrap();

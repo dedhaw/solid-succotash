@@ -757,6 +757,7 @@ impl Shared {
             .get("exit_code")
             .and_then(|code| code.as_i64())
             .and_then(|code| i32::try_from(code).ok());
+        let crashed = event.payload.get("crashed").and_then(|it| it.as_bool());
 
         let finished = {
             let mut sessions = self.sessions.lock().await;
@@ -777,6 +778,7 @@ impl Shared {
                 provider_name: self.provider_name(&session.provider),
                 worktree: session.worktree.clone(),
                 exit_code,
+                crashed: crashed.unwrap_or(false),
             };
             self.save(&sessions);
             finished

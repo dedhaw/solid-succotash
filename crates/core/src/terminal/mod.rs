@@ -1174,21 +1174,21 @@ fn wait_for_exit(
     kill: mpsc::Receiver<()>,
     drained: mpsc::Receiver<()>,
 ) {
-    // The exit code, or `None` when the process did not end by itself.
-    let exit_code = loop {
+    // The exit code, or `None` when the process did not end by itself, and
+    // whether a signal nobody here sent ended it.
+    let (exit_code, crashed) = loop {
         match kill.recv_timeout(EXIT_POLL) {
             Err(RecvTimeoutError::Timeout) => match child.try_wait() {
                 Ok(None) => {}
-                // Ended by a signal from somewhere else: also "killed".
-                Ok(Some(status)) if status.signal().is_some() => break None,
-                Ok(Some(status)) => break Some(status.exit_code() as i32),
-                Err(_) => break None,
+                Ok(Some(status)) if status.signal().is_some() => break (None, true),
+                Ok(Some(status)) => break (Some(status.exit_code() as i32), false),
+                Err(_) => break (None, false),
             },
             // Asked to kill, or the terminal was dropped (the service went
             // away).
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 end_process(child.as_mut());
-                break None;
+                break (None, false);
             }
         }
     };
@@ -1207,6 +1207,7 @@ fn wait_for_exit(
         TerminalExited {
             id: shared.id.clone(),
             exit_code,
+            crashed,
         },
     );
 }

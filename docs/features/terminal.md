@@ -100,11 +100,13 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 | topic | kind | payload |
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
-| `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `exited` | `{ id, exit_code, crashed? }` |
 | `terminal` | `activity` | `{ id, command, live_cwd }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
-  through this API, the terminal was removed, or a signal ended it.
+  through this API, the terminal was removed, or a signal ended it. In that
+  last case `crashed` is `true` (it is left out otherwise): the process
+  crashed or was killed from outside.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
