@@ -1,4 +1,5 @@
 import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { Loader } from "../../app/ui/Loader";
 import type { DiagramCanvasProps } from "./DiagramCanvas";
 
 /**
@@ -33,7 +34,7 @@ class CanvasBoundary extends Component<{ children: ReactNode }, { message: strin
 export function Canvas(props: DiagramCanvasProps) {
   return (
     <CanvasBoundary>
-      <Suspense fallback={<p className="dg-message dg-loading">Loading…</p>}>
+      <Suspense fallback={<Loader label="Loading…" fill />}>
         <LazyCanvas {...props} />
       </Suspense>
     </CanvasBoundary>

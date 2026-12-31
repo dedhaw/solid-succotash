@@ -8,6 +8,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type Command, useCommands } from "../../app/commands";
 import { BranchIcon } from "../../app/icons/ws";
+import { LoaderMark } from "../../app/ui/Loader";
 import { useWorkspace } from "../../app/workspace/store";
 import { refreshWorktrees } from "../../app/workspace/sync";
 import { createWorktree } from "../worktrees/api";
@@ -117,6 +118,7 @@ function BranchPrompt({ repoId, onClose }: { repoId: string; onClose: () => void
             autoCorrect="off"
           />
           <button type="submit" className="ws-btn ws-btn-primary" disabled={!branch.trim() || busy}>
+            {busy ? <LoaderMark /> : null}
             {busy ? "Creating" : "Create"}
           </button>
         </div>

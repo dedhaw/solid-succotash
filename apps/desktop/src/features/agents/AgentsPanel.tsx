@@ -16,6 +16,7 @@ import {
 } from "./api";
 import type { Provider, Session } from "./types";
 import "./agents.css";
+import { Loader, LoaderMark } from "../../app/ui/Loader";
 
 /** Shows a terminal in the main area. The terminal feature listens for the event. */
 function focusTerminal(id: string) {
@@ -168,7 +169,11 @@ function NewAgent({
       </button>
       {blocked ? (
         <p className="agents-hint">
-          {blocked}
+          {providers === null && !retry && worktree ? (
+            <Loader size="inline" label={blocked} />
+          ) : (
+            blocked
+          )}
           {retry ? (
             <>
               {" "}
@@ -213,6 +218,7 @@ function NewAgent({
             </p>
           ) : null}
           <button type="submit" className="agents-button agents-button-primary" disabled={busy}>
+            {busy ? <LoaderMark /> : null}
             {busy ? "Starting…" : "Start agent"}
           </button>
         </form>
@@ -456,7 +462,9 @@ export function AgentsPanel() {
           </button>
         </div>
       ) : sessions === null ? (
-        <p className="agents-hint">Loading agents…</p>
+        <p className="agents-hint">
+          <Loader size="inline" label="Loading agents…" />
+        </p>
       ) : sessions.length === 0 ? (
         <p className="agents-hint">No agents yet. Start one to see it here.</p>
       ) : (
@@ -531,7 +539,9 @@ export function AgentsPanel() {
             Couldn't check providers: {providersError}
           </p>
         ) : providers === null ? (
-          <p className="agents-hint">Checking installed agents…</p>
+          <p className="agents-hint">
+            <Loader size="inline" label="Checking installed agents…" />
+          </p>
         ) : providers.length === 0 ? (
           <p className="agents-hint">No providers are configured.</p>
         ) : (

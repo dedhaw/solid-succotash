@@ -4,6 +4,7 @@
  * opens them all.
  */
 import { useEffect, useState } from "react";
+import { Loader } from "../../app/ui/Loader";
 import { useSelectedWorkspace } from "../../app/workspace/store";
 import { type FileChange, fileDiff, splitPath } from "./changes";
 import { useEnv } from "./data";
@@ -169,7 +170,9 @@ export function ChangesTab({ active }: { active: boolean }) {
         </div>
       </Fold>
       {count === 0 ? (
-        <div className="env-none">{changes || !worktree ? "No changes" : ""}</div>
+        <div className="env-none">
+          {changes || !worktree ? "No changes" : <Loader size="inline" label="Loading changes…" />}
+        </div>
       ) : null}
       <div className="env-crows" key={worktree}>
         {rows.map(({ item: file, gone, fresh }) => {

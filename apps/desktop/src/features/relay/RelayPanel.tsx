@@ -3,6 +3,7 @@ import { api, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import type { ConnectRequest, RelayState, RelayStatus } from "./types";
 import "./relay.css";
+import { Loader } from "../../app/ui/Loader";
 
 const STATE_LABEL: Record<RelayState, string> = {
   disconnected: "Not connected",
@@ -171,8 +172,8 @@ export function RelayPanel() {
             </div>
           </>
         ) : (
-          <p className="relay-muted" role="status">
-            Loading…
+          <p className="relay-muted">
+            <Loader size="inline" label="Loading…" />
           </p>
         )}
       </section>

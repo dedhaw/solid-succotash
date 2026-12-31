@@ -7,6 +7,7 @@ import { subscribe } from "../../lib/events";
 import { createTerminal, listTerminals, removeTerminal } from "./api";
 import type { FocusTerminalDetail, TerminalInfo } from "./types";
 import "./terminal.css";
+import { Loader } from "../../app/ui/Loader";
 
 // Loaded on first use: xterm.js is large, and only needed once a terminal exists.
 const TerminalView = lazy(() =>
@@ -268,7 +269,7 @@ export function TerminalPanel() {
     return (
       <div className="terminal terminal-empty">
         {terminals === null && loadError === null ? (
-          <p role="status">Loading terminals…</p>
+          <Loader label="Loading terminals…" />
         ) : loadError !== null ? (
           <>
             <p role="alert">Could not load terminals. {loadError}</p>

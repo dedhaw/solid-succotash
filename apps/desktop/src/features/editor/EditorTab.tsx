@@ -19,6 +19,7 @@ import { type LineMark, marksFromDiff } from "./marks";
 import { fileRef, openFile, parseFileRef } from "./open";
 import { type Tab as Doc, isDirty, rootName, sameRoot, tabId, useEditor } from "./store";
 import "./editor.css";
+import { Loader } from "../../app/ui/Loader";
 
 /** How long "Updated from disk" shows before the header settles. */
 const UPDATED_MS = 2200;
@@ -401,9 +402,7 @@ function FileView({
 
       <div className="ed-body">
         {!doc || doc.status === "loading" ? (
-          <p className="ed-note" role="status">
-            Opening {name}…
-          </p>
+          <Loader label={`Opening ${name}…`} fill />
         ) : doc.status === "error" ? (
           <div className="ed-note" role="alert">
             <strong>{name} can’t be opened here</strong>

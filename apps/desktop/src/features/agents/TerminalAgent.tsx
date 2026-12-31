@@ -5,6 +5,7 @@
  */
 import { useState } from "react";
 import { useShell } from "../../app/store";
+import { LoaderMark } from "../../app/ui/Loader";
 import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { useAgentData } from "./agentData";
 import { startLogin, startSession } from "./api";
@@ -98,6 +99,7 @@ export function TerminalAgent({ provider, worktree, visible, focused }: Terminal
             disabled={!worktree || busy || sessions === null}
             onClick={start}
           >
+            {busy || sessions === null ? <LoaderMark /> : null}
             Start {provider.name}
           </button>
           {provider.can_login && provider.auth === "signed_out" ? (
