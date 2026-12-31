@@ -173,6 +173,18 @@ export const verbs = {
     return { heard: messages.includes(body.message), messages };
   },
 
+  /** Whether the chat agent of a repository was sent these messages, in this order, and no other. */
+  async heardAll(
+    ctx: VerbContext,
+    body: { repo: string; first: string; second: string },
+  ): Promise<{ heard: boolean; messages: string[] }> {
+    const messages = await heardIn(ctx, body.repo);
+    return {
+      heard: JSON.stringify(messages) === JSON.stringify([body.first, body.second]),
+      messages,
+    };
+  },
+
   /** Whether the chat agent of a repository was sent exactly this, and nothing else. */
   async heardComment(
     ctx: VerbContext,
@@ -257,6 +269,7 @@ export const verbs = {
 
 export const verbsMeta = {
   heard: { title: "Look for a message among those the agent was sent" },
+  heardAll: { title: "Read all the agent was sent" },
   heardComment: { title: "Read what the agent was sent" },
   startStandIn: { title: "Start a stand-in agent in a repository" },
   startWorktreeMaker: { title: "Start a stand-in agent that creates a worktree when told to" },
