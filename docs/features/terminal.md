@@ -197,7 +197,10 @@ scrollback, until it is deleted. A daemon holds at most 256 terminals.
 Daemon to client:
 
 1. One binary frame with the scrollback (the most recent 256 KiB of output),
-   if there is any.
+   if there is any. It starts with the modes that were set in output older than
+   that (bracketed paste, mouse reports, the alternate screen, a hidden cursor
+   and so on), so a client that attaches late behaves like one that was there
+   all along.
 2. Binary frames with live output. Each frame is everything printed since the
    previous one, so a burst arrives as a few large frames. Nothing is lost or
    repeated between the scrollback and the live stream.
@@ -239,6 +242,11 @@ exactly what a client attaching at that moment would see.
 - Every byte of output has a position. An attached client (`LiveOutput`) keeps
   the position it has read up to and is woken when there is more; it then
   takes everything newer from the scrollback in one piece.
+- What the scrollback drops goes through `terminal/modes.rs`, a small parser
+  that only follows the modes a program turns on and off. A replay is those
+  modes, then the bytes kept. If the cut fell inside an escape sequence, its
+  start is put back too. A mode the parser does not list is lost once it has
+  scrolled out: add it to `FLAGS` there.
 - Killing sends a hang-up to the process group, waits briefly, then force-kills
   the group, so a process that ignores the hang-up still ends and takes the
   processes it started with it. The process is the leader of its own group
@@ -277,7 +285,8 @@ What is on disk, per terminal:
 
 - `<id>.json`: `id`, `title`, `cwd`, `shell`, `seq` (place in the list),
   `ended`, `exit_code`.
-- `<id>.log`: the scrollback, raw bytes, at most 256 KiB.
+- `<id>.log`: the scrollback as a client would get it: raw bytes, 256 KiB and
+  the modes before them.
 
 The program, its arguments and its environment are **not** saved: nothing
 could run them again, and an environment value may be a secret. A restored
@@ -308,8 +317,10 @@ come back. If the directory itself cannot be read, the daemon starts with no
 terminals. Neither stops it from starting.
 
 A full-screen program that was cut off may have left the screen in its own
-mode, so the old output is followed by a reset (normal screen, visible cursor,
-no mouse reporting, default colours) before anything new is printed.
+mode, so what it had turned on is turned off again, and the colours are reset,
+before anything new is printed (`Modes::undo`). Only what is on is turned off:
+leaving an alternate screen nobody entered would move the cursor to the top,
+and the new prompt would be written over the old output.
 
 `Service::with_options` replaces the 500 ms (with `None`, only
 `Service::flush()` writes output) and the environment of restored shells, so
@@ -392,7 +403,9 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 ## Limits, on purpose for now
 
 - Scrollback is raw bytes, trimmed from the front. A replay can start in the
-  middle of an escape sequence; terminal emulators recover within a few bytes.
+  middle of a character, which shows as one odd character. Modes are kept (see
+  "How it works"); colours, the cursor's place and scroll margins set before
+  the cut are not.
 - One size per terminal. Two windows of different sizes showing the same
   terminal will fight; the most recently resized one wins.
 - A restart keeps a terminal's output, not its process: a restored shell is a

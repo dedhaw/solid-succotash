@@ -28,6 +28,7 @@
 //! through [`Spawner::respawn`].
 
 mod activity;
+mod modes;
 mod scrollback;
 #[cfg(unix)]
 pub(crate) mod signal;
@@ -74,6 +75,7 @@ use workspace_protocol::terminal::{
 };
 
 use crate::{Context, Error, EventBus, Result, SpawnRequest, Spawner};
+use modes::Modes;
 use scrollback::Scrollback;
 use store::{Meta, Saved, Store};
 
@@ -86,13 +88,6 @@ pub const MAX_TERMINALS: usize = 256;
 /// How long after output arrives it is written to disk. Short enough that a
 /// crash loses next to nothing, long enough that a burst is one write.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
-/// Put between a restored terminal's old output and what its new process
-/// prints, so a full-screen program that was cut off does not leave the
-/// screen in its own mode: default colours, the normal screen, a visible
-/// cursor, no mouse reporting, no bracketed paste, normal cursor keys.
-const RESTORE_RESET: &str =
-    "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l";
-
 /// How often running terminals are asked what is in their foreground. A
 /// command is reported once two samples in a row saw it, so what a prompt
 /// runs for a moment (a git status) never shows.
@@ -182,7 +177,7 @@ impl LiveOutput {
         if end > self.position {
             let output = match state.scrollback.since(self.position) {
                 Some(bytes) => Output::Data(bytes),
-                None => Output::Reset(state.scrollback.to_vec()),
+                None => Output::Reset(state.scrollback.replay()),
             };
             self.position = end;
             return Some(output);
@@ -442,7 +437,7 @@ impl Service {
         let mut seeded = Scrollback::new(SCROLLBACK_BYTES);
         seeded.push(&scrollback);
         if cut_off && !scrollback.is_empty() {
-            seeded.push(RESTORE_RESET.as_bytes());
+            seeded.push(&left_on(&scrollback));
         }
         let (changed, _) = watch::channel(());
         let shared = Arc::new(Shared {
@@ -549,7 +544,7 @@ impl Service {
             // byte is in exactly one of `scrollback` and `output`.
             let state = lock(&terminal.shared.state);
             Ok(Attachment {
-                scrollback: state.scrollback.to_vec(),
+                scrollback: state.scrollback.replay(),
                 exit: state.exit,
                 output: LiveOutput {
                     state: terminal.shared.state.clone(),
@@ -741,7 +736,7 @@ impl Spawner for Service {
                             "terminal {id} is still running; it cannot be started again"
                         )));
                     }
-                    Some((terminal.shared.seq, state.scrollback.to_vec()))
+                    Some((terminal.shared.seq, state.scrollback.replay()))
                 }
                 None => None,
             }
@@ -781,6 +776,14 @@ fn spawn_spec(request: SpawnRequest) -> Spec {
     }
 }
 
+/// What to put after a terminal's old output, so that a full-screen program
+/// that was cut off does not leave the screen in its own modes.
+fn left_on(scrollback: &[u8]) -> Vec<u8> {
+    let mut modes = Modes::default();
+    modes.read(scrollback.iter().copied());
+    modes.undo()
+}
+
 /// Old output followed by a dim line saying what happened, for a terminal
 /// that gets a new process. Without old output there is no line, unless
 /// `always`: then the line stands alone. Nothing is added when the output
@@ -797,7 +800,7 @@ fn with_note(mut scrollback: Vec<u8>, note: &str, always: bool) -> Vec<u8> {
     if scrollback.ends_with(line.as_bytes()) {
         return scrollback;
     }
-    scrollback.extend_from_slice(RESTORE_RESET.as_bytes());
+    scrollback.extend(left_on(&scrollback));
     scrollback.extend_from_slice(b"\r\n");
     scrollback.extend_from_slice(line.as_bytes());
     scrollback
