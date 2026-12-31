@@ -8,17 +8,16 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-tauri=apps/desktop/src-tauri
-project=$tauri/gen/apple
-bundle_id=app.workspace.desktop
+project=apps/mobile/src-tauri/gen/apple
+bundle_id=app.workspace.mobile
 
 init() {
-  npm run tauri -- ios init "$@"
+  npm run tauri -w @workspace/mobile -- ios init "$@"
   # The new project has Tauri's logo. iOS wants square icons with no
   # transparency, so the corners are filled with the icon's own background.
   local icons
   icons=$(mktemp -d)
-  npm run tauri -- icon src-tauri/icons/icon.png --ios-color '#16181c' --output "$icons" >/dev/null
+  npm run tauri -w @workspace/mobile -- icon src-tauri/icons/icon.png --ios-color '#16181c' --output "$icons" >/dev/null
   cp "$icons"/ios/*.png "$project/Assets.xcassets/AppIcon.appiconset/"
   rm -rf "$icons"
 }
@@ -32,7 +31,7 @@ sim() {
   else
     xcrun simctl bootstatus "$device" -b
   fi
-  npm run tauri -- ios build --debug --target aarch64-sim --ci
+  npm run tauri -w @workspace/mobile -- ios build --debug --target aarch64-sim --ci
   xcrun simctl install "$device" "$project/build/arm64-sim/Workspace.app"
   xcrun simctl launch --terminate-running-process "$device" "$bundle_id"
 }

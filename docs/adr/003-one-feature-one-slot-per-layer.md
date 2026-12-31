@@ -20,7 +20,7 @@ A feature has at most one slot in each layer, under the same name where it can:
 | Wire types | `crates/protocol/src/<feature>.rs` |
 | Logic | `crates/core/src/<feature>/` |
 | HTTP | `crates/daemon/src/routes/<feature>.rs` |
-| UI | `apps/desktop/src/features/<feature>/` |
+| UI | `packages/ui/src/features/<feature>/` |
 | Native | `apps/desktop/src-tauri/src/features/<feature>.rs` |
 
 A feature uses only the layers it needs. Shared files wire the slots together.
@@ -65,3 +65,9 @@ None are recorded.
 - [Architecture](../architecture.md), "A feature is one slot in each layer"
 - [#1](https://github.com/dedhaw/solid-succotash/pull/1) the slots,
   [#32](https://github.com/dedhaw/solid-succotash/pull/32) tests picked by slot
+
+## Amendment (2026-12-31)
+
+The iPhone app has a project of its own
+([ADR-022](022-the-iphone-app-has-its-own-project.md)). A native slot that only a
+phone has is `apps/mobile/src-tauri/src/features/<feature>.rs`.

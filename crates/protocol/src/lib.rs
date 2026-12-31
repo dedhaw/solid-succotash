@@ -2,7 +2,7 @@
 //!
 //! One module per feature. A feature pull request edits only its own module.
 //! The TypeScript mirror of each module lives next to the feature's UI in
-//! `apps/desktop/src/features/<feature>/`.
+//! `packages/ui/src/features/<feature>/`.
 
 pub mod agents;
 pub mod changes;

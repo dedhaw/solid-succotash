@@ -2,7 +2,7 @@
  * Where the daemons' tokens are kept.
  *
  * On an iPhone or iPad they are in the Keychain (`secrets_cmd` in
- * `src-tauri/src/features/secrets.rs`), one token per daemon address, and the
+ * `apps/mobile/src-tauri/src/features/secrets.rs`), one token per daemon address, and the
  * records in localStorage hold the address only. Everywhere else a token
  * stays in the record it belongs to. ADR-013 says why.
  */

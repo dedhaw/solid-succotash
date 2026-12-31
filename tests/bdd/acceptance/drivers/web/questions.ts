@@ -5,7 +5,7 @@ import { tabView } from "./shell.js";
 
 // What an agent asks the person: the card with its questions, their choices
 // and a field for an answer in one's own words
-// (apps/desktop/src/features/agents/Question.tsx). The stand-in agent asks
+// (packages/ui/src/features/agents/Question.tsx). The stand-in agent asks
 // when it is told "please ask ..." (tests/bdd/fakes/claude.mjs).
 
 const CARD = `${tabView("Agent")} form[data-question="pending"]`;

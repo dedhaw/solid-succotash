@@ -96,7 +96,7 @@ and `{persona} sees "{text}" in the {place}` both match the same step.
 
 ## Fixture repositories
 
-`scripts/bdd.sh` creates `repo-01` .. `repo-80` for every run. Each has
+`scripts/bdd.sh` creates `repo-01` .. `repo-90` for every run. Each has
 `README.md`, `notes.txt` (`notes for repo-NN`), `greeting` (`greetings from
 repo-NN`), `src/main.rs` and one commit on `main`. Steps refer to them by
 name; the driver turns a name into a path with `repoPath(ctx, "repo-NN")`.
@@ -109,7 +109,7 @@ All scenarios of a run share one daemon and run at the same time, so:
 - give things you create (branches, files, machine names) names of your own.
 
 **A daemon you may restart.** Restarting the shared daemon would break every
-other scenario. `scripts/bdd.sh` also starts `spare-1` .. `spare-5`, each on
+other scenario. `scripts/bdd.sh` also starts `spare-1` .. `spare-7`, each on
 its own data and used by one scenario: begin with `Given <persona> works on the
 machine "spare-N"`, and everything after it (`daemonFacts`, `daemonCall`, the
 window) means that daemon. `When <persona>'s machine restarts the daemon` stops
@@ -127,7 +127,10 @@ on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the head of that file
 lists what it answers. It asks no model, runs no command but one
 that only waits, and touches no account; the files it is allowed to change it does change. `drivers/web/chat.ts` talks to it in the agent tab, and
 `approvals.ts`, `questions.ts`, `plans.ts` and `edits.ts` beside it answer what
-it asks. The bell lists the requests of
+it asks. Codex and Antigravity have stand-ins of their own
+([fakes/codex.mjs](fakes/codex.mjs), [fakes/agy.mjs](fakes/agy.mjs)), which
+speak the protocols of those CLIs, name themselves in what they say and answer
+less; `harnesses.ts` picks one for the agent tab. The bell lists the requests of
 every scenario on the same daemon: look for the one of your own repository.
 
 **No real agent CLI.** The daemons run on your computer, not in a microVM. On a
@@ -158,6 +161,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 60-61, 71-73 | message-queue |
 | 62-66 | questions |
 | 67-70 | edits |
+| 49-50, 78-89 | harnesses |
 
 ## A worked example
 

@@ -2,9 +2,9 @@
 
 On a phone or tablet, Workspace runs no daemon of its own. It is a remote
 control for a daemon on your Mac or server, reached over your mesh VPN
-(Tailscale, ZeroTier, NetBird, ...). The mobile app is the same React UI and the
-same Tauri project as the desktop app (`apps/desktop`), built for Tauri 2's
-mobile targets.
+(Tailscale, ZeroTier, NetBird, ...). The mobile app is a Tauri project of its own,
+`apps/mobile`, and shows the same React UI as the desktop app, `packages/ui`
+([ADR-022](../adr/022-the-iphone-app-has-its-own-project.md)).
 
 Status: early. The iOS app builds, runs in the iPhone simulator and connects to
 a daemon with a token. It has not been run on a real iPhone, and **no Android
@@ -14,16 +14,18 @@ build has been produced yet** (see [What is verified](#what-is-and-is-not-verifi
 
 | Piece | Where |
 |---|---|
-| One-column layout, drawer, tab strip, safe areas, touch targets | `apps/desktop/src/app/mobile.css` |
+| One-column layout, drawer, tab strip, safe areas, touch targets | `packages/ui/src/app/mobile.css` |
 | Room for the on-screen keyboard | `features/mobile/keyboard.ts` |
-| Drawer state and its top-bar button | `apps/desktop/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
+| Drawer state and its top-bar button | `packages/ui/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
 | First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (in the feature's `Background`) |
 | Settings → Connection | `features/mobile/ConnectionPanel.tsx` |
 | The pre-save checks | `features/mobile/connect.ts` |
 | Address parsing, shared with the Machines panel | `features/network/address.ts` |
-| Desktop-only embedded daemon | `apps/desktop/src-tauri/src/lib.rs`, `src-tauri/Cargo.toml` |
+| Entry point | `apps/mobile/src/main.tsx`, which loads `packages/ui/src/main.tsx` |
+| Pairing links, camera, Keychain | `apps/mobile/src-tauri/src/features/` (`links.rs`, `scan.rs`, `secrets.rs`) |
+| Answers for what a phone does not have | `apps/mobile/src-tauri/src/features/not_here.rs` |
 | `make ios-init`, `ios-sim`, `ios-dev`, `android-init`, `android-dev` (same in `just`) | `Makefile`, `justfile`, `scripts/ios.sh` |
-| iOS additions to `Info.plist` | `apps/desktop/src-tauri/Info.ios.plist` |
+| iOS additions to `Info.plist` | `apps/mobile/src-tauri/Info.ios.plist` |
 
 This slot has no daemon routes and publishes no events.
 
@@ -125,12 +127,12 @@ connection is not touched until all pass:
 the computer ([Pair a phone](network.md#pair-a-phone)), opens the app and asks
 "Connect to this machine?" with the address. Nothing is sent before the answer.
 The link reaches the page through `links_cmd`
-(`src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
+(`apps/mobile/src-tauri/src/features/links.rs`), which keeps it in memory and gives it out
 once. The scheme is registered in `Info.ios.plist`.
 
 **Scanner** (`Scanner.tsx`). In the phone app the same form has "Scan a pairing
 code". It reads the QR code with the camera and asks as for a link. The camera
-is reached through `scan_cmd` (`src-tauri/src/features/scan.rs`), which hands
+is reached through `scan_cmd` (`apps/mobile/src-tauri/src/features/scan.rs`), which hands
 over pairing links only. In a simulator, which has no camera, it says so.
 
 **Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
@@ -147,14 +149,18 @@ not to this one.
 
 ## No embedded daemon on mobile
 
-- `src-tauri/src/lib.rs` starts the embedded daemon only under `#[cfg(desktop)]`.
-- `daemon_info` returns `Err("this build has no embedded daemon")` when nothing
-  was started. `embeddedDaemon()` in `lib/daemon.ts` treats a rejected invoke as
-  "none", so the UI falls through to the saved target or the connect screen.
-- `workspace-core` and `workspace-daemon` are dependencies only for
-  `cfg(not(any(target_os = "ios", target_os = "android")))`, so `portable-pty`
-  and the rest of the daemon are not compiled for phones. `Cargo.lock` is
-  unchanged.
+- `apps/mobile/src-tauri/Cargo.toml` does not name `workspace-core` or
+  `workspace-daemon`, so `portable-pty` and the rest of the daemon are not
+  compiled for phones. A test keeps it so.
+- `daemon_info` returns `Err("this build has no embedded daemon")`.
+  `embeddedDaemon()` in `lib/daemon.ts` treats a rejected invoke as "none", so
+  the UI falls through to the saved target or the connect screen.
+
+## An app built before it had its own project
+
+The bundle id was `app.workspace.desktop` and is `app.workspace.mobile` now. iOS
+takes that for another app: delete the old one, and pair the new one. While both
+are installed, either may open a pairing link.
 
 ## Prerequisites
 
@@ -179,7 +185,7 @@ Android:
 ## Building for iOS
 
 1. `make setup`
-2. `make ios-init`, once per checkout. Creates `apps/desktop/src-tauri/gen/apple`
+2. `make ios-init`, once per checkout. Creates `apps/mobile/src-tauri/gen/apple`
    and puts our icon in it (the generated project has Tauri's).
 3. Start a daemon to connect to. The simulator shares the Mac's network, so
    `make daemon` and then `127.0.0.1` with the token the daemon shows.
@@ -194,11 +200,11 @@ server and can run beside the desktop app.
 For a real iPhone (not tried yet):
 
 - Set the signing team: `export APPLE_DEVELOPMENT_TEAM=<team id>`, or
-  `apps/desktop/src-tauri/tauri.ios.conf.json` with
+  `apps/mobile/src-tauri/tauri.ios.conf.json` with
   `{ "bundle": { "iOS": { "developmentTeam": "<team id>" } } }`.
 - `make ios-dev ARGS="--host"` (the dev server must listen on the network;
   `vite.config.ts` honours `TAURI_DEV_HOST`), or a release build with
-  `npm run tauri -- ios build`.
+  `npm run tauri -w @workspace/mobile -- ios build`.
 - Run the daemon on the VPN address with a token:
   `WORKSPACE_TOKEN=<secret> cargo run -p workspace-daemon -- --host <vpn-ip>`.
 
@@ -256,13 +262,16 @@ Verified on a Mac:
   close, bottom tabs, full-screen settings, 44px targets, no horizontal
   overflow; and at desktop sizes the same geometry as before (260px sidebar,
   38px top bar, 84px left padding, no drawer attribute).
-- Desktop Rust build: `npm run build && cargo clippy -p workspace-desktop --all-targets -- -D warnings`.
+- The shell's Rust tests, compiled for the Mac: `make test-mobile`.
 - The `make` / `just` mobile targets print their help when Xcode, the Android
   SDK, or the generated project is missing.
 - iOS, in the iPhone 17 simulator (iOS 27.3, Xcode 27.3): `make ios-init` and
   `make ios-sim` from nothing, first-run screen, typing an address and a token
   with the on-screen keyboard, connecting to a real `workspaced`, and plain
   HTTP to a VPN address. Taps were real ones, sent by an XCUITest.
+- The same simulator with the app built from `apps/mobile`: `make ios-init` and
+  `make ios-sim`, a token moving from `localStorage` to the Keychain and found
+  there at the next launch, and iOS offering the app for a pairing link.
 
 Not verified:
 

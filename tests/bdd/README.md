@@ -32,7 +32,7 @@ no browser on the host, no model API key.
 
 1. builds `workspaced` and starts it on this machine's LAN address, with an
    empty data dir and a token generated for the run;
-2. creates throwaway git repositories `repo-01` .. `repo-65` in a temp dir
+2. creates throwaway git repositories `repo-01` .. `repo-90` in a temp dir
    (each has `README.md`, `notes.txt`, `greeting`, `src/main.rs`, one commit
    on `main`);
 3. builds the UI and serves it on the same address;
@@ -46,7 +46,7 @@ that without a token; the token lives in the temp dir and dies with the run.
 | Variable | Default | |
 |---|---|---|
 | `BDD_UI_PORT` | `1520` | UI port. Never 1420 (`make dev-web`). |
-| `BDD_DAEMON_PORT` | `7540` | Daemon port, and the first of six: the next five are the spare daemons that scenarios may restart. Never 7433 (`make daemon`). |
+| `BDD_DAEMON_PORT` | `7540` | Daemon port, and the first of eight: the next seven are the spare daemons that scenarios may restart. Never 7433 (`make daemon`). |
 | `BDD_HOST` | the default route's IPv4 | Address the microVMs dial. |
 | `BDD_UI_MODE` | `build` | `dev` serves the Vite dev server instead of a build. |
 | `BDD_KEEP` | | `1` keeps the temp dir (daemon log, repositories). |

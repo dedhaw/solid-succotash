@@ -64,7 +64,7 @@ text of `.worktreesetup` at the root of the worktree.
   `a_script_with_anything_that_does_not_show_is_refused`,
   `another_repository_at_the_same_path_gets_nothing_that_was_set_for_the_first`
   and `an_approved_command_is_asked_about_in_a_worktree_put_down_to_an_agent`.
-- `apps/desktop/src/features/worktrees/SetupNotice.test.tsx`: the double click
+- `packages/ui/src/features/worktrees/SetupNotice.test.tsx`: the double click
   and the text that does not fit.
 - `crates/daemon/tests/worktrees.rs`:
   `a_repositorys_setup_command_runs_in_a_terminal_once_approved` (slow tier).

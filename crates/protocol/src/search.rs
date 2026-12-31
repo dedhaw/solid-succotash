@@ -1,6 +1,6 @@
 //! Wire types for the `search` feature: text search over a worktree's files.
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/search/api.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/search/api.ts`.
 
 use serde::{Deserialize, Serialize};
 

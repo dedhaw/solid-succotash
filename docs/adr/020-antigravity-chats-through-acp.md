@@ -104,7 +104,7 @@ a request, and still asks before each command.
   `what_is_not_known_is_shown_as_it_came`, `what_agy_says_twice_has_to_agree`,
   `what_cannot_be_read_is_refused`, `after_an_interrupt_nothing_is_asked` and
   `a_request_that_is_too_long_ends_the_turn`.
-- `apps/desktop/src/features/agents/AgentView.test.tsx`: "starts at Ask for a
+- `packages/ui/src/features/agents/AgentView.test.tsx`: "starts at Ask for a
   harness without Auto, whatever was picked before" and "gives way to a note
   before the first message when the harness never asks".
 - Review only for which agents are registered in `builtin_adapters`.

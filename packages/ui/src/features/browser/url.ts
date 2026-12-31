@@ -1,6 +1,6 @@
 /**
  * Address handling for the Browser panel. This mirrors `normalize_url` in
- * `src-tauri/src/features/browser.rs`, which is the authority inside the
+ * `apps/desktop/src-tauri/src/features/browser.rs`, which is the authority inside the
  * desktop app; this copy gives instant feedback and guards the iframe fallback.
  */
 

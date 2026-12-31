@@ -3,7 +3,7 @@ import { click, open, press, read, see, typeKeys } from "./page.js";
 import { connected, stripTab, viewOf } from "./shell.js";
 import { openTerminal, runIn, SCREEN_TEXT } from "./terminal.js";
 
-// More of the terminal tabs (apps/desktop/src/features/terminal): what a burst
+// More of the terminal tabs (packages/ui/src/features/terminal): what a burst
 // of output leaves in the scrollback, how a terminal says its process ended,
 // and what a reload does to a terminal in a background tab. Like terminal.ts,
 // these verbs keep the id of each tab they open and look only at its view.

@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { click, fill, read, see } from "./page.js";
 import { openSettings } from "./shell.js";
 
-// Settings -> Relay (apps/desktop/src/features/relay/RelayPanel.tsx).
+// Settings -> Relay (packages/ui/src/features/relay/RelayPanel.tsx).
 
 const PANEL = "section.relay";
 // On the machine that runs the daemon, which is the one that dials. Nothing

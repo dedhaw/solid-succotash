@@ -5,7 +5,7 @@ that stay attached to the shapes they connect, pan and zoom, undo, and export
 to PNG or SVG. The canvas is [Excalidraw](https://github.com/excalidraw/excalidraw)
 (MIT), bundled with the app; it works offline.
 
-UI only: `apps/desktop/src/features/diagrams/`. There is no daemon code; files
+UI only: `packages/ui/src/features/diagrams/`. There is no daemon code; files
 go through the `fs` slot's API (`docs/features/editor.md`), so diagrams work
 the same against the embedded daemon and a remote one.
 
@@ -185,7 +185,7 @@ Rules that matter:
   where the zoom strip is; undo and redo stay on the keyboard. If a later
   Excalidraw renames that class, both zoom controls show.
 - Excalidraw's fonts are served by the app from `/excalidraw-assets/`
-  (`apps/desktop/vite-excalidraw-assets.ts`). Without that it would download
+  (`packages/ui/vite-excalidraw-assets.ts`). Without that it would download
   them from a public CDN. They add about 13 MB to the built app, nearly all
   of it the CJK handwriting font, which is only fetched when CJK text is drawn.
 - Left out on purpose: live collaboration, links to hosted services, the

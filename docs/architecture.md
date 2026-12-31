@@ -14,7 +14,7 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
   It runs headless on a remote machine, or embedded in the desktop app on a
   random loopback port with a per-launch token.
 - **Core** (`crates/core`): the logic. `Core` holds one `Service` per feature.
-- **Clients** (`apps/desktop`): talk to a daemon only through
+- **Clients** (`apps/desktop`, `apps/mobile`, both showing `packages/ui`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
   (`subscribe()`). A client behaves the same whether the daemon is embedded or
   on another machine, which is what makes mobile and remote work. A request
@@ -70,8 +70,9 @@ are on stderr only; the file is opened before the embedded daemon starts.
 | Wire types | `crates/protocol/src/<feature>.rs` | serde structs |
 | Logic | `crates/core/src/<feature>/` | `Service::new(ctx)`, held by `Core` |
 | HTTP | `crates/daemon/src/routes/<feature>.rs` | `router()`, mounted at `/api/<feature>` |
-| UI | `apps/desktop/src/features/<feature>/` | default-exports a `FeatureDef` (or array) |
+| UI | `packages/ui/src/features/<feature>/` | default-exports a `FeatureDef` (or array) |
 | Native | `apps/desktop/src-tauri/src/features/<feature>.rs` | `<feature>_cmd(action, args)` |
+| Native, phone only | `apps/mobile/src-tauri/src/features/<feature>.rs` | the same |
 
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
@@ -196,12 +197,14 @@ Changes (POST and the like) are left alone: what became of them is not known.
 - Rust: unit tests beside the code; daemon route tests in
   `crates/daemon/tests/<feature>.rs`, driving `workspace_daemon::app()`.
 - UI: Vitest + Testing Library, beside the component (`*.test.tsx`).
-- Desktop shell: unit tests beside the code in `apps/desktop/src-tauri`. Plain
-  `cargo test` skips that crate (it is not a default workspace member), and CI
-  only checks it on macOS after a merge. If you touch it, run
-  `make test-desktop`, which builds the UI first.
+- App shells: unit tests beside the code in `apps/desktop/src-tauri` and
+  `apps/mobile/src-tauri`. Plain `cargo test` skips those crates (they are not
+  default workspace members), and CI only checks them on macOS after a merge.
+  If you touch one, run `make test-desktop` or `make test-mobile`, which build
+  the UI first. `test-mobile` compiles for your computer: only `make ios-sim`
+  compiles what is for iOS alone.
 - `make check` runs everything CI runs on a pull request. `make check-all`
-  adds the slow tests and the desktop shell: everything CI runs anywhere.
+  adds the slow tests and the app shells: everything CI runs anywhere.
 - `make ci-guard` (`scripts/ci-guard.sh`) fails if a workflow runs a `cargo`
   or `npm` command that neither `make check` nor `make check-all` does. To add
   a CI step, add the command to a make target one of them reaches (and to the
@@ -241,8 +244,8 @@ at the files changed and picks:
 | A route file (`crates/daemon/src/routes/`) | Also the daemon's `api` tests: every route wants the token, listed in a test or not |
 | Agents or worktrees; the terminal | Also the daemon's `attach` tests; its `binary` tests |
 | Shared Rust code (`lib.rs`, events, errors, auth, the route table), any `Cargo.toml`, `Cargo.lock` | Every Rust test |
-| UI source under `apps/desktop/src/` | The UI tests that import the changed files |
-| UI config, dependencies or test setup | Every UI test |
+| UI source under `packages/ui/src/` | The UI tests that import the changed files |
+| UI config, dependencies or test setup; an app outside its `src-tauri` | Every UI test |
 | CI workflows or `scripts/` | Everything |
 | BDD scenarios and their runner (`tests/bdd/`, `scripts/bdd*.sh`) | Nothing: they are not unit tests and CI cannot run them. Run `make bdd` |
 | Docs, `Makefile`, `justfile` | Nothing |
@@ -253,8 +256,9 @@ a change breaks a feature it does not touch. `make test-changed` does the same
 selection locally; `make test` still runs everything fast.
 
 The rules are tested by `scripts/affected.test.sh`, which CI runs first. It
-also fails for a test file of the daemon that no path leads to. Not covered before a merge: the desktop shell, whose tests
-also read `apps/desktop/src/features/windows/Background.tsx`. A new
+also fails for a test file of the daemon that no path leads to. Not covered before a merge: the app shells, whose tests
+also read files of the UI (`features/windows/Background.tsx`,
+`features/browser/BrowserView.tsx`, `features/mobile/Scanner.tsx`). A new
 feature slot must be added to `FEATURES` in `scripts/affected.sh`; until it
 is, changes to it run every Rust test.
 

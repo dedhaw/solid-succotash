@@ -278,6 +278,21 @@ export const verbs = {
     };
   },
 
+  /** Starts an agent CLI in a terminal, as Dana may have done before: a stand-in, as in a chat. */
+  async startInTerminal(
+    ctx: VerbContext,
+    body: { harness: string; repo: string },
+  ): Promise<{ running: boolean; status: number }> {
+    // Only one that has a stand-in (tests/bdd/fakes).
+    const provider = { Codex: "codex", Antigravity: "agy" }[body.harness];
+    if (!provider) throw new Error(`"${body.harness}" has no stand-in to run in a terminal.`);
+    const started = await daemonCall(ctx, "POST", "/api/agents/sessions", {
+      body: { provider, worktree: repoPath(ctx, body.repo) },
+    });
+    const session = started.json as SessionJson | null;
+    return { running: started.ok && session?.status === "running", status: started.status };
+  },
+
   /** Starts a stand-in agent that prints a line and then waits. */
   async startStandIn(
     ctx: VerbContext,
@@ -345,6 +360,7 @@ export const verbsMeta = {
   heardComment: { title: "Read what the agent was sent" },
   heardRange: { title: "Read what the agent was sent about several lines" },
   heardTwo: { title: "Read what the agent was sent with two comments" },
+  startInTerminal: { title: "Start an agent CLI in a terminal of a repository" },
   startStandIn: { title: "Start a stand-in agent in a repository" },
   startWorktreeMaker: { title: "Start a stand-in agent that creates a worktree when told to" },
   startAsker: { title: "Start a stand-in agent that asks when told to" },

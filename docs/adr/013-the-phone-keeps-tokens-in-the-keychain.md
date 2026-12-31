@@ -49,7 +49,7 @@ which no build exists yet.
   token follows it.
 
 ### Rules
-- A token MUST be read and written through `apps/desktop/src/lib/secrets.ts`.
+- A token MUST be read and written through `packages/ui/src/lib/secrets.ts`.
 - On iOS a token MUST NOT be written to `localStorage`, also not when the
   Keychain fails.
 - `secrets_cmd` MUST NOT put an address or a token in an error or a log.
@@ -58,7 +58,7 @@ which no build exists yet.
 
 ## Enforced by
 
-- `apps/desktop/src/lib/secrets.test.ts`, against a fake Keychain.
+- `packages/ui/src/lib/secrets.test.ts`, against a fake Keychain.
 - `apps/desktop/src-tauri/src/features/secrets.rs`:
   `what_is_refused_is_not_repeated`.
 - Review only for the Keychain calls themselves. CI builds no iOS app.
@@ -78,3 +78,10 @@ which no build exists yet.
 
 - [Machines](../features/network.md), "Where tokens are kept", and
   [Mobile](../features/mobile.md)
+
+## Amendment (2026-12-31)
+
+The Keychain side of `secrets_cmd`, with its test, is now in
+`apps/mobile/src-tauri/src/features/secrets.rs`
+([ADR-022](022-the-iphone-app-has-its-own-project.md)). The Mac app's answers
+`null`, as before.

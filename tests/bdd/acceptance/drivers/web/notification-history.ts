@@ -3,7 +3,7 @@ import { read, see } from "./page.js";
 import { openSettings } from "./shell.js";
 
 // The history list in Settings -> Notifications, one entry at a time
-// (apps/desktop/src/features/notifications/Panel.tsx). Scenarios share the
+// (packages/ui/src/features/notifications/Panel.tsx). Scenarios share the
 // daemon's history, so every verb here looks only at the entry it was given.
 
 const PANEL = ".notify-panel";

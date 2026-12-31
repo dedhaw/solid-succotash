@@ -1,6 +1,6 @@
 //! Wire types for the `notify` feature (`/api/notify`).
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/notifications/types.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/notifications/types.ts`.
 
 use serde::{Deserialize, Serialize};
 

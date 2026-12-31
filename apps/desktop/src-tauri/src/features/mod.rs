@@ -5,8 +5,6 @@
 //! From the UI: `invoke("<feature>_cmd", { action: "open", args: { ... } })`.
 
 pub mod browser;
-pub mod links;
 pub mod native;
-pub mod scan;
 pub mod secrets;
 pub mod windows;

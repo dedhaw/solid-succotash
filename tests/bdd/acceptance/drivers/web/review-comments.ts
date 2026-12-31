@@ -3,7 +3,7 @@ import { click, clickText, fill, press, q, read, see, textContaining } from "./p
 import { SHELL, showTab, tabView } from "./shell.js";
 
 // Comments on the lines of a change: Review changes
-// (apps/desktop/src/features/editor/ReviewView.tsx) opens as an editor tab
+// (packages/ui/src/features/editor/ReviewView.tsx) opens as an editor tab
 // from the Changes tab of the Environment tray. A press on a line's number
 // opens a box for a comment, and the bar under the page puts the comments in
 // an agent's text bar, where the person sends them.

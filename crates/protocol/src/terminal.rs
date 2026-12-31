@@ -1,6 +1,6 @@
 //! Wire types for the `terminal` feature.
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/terminal/types.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/terminal/types.ts`.
 //! The API itself is described in `docs/features/terminal.md`.
 
 use std::collections::BTreeMap;
