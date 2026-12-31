@@ -1,0 +1,71 @@
+/* The top bar's frame. What sits in it is styled by features/topbar/topbar.css. */
+.tb-bar {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 40px;
+  /* Room for the macOS window buttons, which overlay the title bar. */
+  padding: 0 14px 0 76px;
+  user-select: none;
+}
+
+.tb-left {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tb-right {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  margin-right: 4px;
+}
+
+/* Centred on the window, whatever sits left and right. */
+.tb-centre {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.tb-centre > * {
+  grid-area: 1 / 1;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 6px;
+  color: var(--text-muted);
+  font-size: var(--text-s);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.status-online .status-dot {
+  background: var(--ok);
+  opacity: 0.55;
+}
+
+.status-offline .status-dot {
+  background: var(--danger);
+}

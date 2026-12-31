@@ -4,8 +4,8 @@ import { AgentsPanel } from "./AgentsPanel";
 const feature: FeatureModule = {
   id: "agents",
   title: "Agents",
-  area: "sidebar",
-  order: 20,
+  area: "main",
+  order: 5,
   Panel: AgentsPanel,
 };
 

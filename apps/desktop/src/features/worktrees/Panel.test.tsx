@@ -118,8 +118,8 @@ async function run(id: string) {
 }
 
 describe("Worktrees panel", () => {
-  it("is registered as a sidebar feature", () => {
-    expect(feature).toMatchObject({ id: "worktrees", area: "sidebar", Panel: WorktreesPanel });
+  it("is registered as a settings page", () => {
+    expect(feature).toMatchObject({ id: "worktrees", area: "settings", Panel: WorktreesPanel });
   });
 
   it("shows loading, then each repository with its worktrees", async () => {

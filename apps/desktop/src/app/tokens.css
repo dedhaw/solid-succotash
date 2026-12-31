@@ -1,35 +1,45 @@
-/* Design tokens. Features style with these variables, never raw colours. */
+/* Design tokens. Features style with these variables, never raw colours.
+   The values are the design of record's (design/plans/workspace-ui-spec.html,
+   "Carbon Bone + Blush"). */
 :root {
   color-scheme: dark;
 
-  /* "Carbon Bone + Blush": warm near-black, bone as the working accent, and
-     one small pop of blush for whatever is live right now. */
-  --bg: #131211;
-  --bg-raised: #1b1917;
-  --bg-sunken: #0c0b0a;
-  --bg-hover: #24221f;
-  --bg-active: #2f2c28;
+  /* Warm near-black, bone as the working accent, and one small pop of blush
+     for whatever is live right now. */
+  --bg: #131211; /* main panel */
+  --bg-raised: #1b1917; /* menus, cards */
+  --bg-sunken: #0c0b0a; /* window, status pills */
+  --bg-hover: #24221f; /* hover, selected row, flat buttons */
+  --bg-active: #2f2c28; /* pressed, handles */
+  --tray: #080706; /* sidebar and Environment tray */
+  --tray-shadow: inset 0 2px 5px rgba(5, 4, 3, 0.9), inset 0 -1px 0 rgba(241, 236, 227, 0.07);
+  --surf: #171513; /* tray panels, pane bodies */
+  --composer: #1e1c19; /* text bar on the bare stage */
+  --composer-pane: #26231f; /* text bar inside a pane body */
   --border: #2a2724;
   --border-strong: #3d3934;
 
   --text: #f1ece3;
+  --text-soft: #d8d0c2;
   --text-muted: #aea698;
   --text-faint: #918979;
+  --dim: #6f685c;
 
-  --accent: #ecdcbd;
+  --accent: #ecdcbd; /* bone: primary button, branch in the top bar */
   --accent-contrast: #2a2212;
   /* The pop. Keep it rare: a running agent, the mark, a lit indicator. */
   --pop: #ffb3c1;
   --ok: #8fcf9b;
   --warn: #d0a868;
   --danger: #f0786a;
+  --info: #7fb7c9;
 
   --radius-s: 8px;
   --radius-m: 12px;
   --radius-l: 18px;
   --radius-xl: 22px;
   --radius-pill: 999px;
-  /* Space between the shell's floating panels, and around them. */
+  /* Space between the window's edge and its main panel. */
   --gap-shell: 8px;
 
   --space-1: 4px;
@@ -38,11 +48,25 @@
   --space-4: 16px;
   --space-5: 24px;
 
-  --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  --font-ui: "Geist Variable", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --text-s: 12px;
   --text-m: 13px;
   --text-l: 15px;
+
+  /* Motion. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --fast: 160ms;
+  --med: 320ms;
+  --slow: 520ms;
+
+  /* Frame geometry. */
+  --topbar-h: 40px;
+  /* Sidebar tray width; it sits 16px from the left, so content starts at 280px. */
+  --side-w: 264px;
+  /* Environment tray width; it sits 16px from the right. */
+  --tray-w: 248px;
 }
 
 @media (prefers-color-scheme: light) {
@@ -53,16 +77,24 @@
     --bg-sunken: #efefec;
     --bg-hover: #ecece8;
     --bg-active: #e2e2dd;
+    --tray: #e4e4df;
+    --tray-shadow: inset 0 1px 3px rgba(26, 28, 30, 0.12);
+    --surf: #f6f6f4;
+    --composer: #f1f1ee;
+    --composer-pane: #e9e9e5;
     --border: #e1e1dc;
     --border-strong: #c9c9c2;
     --text: #1a1c1e;
+    --text-soft: #33373c;
     --text-muted: #5b6169;
     --text-faint: #8a9099;
+    --dim: #a3a8af;
     --accent: #6b5325;
     --accent-contrast: #ffffff;
     --pop: #b0305a;
     --ok: #23804d;
     --warn: #8f6510;
     --danger: #b3382c;
+    --info: #2f7388;
   }
 }

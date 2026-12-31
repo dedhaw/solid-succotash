@@ -1,0 +1,117 @@
+/* The Environment tray's container and tab row. Tab bodies: features/environment/env.css. */
+
+/* The region spans down to the window's bottom margin so the tray can cap its
+   height; it never takes clicks itself. */
+.env-region {
+  position: absolute;
+  z-index: 3;
+  right: 16px;
+  top: 48px;
+  bottom: 16px;
+  width: var(--tray-w);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.env-tray {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 100%;
+  border-radius: 25px;
+  background: var(--tray);
+  box-shadow: var(--tray-shadow);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(28px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--med) var(--ease),
+    transform var(--med) var(--ease),
+    visibility 0s linear var(--med);
+}
+
+.shell[data-tray="shown"] .env-tray {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+
+.env-tabs {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  padding: 10px 12px 0;
+}
+
+.env-tab {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin: 0 0 4px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    color var(--fast) ease,
+    background-color var(--fast) ease;
+}
+
+.env-tab:hover {
+  background: rgba(241, 236, 227, 0.06);
+  color: var(--text-soft);
+}
+
+/* The active tab joins the panel below with two curved corner pieces. */
+.env-tab[aria-selected="true"] {
+  height: 30px;
+  margin-bottom: 0;
+  padding: 0 12px;
+  border-radius: 10px 10px 0 0;
+  background: var(--surf);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.env-tab[aria-selected="true"]::before,
+.env-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 9px;
+  height: 9px;
+}
+
+.env-tab[aria-selected="true"]::before {
+  left: -9px;
+  background: radial-gradient(circle at 0 0, transparent 9px, var(--surf) 9.5px);
+}
+
+.env-tab[aria-selected="true"]::after {
+  right: -9px;
+  background: radial-gradient(circle at 100% 0, transparent 9px, var(--surf) 9.5px);
+}
+
+.env-panel {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 10px 10px 14px;
+  overflow: auto;
+  background: var(--surf);
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
+}

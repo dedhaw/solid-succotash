@@ -30,7 +30,7 @@ describe("sidebar drawer on a narrow screen", () => {
     expect(sidebar(container)).toHaveAttribute("inert");
     expect(toggle()).toHaveAttribute("aria-expanded", "false");
     expect(toggle()).toHaveAttribute("aria-controls", "sidebar");
-    // The main tabs are still there.
+    // The pane's tabs are still there.
     expect(
       within(screen.getByRole("tablist")).getByRole("tab", { name: "Terminal" }),
     ).toBeVisible();
@@ -92,6 +92,6 @@ describe("sidebar at desktop width", () => {
     expect(shell(container)).not.toHaveAttribute("data-drawer");
     expect(sidebar(container)).not.toHaveAttribute("inert");
     expect(screen.queryByRole("button", { name: "Sidebar" })).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Worktrees" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
   });
 });

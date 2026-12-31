@@ -264,9 +264,9 @@ describe("window commands", () => {
       expect(find(`windows.open.${item.id}`)?.title).toBe(`Open ${item.title} in a new window`);
       expect(find(`windows.widget.${item.id}`)?.title).toBe(`Open ${item.title} as a widget`);
     }
-    // Settings pages and sidebar sections are not offered.
+    // Settings pages are not offered.
     expect(ids()).not.toContain("windows.open.windows");
-    expect(ids()).not.toContain("windows.open.agents");
+    expect(ids()).not.toContain("windows.open.worktrees");
     expect(ids().filter((id) => id.startsWith("windows.open."))).toHaveLength(main.length);
 
     runCommand("windows.open.terminal");

@@ -1,7 +1,12 @@
 import type { ComponentType } from "react";
 
-/** Where a feature's panel appears in the shell. */
-export type FeatureArea = "sidebar" | "main" | "settings";
+/**
+ * Where a feature's panel appears.
+ * - `main`: in a pane, as a tab. The feature also has a `tab.tsx` (see
+ *   `features/tabs.ts`); `Panel` is what its pop-out window shows.
+ * - `settings`: a section of the settings dialog.
+ */
+export type FeatureArea = "main" | "settings";
 
 export interface FeatureDef {
   /** Unique, URL-safe. Also used as `?view=<id>` for pop-out windows. */

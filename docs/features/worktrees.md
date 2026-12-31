@@ -5,7 +5,8 @@ and remove worktrees, and pick the one you are working in.
 
 ## What the user sees
 
-The **Worktrees** section of the sidebar lists each registered repository with
+The **Worktrees** page of Settings (it was a sidebar section before the
+workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
 its worktrees underneath.
 
 - Type a path into the box at the bottom and press **Add** to register a

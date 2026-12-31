@@ -1,9 +1,14 @@
+// Tokens and the shared shell styles come first: each region's stylesheet is
+// loaded by its component (through App) and may override them.
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "./app/tokens.css";
+import "./app/shell.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import { daemonReady } from "./lib/daemon";
-import "./app/tokens.css";
-import "./app/shell.css";
+// Last, so its narrow-screen rules win over the regions'.
 import "./app/mobile.css";
 
 const root = document.getElementById("root");

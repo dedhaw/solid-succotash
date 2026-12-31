@@ -1,0 +1,95 @@
+/* The sidebar box: pill <-> tray. Row and list styles: features/sidebar/sidebar.css. */
+
+/* Pill: 7 + 36 + 24 + 36 + 7 wide, 7 + 36 + 7 tall. Tray: 264 wide, from 48px
+   below the window top to 16px above its bottom. */
+.sb-box {
+  position: absolute;
+  z-index: 4;
+  left: 16px;
+  bottom: 16px;
+  width: 110px;
+  height: 50px;
+  border-radius: 25px;
+  background: var(--tray);
+  box-shadow: var(--tray-shadow);
+  overflow: hidden;
+  transition:
+    width var(--slow) var(--ease) 60ms,
+    height var(--slow) var(--ease) 60ms;
+}
+
+.shell[data-sidebar="open"] .sb-box {
+  width: var(--side-w);
+  height: calc(100% - 64px);
+  transition-delay: 0ms;
+}
+
+/* The footer buttons live at the box's bottom-left corner and travel with transforms. */
+.sb-foot {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  transition:
+    transform var(--slow) var(--ease) 60ms,
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.sb-foot:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.sb-foot:active > svg {
+  transform: scale(0.88);
+}
+
+.sb-account {
+  color: var(--accent);
+}
+
+.sb-settings {
+  transform: translateX(60px);
+}
+
+.shell[data-sidebar="open"] .sb-foot {
+  transition-delay: 0ms, 0ms, 0ms;
+}
+
+.shell[data-sidebar="open"] .sb-account {
+  transform: translate(7px, -7px);
+}
+
+.shell[data-sidebar="open"] .sb-settings {
+  /* To the tray's right edge: its width less 7 + 36 + 14. */
+  transform: translate(calc(var(--side-w) - 57px), -7px);
+}
+
+/* Laid out at the tray's full width all the time so nothing reflows while the box grows. */
+.sb-content {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 64px;
+  width: var(--side-w);
+  padding: 14px 10px 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
+  visibility: hidden;
+  transition: visibility 0s linear var(--fast);
+}
+
+.shell[data-sidebar="open"] .sb-content {
+  visibility: visible;
+  transition-delay: 0s;
+}

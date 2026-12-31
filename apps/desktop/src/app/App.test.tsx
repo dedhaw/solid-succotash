@@ -1,20 +1,18 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PING_TIMEOUT_MS, resetDaemon, setDaemon } from "../lib/daemon";
 import { App } from "./App";
 import { useShell } from "./store";
+import { resetWorkspace, useWorkspace } from "./workspace/store";
+import { useRepoPrompt } from "./workspace/sync";
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
   window.history.replaceState(null, "", "/");
-  useShell.setState({
-    settings: null,
-    activeMain: "terminal",
-    activeWorktree: null,
-    // The shell tests are about the panels; the welcome screen has its own below.
-    welcomeDismissed: true,
-  });
+  useShell.setState({ settings: null, activeWorktree: null, welcomeDismissed: false });
+  resetWorkspace();
+  useRepoPrompt.setState({ open: false });
 });
 
 function respondWith(routes: Record<string, unknown>) {
@@ -41,14 +39,23 @@ const worktree = {
   main: true,
   dirty: false,
 };
+const feature = { ...worktree, path: "/code/app-feature", branch: "feat/login", main: false };
 
 describe("Welcome screen", () => {
   beforeEach(() => useShell.setState({ welcomeDismissed: false }));
 
-  it("replaces the main tabs while no worktree is selected", () => {
-    render(<App />);
-    expect(screen.getByRole("heading", { name: "Welcome to Workspace" })).toBeInTheDocument();
+  it("is almost blank: the prompt, the pill, and no panes", () => {
+    const { container } = render(<App />);
+    expect(screen.getByRole("button", { name: "Open a repository" })).toBeInTheDocument();
+    expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "shown");
+    expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "pill");
+    expect(screen.getByText("Workspace")).toBeInTheDocument();
+    // The pill holds Account and Settings; the lists are out of reach.
+    expect(screen.getByRole("button", { name: "Account" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Workspace" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
   });
 
   it("opens a repository by path and lands in its main worktree", async () => {
@@ -58,63 +65,192 @@ describe("Welcome screen", () => {
       "GET /api/fs/tree": { path: "", entries: [], truncated: false },
     };
     respondWith(routes);
-    render(<App />);
-    const open = screen.getByRole("button", { name: "Open repository" });
+    const { container } = render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: "Open a repository" }));
+    const open = screen.getByRole("button", { name: "Open" });
     expect(open).toBeDisabled();
-    await userEvent.type(screen.getByLabelText("Path of the repository to open"), "/code/app");
+    const path = screen.getByLabelText("Path of the repository to open");
+    expect(path).toHaveFocus();
+    await userEvent.type(path, "/code/app");
     // Once opened, the daemon lists the repository with its main worktree.
     routes["GET /api/worktrees"] = [{ repo, worktrees: [worktree], error: null }];
     await userEvent.click(open);
-    expect(await screen.findByRole("tablist")).toBeInTheDocument();
-    expect(useShell.getState().activeWorktree).toBe("/code/app");
-    expect(screen.queryByRole("heading", { name: "Welcome to Workspace" })).not.toBeInTheDocument();
+
+    await waitFor(() => expect(useShell.getState().activeWorktree).toBe("/code/app"));
+    expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "hidden");
+    expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "open");
+    expect(screen.getByRole("button", { name: "Switch repository" })).toHaveTextContent("app");
+    const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
+    expect(lists.getByRole("button", { name: /main/ })).toHaveAttribute("aria-current", "true");
   });
 
-  it("lists registered repositories and selects one on click", async () => {
+  it("says why a repository could not be opened", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+        init?.method === "POST" && String(input).includes("/api/worktrees/repos")
+          ? new Response(JSON.stringify({ error: "Not a git repository" }), { status: 400 })
+          : new Response("[]", { status: 200 }),
+      ),
+    );
+    render(<App />);
+    await userEvent.click(screen.getByRole("button", { name: "Open a repository" }));
+    await userEvent.type(screen.getByLabelText("Path of the repository to open"), "/nope{Enter}");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(useShell.getState().activeWorktree).toBeNull();
+  });
+
+  it("lists the repositories the daemon knows once asked, and opens one on click", async () => {
     respondWith({
       "GET /api/worktrees": [{ repo, worktrees: [worktree], error: null }],
       "GET /api/fs/tree": { path: "", entries: [], truncated: false },
     });
     render(<App />);
-    const main = within(screen.getByRole("main"));
-    await userEvent.click(await main.findByRole("button", { name: /app.*1 worktree/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Open a repository" }));
+    const known = within(await screen.findByRole("list", { name: "Repositories" }));
+    await userEvent.click(known.getByRole("button", { name: /app/ }));
     expect(useShell.getState().activeWorktree).toBe("/code/app");
   });
 
-  it("gives way to the panels when the user skips to a terminal", async () => {
-    render(<App />);
-    await userEvent.click(screen.getByRole("button", { name: /Skip to a terminal/ }));
-    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+  it("gives way to the panes when a feature asks for its panel", () => {
+    const { container } = render(<App />);
+    // What "New terminal" does with no repository open.
+    act(() => {
+      useShell.getState().dismissWelcome();
+      useShell.getState().setActiveMain("terminal");
+    });
+    expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "hidden");
+    expect(screen.getByRole("tabpanel", { name: "Terminal" })).toBeInTheDocument();
   });
 });
 
 describe("App shell", () => {
-  it("shows sidebar sections and main tabs from the registry", () => {
-    render(<App />);
-    expect(screen.getByRole("region", { name: "Worktrees" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Agents" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /This machine/ })).toBeInTheDocument();
-    const tabs = within(screen.getByRole("tablist"));
-    expect(tabs.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
-    expect(tabs.getByRole("tab", { name: "Editor" })).toBeInTheDocument();
-    expect(tabs.getByRole("tab", { name: "Browser" })).toBeInTheDocument();
+  beforeEach(() => {
+    respondWith({
+      "GET /api/worktrees": [{ repo, worktrees: [worktree, feature], error: null }],
+      "GET /api/agents/sessions": [
+        {
+          id: "s1",
+          provider: "claude",
+          worktree: "/code/app-feature",
+          terminal_id: "t1",
+          title: "",
+          status: "running",
+          exit_code: null,
+          started_at_ms: 1,
+        },
+      ],
+      "GET /api/fs/tree": { path: "", entries: [], truncated: false },
+    });
+    useShell.setState({ activeWorktree: "/code/app" });
   });
 
-  it("switches the visible panel when a tab is clicked", async () => {
-    render(<App />);
-    await userEvent.click(screen.getByRole("tab", { name: "Editor" }));
-    expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "false");
+  it("starts solo: one agent pane with no tab strip, and the Environment tray", async () => {
+    const { container } = render(<App />);
+    expect(await screen.findByRole("button", { name: "Switch repository" })).toHaveTextContent(
+      "app",
+    );
+    expect(screen.queryByRole("tablist", { name: "" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "shown");
+    const tray = within(screen.getByRole("complementary", { name: "Environment" }));
+    expect(tray.getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(tray.getByRole("tab", { name: "Changes" }));
+    expect(tray.getByRole("tab", { name: "Changes" })).toHaveAttribute("aria-selected", "true");
+    expect(useWorkspace.getState().trayTab).toBe("changes");
   });
 
-  it("opens and closes settings", async () => {
+  it("lists the repository's worktrees as workspaces, with what their agents are doing", async () => {
+    render(<App />);
+    const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
+    const row = await lists.findByRole("button", { name: /feat\/login/ });
+    expect(row).toHaveTextContent("claude · working");
+    expect(lists.getByRole("button", { name: /main/ })).toHaveAttribute("aria-current", "true");
+
+    await userEvent.click(row);
+    expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
+    expect(row).toHaveAttribute("aria-current", "true");
+  });
+
+  it("selects workspaces with Mod+1…9 and collapses the sidebar to the pill with Mod+B", async () => {
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: /feat\/login/ });
+    await userEvent.keyboard("{Control>}2{/Control}");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
+
+    await userEvent.keyboard("{Control>}b{/Control}");
+    expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "pill");
+    expect(screen.queryByRole("navigation", { name: "Workspace" })).not.toBeInTheDocument();
+    // With the sidebar closed the top bar says which branch this is.
+    expect(container.querySelector(".tb-branch")).toHaveTextContent("/feat/login");
+    await userEvent.keyboard("{Control>}b{/Control}");
+    expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "open");
+  });
+
+  it("opens a second tab: the strip appears, the tool takes the pane and the tray hides", async () => {
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: /feat\/login/ });
+    await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
+
+    const strip = within(screen.getByRole("tablist"));
+    expect(strip.getByRole("tab", { name: /Terminal/ })).toHaveAttribute("aria-selected", "true");
+    expect(strip.getByRole("tab", { name: /Agent|claude/ })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+    expect(screen.getByRole("tabpanel", { name: "Terminal" })).toBeInTheDocument();
+    expect(screen.queryByRole("tabpanel", { name: "Agent" })).not.toBeInTheDocument();
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
+    expect(useShell.getState().activeMain).toBe("terminal");
+
+    // The agent's view stayed mounted behind it, and comes back on a click.
+    const agentView = container.querySelector('.st-view[data-kind="agent"]');
+    await userEvent.click(strip.getByRole("tab", { name: /Agent|claude/ }));
+    expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
+    expect(agentView).toHaveClass("st-on");
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "shown");
+
+    await userEvent.click(screen.getByRole("button", { name: "Close Terminal tab" }));
+    expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);
+  });
+
+  it("splits into panes from the layout menu without remounting a tab's view", async () => {
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: /feat\/login/ });
+    const agentView = container.querySelector('.st-view[data-kind="agent"]');
+    await userEvent.click(screen.getByRole("button", { name: "Layout" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Side by side" }));
+
+    expect(container.querySelectorAll(".st-pane")).toHaveLength(2);
+    expect(screen.getAllByRole("tablist")).toHaveLength(2);
+    expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
+
+    await userEvent.click(screen.getByRole("button", { name: "Layout" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Single" }));
+    expect(container.querySelectorAll(".st-pane")).toHaveLength(1);
+    expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
+  });
+
+  it("opens and closes settings from the sidebar", async () => {
     render(<App />);
     expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(within(dialog).getByRole("button", { name: "Local models" })).toBeInTheDocument();
+    // Managing repositories and worktrees lives here now.
+    expect(within(dialog).getByRole("button", { name: "Worktrees" })).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Close settings" }));
     expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("goes back to the welcome screen when the repository is closed", async () => {
+    const { container } = render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Switch repository" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Close repository" }));
+    expect(useShell.getState().activeWorktree).toBeNull();
+    expect(container.querySelector(".shell")).toHaveAttribute("data-welcome", "shown");
+    expect(screen.getByRole("button", { name: "Open a repository" })).toBeInTheDocument();
   });
 
   it("reports the daemon as connected once the health check passes", async () => {

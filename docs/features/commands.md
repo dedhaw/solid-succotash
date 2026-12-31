@@ -57,10 +57,10 @@ The keymap is assigned here, so features do not collide:
 | `Mod+K` | Show all commands | shell |
 | `Mod+,` | Open settings | shell |
 | `Mod+B` | Show or hide the sidebar | shell |
-| `Mod+1`…`9` | Show the nth main tab | shell |
+| `Mod+1`…`9` | Go to the nth workspace | shell |
 | `Mod+N` | New worktree | worktrees |
 | `Mod+Shift+N` | New window | windows |
-| `Mod+O` | Add repository | worktrees |
+| `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
 | `Mod+Shift+A` | New agent | agents |
 | `Mod+T` | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |

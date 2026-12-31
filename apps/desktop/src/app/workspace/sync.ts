@@ -1,0 +1,97 @@
+/**
+ * Feeds the daemon's worktrees and agent sessions into the workspace store,
+ * and opens repositories by path. Mounted once per workspace window.
+ */
+import { useEffect } from "react";
+import { create } from "zustand";
+import { fetchSessions } from "../../features/agents/api";
+import { addRepo, listWorktrees } from "../../features/worktrees/api";
+import { onDaemonChange } from "../../lib/daemon";
+import { subscribe } from "../../lib/events";
+import { useShell } from "../store";
+import { forgetDaemon, useWorkspace } from "./store";
+
+let latestWorktrees = 0;
+let latestSessions = 0;
+
+/** Asks the daemon for its repositories and worktrees again. */
+export async function refreshWorktrees(): Promise<void> {
+  const request = ++latestWorktrees;
+  try {
+    const list = await listWorktrees();
+    // Anything that is not a list (an older daemon, a proxy's error page) says nothing.
+    if (request !== latestWorktrees || !Array.isArray(list)) return;
+    useWorkspace.getState().syncDaemon(list, null);
+  } catch {
+    // The status in the top bar already says when the daemon is unreachable.
+  }
+}
+
+/** Asks the daemon for its agent sessions again. */
+export async function refreshSessions(): Promise<void> {
+  const request = ++latestSessions;
+  try {
+    const list = await fetchSessions();
+    if (request !== latestSessions) return;
+    useWorkspace.getState().syncDaemon(null, list);
+  } catch {
+    // No agents service: every workspace is idle.
+  }
+}
+
+/**
+ * Registers the repository at `path` (on the daemon's machine) and opens it
+ * in its main worktree. Rejects with the daemon's own message.
+ */
+export async function openRepoByPath(path: string): Promise<void> {
+  const repo = await addRepo(path);
+  await refreshWorktrees();
+  useWorkspace.getState().openRepo(repo.id);
+}
+
+interface RepoPrompt {
+  /** The "open a repository" path field is asked for (Mod+O). */
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}
+
+/**
+ * Whether the path field for opening a repository is showing. The welcome
+ * screen shows it when there is no repository, the repo switcher otherwise.
+ */
+export const useRepoPrompt = create<RepoPrompt>((set) => ({
+  open: false,
+  setOpen: (open) => set({ open }),
+}));
+
+/** Keeps the workspace store in step with the daemon. */
+export function useWorkspaceSync(): void {
+  const daemonStatus = useShell((state) => state.daemonStatus);
+
+  useEffect(() => {
+    if (daemonStatus === "offline") return;
+    void refreshWorktrees();
+    void refreshSessions();
+  }, [daemonStatus]);
+
+  useEffect(() => {
+    const stops = [
+      subscribe(() => void refreshWorktrees(), "worktrees"),
+      subscribe(() => void refreshSessions(), "agents"),
+      subscribe(() => {
+        void refreshWorktrees();
+        void refreshSessions();
+      }, "connection"),
+      onDaemonChange(() => {
+        forgetDaemon();
+        void refreshWorktrees();
+        void refreshSessions();
+      }),
+    ];
+    return () => {
+      latestWorktrees++;
+      latestSessions++;
+      for (const stop of stops) stop();
+    };
+  }, []);
+}

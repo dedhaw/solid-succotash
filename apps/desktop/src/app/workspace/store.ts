@@ -1,0 +1,552 @@
+/**
+ * The workspace window's state: the open repository, its workspaces (one per
+ * git worktree), the split layout, panes and tabs, and the two trays.
+ * The contract for feature code is docs/ui-shell.md.
+ *
+ * `useShell` (app/store.ts) stays the home of what pop-out windows and the
+ * existing feature panels read. This store keeps three of its fields in step:
+ *
+ * - `activeWorktree` is the selected workspace's path (both directions);
+ * - `activeMain` is the feature of the focused tab (both directions), so
+ *   `useIsFront` and a feature's own `setActiveMain("terminal")` keep working;
+ * - `sidebarHidden` mirrors `sidebarOpen` (both directions).
+ */
+import { create } from "zustand";
+import type { Session } from "../../features/agents/types";
+import type { RepoWorktrees } from "../../features/worktrees/api";
+import { getDaemon } from "../../lib/daemon";
+import { daemonKey, useShell, windowRole } from "../store";
+import {
+  activateTab,
+  activeTab,
+  clampSplit,
+  closeTab,
+  DEFAULT_SPLIT,
+  focusedTab,
+  focusPane,
+  initialPanes,
+  isSolo,
+  KIND_FEATURE,
+  kindOfFeature,
+  LAYOUT_IDS,
+  type Layout,
+  moveTab,
+  type OpenOptions,
+  openTab,
+  type PaneState,
+  type Split,
+  sanitizePanes,
+  setLayout,
+  type TabKind,
+} from "./model";
+
+export type WorkspaceStatus = "idle" | "working" | "needs" | "done";
+
+/** One git worktree of the open repository. */
+export interface Workspace {
+  /** The worktree's absolute path on the daemon's machine. */
+  id: string;
+  /** Branch name; a short commit id when detached. */
+  branch: string;
+  path: string;
+  /** Provider id of the newest agent session here, or null when there is none. */
+  harness: string | null;
+  status: WorkspaceStatus;
+  /** The repository's main worktree: always listed, cannot be closed. */
+  main: boolean;
+}
+
+export interface RepoRef {
+  id: string;
+  name: string;
+  /** Absolute path of the main worktree on the daemon's machine. */
+  path: string;
+  /** True until the daemon's list has confirmed this repository. */
+  provisional?: boolean;
+}
+
+/** Ids of the Environment tray's tabs. The tabs themselves: features/environment. */
+export type TrayTab = "files" | "agents" | "changes" | (string & {});
+
+export interface WorkspaceState extends PaneState {
+  /** The open repository. Null: the welcome screen. */
+  repo: RepoRef | null;
+  /** Every repository the daemon knows, for the switcher. */
+  repos: RepoRef[];
+  /** The sidebar is a tray (true) or the small pill. It is always the pill without a repository. */
+  sidebarOpen: boolean;
+  workspaces: Workspace[];
+  /** Id of the selected workspace, or null without a repository. */
+  workspaceId: string | null;
+  trayTab: TrayTab;
+  /** Divider positions the user changed, by layout. */
+  splits: Partial<Record<Layout, Split>>;
+
+  /** Opens a known repository (by id) in its main worktree. */
+  openRepo: (repoId: string) => void;
+  /** Back to the welcome screen. */
+  closeRepo: () => void;
+  selectWorkspace: (workspaceId: string) => void;
+  toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
+
+  /** Jumps to the matching open tab, else opens one in the focused pane. */
+  openTab: (kind: TabKind, options?: OpenOptions) => void;
+  closeTab: (paneId: string, tabId: string) => void;
+  activateTab: (paneId: string, tabId: string) => void;
+  moveTab: (tabId: string, toPaneId: string, index?: number) => void;
+  focusPane: (paneId: string) => void;
+  /** Panes are added or merged to fit. */
+  setLayout: (layout: Layout) => void;
+  setSplit: (layout: Layout, split: Partial<Split>) => void;
+  setTrayTab: (tab: TrayTab) => void;
+
+  /**
+   * Overrides a workspace's status until cleared with null. The daemon only
+   * says running or ended; "needs" comes from whoever knows an agent waits.
+   */
+  setWorkspaceStatus: (workspaceId: string, status: WorkspaceStatus | null) => void;
+  /** Feeds the daemon's worktrees and agent sessions in. Called by `useWorkspaceSync`. */
+  syncDaemon: (entries: RepoWorktrees[] | null, sessions: Session[] | null) => void;
+}
+
+const STORAGE_KEY = "workspace.layout";
+
+interface SavedRepo extends PaneState {
+  trayTab?: TrayTab;
+  splits?: Partial<Record<Layout, Split>>;
+}
+
+interface Saved {
+  sidebarOpen?: boolean;
+  /** By daemon key and repository path. */
+  repos: Record<string, SavedRepo>;
+}
+
+function load(): Saved {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<Saved> | null;
+    return {
+      sidebarOpen: typeof parsed?.sidebarOpen === "boolean" ? parsed.sidebarOpen : undefined,
+      repos: parsed?.repos && typeof parsed.repos === "object" ? parsed.repos : {},
+    };
+  } catch {
+    return { repos: {} };
+  }
+}
+
+function save(change: (saved: Saved) => void): void {
+  // Only the first workspace window is remembered, as with `useShell`.
+  if (windowRole() !== "main") return;
+  try {
+    const saved = load();
+    change(saved);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+  } catch {
+    // Storage is unavailable or full: the layout lasts for this session only.
+  }
+}
+
+function repoKey(repo: RepoRef): string {
+  return `${daemonKey(getDaemon())}|${repo.path}`;
+}
+
+function savedSplits(value: unknown): Partial<Record<Layout, Split>> {
+  const splits: Partial<Record<Layout, Split>> = {};
+  if (!value || typeof value !== "object") return splits;
+  for (const layout of LAYOUT_IDS) {
+    const split = (value as Record<string, Partial<Split> | undefined>)[layout];
+    if (typeof split?.x === "number" && typeof split.y === "number") {
+      splits[layout] = clampSplit({ x: split.x, y: split.y });
+    }
+  }
+  return splits;
+}
+
+/** What was on screen the last time this repository was open, if anything. */
+function restore(
+  repo: RepoRef,
+): Pick<WorkspaceState, keyof PaneState | "trayTab" | "splits"> | null {
+  if (windowRole() !== "main") return null;
+  const saved = load().repos[repoKey(repo)];
+  const panes = sanitizePanes(saved);
+  if (!panes) return null;
+  return {
+    ...panes,
+    trayTab: typeof saved?.trayTab === "string" ? saved.trayTab : "files",
+    splits: savedSplits(saved?.splits),
+  };
+}
+
+function trimSlash(path: string): string {
+  return path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
+}
+
+function samePath(a: string, b: string): boolean {
+  return trimSlash(a) === trimSlash(b);
+}
+
+function baseName(path: string): string {
+  return trimSlash(path).split(/[\\/]/).pop() || path;
+}
+
+// What the daemon last said. Kept beside the store: the store holds what the
+// window shows, these are what it is worked out from.
+let entries: RepoWorktrees[] = [];
+let sessions: Session[] = [];
+let statusOverrides: Record<string, WorkspaceStatus> = {};
+
+function workspacesOf(entry: RepoWorktrees): Workspace[] {
+  return entry.worktrees
+    .filter((worktree) => !worktree.bare && !worktree.prunable)
+    .map((worktree): Workspace => {
+      const here = sessions
+        .filter((session) => samePath(session.worktree, worktree.path))
+        .sort((a, b) => b.started_at_ms - a.started_at_ms);
+      const newest = here[0];
+      let status: WorkspaceStatus = "idle";
+      if (here.some((session) => session.status === "running")) status = "working";
+      else if (newest) status = "done";
+      return {
+        id: worktree.path,
+        branch: worktree.branch ?? (worktree.head ? worktree.head.slice(0, 7) : "detached"),
+        path: worktree.path,
+        harness: newest?.provider ?? null,
+        status: statusOverrides[worktree.path] ?? status,
+        main: worktree.main,
+      };
+    })
+    .sort((a, b) => Number(b.main) - Number(a.main));
+}
+
+function entryOf(path: string): RepoWorktrees | undefined {
+  return entries.find((entry) => entry.worktrees.some((worktree) => samePath(worktree.path, path)));
+}
+
+function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((workspace, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        workspace.id === other.id &&
+        workspace.branch === other.branch &&
+        workspace.harness === other.harness &&
+        workspace.status === other.status &&
+        workspace.main === other.main
+      );
+    })
+  );
+}
+
+function sameRepos(a: RepoRef[], b: RepoRef[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((repo, index) => {
+      const other = b[index];
+      return repo.id === other?.id && repo.name === other.name && repo.path === other.path;
+    })
+  );
+}
+
+const paneStateOf = (state: PaneState): PaneState => ({
+  layout: state.layout,
+  panes: state.panes,
+  focusedPane: state.focusedPane,
+});
+
+export const useWorkspace = create<WorkspaceState>((set, get) => {
+  /** Applies a pure change from `model.ts`. */
+  const change = (apply: (state: PaneState) => PaneState) => {
+    const before = paneStateOf(get());
+    const after = apply(before);
+    if (after !== before) set(paneStateOf(after));
+  };
+
+  return {
+    repo: null,
+    repos: [],
+    sidebarOpen: load().sidebarOpen ?? true,
+    workspaces: [],
+    workspaceId: null,
+    trayTab: "files",
+    splits: {},
+    ...initialPanes(),
+
+    openRepo: (repoId) => {
+      const entry = entries.find((candidate) => candidate.repo.id === repoId);
+      if (!entry) return;
+      const landing = workspacesOf(entry)[0];
+      if (!landing) return;
+      useShell.getState().setActiveWorktree(landing.path);
+      followWorktree(landing.path);
+    },
+    closeRepo: () => {
+      // Through `useShell`, so pop-outs follow and it is not restored at the next launch.
+      useShell.getState().showWelcome();
+      followWorktree(null);
+    },
+    selectWorkspace: (workspaceId) => {
+      const workspace = get().workspaces.find((candidate) => candidate.id === workspaceId);
+      if (!workspace) return;
+      useShell.getState().setActiveWorktree(workspace.path);
+      followWorktree(workspace.path);
+    },
+    toggleSidebar: () => {
+      if (get().repo) get().setSidebarOpen(!get().sidebarOpen);
+    },
+    setSidebarOpen: (sidebarOpen) => {
+      if (get().sidebarOpen === sidebarOpen) return;
+      set({ sidebarOpen });
+      save((saved) => {
+        saved.sidebarOpen = sidebarOpen;
+      });
+    },
+
+    openTab: (kind, options) => change((state) => openTab(state, kind, options)),
+    closeTab: (paneId, tabId) => change((state) => closeTab(state, paneId, tabId)),
+    activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
+    moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
+    focusPane: (paneId) => change((state) => focusPane(state, paneId)),
+    setLayout: (layout) =>
+      change((state) =>
+        setLayout(state, layout, {
+          workspaces: get().workspaces.map((workspace) => workspace.id),
+          workspaceId: get().workspaceId,
+        }),
+      ),
+    setSplit: (layout, split) => {
+      const current = get().splits[layout] ?? DEFAULT_SPLIT[layout];
+      const next = clampSplit({ ...current, ...split });
+      if (next.x === current.x && next.y === current.y) return;
+      set({ splits: { ...get().splits, [layout]: next } });
+    },
+    setTrayTab: (trayTab) => set({ trayTab }),
+
+    setWorkspaceStatus: (workspaceId, status) => {
+      const next = { ...statusOverrides };
+      if (status === null) delete next[workspaceId];
+      else next[workspaceId] = status;
+      statusOverrides = next;
+      refreshWorkspaces();
+    },
+    syncDaemon: (nextEntries, nextSessions) => {
+      if (nextEntries) entries = nextEntries;
+      if (nextSessions) sessions = nextSessions;
+      const repos = entries.map((entry): RepoRef => ({ ...entry.repo }));
+      if (!sameRepos(repos, get().repos)) set({ repos });
+      if (nextEntries) {
+        const { repo, workspaceId } = get();
+        const entry = repo && entries.find((candidate) => candidate.repo.id === repo.id);
+        if (repo && !repo.provisional && !entry) {
+          // The open repository was removed.
+          get().closeRepo();
+          return;
+        }
+        if (entry && entry.error === null) {
+          const listed = workspacesOf(entry);
+          const fallback = listed[0];
+          if (fallback && !listed.some((workspace) => workspace.id === workspaceId)) {
+            // The selected worktree was removed: fall back to main.
+            useShell.getState().setActiveWorktree(fallback.path);
+          }
+        }
+      }
+      followWorktree(useShell.getState().activeWorktree);
+      refreshWorkspaces();
+    },
+  };
+});
+
+/** Recomputes the open repository's workspaces from what the daemon last said. */
+function refreshWorkspaces(): void {
+  const { repo, workspaces } = useWorkspace.getState();
+  if (!repo || repo.provisional) return;
+  const entry = entries.find((candidate) => candidate.repo.id === repo.id);
+  if (!entry || entry.error !== null) return;
+  const next = workspacesOf(entry);
+  if (!sameWorkspaces(next, workspaces)) useWorkspace.setState({ workspaces: next });
+}
+
+/**
+ * Brings the store in line with the active worktree: which repository is
+ * open and which workspace is selected. A path the daemon has not listed
+ * (yet) opens a provisional repository holding just that worktree.
+ */
+function followWorktree(path: string | null): void {
+  const state = useWorkspace.getState();
+  if (path === null) {
+    if (state.repo !== null)
+      useWorkspace.setState({ repo: null, workspaces: [], workspaceId: null });
+    return;
+  }
+  const entry = entryOf(path);
+  if (entry) {
+    const workspaces = workspacesOf(entry);
+    const workspaceId = workspaces.find((workspace) => samePath(workspace.id, path))?.id ?? path;
+    if (state.repo?.id === entry.repo.id && !state.repo.provisional) {
+      if (state.workspaceId !== workspaceId) useWorkspace.setState({ workspaceId });
+      return;
+    }
+    const repo: RepoRef = { ...entry.repo };
+    useWorkspace.setState({
+      repo,
+      workspaces,
+      workspaceId,
+      // A provisional repository that turned out real keeps what is on screen
+      // unless this repository has a remembered layout.
+      ...(restore(repo) ?? (state.repo?.provisional ? {} : { ...initialPanes(), splits: {} })),
+    });
+    return;
+  }
+  const known = state.workspaces.find((workspace) => samePath(workspace.id, path));
+  if (known) {
+    if (state.workspaceId !== known.id) useWorkspace.setState({ workspaceId: known.id });
+    return;
+  }
+  const name = baseName(path);
+  useWorkspace.setState({
+    repo: { id: `path:${path}`, name, path, provisional: true },
+    workspaces: [{ id: path, branch: name, path, harness: null, status: "idle", main: true }],
+    workspaceId: path,
+    ...(state.repo === null ? {} : { ...initialPanes(), splits: {} }),
+  });
+}
+
+// ---------- derived ----------
+
+/** One pane holding one tab: drawn with no tab strip. */
+export const selectSolo = (state: WorkspaceState): boolean => isSolo(state);
+
+/** The Environment tray shows for a single pane whose visible tab is an agent. */
+export const selectTrayVisible = (state: WorkspaceState): boolean => {
+  const only = state.panes[0];
+  return (
+    state.repo !== null &&
+    state.panes.length === 1 &&
+    only !== undefined &&
+    activeTab(only)?.kind === "agent"
+  );
+};
+
+/** The sidebar is drawn as the full tray, not the pill. */
+export const selectSidebarShown = (state: WorkspaceState): boolean =>
+  state.repo !== null && state.sidebarOpen;
+
+/** The selected workspace. */
+export const selectWorkspace = (state: WorkspaceState): Workspace | undefined =>
+  state.workspaces.find((workspace) => workspace.id === state.workspaceId);
+
+/** Workspaces whose agent is waiting for a person. Keep the result out of selectors: it is a new array. */
+export function attention(state: Pick<WorkspaceState, "workspaces">): Workspace[] {
+  return state.workspaces.filter((workspace) => workspace.status === "needs");
+}
+
+export const useSolo = (): boolean => useWorkspace(selectSolo);
+export const useTrayVisible = (): boolean => useWorkspace(selectTrayVisible);
+export const useSelectedWorkspace = (): Workspace | undefined => useWorkspace(selectWorkspace);
+
+/** How many workspaces need a person. */
+export const useAttentionCount = (): number => useWorkspace((state) => attention(state).length);
+
+/** The workspace an agent tab shows: its own if pinned, else the selected one. */
+export function tabWorkspace(
+  state: Pick<WorkspaceState, "workspaces" | "workspaceId">,
+  tab: { ws?: string | null },
+): Workspace | undefined {
+  const id = tab.ws ?? state.workspaceId;
+  return state.workspaces.find((workspace) => workspace.id === id);
+}
+
+// ---------- keeping `useShell` in step ----------
+
+function focusedFeature(state: PaneState): string | undefined {
+  const tab = focusedTab(state);
+  return tab ? KIND_FEATURE[tab.kind] : undefined;
+}
+
+useWorkspace.subscribe((state, previous) => {
+  const feature = focusedFeature(state);
+  if (feature && feature !== useShell.getState().activeMain) {
+    // Not `setActiveMain`: this is the store's own change coming back.
+    useShell.setState({ activeMain: feature });
+  }
+  if (state.sidebarOpen === useShell.getState().sidebarHidden) {
+    useShell.setState({ sidebarHidden: !state.sidebarOpen });
+  }
+
+  const { repo } = state;
+  if (!repo || repo.provisional) return;
+  const changed =
+    state.layout !== previous.layout ||
+    state.panes !== previous.panes ||
+    state.focusedPane !== previous.focusedPane ||
+    state.trayTab !== previous.trayTab ||
+    state.splits !== previous.splits;
+  if (!changed && repo === previous.repo) return;
+  save((saved) => {
+    saved.repos[repoKey(repo)] = {
+      ...paneStateOf(state),
+      trayTab: state.trayTab,
+      splits: state.splits,
+    };
+  });
+});
+
+useShell.subscribe((shell, previous) => {
+  if (shell.activeWorktree !== previous.activeWorktree) followWorktree(shell.activeWorktree);
+  if (shell.activeMain !== previous.activeMain) {
+    const workspace = useWorkspace.getState();
+    const kind = kindOfFeature(shell.activeMain);
+    // A feature asked for its panel: show a tab of its kind.
+    if (kind && focusedFeature(workspace) !== shell.activeMain) workspace.openTab(kind);
+  }
+  if (shell.sidebarHidden !== previous.sidebarHidden) {
+    useWorkspace.getState().setSidebarOpen(!shell.sidebarHidden);
+  }
+});
+
+// A window that starts with a worktree already selected (restored, or set by
+// a test) and whatever `useShell` says about the tab and the sidebar.
+followWorktree(useShell.getState().activeWorktree);
+{
+  const feature = focusedFeature(useWorkspace.getState());
+  if (feature) useShell.setState({ activeMain: feature });
+  useShell.setState({ sidebarHidden: !useWorkspace.getState().sidebarOpen });
+}
+
+/**
+ * The window now talks to another daemon: nothing is known about its
+ * repositories yet. An open repository stays on screen, unconfirmed, until
+ * the new daemon's list says what the active worktree belongs to.
+ */
+export function forgetDaemon(): void {
+  entries = [];
+  sessions = [];
+  statusOverrides = {};
+  const { repo } = useWorkspace.getState();
+  useWorkspace.setState({
+    repos: [],
+    ...(repo && !repo.provisional ? { repo: { ...repo, provisional: true } } : {}),
+  });
+}
+
+/** Tests only: back to a freshly opened window with nothing from the daemon. */
+export function resetWorkspace(): void {
+  entries = [];
+  sessions = [];
+  statusOverrides = {};
+  useWorkspace.setState({
+    repo: null,
+    repos: [],
+    sidebarOpen: true,
+    workspaces: [],
+    workspaceId: null,
+    trayTab: "files",
+    splits: {},
+    ...initialPanes(),
+  });
+}
+
+export type { Layout, OpenOptions, Pane, PaneState, Split, Tab, TabKind } from "./model";
