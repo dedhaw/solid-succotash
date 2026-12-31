@@ -1269,12 +1269,15 @@ impl Service {
         Ok((state.session.clone(), !has))
     }
 
-    /// Asks the agent to stop the current turn. The process stays alive. Does
-    /// nothing when no turn is running.
+    /// Asks the agent to stop the current turn. The process stays alive.
+    /// Between turns it stops what runs in the background, if that waits for
+    /// the person, and else does nothing.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
-        if !state.turn_active || !state.session.running {
+        // Between turns only a background sub-agent can be waiting for the person.
+        let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
+        if !state.session.running || !(state.turn_active || asked) {
             return Ok(());
         }
         let Some(line) = state.codec.interrupt() else {
@@ -1283,8 +1286,17 @@ impl Service {
                 state.provider_name
             )));
         };
-        state.interrupting = true;
         state.write(line);
+        if state.turn_active {
+            state.interrupting = true;
+        } else {
+            // The CLI stops what runs in the background, but there is no turn
+            // whose end would say so. `interrupting` would stay set, and the
+            // next turn would count as interrupted.
+            state.settle(ToolStatus::Stopped, Outlives::Nothing);
+            state.resting = ChatStatus::Idle;
+            state.publish_session();
+        }
         Ok(())
     }
 

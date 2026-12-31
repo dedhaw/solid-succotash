@@ -860,6 +860,41 @@ async fn a_request_outlives_the_turn_only_with_a_sub_agent_that_may_have_made_it
 }
 
 #[tokio::test]
+async fn stop_ends_a_sub_agent_that_waits_for_the_person_after_the_turn() {
+    // Also after a turn that failed, where the sub-agent was in the background.
+    for ok in [true, false] {
+        let bench = Bench::new(like_claude(SILENT));
+        let id = bench.start(None).await;
+        let in_background = Update::SubagentProgress {
+            key: "a1".into(),
+            progress: SubagentProgress {
+                background: Some(true),
+                ..SubagentProgress::default()
+            },
+        };
+        bench.tell(&id, [subagent("a1"), in_background]);
+        bench.tell(&id, [permission("r1"), question("q1"), turn_end(ok)]);
+        assert_eq!(bench.session(&id).status, ChatStatus::Needs);
+
+        bench.chat.interrupt(&id).unwrap();
+        let session = bench.session(&id);
+        assert!(session.pending.is_empty() && session.questions.is_empty());
+        assert_eq!(session.status, ChatStatus::Idle);
+        assert_eq!(session.subagents[0].status, ToolStatus::Stopped);
+
+        // No turn was interrupted, so the next one is not either.
+        bench.chat.send(&id, "Go on").await.unwrap();
+        bench.tell(&id, [turn_end(true)]);
+        assert_eq!(bench.session(&id).status, ChatStatus::Done);
+        let last = bench.transcript(&id).items.pop().unwrap();
+        let ChatItemBody::Result { interrupted, .. } = last.body else {
+            panic!("{last:?}");
+        };
+        assert!(!interrupted);
+    }
+}
+
+#[tokio::test]
 async fn a_long_chat_drops_its_oldest_items_and_goes_on_without_them() {
     let bench = Bench::new(plain(SILENT));
     let id = bench.start(None).await;
