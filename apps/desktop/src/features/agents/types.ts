@@ -14,8 +14,23 @@ export interface Provider {
   can_logout: boolean;
   /** False for providers the user defined in `agents/providers.toml`. */
   builtin: boolean;
+  /** True when it can run as a chat. Missing: an older daemon, which cannot. */
+  chat?: boolean;
   /** True when a chat message to it can carry pictures. Missing: an older daemon, which cannot. */
   images?: boolean;
+  /** False: its chats have no mode. Missing: an older daemon, where every chat has one. */
+  modes?: boolean;
+}
+
+/** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */
+export interface AgentReport {
+  state: "working" | "needs" | "done" | "idle" | "failed";
+  /** It waits for the answer to a question rather than for a permission. */
+  question: boolean;
+  /** What it waits for, in its own words, when it gives any. */
+  message: string | null;
+  /** Since when, ms since the epoch (the daemon's clock). */
+  at_ms: number;
 }
 
 export type SessionStatus = "running" | "finished" | "failed";
@@ -44,6 +59,17 @@ export interface Session {
   spawned?: string[];
   /** The model it was started with; null or missing (an older daemon): the CLI's own default. */
   model?: string | null;
+  /** The last thing the agent said about itself. Missing: nothing, or it has ended. */
+  report?: AgentReport;
+}
+
+/**
+ * How a terminal agent is doing: what it says itself while it runs, "working"
+ * when it says nothing (its CLI does not report), and how it ended after that.
+ */
+export function sessionState(session: Pick<Session, "status" | "report">): AgentReport["state"] {
+  if (session.status === "running") return session.report?.state ?? "working";
+  return session.status === "failed" ? "failed" : "done";
 }
 
 /** One model a provider's CLI lists. */

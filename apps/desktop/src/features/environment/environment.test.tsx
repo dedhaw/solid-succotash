@@ -8,6 +8,8 @@ import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
 import { useSubagentView } from "../agents/subagent";
+import type { Session } from "../agents/types";
+import { terminalAgent } from "../attention/testing";
 import { useReviewAgainst } from "../editor/open";
 import { diffLines, PEEK_LINES } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
@@ -825,7 +827,7 @@ describe("Agents", () => {
     await userEvent.click(allow);
     await waitFor(() => expect(toasts()).toEqual(["the daemon went away"]));
     // It can be tried again.
-    expect(allow).toBeEnabled();
+    await waitFor(() => expect(allow).toBeEnabled());
   });
 
   it("shows the chat instead of Allow when it cannot show all that is asked", async () => {
@@ -954,6 +956,16 @@ describe("helpers", () => {
       ["term:s1", "codex", "working"],
     ]);
     expect(busyCount(rows)).toBe(2);
+  });
+
+  it("gives a terminal agent the status it reports itself", () => {
+    const statusOf = (session: Session) =>
+      agentRows({ chats: [], sessions: [session], providers: {} }, { path: "/code/app-login" })[0]
+        ?.status;
+    expect(statusOf(terminalAgent())).toBe("working");
+    for (const state of ["needs", "idle", "done", "failed"] as const) {
+      expect(statusOf(terminalAgent({ state }))).toBe(state);
+    }
   });
 
   it("lists only the agents of now: an ended one only while a tab shows it", () => {

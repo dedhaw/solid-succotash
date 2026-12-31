@@ -1743,6 +1743,7 @@ label.ag-choice:hover {
 }
 
 .ag-term-empty {
+  container-type: size;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1754,7 +1755,17 @@ label.ag-choice:hover {
 
 .ag-term-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+/* Over Start, to the left, and no larger than the pane has room for: it is cut at the pane's edge. */
+.ag-term-actions .ag-effort-menu {
+  right: 0;
+  left: auto;
+  min-width: 160px;
+  max-height: min(420px, calc(50cqh - 40px));
+  transform-origin: bottom right;
 }
 
 .ag-term-note {
@@ -2520,13 +2531,21 @@ label.ag-choice:hover {
 /* ---------- the line of status pills (features/statusline draws them) ---------- */
 .ag-pills {
   display: flex;
-  flex: 1 1 120px;
+  /* As wide as the mode and the effort, which never give way: without room
+     for both beside the selector, the pills take the line above. */
+  flex: 1 1 auto;
+  max-width: 100%;
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
   margin: 0 0 8px 2px;
   transition: margin var(--med) var(--ease);
+}
+
+/* What stands beside those two gets the room that is left, and asks for none. */
+.ag-pills > .sl-root {
+  width: 0;
 }
 
 .ag-root[data-solo="true"] .ag-pills {
@@ -2592,7 +2611,9 @@ label.ag-choice:hover {
 
 /* An MCP server did not connect: said until the list was looked at. */
 .ag-mcp-note {
-  flex: 0 1 auto;
+  flex: 1 1 0;
+  width: 0;
+  max-width: max-content;
   min-width: 0;
   overflow: hidden;
   padding: 0;
@@ -2666,7 +2687,9 @@ label.ag-choice:hover {
 
 /* One of the account's usage limits is close, or reached. */
 .ag-limit {
-  flex: 0 1 auto;
+  flex: 1 1 0;
+  width: 0;
+  max-width: max-content;
   min-width: 0;
   overflow: hidden;
   color: var(--text-faint);

@@ -22,7 +22,7 @@
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
 #                    The four ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
-#   BDD_REPOS        how many fixture repositories to create (default 50).
+#   BDD_REPOS        how many fixture repositories to create (default 65).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
 #                    `dev`: the Vite dev server, exactly as `make dev-web`.
 #   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
@@ -39,7 +39,7 @@ cd "$ROOT"
 
 UI_PORT="${BDD_UI_PORT:-1520}"
 DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
-REPOS="${BDD_REPOS:-50}"
+REPOS="${BDD_REPOS:-65}"
 ATTEST=(npx --no-install attest)
 
 say() { printf 'bdd: %s\n' "$*" >&2; }
@@ -144,50 +144,110 @@ mkdir -p "$WORK/home"
 # a published run. The daemons describe a made-up machine: the name below, and
 # what the stand-ins for the VPN tools say (tests/bdd/fakes).
 MACHINE="danas-laptop"
+# The sessions dial it by this name, which each finds in its own /etc/hosts
+# (`knowMachine` in drivers/daemon/api.ts), so the address in every picture,
+# request log and report is made up too. Nobody can own a name in .example.
+MACHINE_HOST="$MACHINE.example"
 mkdir -p "$WORK/vpn"
 for tool in tailscale zerotier-cli netbird; do
   printf '#!/bin/sh\nexec /bin/sh "%s" %s "$@"\n' "$ROOT/tests/bdd/fakes/vpn.sh" "$tool" \
     >"$WORK/vpn/$tool"
   chmod +x "$WORK/vpn/$tool"
 done
-printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
-say "starting workspaced on $HOST:$DAEMON_PORT"
-# The token goes in through the environment, never the command line, so it
-# does not show up in `ps`.
-serve() { # port, data dir
-  HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
-    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" \
-    exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
-}
-# No text in a run's report names the machine, only its pictures do, so nothing
-# could find a real name afterwards. The token goes in through stdin.
-made_up() { # url
-  local facts what
-  for what in self providers; do
-    facts="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
-      curl -fsS --max-time 20 -H @- "$1/api/network/$what")" || return 1
-    case "$facts" in *"\"$MACHINE\""*) ;; *) return 1 ;; esac
-  done
-}
-real_machine="shows this computer's own name or VPN, which would end up in the screenshots."
-serve "$DAEMON_PORT" "$WORK/data" >"$WORK/daemon.log" 2>&1 &
-DAEMON_PID=$!
-wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
-made_up "http://$HOST:$DAEMON_PORT" || die "the daemon $real_machine"
-
-# The spare daemons: one per scenario that restarts its machine's daemon,
-# which the shared one cannot be. Each is stopped (SIGTERM, as a reboot does)
-# and started again on the same data when a file called `restart` appears in
-# its folder; `starts` counts how often it was started. They have a stand-in
-# for the `claude` CLI, so a scenario can talk to an agent.
+# The agent that scenarios talk to is a stand-in too.
 mkdir -p "$WORK/bin"
 printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ROOT/tests/bdd/fakes/claude.mjs" \
   >"$WORK/bin/claude"
 chmod +x "$WORK/bin/claude"
+printf "PS1='workspace\\$ '\n" >"$WORK/home/.profile"
+# A message to a real agent CLI is paid for, and may show an account. The daemon
+# looks for one in Homebrew's folder and the like, whatever its PATH says
+# (crates/core/src/path.rs), so a stand-in does not keep it away. On a Mac the
+# daemons run in a sandbox that cannot read a real one, nor its sign-in.
+# Elsewhere the check below stops the run when there is one.
+BOX=()
+if command -v sandbox-exec >/dev/null; then
+  hidden=""
+  hide() { hidden="$hidden($1 \"$2\")"; }
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    for cli in claude codex gemini opencode agy; do
+      hide literal "$dir/$cli"
+      [ ! -e "$dir/$cli" ] || hide literal "$(realpath "$dir/$cli")"
+    done
+  done < <(printf '%s\n' "$PATH" | tr ':' '\n'
+    printf '%s\n' /opt/homebrew/bin /usr/local/bin \
+      "$HOME"/{.local,.cargo,.bun,.npm-global,.opencode}/bin)
+  for secret in .claude .claude.json .codex .gemini .config/opencode .local/share/opencode Library/Keychains; do
+    hide subpath "$HOME/$secret"
+  done
+  BOX=(sandbox-exec -p "(version 1)(allow default)(deny file-read* file-write* process-exec* $hidden)")
+fi
+say "starting workspaced on $HOST:$DAEMON_PORT"
+# The token goes in through the environment, never the command line, so it
+# does not show up in `ps`.
+# To join a relay, a daemon first calls itself by the name the browser used,
+# which this computer does not know. As its own proxy it gets that call.
+serve() { # port, data dir
+  HOME="$WORK/home" SHELL="${BDD_SHELL:-/bin/sh}" ENV="" WORKSPACE_TOKEN="$TOKEN" \
+    WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/bin:$WORK/vpn:$PATH" http_proxy="http://$HOST:$1" \
+    exec ${BOX[@]+"${BOX[@]}"} "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
+}
+# What must not be in there: this computer's names, its addresses, the home path.
+real_facts() {
+  hostname
+  hostname -s
+  # The name macOS shows, and the one it gives the network.
+  scutil --get ComputerName 2>/dev/null
+  scutil --get LocalHostName 2>/dev/null
+  printf '%s\n' "$HOME" "$HOST"
+  { ifconfig 2>/dev/null || ip addr; } |
+    awk '$1 ~ /^inet6?$/ {sub(/[%\/].*/, "", $2); print $2}' | grep -vE '^(127\.|::1$|fe80::1$)'
+}
+# No empty line: grep would find it in everything.
+REAL_FACTS="$(real_facts | grep . | sort -u)"
+# Settings is a picture in a run's report, where nothing could find a real name
+# or address afterwards. The token goes in through stdin.
+made_up() { # url
+  local facts what
+  for what in self providers peers; do
+    facts="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
+      curl -fsS --max-time 20 -H @- "$1/api/network/$what")" || return 1
+    grep -qiF -- "$REAL_FACTS" <<<"$facts" && return 1
+    # A whole word: a short user name can be a part of any other.
+    grep -qiwF -- "$(id -un)" <<<"$facts" && return 1
+    # The peers are the other machines: those of fakes/vpn.sh and no more.
+    if [ "$what" = peers ]; then
+      [ "$(node -p 'JSON.parse(fs.readFileSync(0)).peers.map((peer) => peer.name).sort().join()' \
+        <<<"$facts")" = "build-box,danas-phone" ] || return 1
+    else
+      grep -qF "\"$MACHINE\"" <<<"$facts" || return 1
+    fi
+  done
+}
+# Every agent CLI a daemon finds has to be a stand-in, which says so in its version.
+stand_ins() { # url
+  local real
+  real="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
+    curl -fsS --max-time 60 -H @- "$1/api/agents/providers" |
+    node -p 'JSON.parse(fs.readFileSync(0)).filter((cli) => cli.installed && !/stand-in/.test(cli.version))
+      .map((cli) => cli.id).join(" ")')" || die "a daemon does not say which agent CLIs it finds."
+  [ -z "$real" ] || die "a daemon finds a real agent CLI, which a scenario could send a message to: $real"
+}
+real_machine="shows this computer's own name, address or VPN, which would end up in the screenshots."
+serve "$DAEMON_PORT" "$WORK/data" >"$WORK/daemon.log" 2>&1 &
+DAEMON_PID=$!
+wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
+made_up "http://$HOST:$DAEMON_PORT" || die "the daemon $real_machine"
+stand_ins "http://$HOST:$DAEMON_PORT"
+
+# The spare daemons: one per scenario that restarts its machine's daemon,
+# which the shared one cannot be. Each is stopped (SIGTERM, as a reboot does)
+# and started again on the same data when a file called `restart` appears in
+# its folder; `starts` counts how often it was started.
 keep_spare() { # port, folder
   local pid="" starts=0
   trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait; exit 0' TERM INT
-  PATH="$WORK/bin:$PATH"
   while :; do
     serve "$1" "$2/data" >>"$2/daemon.log" 2>&1 &
     pid=$!
@@ -208,6 +268,8 @@ for n in "${SPARES[@]}"; do
   url="http://$HOST:$((DAEMON_PORT + n))"
   wait_for "$url/health" "Spare daemon $n" "$dir/daemon.log"
   made_up "$url" || die "spare daemon $n $real_machine"
+  stand_ins "$url"
+  url="http://$MACHINE_HOST:$((DAEMON_PORT + n))"
   export "BDD_SPARE_${n}_URL=$url"
   SPARE_FACTS="$SPARE_FACTS${SPARE_FACTS:+,}\"spare-$n\":{\"url\":\"$url\",\"dir\":\"$dir\"}"
 done
@@ -218,6 +280,8 @@ done
 #    browsers loading at once one of them gets refused now and then, which
 #    leaves a blank page. BDD_UI_MODE=dev runs against the dev server anyway.
 VITE=(node "$ROOT/node_modules/vite/bin/vite.js")
+# Vite answers to addresses and to the names it is told.
+export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="$MACHINE_HOST"
 say "starting the UI on $HOST:$UI_PORT (${BDD_UI_MODE:-build})"
 if [ "${BDD_UI_MODE:-build}" = dev ]; then
   (cd apps/desktop && exec "${VITE[@]}" --host 0.0.0.0 --port "$UI_PORT" --strictPort) \
@@ -232,12 +296,13 @@ UI_PID=$!
 wait_for "http://$HOST:$UI_PORT/" "The UI" "$WORK/ui.log"
 
 # 4. Compile and run. tests/bdd/attest.server.ts reads these.
-#    The token reaches the sessions in a staged file, not in a command line.
-export BDD_UI_URL="http://$HOST:$UI_PORT"
-export BDD_DAEMON_URL="http://$HOST:$DAEMON_PORT"
+#    The token and the real address reach the sessions in a staged file, not in
+#    a command line.
+export BDD_UI_URL="http://$MACHINE_HOST:$UI_PORT"
+export BDD_DAEMON_URL="http://$MACHINE_HOST:$DAEMON_PORT"
 export BDD_RUN_FACTS="$WORK/bdd-run.json"
-(umask 077 && printf '{"url":"%s","token":"%s","fixtures":"%s","spares":{%s}}\n' \
-  "$BDD_DAEMON_URL" "$TOKEN" "$FIXTURES" "$SPARE_FACTS" >"$BDD_RUN_FACTS")
+(umask 077 && printf '{"url":"%s","host":"%s","address":"%s","token":"%s","fixtures":"%s","spares":{%s}}\n' \
+  "$BDD_DAEMON_URL" "$MACHINE_HOST" "$HOST" "$TOKEN" "$FIXTURES" "$SPARE_FACTS" >"$BDD_RUN_FACTS")
 
 "${ATTEST[@]}" compile --strict --app tests/bdd >&2 || exit 2
 

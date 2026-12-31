@@ -27,7 +27,7 @@ All paths are under `apps/desktop/src/`.
 │   └─ .tb-right                   daemon status, Environment button (unless the tray is over a full agent view), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
-│   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
+│   └─ main.st-stage               left --stage-left: 272px, 0 when the sidebar is a pill or a drawer   app/shell/Stage.tsx
 │       ├─ .st-panes > section.st-pane (one per pane, keyed by pane id)
 │       │     ├─ .st-strip         tab strip, height 0 when solo     app/shell/TabStrip.tsx
 │       │     └─ .st-body          holds this pane's .st-view hosts
@@ -846,6 +846,12 @@ hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
 machine, so there is no native folder picker) with the known repositories
 under it.
 
+On a narrow screen `Running.tsx` takes the place of that button when there is
+something to list: the agents that need an answer (the bell's rows,
+`AttentionRows`), the ones that work, the ones that are done (five, then "Show
+more"), and the repositories. The top bar has no bell until a repository is
+open, so this is where a phone that was just connected sees them.
+
 ### Top bar: `features/topbar/` (owner: top bar PR; `Bell.tsx`: attention)
 
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
@@ -878,14 +884,17 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
 `topbar.css`).
 
 - `sync.ts`: `useAttentionSync()`, mounted by the bell (one per workspace
-  window, none in pop-outs). It is the window's one `watchChats`: it keeps
+  window, none in pop-outs). It is the window's one `watchChats`, and reads
+  the terminal agents again on each `agents` event: it keeps
   `useAttention` current, calls `useWorkspace.syncChats`, and raises a system
   notification when a request appears that nobody is looking at
   (`isLookingAt(chat)`: the window is in front and the selected workspace is
   the chat's, by `chatsOf`, so a draft and the main worktree it stands on are
   told apart).
 - `store.ts`: `useAttention` (`chats`: every chat session on the daemon;
-  `names`; `loaded`), `attentionItems(chats)` (one item per unanswered
+  `sessions`: every agent in a terminal; `names`; `loaded`),
+  `attentionItems(chats, sessions)` (one item per terminal agent whose own
+  `report` says it needs the person, which is answered in its terminal, and per unanswered
   permission request or question, all repositories, oldest first; a question
   has nothing to allow or deny there and is answered in the chat), `harnessName(id,
   names?)`, `wants(item)`, `ago(at, now)`. **Pending requests have one source,

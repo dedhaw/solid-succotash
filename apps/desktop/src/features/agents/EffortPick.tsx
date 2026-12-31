@@ -3,8 +3,9 @@
  * a small menu of the levels the model has. Nothing for a model without any.
  */
 import { Check } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { effortChoices, effortName } from "./effort";
+import { shiftIntoPane } from "./withinPane";
 
 export interface EffortPickProps {
   levels: readonly string[];
@@ -21,6 +22,14 @@ export function EffortPick({ levels, current, inUse, onPick, onDone }: EffortPic
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+
+  // Before it is drawn: the pill can stand near the pane's right edge, which cuts the menu.
+  useLayoutEffect(() => {
+    if (!open || !root.current || !menu.current) return;
+    const shift = shiftIntoPane(root.current, menu.current.offsetWidth);
+    if (shift > 0) menu.current.style.left = `${-shift}px`;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -70,7 +79,12 @@ export function EffortPick({ levels, current, inUse, onPick, onDone }: EffortPic
         {level ? `${effortName(level)} effort` : "Effort"}
       </button>
       {open ? (
-        <div className="ws-menu ag-menu ag-menu-up ag-effort-menu" role="menu" aria-label="Effort">
+        <div
+          ref={menu}
+          className="ws-menu ag-menu ag-menu-up ag-effort-menu"
+          role="menu"
+          aria-label="Effort"
+        >
           {effortChoices(levels, current, inUse).map((choice) => (
             <button
               key={choice.value}

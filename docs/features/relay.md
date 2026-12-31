@@ -203,6 +203,11 @@ All under `/api/relay`, token required.
 | `machine_id` | 16 to 64 characters from `A-Z a-z 0-9 - _`. Default: the saved one, or a new random one |
 | `local_url` | Where the daemon can reach itself. Default: `http://` + the request's `Host` header |
 
+If the daemon does not find itself at `local_url`, connecting fails with `400`
+and code `own_address`. That happens when the client's address for the daemon
+means nothing on the daemon's own machine: a forwarded port, or a name only the
+client knows. The panel then asks for the daemon's own address.
+
 `RelayStatus`:
 
     {

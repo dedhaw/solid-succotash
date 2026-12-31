@@ -261,7 +261,7 @@ async fn execute(command: &str, dir: &Path, input: &Value, columns: u16, timeout
     #[cfg(unix)]
     shell.process_group(0);
 
-    let mut child = match shell.spawn() {
+    let mut child = match crate::process::spawn(&mut shell) {
         Ok(child) => child,
         Err(error) => {
             return Ran {

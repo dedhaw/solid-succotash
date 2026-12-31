@@ -16,7 +16,7 @@ import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
-import { NARROW_QUERY } from "../mobile/drawer";
+import { NARROW_QUERY, useDrawerStore } from "../mobile/drawer";
 import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
@@ -974,6 +974,33 @@ describe("Terminals and Browsers", () => {
     expect(browser).not.toHaveAttribute("aria-current");
   });
 
+  it("close the phone's drawer, also for the tab that is in front already", async () => {
+    open();
+    act(() => store().openTab("term"));
+    useDrawerStore.setState({ open: true });
+    render(<SidebarContents />);
+    const terminal = within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+      name: "Terminal",
+    });
+    expect(terminal).toHaveAttribute("aria-current", "true");
+
+    await userEvent.click(terminal);
+    expect(useDrawerStore.getState().open).toBe(false);
+  });
+
+  it("leave the welcome screen, which is over the tabs without a repository", async () => {
+    act(() => store().openTab("term"));
+    render(<SidebarContents />);
+    expect(useShell.getState().welcomeDismissed).toBe(false);
+
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+        name: "Terminal",
+      }),
+    );
+    expect(useShell.getState().welcomeDismissed).toBe(true);
+  });
+
   it("show the title and the quieter second line a tab's feature gave it", () => {
     open();
     render(<SidebarContents />);
@@ -1647,7 +1674,9 @@ describe("A workspace that holds several worktrees", () => {
     expect(asked).toEqual({ repo: "r1", branch: "solo-2", workspace: "ws_b" });
     expect(calls).toContain("POST /api/worktrees");
     expect(useShell.getState().activeWorktree).toBe("/code/app-solo-2");
-    expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull(),
+    );
     expect(nested("solo")).toHaveLength(2);
   });
 

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../../lib/daemon";
@@ -23,6 +23,7 @@ vi.mock("../../lib/daemon", async (original) => ({
 }));
 
 import { settleConfirm, useOverlays } from "../../app/overlays";
+import { useAgentData } from "./agentData";
 import { ChatsPanel } from "./ChatsPanel";
 
 let settings: ChatSettings;
@@ -36,6 +37,8 @@ beforeEach(() => {
   cleanup = { unused: [], worktree_gone: [] };
   chats = [];
   useOverlays.setState({ confirm: null, toasts: [] });
+  // Known already: the choice of chat or terminal (runIn.test.tsx) asks for nothing.
+  useAgentData.setState({ providers: [] });
   api.mockReset();
   api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
     if (path.startsWith("/api/agents/chat-cleanup")) return cleanup;
@@ -62,7 +65,7 @@ describe("the Chats settings", () => {
     expect(await shown()).toBe("30 minutes");
     await userEvent.selectOptions(await sleep(), "Never");
     expect(settings.sleep_after_secs).toBe(0);
-    expect(await shown()).toBe("Never");
+    await waitFor(async () => expect(await shown()).toBe("Never"));
   });
 
   it("follows a change made elsewhere, also to a time that is no choice of its own", async () => {
@@ -185,7 +188,7 @@ describe("deleting old chats", () => {
     await question();
     act(() => settleConfirm(true));
     await vi.waitFor(() => expect(settings.delete_unused_days).toBe(90));
-    expect(await deleting()).toHaveValue("90");
+    await waitFor(async () => expect(await deleting()).toHaveValue("90"));
 
     // Off again: nothing to ask.
     await userEvent.selectOptions(await deleting(), "Never");

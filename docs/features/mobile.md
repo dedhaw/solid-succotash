@@ -72,6 +72,13 @@ on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
 Style your own panel for small screens with the same media query in your own
 CSS. Do not import from `features/mobile`.
 
+### With no repository open
+
+A narrow screen then lists what the daemon is busy with:
+agents that need you (Allow and Deny as in the bell), working, finished, then
+the repositories. A row opens the chat, or the agent's terminal, in its
+workspace.
+
 ## Connecting
 
 `lib/daemon.ts` already knows how to talk to a chosen remote daemon. This slot

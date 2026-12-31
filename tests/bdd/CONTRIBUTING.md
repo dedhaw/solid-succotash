@@ -96,7 +96,7 @@ and `{persona} sees "{text}" in the {place}` both match the same step.
 
 ## Fixture repositories
 
-`scripts/bdd.sh` creates `repo-01` .. `repo-50` for every run. Each has
+`scripts/bdd.sh` creates `repo-01` .. `repo-65` for every run. Each has
 `README.md`, `notes.txt` (`notes for repo-NN`), `greeting` (`greetings from
 repo-NN`), `src/main.rs` and one commit on `main`. Steps refer to them by
 name; the driver turns a name into a path with `repoPath(ctx, "repo-NN")`.
@@ -117,14 +117,22 @@ it and starts it again.
 
 **A made-up machine.** Runs are published with their screenshots, so the
 daemons must show nothing of the computer they run on. They call it
-`danas-laptop` and get their VPN from [fakes/vpn.sh](fakes/vpn.sh);
+`danas-laptop` and get their VPN from [fakes/vpn.sh](fakes/vpn.sh), and the
+browsers dial it as `danas-laptop.example`, not by its address;
 `scripts/bdd.sh` stops if a daemon shows anything else. If Workspace learns to
 show something more about its machine, make that up too.
 
-**An agent you can talk to.** The spare daemons, and only they, have a stand-in
-for the `claude` CLI on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the
-head of that file lists what it answers. It asks no model and touches no
-account. `drivers/web/chat.ts` talks to it in the agent tab.
+**An agent you can talk to.** The daemons have a stand-in for the `claude` CLI
+on their PATH ([fakes/claude.mjs](fakes/claude.mjs)): the head of that file
+lists what it answers. It asks no model, runs no command and touches no
+account. `drivers/web/chat.ts` talks to it in the agent tab, and
+`drivers/web/approvals.ts` answers what it asks. The bell lists the requests of
+every scenario on the same daemon: look for the one of your own repository.
+
+**No real agent CLI.** The daemons run on your computer, not in a microVM. On a
+Mac they run in a sandbox that cannot read the agent CLIs installed on it, nor
+their sign-ins, and `scripts/bdd.sh` stops before anything runs if a daemon
+finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 
 | Range | Area |
 |---|---|
@@ -143,6 +151,10 @@ account. `drivers/web/chat.ts` talks to it in the agent tab.
 | 35-36 | models |
 | 41-44 | workspaces |
 | 45-48 | daemon-restart |
+| 51-56 | approvals |
+| 57-58 | review-comments |
+| 59 | attention |
+| 60-61 | message-queue |
 
 ## A worked example
 

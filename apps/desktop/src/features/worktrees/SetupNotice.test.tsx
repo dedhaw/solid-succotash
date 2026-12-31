@@ -2,10 +2,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "../../app/commands";
+import mobileCss from "../../app/mobile.css?raw";
 import { useOverlays } from "../../app/overlays";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { NARROW_QUERY } from "../mobile/drawer";
 import type { RepoWorktrees, Worktree, WorktreeSetup } from "./api";
 import { SetupBackground } from "./SetupNotice";
+import css from "./setup.css?raw";
 import { announceSetup, noteSetups, useSetups } from "./setups";
 
 const api = vi.hoisted(() => ({ runSetup: vi.fn(), dismissSetup: vi.fn() }));
@@ -213,5 +216,20 @@ describe("the setup notice", () => {
     expect(said()).toEqual(["Setup failed in other", "other waits for its setup"]);
     act(() => useOverlays.getState().toasts[0]?.action?.run());
     expect(useWorkspace.getState().workspaceId).toBe("/code/app-other");
+  });
+
+  it("keeps the exit code out of the name, which is cut when it is long", () => {
+    list(setup({ state: "failed", exit_code: 2 }));
+    render(<SetupBackground />);
+    const code = screen.getByText("exit code 2");
+    expect(code.closest(".su-name")).toBeNull();
+    expect(screen.getByText("Setup failed in feature:")).toHaveClass("su-name");
+  });
+
+  it("goes by the drawer's breakpoint for where the sidebar is, not by one of its own", () => {
+    expect(css).not.toContain("@media");
+    expect(css).toContain("var(--stage-left)");
+    const narrow = mobileCss.split("@media ").find((part) => part.includes("--stage-left: 0px"));
+    expect(narrow?.startsWith(`${NARROW_QUERY} {`)).toBe(true);
   });
 });

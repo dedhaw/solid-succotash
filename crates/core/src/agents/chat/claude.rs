@@ -53,6 +53,12 @@
 //!   `--effort` with a level the model lacks takes the nearest it has.
 //!   (Checked with a stand-in API that noted each request's
 //!   `output_config.effort`. `--resume` does not bring the level back.)
+//!   Its `permissions.ask` adds rules to ask, which win over every rule that
+//!   allows and over what a mode allows by itself, for as long as the process
+//!   runs. They come on top of a `--settings` flag and stay when the effort
+//!   changes. `Bash(dangerouslyDisableSandbox:true)` was checked so in all
+//!   four modes, after `--resume`, a fork and a change of mode. Of two
+//!   `--settings` flags the CLI uses only the last, so we do not pass one.
 //!
 //! - `init` names the MCP servers (`mcp_servers`: `name`, `status`). A
 //!   `control_request` with subtype `mcp_status` is answered with
@@ -137,7 +143,7 @@ use super::workflow::{self, WorkflowProgress};
 use super::{mcp, ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
-const MAX_TARGET_CHARS: usize = 2000;
+pub(super) const MAX_TARGET_CHARS: usize = 2000;
 /// How much of a sub-agent's task, and of one thing it says, is kept.
 const MAX_SUBAGENT_TEXT_CHARS: usize = 20_000;
 const MAX_ERROR_CHARS: usize = 2000;
@@ -161,16 +167,16 @@ const MAX_DIFF_LINE_CHARS: usize = 400;
 /// edit replaces.
 const DIFF_CONTEXT_LINES: usize = 3;
 /// How much of what a permission request asks for is kept, in bytes.
-const MAX_WRITE_BYTES: usize = 8 * 1024;
+pub(super) const MAX_WRITE_BYTES: usize = 8 * 1024;
 const MAX_PLAN_BYTES: usize = 24 * 1024;
-const MAX_COMMAND_BYTES: usize = 16 * 1024;
-const MAX_JSON_BYTES: usize = 4 * 1024;
+pub(super) const MAX_COMMAND_BYTES: usize = 16 * 1024;
+pub(super) const MAX_JSON_BYTES: usize = 4 * 1024;
 /// The same for the notes on a request.
 const MAX_NOTES_BYTES: usize = 2 * 1024;
 /// How much of it is sent when a person asks for the whole of it. More than
 /// this is not something one reads: it can only be denied.
-const MAX_WHOLE_BYTES: usize = 1024 * 1024;
-const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
+pub(super) const MAX_WHOLE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
 /// Ways to "always allow" kept from one request, and how big one may be.
 const MAX_SUGGESTIONS: usize = 8;
 const MAX_SUGGESTION_BYTES: usize = 4 * 1024;
@@ -182,12 +188,12 @@ const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
 const MAX_ORIGIN_CHARS: usize = 64;
 /// How much of a question to the person is kept.
-const MAX_QUESTIONS: usize = 8;
-const MAX_QUESTION_OPTIONS: usize = 20;
-const MAX_QUESTION_CHARS: usize = 1000;
-const MAX_QUESTION_HEADER_CHARS: usize = 100;
-const MAX_OPTION_LABEL_CHARS: usize = 200;
-const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
+pub(super) const MAX_QUESTIONS: usize = 8;
+pub(super) const MAX_QUESTION_OPTIONS: usize = 20;
+pub(super) const MAX_QUESTION_CHARS: usize = 1000;
+pub(super) const MAX_QUESTION_HEADER_CHARS: usize = 100;
+pub(super) const MAX_OPTION_LABEL_CHARS: usize = 200;
+pub(super) const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
 /// Tools that have the CLI wake the agent at a later time. The timer is in
 /// the CLI's memory only and nothing says when the last one is done, so an
 /// agent that used one is not shut down for being idle.
@@ -215,6 +221,7 @@ pub const ASK_USER_QUESTION_ENABLED: bool = true;
 
 /// Id of the request [`ChatCodec::hello`] sends.
 const HELLO_REQUEST: &str = "hello-1";
+const RULE_REQUEST: &str = "ask-outside-sandbox";
 
 pub struct ClaudeAdapter;
 
@@ -311,6 +318,8 @@ fn chat_args(questions: bool) -> Vec<String> {
 }
 
 pub struct ClaudeCodec {
+    /// The rule to ask was sent and the CLI has not answered yet.
+    rule_open: bool,
     /// The worktree as given and as the file system names it, to shorten paths.
     roots: Vec<PathBuf>,
     next_key: u64,
@@ -379,6 +388,7 @@ impl ClaudeCodec {
             }
         }
         Self {
+            rule_open: false,
             roots,
             next_key: 0,
             open_text: None,
@@ -489,6 +499,13 @@ impl ClaudeCodec {
             return;
         };
         let refused = response["subtype"] == "error";
+        if request_id == RULE_REQUEST {
+            self.rule_open = false;
+            if refused {
+                updates.push(no_rule());
+            }
+            return;
+        }
         if request_id.starts_with("context-") {
             // Only the three numbers are read.
             let usage = &response["response"];
@@ -1683,7 +1700,14 @@ impl ChatCodec for ClaudeCodec {
         };
         match kind {
             "stream_event" => self.on_stream_event(&message, &mut updates),
-            "assistant" => self.on_assistant(&message, &mut updates),
+            "assistant" => {
+                // It reads what it is sent in order, so the answer about the
+                // rule is due before the first message.
+                if std::mem::take(&mut self.rule_open) {
+                    updates.push(no_rule());
+                }
+                self.on_assistant(&message, &mut updates);
+            }
             "user" => self.on_user(&message, &mut updates),
             "system" => self.on_system(&message, &mut updates),
             "control_request" => self.on_control_request(&message, &mut updates),
@@ -1713,13 +1737,36 @@ impl ChatCodec for ClaudeCodec {
         updates
     }
 
+    /// A `result` has its `type` after the long part, what the agent said, but
+    /// what the turn cost and whether it failed before it (2.1.352). No other
+    /// line names the cost.
+    fn decode_cut(&mut self, start: &str) -> Vec<Update> {
+        let mut fields = whole_fields(start);
+        if !fields.contains_key("total_cost_usd") && fields.get("type") != Some(&json!("result")) {
+            return Vec::new();
+        }
+        fields.insert("type".into(), "result".into());
+        fields.entry("is_error").or_insert(false.into());
+        self.decode(&Value::Object(fields).to_string())
+    }
+
     fn hello(&mut self) -> Vec<String> {
-        vec![json!({
-            "type": "control_request",
-            "request_id": HELLO_REQUEST,
-            "request": { "subtype": "initialize" },
-        })
-        .to_string()]
+        let ask = |id: &str, request: Value| {
+            json!({ "type": "control_request", "request_id": id, "request": request }).to_string()
+        };
+        // Accept-edits and auto mode, and any rule that allows a command, let
+        // it run outside the sandbox too, unasked. A rule to ask wins over
+        // all of them. It holds as long as the process, so each one gets it.
+        let rule = format!("Bash({OUTSIDE_SANDBOX}:true)");
+        self.rule_open = true;
+        vec![
+            ask(HELLO_REQUEST, json!({ "subtype": "initialize" })),
+            ask(
+                RULE_REQUEST,
+                json!({ "subtype": "apply_flag_settings",
+                        "settings": { "permissions": { "ask": [rule] } } }),
+            ),
+        ]
     }
 
     fn user_message(&mut self, text: &str) -> String {
@@ -1856,18 +1903,11 @@ impl ChatCodec for ClaudeCodec {
             .find(|(id, _)| Some(id.as_str()) == suggestion)
             .map(|(_, entry)| entry);
         let response = match (decision, always) {
-            (PermissionDecision::Allow, Some(entry)) => {
-                // The CLI lets a matching rule allow a command outside the
-                // sandbox too, unasked. A rule to ask wins over it. In auto
-                // mode the CLI judges each call, as when chosen in the menu.
-                let ask = (entry["mode"] != "auto").then(ask_outside_sandbox);
-                let entries: Vec<Value> = [entry].into_iter().chain(ask).collect();
-                json!({
-                    "behavior": "allow",
-                    "updatedInput": input,
-                    "updatedPermissions": entries,
-                })
-            }
+            (PermissionDecision::Allow, Some(entry)) => json!({
+                "behavior": "allow",
+                "updatedInput": input,
+                "updatedPermissions": [entry],
+            }),
             (PermissionDecision::Allow, None) => {
                 json!({ "behavior": "allow", "updatedInput": input })
             }
@@ -1959,7 +1999,7 @@ fn makes_worktree(tool: &str, input: &Value) -> Option<Option<String>> {
 
 /// True if a shell command runs `git worktree add`, with or without options
 /// between `git` and `worktree` (`git -C ../repo worktree add ...`).
-fn adds_worktree(command: &str) -> bool {
+pub(super) fn adds_worktree(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
     let is_git = |word: &str| word == "git" || word.ends_with("/git");
     words.windows(2).enumerate().any(|(index, pair)| {
@@ -2040,7 +2080,7 @@ fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
     Some(commands)
 }
 
-fn bounded_target(text: &str) -> String {
+pub(super) fn bounded_target(text: &str) -> String {
     text.chars().take(MAX_TARGET_CHARS).collect()
 }
 
@@ -2261,10 +2301,27 @@ fn result_text(block: &Value, result: &Value) -> Option<String> {
     bounded_output(&text)
 }
 
+/// The hunks of a change, each with where it starts before and after, cut to
+/// fit (with `whole` only at [`MAX_WHOLE_BYTES`]), and whether anything was
+/// cut.
+pub(super) fn bounded_hunks<'a>(
+    hunks: impl IntoIterator<Item = (u32, u32, Vec<&'a str>)>,
+    whole: bool,
+) -> (Vec<DiffHunk>, bool) {
+    let mut diff = Diff {
+        whole,
+        ..Diff::default()
+    };
+    for (old_start, new_start, lines) in hunks {
+        diff.hunk(old_start, new_start, lines.into_iter());
+    }
+    (diff.hunks, diff.truncated)
+}
+
 /// Output as it is kept: all of a short one; of a long one the start and the
 /// end, with a line between them that says how much is missing. `None` when
 /// there is nothing but white space.
-fn bounded_output(text: &str) -> Option<String> {
+pub(super) fn bounded_output(text: &str) -> Option<String> {
     let text = text.trim_end();
     if text.trim().is_empty() {
         return None;
@@ -2303,7 +2360,7 @@ fn bounded_output(text: &str) -> Option<String> {
 }
 
 /// The start of `text`, at most `limit` bytes, and whether anything was cut.
-fn head(text: &str, limit: usize) -> (String, bool) {
+pub(super) fn head(text: &str, limit: usize) -> (String, bool) {
     if text.len() <= limit {
         return (text.to_string(), false);
     }
@@ -2386,15 +2443,15 @@ fn outside_sandbox(input: &Value) -> Option<PermissionNote> {
     })
 }
 
-/// Makes the CLI ask about every command outside the sandbox in this
-/// conversation, whatever other rules allow.
-fn ask_outside_sandbox() -> Value {
-    json!({
-        "type": "addRules",
-        "behavior": "ask",
-        "destination": "session",
-        "rules": [{ "toolName": "Bash", "ruleContent": format!("{OUTSIDE_SANDBOX}:true") }],
-    })
+/// Said when the CLI refused the rule to ask, or never answered about it.
+fn no_rule() -> Update {
+    Update::Notice {
+        text: "This Claude Code did not take the app's rule to ask before a command leaves its \
+               sandbox. Such a command may run without a request."
+            .into(),
+        level: NoticeLevel::Warning,
+        once: true,
+    }
 }
 
 /// Goes through every field of a call: one that is neither shown elsewhere
@@ -2548,6 +2605,31 @@ fn line_counts(result: &Value) -> (Option<u32>, Option<u32>) {
         }
     }
     (Some(added), Some(removed))
+}
+
+/// The fields of a JSON object that is cut off, up to the one it is cut in.
+fn whole_fields(start: &str) -> serde_json::Map<String, Value> {
+    struct Fields<'a>(&'a mut serde_json::Map<String, Value>);
+    impl<'de> serde::de::Visitor<'de> for Fields<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<(), A::Error> {
+            while let Some((name, value)) = map.next_entry()? {
+                self.0.insert(name, value);
+            }
+            Ok(())
+        }
+    }
+    let mut found = serde_json::Map::new();
+    let mut json = serde_json::Deserializer::from_str(start);
+    // It ends in an error, where the text does.
+    let _ = serde::Deserializer::deserialize_map(&mut json, Fields(&mut found));
+    found
 }
 
 #[cfg(test)]
@@ -3694,13 +3776,12 @@ mod tests {
                 "updatedInput": { "command": "touch x1", "description": "Create file x1" },
                 "updatedPermissions": [{ "type": "addRules", "behavior": "allow",
                     "rules": [{ "toolName": "Bash", "ruleContent": "touch x1 *" }],
-                    "destination": "session" }, ask_outside_sandbox()] })
+                    "destination": "session" }] })
         );
         asks(&mut codec, "r2", request.clone());
         assert_eq!(
             answer(&mut codec, "r2", Some("s2"))["updatedPermissions"],
-            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" },
-                ask_outside_sandbox()])
+            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }])
         );
         // Without one, and with one that was never offered: allowed once.
         asks(&mut codec, "r3", request.clone());
@@ -3904,7 +3985,7 @@ mod tests {
     #[test]
     fn the_cli_is_asked_for_its_slash_commands_and_only_they_are_kept() {
         let mut codec = codec();
-        let [hello] = codec.hello().try_into().unwrap();
+        let [hello, _] = codec.hello().try_into().unwrap();
         let hello: Value = serde_json::from_str(&hello).unwrap();
         assert_eq!(hello["type"], "control_request");
         assert_eq!(hello["request"]["subtype"], "initialize");

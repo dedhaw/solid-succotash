@@ -103,6 +103,7 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 | `terminal` | `created` | `{ id, title, cwd }` |
 | `terminal` | `exited` | `{ id, exit_code, crashed? }` |
 | `terminal` | `activity` | `{ id, command, live_cwd }` |
+| `terminal` | `status` | `{ id }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
   through this API, the terminal was removed, or a signal ended it. In that
@@ -115,6 +116,9 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
   (see "What runs in a terminal" below) and carries the new values, `null`
   for one that is not known. It is published only on a change, never for a
   terminal that has ended.
+- `status` says that the agent in a terminal reports another state (see "What
+  a terminal agent says it is doing" in [agents.md](agents.md)). Features read
+  it with `Spawner::report`; clients get it as the session's `report`.
 
 ## HTTP API
 
@@ -161,7 +165,8 @@ So that a tab can name itself after what it is doing, each terminal says:
   shell waiting at its prompt, or the command a terminal was started for (its
   `title` already names that). It is also left out once the process has ended
   and when the daemon cannot read the process (another user's, as under
-  `sudo`). A pipeline is named after its first program and keeps that name
+  `sudo`), or while the job is still a copy of the shell that has not become
+  its program. A pipeline is named after its first program and keeps that name
   while the rest of it runs, even after the first program has ended.
 - `live_cwd`: the folder the foreground process is in now. It follows `cd`,
   unlike `cwd`, which stays where the terminal started. After the process has

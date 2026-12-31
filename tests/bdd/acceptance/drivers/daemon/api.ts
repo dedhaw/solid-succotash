@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import type { RestCallAction, RestCallRaw, VerbContext } from "@sageox/attest";
 
 /** Staged into every session by `session.fixtures` in attest.server.ts. */
@@ -6,7 +6,7 @@ const RUN_FACTS = "/fixtures/bdd-run.json";
 
 /** Where this run's daemon is: written by scripts/bdd.sh, new every run. */
 export interface DaemonFacts {
-  /** `http://<lan-ip>:<port>`, no trailing slash. */
+  /** `http://danas-laptop.example:<port>` (see `knowMachine`), no trailing slash. */
   url: string;
   token: string;
   /** Directory on the daemon's machine that holds repo-01, repo-02, ... */
@@ -21,6 +21,25 @@ interface Spare {
 }
 
 let cached: (DaemonFacts & { spares: Record<string, Spare> }) | undefined;
+
+let known = false;
+
+/**
+ * Teaches this session's microVM the made-up name of the machine the suite runs
+ * on. The browser and the API calls dial that name, so the machine's real
+ * address is in no picture, request log or report. Call it before the first
+ * request; later calls do nothing.
+ */
+export function knowMachine(): void {
+  if (known) return;
+  const { host, address } = JSON.parse(readFileSync(RUN_FACTS, "utf8")) as {
+    host?: string;
+    address?: string;
+  };
+  if (!host || !address) throw new Error(`${RUN_FACTS} does not say where the machine is.`);
+  appendFileSync("/etc/hosts", `127.0.0.1 localhost\n${address} ${host}\n`);
+  known = true;
+}
 
 /** Where a scenario keeps the name of the spare daemon it works with. */
 const SPARE_KEY = "daemon.spare";
@@ -40,6 +59,7 @@ export function daemonFacts(ctx: VerbContext): DaemonFacts {
     }
     const { url, token, fixtures, spares } = parsed;
     if (!url || !token || !fixtures) throw new Error(`${RUN_FACTS} is incomplete.`);
+    knowMachine();
     cached = {
       url: url.replace(/\/+$/, ""),
       token,
@@ -84,7 +104,7 @@ export function spareDir(ctx: VerbContext): string {
 /** Absolute path, on the daemon's machine, of a fixture repository such as `repo-07`. */
 export function repoPath(ctx: VerbContext, repo: string): string {
   if (!/^repo-\d{2}$/.test(repo)) {
-    throw new Error(`"${repo}" is not a fixture repository name; use repo-01 .. repo-50.`);
+    throw new Error(`"${repo}" is not a fixture repository name; use repo-01 .. repo-65.`);
   }
   return `${daemonFacts(ctx).fixtures}/${repo}`;
 }

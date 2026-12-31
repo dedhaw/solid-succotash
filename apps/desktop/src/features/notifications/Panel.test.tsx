@@ -161,7 +161,9 @@ describe("notification settings", () => {
     await waitFor(() =>
       expect(settings).toEqual({ agents: false, terminals: "failures", sound: false }),
     );
-    expect(screen.getByRole("checkbox", { name: "Play a sound" })).not.toBeChecked();
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: "Play a sound" })).not.toBeChecked(),
+    );
   });
 
   it("says so when a change cannot be saved, and leaves the toggle as it was", async () => {

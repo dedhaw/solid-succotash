@@ -54,16 +54,16 @@ pub(super) fn get_git_stuck(dir: &Path) {
     git(dir, &["config", "include.path", pipe.to_str().unwrap()]);
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _tmp: tempfile::TempDir,
     /// Canonical, because git reports canonical paths.
-    root: PathBuf,
-    service: Service,
+    pub(super) root: PathBuf,
+    pub(super) service: Service,
     ctx: Context,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(watch::Options::default())
     }
 
@@ -111,7 +111,7 @@ impl Fixture {
         dir
     }
 
-    async fn registered(&self, name: &str) -> (PathBuf, Repo) {
+    pub(super) async fn registered(&self, name: &str) -> (PathBuf, Repo) {
         let dir = self.repo(name);
         let repo = self.service.add_repo(dir.to_str().unwrap()).await.unwrap();
         (dir, repo)
@@ -1354,6 +1354,7 @@ async fn a_repository_removed_while_gh_runs_leaves_nothing_kept() {
         assert_eq!(fx.service.pulls.kept(), 0);
         gh.unset("gate");
     });
+    assert_eq!(found.unavailable, None);
     assert_eq!(found.pulls.len(), 1, "the call under way is still answered");
     assert_eq!(
         fx.service.pulls.kept(),
@@ -1817,6 +1818,26 @@ async fn look_now(fx: &Fixture, repo: &Repo) {
         .look(repo, &mut seen, None)
         .await
         .expect("git lists the worktrees");
+}
+
+/// The look the service takes when it starts is over before a repository can
+/// be added, however late its task runs. A second one, at a moment nobody
+/// chose, would announce what the test (or an agent) is just making.
+#[tokio::test]
+async fn the_first_look_does_not_reach_a_repository_added_later() {
+    // Keeps the runtime busy before the service's own tasks get their turn.
+    tokio::spawn(async { std::thread::sleep(Duration::from_millis(50)) });
+    let fx = manual();
+    let (dir, _) = fx.registered("alpha").await;
+    let path = fx.root.join("elsewhere");
+    git(
+        &dir,
+        &["worktree", "add", "--detach", path.to_str().unwrap()],
+    );
+    let mut events = fx.ctx.events.subscribe();
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(kinds(&mut events), Vec::<String>::new());
 }
 
 /// `git worktree remove X && git worktree add X` between two looks (inside

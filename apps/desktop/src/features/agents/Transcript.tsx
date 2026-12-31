@@ -504,6 +504,14 @@ export function Transcript({
     const node = scroller.current;
     if (!node || typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(() => {
+      // Taller (a phone's keyboard closed), the view can show the end without
+      // having scrolled. Without a height it is not on screen.
+      const below = node.scrollHeight - node.scrollTop - node.clientHeight;
+      if (!stick.current && node.clientHeight > 0 && below < STICK_PX) {
+        stick.current = true;
+        setAway(false);
+        setAsking(false);
+      }
       if (stick.current) toEnd(false);
     });
     observer.observe(node);

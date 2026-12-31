@@ -34,7 +34,9 @@ export const LEAVE_MS = 340;
  * False, with a toast, when that worktree is gone or is not a workspace:
  * nothing is opened for a folder the daemon does not list as one.
  */
-export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): boolean {
+export function goToAgent(
+  item: Pick<AttentionItem, "sessionId" | "home" | "terminal" | "provider">,
+): boolean {
   const store = useWorkspace.getState();
   const listed = (id: string | undefined) =>
     id === undefined ? undefined : store.workspaces.find((workspace) => workspace.id === id);
@@ -53,7 +55,13 @@ export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): bool
     return false;
   }
   const shown = useWorkspace.getState().workspaceId;
-  if (shown !== null) showAgentTab(shown, { id: item.sessionId, kind: "chat" });
+  if (shown !== null) {
+    showAgentTab(shown, {
+      id: item.sessionId,
+      kind: item.terminal ? "terminal" : "chat",
+      provider: item.provider,
+    });
+  }
   return true;
 }
 
@@ -174,6 +182,8 @@ function Row({
           <span className="at-title">{item.title || `${harness} needs you`}</span>
           <span className="at-what">
             {harness} {wants(item)}
+            {/* What follows are the agent's own words. */}
+            {item.terminal && item.target && !item.question ? ":" : null}
             {item.target ? (
               <>
                 {" "}
@@ -221,25 +231,19 @@ function Row({
   );
 }
 
-export function AttentionList({
-  items,
-  finished = [],
-  open,
-  onGo,
-  onAnswered,
-}: {
+interface ListProps {
   items: AttentionItem[];
-  /** Chats that finished and nobody has looked at (`finishedItems`). */
-  finished?: AttentionItem[];
-  /** The popover is showing: only then does "3m ago" need to keep time. */
+  /** The list is showing: only then does "3m ago" need to keep time. */
   open: boolean;
   /** A row was clicked: the workspace is on screen now. */
   onGo: () => void;
   /** Allow or Deny was pressed (the button is about to go away). */
   onAnswered: () => void;
-}) {
+}
+
+/** The rows alone, for a list with its own heading (the phone's welcome screen). */
+export function AttentionRows({ items, open, onGo, onAnswered }: ListProps) {
   const rows = useLingering(items);
-  const finishedRows = useLingering(finished);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -249,20 +253,33 @@ export function AttentionList({
     return () => clearInterval(timer);
   }, [open]);
 
-  const count = items.length;
-  const draw = ({ item, leaving }: { item: AttentionItem; leaving: boolean }) => (
-    <Row
-      key={item.key}
-      item={item}
-      leaving={leaving}
-      now={now}
-      onGo={() => {
-        goToAgent(item);
-        onGo();
-      }}
-      onAnswered={onAnswered}
-    />
+  return (
+    <div className="at-list">
+      {rows.map(({ item, leaving }) => (
+        <Row
+          key={item.key}
+          item={item}
+          leaving={leaving}
+          now={now}
+          onGo={() => {
+            goToAgent(item);
+            onGo();
+          }}
+          onAnswered={onAnswered}
+        />
+      ))}
+    </div>
   );
+}
+
+export function AttentionList({
+  finished = [],
+  ...props
+}: ListProps & {
+  /** Chats that finished and nobody has looked at (`finishedItems`). */
+  finished?: AttentionItem[];
+}) {
+  const count = props.items.length;
   return (
     <>
       {count > 0 ? (
@@ -271,7 +288,7 @@ export function AttentionList({
           <span className="at-count">{count === 1 ? "1 task" : `${count} tasks`}</span>
         </div>
       ) : null}
-      <div className="at-list">{rows.map(draw)}</div>
+      <AttentionRows {...props} />
       {finished.length > 0 ? (
         <div className="at-head">
           <span className="at-heading">Finished, not looked at yet</span>
@@ -279,7 +296,7 @@ export function AttentionList({
             type="button"
             className="ws-btn"
             onClick={() => {
-              onAnswered();
+              props.onAnswered();
               for (const item of finished) {
                 markChatSeen(item.sessionId).catch(() => toast("Could not mark that agent."));
               }
@@ -289,7 +306,7 @@ export function AttentionList({
           </button>
         </div>
       ) : null}
-      <div className="at-list">{finishedRows.map(draw)}</div>
+      <AttentionRows {...props} items={finished} />
       {count > 0 || finished.length > 0 ? (
         <div className="at-foot">
           Agents that are working, or done and looked at, don't show up here.
