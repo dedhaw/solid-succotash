@@ -151,7 +151,11 @@ describe("the tray's Agents tab of a workspace with no worktree yet (a draft)", 
 
     // Only the second draft's chat (the one that needs a person) is its agent.
     const rows = page().queryAllByRole("button", { name: /Claude Code/ });
-    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Claude Code, needs you"]);
+    // A chat is named by its title, then its harness.
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "second, Claude Code, needs you",
+    ]);
+    expect(rows[0]?.querySelector(".env-atitle")).toHaveTextContent("second");
   });
 
   it("keeps a draft's chat out of the main workspace it runs beside", async () => {
