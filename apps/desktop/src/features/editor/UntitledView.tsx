@@ -7,7 +7,6 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { formatShortcut } from "../../app/commands";
 import { confirm } from "../../app/overlays";
-import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
@@ -16,6 +15,7 @@ import { createEntry, writeFile } from "./api";
 import { CodeEditor } from "./CodeEditor";
 import { detectLanguage } from "./detect";
 import { FileTree } from "./FileTree";
+import { useTabRoot } from "./home";
 import { languageLabel } from "./language";
 import { fileRef, openFile } from "./open";
 import { tabId as docIdOf, useEditor } from "./store";
@@ -153,7 +153,7 @@ function SaveField({
 }
 
 export function UntitledView({ tab, paneId, visible, focused }: TabViewProps) {
-  const worktree = useShell((state) => state.activeWorktree);
+  const worktree = useTabRoot(tab);
   const text = useUntitled((state) => state.texts[tab.id] ?? "");
   const asking = useUntitled((state) => state.asking === tab.id);
   const [language, setLanguage] = useState(() => detectLanguage(text));
@@ -169,6 +169,11 @@ export function UntitledView({ tab, paneId, visible, focused }: TabViewProps) {
     const timer = setTimeout(() => setLanguage(detectLanguage(text)), DETECT_MS);
     return () => clearTimeout(timer);
   }, [text]);
+
+  // What the tab is called in lists (the sidebar) until it is saved as a file.
+  useEffect(() => {
+    useWorkspace.getState().updateTab(tab.id, { title: "Untitled", sub: undefined });
+  }, [tab.id]);
 
   // The strip's unsaved dot (docs/ui-shell.md).
   const dirty = text !== "";

@@ -41,6 +41,14 @@ export interface ShownAgent {
  * else a new tab, set to the agent's harness.
  */
 export function showAgentTab(workspaceId: string, agent: ShownAgent): void {
+  // Each workspace has its own stage: the tab is looked for, and opened, in that one.
+  const before = useWorkspace.getState();
+  if (
+    before.workspaceId !== workspaceId &&
+    before.workspaces.some((workspace) => workspace.id === workspaceId)
+  ) {
+    before.selectWorkspace(workspaceId);
+  }
   const state = useWorkspace.getState();
   const path = state.workspaces.find((workspace) => workspace.id === workspaceId)?.path;
   const chats = useAgentData.getState().chats ?? [];

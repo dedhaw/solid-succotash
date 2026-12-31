@@ -88,10 +88,20 @@ function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
 }
 
-/** Chat ids the other agent tabs show: a tab does not take another tab's chat. */
+/**
+ * Chat ids the other agent tabs of the same workspace show: a tab does not
+ * take the chat of another tab beside it. The stage is the tab's own, which
+ * is a parked one while another workspace is selected; a chat that belongs
+ * in two workspaces (its agent created the second) can show in both.
+ */
 function takenChats(exceptTabId: string): Set<string> {
   const taken = new Set<string>();
-  for (const pane of useWorkspace.getState().panes) {
+  const state = useWorkspace.getState();
+  const stages = [state.panes, ...Object.values(state.parked).map((stage) => stage.panes)];
+  const own =
+    stages.find((panes) => panes.some((pane) => pane.tabs.some((tab) => tab.id === exceptTabId))) ??
+    state.panes;
+  for (const pane of own) {
     for (const other of pane.tabs) {
       if (other.kind === "agent" && other.id !== exceptTabId && other.ref) taken.add(other.ref);
     }

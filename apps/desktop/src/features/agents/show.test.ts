@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useShell } from "../../app/store";
 import { focusedTab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
@@ -151,5 +151,29 @@ describe("a new agent tab", () => {
     const now = store().panes.find((pane) => pane.id === left?.id);
     expect(now?.tabs.map((tab) => tab.kind)).toEqual(["agent", "agent"]);
     expect(store().focusedPane).toBe(left?.id);
+  });
+});
+
+describe("an agent's tab when each workspace has its own stage", () => {
+  it("shows the tab in the workspace asked for, not in the one on screen", () => {
+    // Main is on screen; the chat is to be shown in fix/cart.
+    store().selectWorkspace("/code/app");
+    const here = tabs().map((tab) => tab.id);
+
+    showAgentTab("/code/app-cart", { kind: "chat", id: "c1" });
+
+    expect(store().workspaceId).toBe("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    // Main's own tabs were left as they were, in its parked stage.
+    const parked = store().parked["/code/app"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(parked.map((tab) => tab.id)).toEqual(here);
+    expect(parked.some((tab) => tab.ref === "c1")).toBe(false);
+  });
+
+  it("resolves a hidden tab's workspace as its own, not the selected one", () => {
+    const [cart] = tabs();
+    if (!cart) throw new Error("no agent tab");
+    store().selectWorkspace("/code/app");
+    expect(tabWorkspace(store(), cart)?.id).toBe("/code/app-cart");
   });
 });
