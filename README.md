@@ -18,6 +18,9 @@ known gaps, is described in [docs/features/](docs/features/).
     make run-local   # the desktop app
     make check       # what CI runs on a pull request
 
+`make release` builds the Mac installer (Apple Silicon) and the files installed
+apps update from; see [docs/features/updates.md](docs/features/updates.md).
+
 `make run-local` opens the desktop app with a daemon embedded in it and hot
 reload for the UI; nothing else needs to be running.
 

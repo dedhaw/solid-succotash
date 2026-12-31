@@ -35,6 +35,8 @@
 # Without them the app is signed ad hoc ("-" in tauri.conf.json).
 set -euo pipefail
 
+# Where the files `manifest` is given are looked for.
+started_in=$PWD
 cd "$(dirname "$0")/.."
 
 TARGET=aarch64-apple-darwin
@@ -171,6 +173,7 @@ case "${1:-}" in
   "") build ;;
   manifest)
     shift
+    cd "$started_in"
     manifest "$@"
     ;;
   names)
