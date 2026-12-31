@@ -343,6 +343,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/worktrees/hide", &["POST"]),
     ("/api/worktrees/repos", &["GET", "POST"]),
     ("/api/worktrees/repos/x", &["DELETE"]),
+    ("/api/worktrees/repos/x/setup", &["GET", "PATCH"]),
     ("/api/terminal", &["GET", "POST"]),
     ("/api/terminal/x", &["DELETE"]),
     ("/api/terminal/x/kill", &["POST"]),

@@ -21,6 +21,8 @@ On the machine you want to reach (say a Linux box on your tailnet):
 
    Passing the token in the environment keeps it out of the process list and
    shell history. `--token <token>` also works.
+   The daemon drops the variable once it has read it, so terminals, agents and
+   what they run do not get it.
 
 The daemon refuses to listen on anything other than loopback without a token.
 Binding to the mesh address (rather than `0.0.0.0`) means only devices on

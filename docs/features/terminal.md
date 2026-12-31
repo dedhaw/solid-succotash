@@ -72,7 +72,8 @@ and `newTerminalTab(paneId?)` for a new shell in a new tab.
     <div style={{ height: 300 }}><TerminalEmbed id={terminalId} title="codex" active={focused} /></div>
 
 `TerminalEmbed` is one daemon terminal by id (`TerminalView` behind a lazy
-import, so xterm.js loads only when one is drawn). It fills its parent.
+import, so xterm.js loads only when one is drawn; if that fails it offers to try
+again, see `docs/ui-shell.md`). It fills its parent.
 
 | Prop | Meaning |
 |---|---|
@@ -100,11 +101,13 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 | topic | kind | payload |
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
-| `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `exited` | `{ id, exit_code, crashed? }` |
 | `terminal` | `activity` | `{ id, command, live_cwd }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
-  through this API, the terminal was removed, or a signal ended it.
+  through this API, the terminal was removed, or a signal ended it. In that
+  last case `crashed` is `true` (it is left out otherwise): the process
+  crashed or was killed from outside.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
@@ -412,6 +415,12 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
   clears it, and Option+Left and Right move by a word. Off the Mac,
   Ctrl+Shift+C copies the selection (Ctrl+C interrupts).
+- **Option on a Mac types characters** (`#` on a UK layout, `@ [ ] { } | ~` on
+  a German one, accents on any), as in Terminal.app, iTerm2 and VS Code. It
+  used to be Meta always, which made those characters impossible to type.
+  Settings → Terminal → "Use Option as Meta" brings that back for shells and
+  agents that use Option+letter; the choice is kept per Mac
+  (`optionKey.ts`, localStorage) and open terminals follow it at once.
 - A file dropped on a terminal, or a picture pasted into it, is sent to the
   daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
   prompt, quoted for the shell. Pasted text is pasted as text.

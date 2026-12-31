@@ -293,6 +293,24 @@ describe("DiagramsPanel with a worktree", () => {
     expect(screen.queryByRole("textbox", { name: /New name/ })).not.toBeInTheDocument();
   });
 
+  it("does not take the keys of an input method as the end of a name", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    await drawing("auth");
+    await userEvent.click(screen.getByRole("button", { name: "Rename auth" }));
+    const input = screen.getByRole("textbox", { name: "New name for auth" });
+    fireEvent.change(input, { target: { value: "\u8a8d\u8a3c" } });
+    for (const key of ["Enter", "Escape"]) {
+      fireEvent.keyDown(input, { key, isComposing: true });
+      fireEvent.keyDown(input, { key, keyCode: 229 });
+    }
+    await act(async () => {});
+    expect(input).toBeInTheDocument();
+    expect(daemon.sent("POST", "/api/fs/rename")).toHaveLength(0);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "\u8a8d\u8a3c" })).toBeInTheDocument();
+  });
+
   it("renames from the row, refusing a name that is taken", async () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon({

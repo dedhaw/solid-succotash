@@ -17,7 +17,9 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
 - **Clients** (`apps/desktop`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
   (`subscribe()`). A client behaves the same whether the daemon is embedded or
-  on another machine, which is what makes mobile and remote work.
+  on another machine, which is what makes mobile and remote work. A request
+  that gets no answer fails with "Can't reach the daemon" (`unanswered`), not
+  with the browser's own words.
 
 The daemon listens on loopback by default and refuses any other address
 without a token. On loopback, a daemon started without one makes a token, keeps
@@ -128,6 +130,7 @@ unchanged.
 | `worktrees` | `removed` | `{ repo, repo_id, path }`. A worktree removed and made again at the same path is `removed`, then `created` |
 | `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list (a branch switch, a lock, a worktree shown or hidden, a change to a workspace: `POST /api/workspaces/move`, `PATCH /api/workspaces/{id}`, a worktree joining or leaving one) |
 | `worktrees` | `listed` | `{ repo, repo_id, worktrees }`: every worktree path of a repository, shown or not, at the daemon's first look at it (at start, and when it is registered). For reconciling remembered paths: what went away meanwhile got no `removed` |
+| `worktrees` | `copied` | `{ repo, repo_id, path, copied, skipped, skipped_total, error }`: ignored files were copied into a new worktree, or could not be (see [features/worktrees.md](features/worktrees.md)) |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `connection` | `lagged` | `{ missed }`. Sent by the daemon to one client, in place of the `missed` events that client was too slow to receive (the bus keeps 1024): read again whatever is shown |

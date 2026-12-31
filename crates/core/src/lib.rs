@@ -9,6 +9,7 @@ pub mod context;
 pub mod error;
 pub mod events;
 mod path;
+mod unseen;
 
 pub mod agents;
 pub mod changes;

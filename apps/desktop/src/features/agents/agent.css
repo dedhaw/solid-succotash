@@ -263,6 +263,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The gap after an answer has room for its Copy (22px): in the usual 14px the
+   button lay under the next row, which took its presses. */
+.ag-say + .ag-msg {
+  margin-top: 24px;
+}
+
 /* Copy for the whole message: just under its text, in the gap before the
    next row, and seen only while the message is pointed at. */
 .ag-say-actions {
@@ -1256,7 +1262,32 @@
 .ag-approval-block {
   color: var(--text-soft);
   font: 12px / 1.5 var(--font-mono);
-  white-space: pre;
+  /* Nothing to the side, where nobody would look for it. */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval .ag-diff-lines {
+  width: auto;
+}
+
+.ag-approval .ag-diff-line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval .ag-diff-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ag-approval-sight {
+  min-width: 0;
+}
+
+.ag-approval-more {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* A plan is read, not skimmed: it has more room. */
@@ -1407,22 +1438,6 @@ label.ag-choice:hover {
   min-width: 0;
 }
 
-.ag-btn-quiet {
-  height: auto;
-  min-height: 26px;
-  max-width: 100%;
-  padding: 4px 12px;
-  border-radius: 13px;
-  font-size: 12px;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.ag-btn-quiet code {
-  color: var(--accent);
-  font: 11.5px var(--font-mono);
-}
-
 /* An answered plan's line opens to the plan. */
 .ag-approval-again {
   padding: 0;
@@ -1544,6 +1559,26 @@ label.ag-choice:hover {
 
 .ag-btn:active {
   transform: scale(0.96);
+}
+
+/* After `.ag-btn`, whose fixed height would cut a long label off, and with one
+   class, so that the rules for a phone further down still win. */
+.ag-btn-quiet {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 13px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+  /* A line break in a rule is one: as a space it could pass for a comment. */
+  white-space: pre-wrap;
+}
+
+.ag-btn-quiet code {
+  color: var(--accent);
+  font: 11.5px var(--font-mono);
 }
 
 .ag-btn-primary {
@@ -2823,7 +2858,7 @@ label.ag-choice:hover {
     padding: 0 16px 16px;
   }
 
-  /* Nor is there an Environment tray to keep clear of (app/mobile.css hides it). */
+  /* Nor is there an Environment tray beside it to keep clear of: it is a menu here. */
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
   }
@@ -2841,11 +2876,44 @@ label.ag-choice:hover {
     min-height: 0;
   }
 
-  /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */
+  .ag-btn-quiet {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+
+  /* What takes the tap is larger than what is drawn: at least 44px each way. */
+  .ag-copy,
+  .ag-rewind {
+    position: relative;
+    min-width: 44px;
+  }
+
+  .ag-copy::after,
+  .ag-rewind::after {
+    position: absolute;
+    /* More below than above, where the message's own text and links are. */
+    inset: -7px 0 -15px;
+    content: "";
+  }
+
+  /* Send stays a circle, in the middle of the bar's end. */
   .ag-send {
     width: 36px;
     height: 36px;
     min-height: 0;
+    margin-bottom: 4px;
+  }
+
+  .ag-send::after {
+    position: absolute;
+    inset: -4px;
+    content: "";
+  }
+
+  .ag-bar .ag-attach {
+    width: 44px;
+    height: 44px;
+    margin: 0 0 0 -8px;
   }
 
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot,
