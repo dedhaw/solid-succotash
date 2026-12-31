@@ -66,8 +66,6 @@ export function AgentName({
   const state = chat?.status ?? (terminal ? sessionState(terminal) : "idle");
   const goesOn = chat?.still_working === true && state !== "needs";
   const status = goesOn ? "working" : state === "failed" ? "done" : state;
-  /** Not while a sub-agent goes on: then it is shown as working. */
-  const unseen = chat?.unseen === true && !goesOn;
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);
   const shown = tab.name ?? name;
@@ -85,8 +83,8 @@ export function AgentName({
   return (
     <>
       <span className="st-tab-icon">
-        <span className="st-dot" data-status={status} data-unseen={unseen || undefined} />
-        {unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
+        <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
+        {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
       <AgentLogo name={name} />
       {/* A name the user typed wins over the harness's. */}

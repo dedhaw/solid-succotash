@@ -1685,11 +1685,14 @@ async fn an_interrupt_after_the_turn_ends_the_sub_agent_that_goes_on() {
     let transcript = bench.until(&id, done).await;
     assert!(transcript.session.still_working);
     assert_eq!(sub(&transcript), ToolStatus::Running);
+    assert!(!transcript.session.unseen, "it has not finished");
+    bench.chat.seen(&id).unwrap();
     bench.chat.interrupt(&id).unwrap();
     let transcript = bench.until(&id, |now| !now.session.still_working).await;
     assert_eq!(sub(&transcript), ToolStatus::Stopped);
-    // The turn itself ended well.
+    // The turn itself ended well, and now all of it is over.
     assert_eq!(transcript.session.status, ChatStatus::Done);
+    assert!(transcript.session.unseen);
 }
 
 #[tokio::test]

@@ -914,14 +914,13 @@ describe("helpers", () => {
     const row = (status: ChatSession["status"]) =>
       agentRows(
         {
-          chats: [chat({ status, still_working: true, unseen: true, worktree: "/code/app" })],
+          chats: [chat({ status, still_working: true, worktree: "/code/app" })],
           sessions: [],
           providers: {},
         },
         { path: "/code/app" },
       );
     expect(row("done")[0]?.status).toBe("working");
-    expect(row("done")[0]?.unseen).toBeUndefined();
     expect(busyCount(row("done"))).toBe(1);
     expect(row("needs")[0]?.status).toBe("needs");
   });
