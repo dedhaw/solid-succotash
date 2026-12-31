@@ -4,8 +4,8 @@ import { WorktreesPanel } from "./Panel";
 const feature: FeatureModule = {
   id: "worktrees",
   title: "Worktrees",
-  area: "sidebar",
-  order: 10,
+  area: "settings",
+  order: 18,
   Panel: WorktreesPanel,
 };
 

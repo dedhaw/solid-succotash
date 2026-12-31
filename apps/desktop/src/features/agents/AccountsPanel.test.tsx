@@ -122,10 +122,10 @@ afterEach(() => {
 });
 
 describe("AccountsPanel", () => {
-  it("is a settings panel beside the sidebar feature, with unique ids", () => {
+  it("is a settings panel beside the agents feature, with unique ids", () => {
     const list = Array.isArray(features) ? features : [features];
     expect(list.map((feature) => [feature.id, feature.area])).toEqual([
-      ["agents", "sidebar"],
+      ["agents", "main"],
       ["accounts", "settings"],
     ]);
     expect(list[1]).toMatchObject({ title: "Agent accounts", Panel: AccountsPanel });

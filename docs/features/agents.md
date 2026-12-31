@@ -374,7 +374,8 @@ providers keep working.
 
 ## UI
 
-The sidebar panel (`apps/desktop/src/features/agents/`) shows:
+The panel (`apps/desktop/src/features/agents/`; for now the body of the
+"agent" tab, see [../ui-shell.md](../ui-shell.md)) shows:
 
 - **New agent**: pick an installed provider, optionally type a prompt, and it
   starts in the active worktree (`useShell().activeWorktree`). Disabled, with

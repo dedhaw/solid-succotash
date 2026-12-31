@@ -6,8 +6,8 @@ const features: FeatureModule = [
   {
     id: "agents",
     title: "Agents",
-    area: "sidebar",
-    order: 20,
+    area: "main",
+    order: 5,
     Panel: AgentsPanel,
   },
   {

@@ -1,0 +1,188 @@
+/* What sits in the top bar: repository switcher, bell. Prefix tb-.
+   The bar's own frame is app/shell/topbar.css. */
+.tb-bar .ws-iconbtn {
+  color: var(--text-faint);
+}
+
+.tb-bar .ws-iconbtn:hover,
+.tb-bar .ws-iconbtn[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tb-anchor {
+  position: relative;
+  display: flex;
+}
+
+/* ---------- centre: label or switcher ---------- */
+.tb-label {
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 500;
+  animation: ws-fade var(--med) var(--ease);
+}
+
+.tb-switch-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  pointer-events: auto;
+  animation: ws-rise var(--med) var(--ease);
+}
+
+.tb-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: 500 12.5px var(--font-ui);
+  transition:
+    background-color var(--fast) ease,
+    transform var(--fast) ease;
+}
+
+.tb-switch svg {
+  color: var(--text-faint);
+}
+
+.tb-switch:hover,
+.tb-switch[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.tb-switch:active {
+  transform: translateY(1px);
+}
+
+/* " / branch" hangs to the right of the switcher, which stays centred. */
+.tb-branch {
+  position: absolute;
+  left: 100%;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding-left: 1px;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: tb-branch-in var(--med) var(--ease);
+}
+
+@keyframes tb-branch-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
+.tb-branch-slash {
+  color: var(--dim);
+}
+
+.tb-branch-name {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+/* ---------- menus ---------- */
+.tb-menu {
+  top: 32px;
+  z-index: 6;
+}
+
+.tb-divider {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--border);
+}
+
+.tb-repo-menu {
+  left: 50%;
+  width: 264px;
+  margin-left: -132px;
+}
+
+.tb-repo-item {
+  height: auto;
+  padding: 7px 10px;
+}
+
+.tb-repo-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
+.tb-repo-name {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.tb-repo-path {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-check {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  color: var(--accent);
+}
+
+.tb-open {
+  padding: 2px 4px;
+}
+
+.tb-open input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.tb-open-error {
+  margin: 6px 4px 2px;
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+/* ---------- bell ---------- */
+.tb-bell {
+  position: relative;
+}
+
+.tb-badge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--warn);
+  color: var(--accent-contrast);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--bg-sunken);
+}

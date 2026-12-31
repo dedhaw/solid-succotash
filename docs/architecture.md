@@ -62,7 +62,10 @@ unchanged.
 - **Events**: `ctx.events.publish(topic, kind, payload)`. Clients receive every
   event on `GET /api/events`.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
-  `activeMain`, settings).
+  `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
+  in `src/app/workspace/store.ts` (open repository, workspaces, split layout,
+  panes and tabs, trays). The window's regions, the tab-kind registry and
+  which files each piece of UI work owns: [ui-shell.md](ui-shell.md).
 - **Pop-out windows**: load `index.html?view=<featureId>[&widget=1]`; `App`
   renders that as a single panel.
 - **Commands**: `useCommands([...])` from `src/app/commands` adds entries to the
