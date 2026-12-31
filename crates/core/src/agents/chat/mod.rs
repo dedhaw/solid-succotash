@@ -2846,6 +2846,8 @@ fn restore(
     let asked = next_item > 1;
     let settled_model = saved.session.requested_model.clone();
     let settled_effort = saved.session.effort.clone();
+    // They were of a process that is gone.
+    saved.session.mcp_servers.clear();
     let mut lineage = saved.lineage;
     if !asked && lineage.start.is_none() {
         // Nothing was said in it: whatever saved it, this is where it is.

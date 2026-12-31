@@ -371,6 +371,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/effort` | `{ effort }` (a string, or null) | Changes how hard the agent thinks | The `ChatSession` |
+| `POST /chats/{id}/mcp` | `{ reconnect? }` (a server's name) | Has the running agent look at its MCP servers again, after connecting to one of them again | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
@@ -670,6 +671,41 @@ asked which words it had been told):
   and `Write`, deleted the one it had made, left the one a shell command
   had made, and threw away a line a person had since added to one of them.
 
+### MCP servers
+
+A chat's agent has the MCP servers of the person's own setup and of the
+project. The session's `mcp_servers` says how each is. The daemon asks the
+agent when a turn starts, when it ends, and on `POST /chats/{id}/mcp`; the
+answer comes as a `session` event. With `{ "reconnect": "<name>" }` the agent
+first connects to that server again, which is `connecting` until it has
+answered. It is `400 invalid` for a chat whose agent is not running and for a
+name the chat does not have. The list is empty once the agent has ended.
+
+The CLI's answer holds each server's whole configuration. Only the name, the
+state, the scope and the number of tools are read of it
+(`crates/core/src/agents/chat/mcp.rs`); the command, the URL, the headers and
+the environment are neither told to a client, saved, nor logged. An error can
+repeat them, so everything in it that is in the configuration, any URL and
+any long word with digits in it becomes "…", and it is cut to 200 characters.
+
+Checked with Claude Code 2.1.352, with small servers made for it, by hand and
+through a daemon:
+
+- An `mcp_status` control request is answered with `mcpServers`, also before
+  the first message. `status` was `pending`, `connected`, `failed`,
+  `needs-auth` or `disabled`.
+- `mcp_reconnect` with `serverName` answers `success`, or an `error` when it
+  did not work; a server that never answers takes 30 seconds. A server that
+  was repaired could be used in the same chat afterwards.
+- **There is no on and off.** `mcp_toggle` works at once, but the CLI saves it
+  in `~/.claude.json` for the directory, so the server was off in another
+  chat there too. The list shows `off`; `/mcp` in a terminal changes it.
+- **Signing in** (`mcp_authenticate`) gives a URL and waits for the browser to
+  come back to an address of its own. That is left to `/mcp` in a terminal.
+- **No waiting for approval was seen.** Under `claude -p` the servers of a
+  project's `.mcp.json` were started without asking, in a directory nobody
+  had trusted. Should a CLI report such a state, its own word is shown.
+
 ### Slash commands
 
 A slash command is a message: `POST /messages` (or the `prompt` of
@@ -790,10 +826,14 @@ chat was last saved:
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
+      mcp_servers?,    // McpServer[]: of the running agent; absent when it has none
       can_fork?,       // true: POST /chats/{id}/fork works for this provider
       rewindable_from?, // id of the first user item the chat can be rewound to
       forked_from?     // ChatForkedFrom: the chat this one is a copy of
     }
+    McpServer { name, status, scope?, tools?, error? }
+      status: "connected" | "connecting" | "failed" | "needs_sign_in" | "off", or
+      another word of the provider's; tools: how many, when connected
     PendingPermission { request_id, item_id, tool, kind, target, at_ms,
                         description?, detail?, suggestions? }  // as on the permission item
     PendingQuestion   { request_id, item_id, questions, at_ms }  // as on the question item
@@ -1593,6 +1633,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `/effort <level>` changes the effort where the model has levels (a word
   that is not one of them goes to the agent, as does every `/effort` of a
   model without),
+  `/mcp` opens the list of the chat's MCP servers (below; with words after
+  it, or in a chat without servers, it goes to the agent),
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`
@@ -1933,6 +1975,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   "Weekly limit reached, resets Fri 9:00 AM". With several, the one reached
   shows and the tooltip has them all. It goes away once the window has
   started over.
+- **MCP servers** (`McpList.tsx`): `/mcp` and the command "Show MCP servers"
+  open a list over the text bar: each server, its state in words (how many
+  tools, why it failed) and its scope, with a button that connects again to
+  one that failed or needs a sign-in. The agent is asked when the list opens,
+  and every 2 seconds while a server is connecting. While one has failed,
+  "MCP server failed" stands beside the mode switch until the list was opened
+  once; the same failure in another chat of the window is not said again. A
+  chat without servers shows none of this.
 
 #### What the agent's text may draw
 
