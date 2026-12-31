@@ -600,6 +600,66 @@ async fn an_agent_that_exits_during_a_turn_fails_it_whatever_its_exit_code() {
     ));
 }
 
+impl Harness {
+    /// The names of the slash commands listed for a worktree, once there are any.
+    async fn command_names(&self, worktree: &str) -> Vec<String> {
+        for _ in 0..500 {
+            let commands = self.agents.chat.commands("claude", worktree);
+            if !commands.is_empty() {
+                return commands.into_iter().map(|command| command.name).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no slash commands were listed for {worktree}");
+    }
+}
+
+#[tokio::test]
+async fn a_started_agent_lists_its_slash_commands_for_its_worktree() {
+    let h = Harness::new();
+    // Nothing is started to find out: before any chat there is no list.
+    assert!(h.agents.chat.commands("claude", &h.worktree()).is_empty());
+
+    // Asked as soon as the agent is up, before anything is said to it.
+    let session = h.start(None).await;
+    assert_eq!(
+        h.command_names(&h.worktree()).await,
+        vec!["compact", "usage"]
+    );
+    let commands = h.agents.chat.commands("claude", &h.worktree());
+    assert_eq!(commands[0].argument_hint.as_deref(), Some("<instructions>"));
+    assert_eq!(commands[1].aliases, vec!["cost"]);
+    // However the path is written.
+    let slashed = format!("{}/", h.worktree());
+    assert_eq!(h.agents.chat.commands(" claude ", &slashed).len(), 2);
+
+    // A worktree no chat has run in gets the provider's newest list; another
+    // provider gets none.
+    assert_eq!(h.agents.chat.commands("claude", "/somewhere/else").len(), 2);
+    assert!(h.agents.chat.commands("codex", &h.worktree()).is_empty());
+
+    // The list outlasts the chat, and the question changed nothing a client sees.
+    let transcript = h.agents.chat.transcript(&session.id).unwrap();
+    assert!(transcript.items.is_empty());
+    assert_eq!(transcript.session.status, ChatStatus::Idle);
+    h.agents.chat.remove(&session.id).await.unwrap();
+    assert_eq!(h.agents.chat.commands("claude", &h.worktree()).len(), 2);
+}
+
+#[tokio::test]
+async fn a_restored_chat_lists_its_slash_commands_again() {
+    let h = Harness::new();
+    let session = h.start(Some("hello")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    assert_eq!(
+        again.command_names(&h.worktree()).await,
+        vec!["compact", "usage"]
+    );
+}
+
 #[tokio::test]
 async fn a_chat_without_a_prompt_starts_idle() {
     let h = Harness::new();

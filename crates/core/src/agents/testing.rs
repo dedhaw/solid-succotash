@@ -243,6 +243,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
 ///
+/// Asked to `initialize`, it lists two slash commands, `compact` and `usage`.
+///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
 /// Its permission mode is the one after `--permission-mode` in its arguments,
 /// until a `set_permission_mode` request changes it; it answers such a
@@ -270,6 +272,10 @@ ok() { say '{"type":"result","subtype":"success","is_error":false,"result":"ok",
 while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*) ;;
+    *'"subtype":"initialize"'*)
+      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"account":{"email":"must never be kept"},"commands":[{"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},{"name":"usage","description":"Show usage","argumentHint":"","aliases":["cost"]}]}}}'
+      continue ;;
     *'"subtype":"set_permission_mode"'*)
       mode="${line##*\"mode\":\"}"; mode="${mode%%\"*}"
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"

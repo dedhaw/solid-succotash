@@ -565,6 +565,49 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
 }
 
 #[tokio::test]
+async fn slash_commands_are_listed_once_a_chat_has_started() {
+    let h = Harness::with_scripted_chat();
+    let worktree = h.worktree();
+    let path = format!(
+        "/api/agents/commands?provider=claude&worktree={}",
+        worktree.replace(' ', "%20")
+    );
+    let (status, commands) = h.send("GET", &path, None).await;
+    assert_eq!((status, commands), (StatusCode::OK, json!([])));
+
+    let (status, _) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": worktree })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut listed = json!([]);
+    for _ in 0..500 {
+        listed = h.send("GET", &path, None).await.1;
+        if listed != json!([]) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        listed,
+        json!([
+            { "name": "compact", "description": "Free up context",
+              "argument_hint": "<instructions>", "aliases": [] },
+            { "name": "usage", "description": "Show usage",
+              "argument_hint": null, "aliases": ["cost"] },
+        ])
+    );
+
+    let (status, error) = h.send("GET", "/api/agents/commands", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+}
+
+#[tokio::test]
 async fn a_chat_can_be_interrupted_stopped_and_removed() {
     let h = Harness::with_scripted_chat();
     let (_, session) = h

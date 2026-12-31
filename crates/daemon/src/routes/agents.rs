@@ -2,14 +2,18 @@
 //! `docs/features/agents.md`.
 
 use axum::{
-    extract::{rejection::JsonRejection, Path, State},
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        Path, Query, State,
+    },
     http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
 };
 use workspace_protocol::agents::{
-    AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
-    SendChatMessage, Session, SetChatMode, SpawnedWorktree, StartChat, StartSession,
+    AnswerPermission, ChatCommand, ChatCommandsQuery, ChatItem, ChatSession, ChatTranscript,
+    LoginStarted, Provider, SendChatMessage, Session, SetChatMode, SpawnedWorktree, StartChat,
+    StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -22,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .route("/sessions", get(sessions).post(start))
         .route("/sessions/{id}", delete(forget))
         .route("/spawned", get(spawned))
+        .route("/commands", get(commands))
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
         .route("/chats/{id}/messages", post(send_message))
@@ -60,6 +65,18 @@ async fn logout(
 
 async fn sessions(State(core): State<AppState>) -> Json<Vec<Session>> {
     Json(core.agents.sessions().await)
+}
+
+async fn commands(
+    State(core): State<AppState>,
+    request: Result<Query<ChatCommandsQuery>, QueryRejection>,
+) -> ApiResult<Json<Vec<ChatCommand>>> {
+    let Query(request) = request.map_err(|rejection| ApiFailure::invalid(rejection.body_text()))?;
+    Ok(Json(
+        core.agents
+            .chat
+            .commands(&request.provider, &request.worktree),
+    ))
 }
 
 async fn spawned(State(core): State<AppState>) -> Json<Vec<SpawnedWorktree>> {

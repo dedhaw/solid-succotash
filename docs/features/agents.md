@@ -210,6 +210,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message? }` | Answers a permission request | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
+| `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
 | `DELETE /chats/{id}` | | Stops it if needed and forgets it | `204` |
 
@@ -254,6 +255,47 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
+- `GET /commands` answers with the slash commands the provider's CLI last
+  listed: the list for that worktree if a chat of the provider has run there
+  since the daemon started, else the newest list the provider gave for any
+  worktree (its built-in and personal commands at least; that worktree's own
+  commands and skills may be missing), else `[]`. It starts nothing to find
+  out: starting the CLI runs the user's session-start hooks. Both parameters
+  are required (`400 invalid` without them); an unknown provider or path is
+  an empty list. See [Slash commands](#slash-commands).
+
+### Slash commands
+
+A slash command is a message: `POST /messages` (or the `prompt` of
+`POST /chats`) with the text `/name arguments`. The provider's CLI runs it;
+the daemon does nothing special with it. What a command prints is an
+`assistant` item, and the turn ends with a `result` as usual.
+
+`GET /commands` says which there are, for a menu. For Claude Code the daemon
+asks the CLI once each time it starts one (a chat started, or carried on
+after a restart): an `initialize` control request, answered before any
+message. Of the answer only `commands` is read; each entry's `name`,
+`description` (cut to one line of 400 characters), `argumentHint` and
+`aliases` are kept, the rest (it names the account) is dropped. The CLI's
+internal commands (`__name`) are left out. When the CLI says its commands
+changed (`system`/`commands_changed`), the new list replaces the old one.
+The lists are kept in memory, per provider and worktree.
+
+Checked with Claude Code 2.1.352:
+
+- Through a daemon: the list (70 commands two seconds after the chat
+  started, 90 a little later, after a `commands_changed`), and `/context`:
+  its table came as one `assistant` item, the turn ended `done`, and the cost
+  stayed as it was.
+- By running the CLI with the same flags: `/cost` (an alias of `/usage`),
+  `/model` (prints the current model and the choices), `/model sonnet` (the
+  CLI then named that model), `/effort` and `/mcp` (one line each),
+  `/compact` ("Not enough messages to compact." in an empty conversation),
+  `/clear` (the CLI goes on under a new conversation id) and a name that is
+  no command (the model answers that it is none). A permission request was
+  still asked, and the allowed command ran, after `initialize`. A command
+  that needs the terminal UI answers with one line saying so (`/help`:
+  "isn't available in this environment").
 
 ### After a restart
 
@@ -326,6 +368,8 @@ chat was last saved:
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms }
     SubagentSummary   { item_id, name, description, status }
+    ChatCommand       { name, description, argument_hint, aliases }
+      name, aliases: without the slash; argument_hint: e.g. "<model>", or null
 
     ChatTranscript { session: ChatSession, items: ChatItem[] }
 
@@ -429,6 +473,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
 | `answerPermission(id, requestId, "allow" \| "deny", message?)` | Answers a request |
+| `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. Returns a stop function |
 | `watchChats(onChange, onError?)` | Keeps the session list current, without transcripts. However many watch, the window makes one request and keeps one list. Returns a stop function |
 | `applyChatEvent(transcript, event)`, `applyChatListEvent(sessions, event)` | The pure reducers the watchers use |
@@ -458,9 +503,12 @@ What a Claude Code chat does and does not do:
   call those rules already allow runs without a request (seen with a plain
   `echo`). One they forbid should show as `denied` without a request; that
   was not exercised.
-- **No terminal UI features**: slash commands, the model picker and the
-  `AskUserQuestion` form are not available (that tool is switched off, so the
-  agent asks in plain text instead).
+- **Slash commands work**, typed as a message (see
+  [Slash commands](#slash-commands)). The ones that open a screen in the
+  terminal print text instead, or say they are not available here.
+- **No terminal UI features**: the model picker (use `/model <name>`) and
+  the `AskUserQuestion` form are not available (that tool is switched off,
+  so the agent asks in plain text instead).
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty.
 - **Usage**: `cost_usd` (dollars, cumulative) and `model` are all that is
@@ -496,7 +544,9 @@ default is `None`: that provider's chats end with the daemon; the id is what
 the codec reported as `Update::ProviderSession`). `ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
-`user_message`, `interrupt` and `answer` produce the lines to write back.
+`user_message`, `interrupt` and `answer` produce the lines to write back;
+`hello` gives lines to write once when the process starts (Claude Code's asks
+for the slash commands, reported as `Update::Commands`).
 Register the adapter under the provider's id in `chat::builtin_adapters()`;
 `Provider.chat` follows from that. The transcript, status, events and process
 handling are shared and need no change.
@@ -614,8 +664,26 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   /messages`. While a turn runs the send button is Stop (`/interrupt`) and
   Enter does nothing. A message sent after the agent's process has gone
   (`running: false`) starts a new chat with the same provider.
+- **Slash commands** (`commands.ts`, `SlashMenu.tsx`): while the message is
+  one word that starts with `/`, a list opens over the text bar with the
+  commands whose name or alias matches what is typed: the app's own first,
+  then the provider's from `GET /commands` for this worktree (asked each time
+  the list opens). Up and Down move the highlight, Tab writes the command's
+  name into the text bar for its arguments, Enter (or a click) runs it, or
+  completes it like Tab when its hint starts with a required `<argument>`,
+  and Escape closes the list until the text changes. A provider's command is
+  sent as the message `/name arguments` like any other (first message, later
+  message, or queued while the agent works), so a command the list does not
+  have still runs when typed in full. The app's own are never sent:
+  `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
+  harness and stops the agent of the chat it leaves (`POST /stop`), unless
+  that agent is in the middle of a turn, which it finishes; the chat itself
+  stays on the daemon. Before any chat of the provider has run since the
+  daemon started the list has only the app's commands. A provider without a
+  chat runs in its terminal, where its own slash menu works as it does in any
+  terminal.
 - **Transcript**: user bubbles, the agent's text as modest markdown
-  (paragraphs, headings, lists, code, bold, italic, `http(s)` links; built as
+  (paragraphs, headings, lists, tables, code, bold, italic, `http(s)` links; built as
   elements, never as HTML), one row per tool call worded from `kind` and
   `status` ("Read lib/auth.ts", "Running npm test", "Edited lib/auth.ts +9
   −4"), sub-agents by name with their calls indented, "Done 1m 12s" /
@@ -711,7 +779,8 @@ For chats there is `ScriptedClaude`: `sh` running a script
 real Claude codec. A word in the user message picks what it does (`hello`,
 `edit`, `permission`, `subagent`, `worktree`, `swarm`, `hang`, `garbage`,
 `fail`, `crash`, `quit`, and `which`, answered with "resumed <id>" or "fresh" depending on how it was
-started).
+started). Asked to `initialize`, it lists two slash commands, `compact` and
+`usage`.
 Build the service with
 
     agents::Service::with_chat_adapters(

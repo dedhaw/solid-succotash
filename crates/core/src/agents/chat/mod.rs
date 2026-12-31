@@ -29,8 +29,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
-    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatRemoved,
-    ChatSession, ChatStatus, ChatTranscript, PendingPermission, PermissionDecision,
+    AnswerPermission, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode,
+    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, PendingPermission, PermissionDecision,
     PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
@@ -137,6 +137,9 @@ pub enum Update {
         duration_ms: Option<u64>,
         cost_usd: Option<f64>,
     },
+    /// The slash commands the agent takes, all of them: the list replaces
+    /// the one before.
+    Commands(Vec<ChatCommand>),
     /// A line to write back to the agent.
     Send(String),
     /// The line could not be understood. It is counted and skipped.
@@ -169,6 +172,11 @@ pub trait ChatAdapter: Send + Sync {
 /// Translates between one running agent's lines and ours. Must not panic on
 /// any input.
 pub trait ChatCodec: Send {
+    /// Lines written to the agent as soon as it has started, before any
+    /// message: what the provider needs to be asked once per process.
+    fn hello(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// What one line of the agent's output means.
     fn decode(&mut self, line: &str) -> Vec<Update>;
     /// The line that sends a user message.
@@ -204,6 +212,48 @@ pub struct Service {
     /// In start order.
     sessions: Arc<StdMutex<Vec<Arc<Entry>>>>,
     store: Arc<Store>,
+    commands: Arc<CommandLists>,
+}
+
+/// The slash commands each provider's CLI last listed, per worktree (a
+/// worktree has commands and skills of its own). Kept in memory: a chat tells
+/// them again each time its agent starts.
+#[derive(Default)]
+struct CommandLists(StdMutex<Vec<CommandList>>);
+
+struct CommandList {
+    provider: String,
+    worktree: String,
+    commands: Vec<ChatCommand>,
+}
+
+impl CommandLists {
+    /// Keeps `commands` as the newest list, in place of the one this
+    /// provider gave for this worktree before.
+    fn set(&self, provider: &str, worktree: &str, commands: Vec<ChatCommand>) {
+        let worktree = worktree.trim_end_matches('/');
+        let mut lists = self.0.lock().unwrap();
+        lists.retain(|list| !(list.provider == provider && list.worktree == worktree));
+        lists.push(CommandList {
+            provider: provider.to_string(),
+            worktree: worktree.to_string(),
+            commands,
+        });
+    }
+
+    /// The list for this worktree; else the newest one the provider gave for
+    /// any worktree, which has at least its built-in and personal commands;
+    /// else nothing.
+    fn get(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
+        let worktree = worktree.trim_end_matches('/');
+        let lists = self.0.lock().unwrap();
+        let of_provider = || lists.iter().rev().filter(|list| list.provider == provider);
+        of_provider()
+            .find(|list| list.worktree == worktree)
+            .or_else(|| of_provider().next())
+            .map(|list| list.commands.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// What it takes to start a provider's CLI. Shared with the tasks that carry
@@ -312,6 +362,7 @@ struct State {
     keys: HashMap<String, u64>,
     codec: Box<dyn ChatCodec>,
     store: Arc<Store>,
+    commands: Arc<CommandLists>,
     /// The provider's own id for the conversation, once it has said it.
     provider_session: Option<String>,
     /// When the agent last started something that creates a worktree.
@@ -345,10 +396,11 @@ impl Service {
             runner,
             adapters,
         });
+        let commands = Arc::new(CommandLists::default());
         let mut entries = Vec::new();
         let mut resumes = Vec::new();
         for saved in store.load_all() {
-            let (entry, resume) = restore(saved, &ctx.events, &store, &launcher);
+            let (entry, resume) = restore(saved, &ctx.events, &store, &commands, &launcher);
             entries.push(entry);
             resumes.extend(resume);
         }
@@ -378,7 +430,17 @@ impl Service {
             launcher,
             sessions,
             store,
+            commands,
         }
+    }
+
+    /// The slash commands a chat of this provider takes in this worktree, as
+    /// its CLI last listed them: for this worktree if a chat has run there
+    /// since the daemon started, else for the worktree it listed them for
+    /// last. Empty until a chat of the provider has run, and for a provider
+    /// that lists none. Nothing is started to find out.
+    pub fn commands(&self, provider: &str, worktree: &str) -> Vec<ChatCommand> {
+        self.commands.get(provider.trim(), worktree)
     }
 
     pub(super) fn chats(&self) -> Chats {
@@ -512,6 +574,7 @@ impl Service {
                 keys: HashMap::new(),
                 codec: adapter.codec(Path::new(&worktree)),
                 store: self.store.clone(),
+                commands: self.commands.clone(),
                 provider_session: None,
                 worktree_call_at_ms: None,
                 quiet: false,
@@ -531,6 +594,7 @@ impl Service {
             let mut sessions = self.sessions.lock().unwrap();
             let mut state = entry.state.lock().unwrap();
             state.publish_session();
+            state.greet();
             if let Some(prompt) = &prompt {
                 state.say(prompt);
             }
@@ -948,9 +1012,21 @@ impl State {
         self.items[index].clone()
     }
 
+    /// Writes what the provider is asked once per process. Called when the
+    /// agent has started, before anything is said to it.
+    fn greet(&mut self) {
+        for line in self.codec.hello() {
+            self.write(line);
+        }
+    }
+
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
+            Update::Commands(commands) => {
+                self.commands
+                    .set(&self.session.provider, &self.session.worktree, commands);
+            }
             Update::Mode(mode) => self.session.mode = Some(mode),
             Update::ProviderSession(id) => {
                 // It ends up on a command line: only what an id looks like.
@@ -1301,6 +1377,7 @@ fn restore(
     saved: Saved,
     events: &EventBus,
     store: &Arc<Store>,
+    commands: &Arc<CommandLists>,
     launcher: &Launcher,
 ) -> (Arc<Entry>, Option<Resume>) {
     let alive = saved.session.running;
@@ -1332,6 +1409,7 @@ fn restore(
         keys: HashMap::new(),
         codec,
         store: store.clone(),
+        commands: commands.clone(),
         provider_session: saved.provider_session,
         worktree_call_at_ms: None,
         quiet: true,
@@ -1466,6 +1544,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             return;
         }
     };
+    entry.state.lock().unwrap().greet();
     if mid_turn {
         let mut state = entry.state.lock().unwrap();
         state.turn_active = false;
