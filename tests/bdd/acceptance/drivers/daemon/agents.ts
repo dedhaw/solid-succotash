@@ -208,6 +208,16 @@ export const verbs = {
     return { heard: messages.includes(body.message), messages };
   },
 
+  /** How often the chat agent of a repository was told to go on after a restart. */
+  async carriedOn(
+    ctx: VerbContext,
+    body: { repo: string },
+  ): Promise<{ times: number; messages: string[] }> {
+    const messages = await heardIn(ctx, body.repo);
+    const closed = "The app was closed during this turn";
+    return { times: messages.filter((one) => one.startsWith(closed)).length, messages };
+  },
+
   /** Whether the chat agent of a repository was sent these messages, in this order, and no other. */
   async heardAll(
     ctx: VerbContext,
@@ -330,6 +340,7 @@ export const verbs = {
 
 export const verbsMeta = {
   heard: { title: "Look for a message among those the agent was sent" },
+  carriedOn: { title: "Count how often the agent was told to go on" },
   heardAll: { title: "Read all the agent was sent" },
   heardComment: { title: "Read what the agent was sent" },
   heardRange: { title: "Read what the agent was sent about several lines" },

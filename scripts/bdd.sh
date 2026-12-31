@@ -11,7 +11,7 @@
 #
 #   1. builds `workspaced` and starts it with a fresh data dir and a token
 #      generated for this run (the daemon refuses a non-loopback address
-#      without one), and four spare daemons that scenarios may restart;
+#      without one), and five spare daemons that scenarios may restart;
 #   2. creates throwaway fixture git repositories (repo-01 .. repo-NN);
 #   3. builds the UI and serves it with Vite on the same address;
 #   4. compiles the corpus and runs `attest exec`;
@@ -20,7 +20,7 @@
 # Environment:
 #   BDD_UI_PORT      UI port (default 1520). Never 1420: that is `make dev-web`.
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
-#                    The four ports after it are the spare daemons'.
+#                    The five ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
 #   BDD_REPOS        how many fixture repositories to create (default 80).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
@@ -68,10 +68,10 @@ HOST="${BDD_HOST:-$(lan_address)}"
 
 port_free() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 port_free "$UI_PORT" || die "port $UI_PORT is in use; set BDD_UI_PORT to a free one."
-SPARES=(1 2 3 4)
+SPARES=(1 2 3 4 5)
 for n in 0 "${SPARES[@]}"; do
   port=$((DAEMON_PORT + n))
-  port_free "$port" || die "port $port is in use; set BDD_DAEMON_PORT to the first of five free ones."
+  port_free "$port" || die "port $port is in use; set BDD_DAEMON_PORT to the first of six free ones."
 done
 
 WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/workspace-bdd.XXXXXX")" && pwd -P)"

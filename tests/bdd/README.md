@@ -46,7 +46,7 @@ that without a token; the token lives in the temp dir and dies with the run.
 | Variable | Default | |
 |---|---|---|
 | `BDD_UI_PORT` | `1520` | UI port. Never 1420 (`make dev-web`). |
-| `BDD_DAEMON_PORT` | `7540` | Daemon port, and the first of five: the next four are the spare daemons that scenarios may restart. Never 7433 (`make daemon`). |
+| `BDD_DAEMON_PORT` | `7540` | Daemon port, and the first of six: the next five are the spare daemons that scenarios may restart. Never 7433 (`make daemon`). |
 | `BDD_HOST` | the default route's IPv4 | Address the microVMs dial. |
 | `BDD_UI_MODE` | `build` | `dev` serves the Vite dev server instead of a build. |
 | `BDD_KEEP` | | `1` keeps the temp dir (daemon log, repositories). |
