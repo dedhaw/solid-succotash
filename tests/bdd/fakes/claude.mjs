@@ -2,7 +2,8 @@
 // A stand-in for the `claude` CLI, for scenarios about an agent chat. It is
 // put on the PATH of the suite's daemons (scripts/bdd.sh), speaks the few
 // messages of the stream-json protocol a chat needs, asks no model, runs no
-// command but the one that only waits, and touches no account. The files it says it changes it does change.
+// command but the one that only waits, and touches no account. The files it
+// says it changes it does change.
 //
 // What it answers depends on the conversation, which it keeps by id under its
 // home, as the CLI does. So an answer shows whether a chat was resumed:
