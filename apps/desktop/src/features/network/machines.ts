@@ -4,7 +4,7 @@
  * Saved machines (name, URL, token) live in this device's localStorage. They
  * are never sent to a daemon other than the one they belong to.
  */
-import { DEFAULT_DAEMON_PORT } from "./types";
+import { normaliseDaemonAddress } from "./address";
 
 export interface SavedMachine {
   name: string;
@@ -51,25 +51,23 @@ export function forgetMachine(url: string): SavedMachine[] {
 }
 
 /**
- * Turns what a person types into a daemon base URL. A bare address gets
- * `http://` and the default port: `100.64.0.2` becomes
- * `http://100.64.0.2:7433`. Returns null if it cannot be a daemon address.
+ * Turns what a person types into a daemon base URL, or null if it cannot be
+ * one: `100.64.0.2` becomes `http://100.64.0.2:7433`. The rules are in
+ * `address.ts`, shared with the connect screen.
  */
 export function normaliseUrl(input: string): string | null {
-  const text = input.trim();
-  if (!text) return null;
-  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
-  // A bare IPv6 address needs brackets before it can be part of a URL.
-  const isBareIpv6 = !hasScheme && /^[0-9a-f:]+$/i.test(text) && text.split(":").length > 2;
-  const bare = isBareIpv6 ? `[${text}]` : text;
+  return normaliseDaemonAddress(input);
+}
+
+/**
+ * True if the user picked a daemon earlier (as opposed to the app falling back
+ * to the embedded or default one). Reads the key `lib/daemon.ts` writes.
+ */
+export function hasChosenDaemon(): boolean {
   try {
-    const url = new URL(hasScheme ? bare : `http://${bare}`);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    if (!url.hostname || url.username || url.password) return null;
-    if (!hasScheme && !url.port) url.port = String(DEFAULT_DAEMON_PORT);
-    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+    return localStorage.getItem("workspace.daemon") !== null;
   } catch {
-    return null;
+    return false;
   }
 }
 

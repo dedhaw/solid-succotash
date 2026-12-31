@@ -21,6 +21,12 @@ pub struct TerminalInfo {
     /// The process's exit code. `None` while running, and `None` when the
     /// process was killed rather than exiting by itself.
     pub exit_code: Option<i32>,
+    /// True for the user's own interactive shell (created without `program`),
+    /// false for a command something started. Lets a client tell "the user
+    /// left their shell" from "a command failed". Absent from daemons older
+    /// than this field, which reads as false.
+    #[serde(default)]
+    pub shell: bool,
 }
 
 /// Body of `POST /api/terminal`. Every field is optional: `{}` opens the
@@ -68,6 +74,10 @@ pub enum ClientMessage {
 pub enum ServerMessage {
     /// The process ended. `exit_code` is `None` when it was killed.
     Exit { exit_code: Option<i32> },
+    /// The client fell too far behind to be sent everything. The next binary
+    /// frame is the whole current scrollback: clear the screen, then carry on
+    /// from it.
+    Reset,
 }
 
 /// Payload of the `terminal` / `created` event.
@@ -112,6 +122,19 @@ mod tests {
             serde_json::to_value(ServerMessage::Exit { exit_code: None }).unwrap(),
             json!({ "type": "exit", "exit_code": null })
         );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::Reset).unwrap(),
+            json!({ "type": "reset" })
+        );
+    }
+
+    #[test]
+    fn terminal_info_from_an_older_daemon_is_not_a_shell() {
+        let info: TerminalInfo = serde_json::from_value(json!({
+            "id": "t1", "title": "zsh", "cwd": "/", "running": true, "exit_code": null
+        }))
+        .unwrap();
+        assert!(!info.shell);
     }
 
     #[test]

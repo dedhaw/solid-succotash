@@ -9,7 +9,7 @@ import {
   sendTest,
   updateSettings,
 } from "./api";
-import { getPermission, type Permission, requestPermission } from "./native";
+import { getPermission, isMacDevBuild, type Permission, requestPermission } from "./native";
 import type { History, Settings, SettingsPatch, TerminalRule } from "./types";
 
 const PERMISSION_TEXT: Record<Permission, string> = {
@@ -19,6 +19,13 @@ const PERMISSION_TEXT: Record<Permission, string> = {
     "Blocked on this device. Allow Workspace in your system's notification settings to see them.",
   unsupported: "This device cannot show system notifications. You will still see them in the app.",
 };
+
+/**
+ * Under `tauri dev` on macOS the plugin always reports "granted" and posts as
+ * the terminal that launched the app, so the panel cannot vouch for delivery.
+ */
+const DEV_BUILD_TEXT =
+  "In a development build, banners appear under Terminal's name and follow its notification settings.";
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
@@ -66,14 +73,23 @@ export function Panel() {
     const unwatch = onDaemonChange(() => {
       load();
     });
-    // Keep in step with other windows and devices on the same daemon.
+    // Keep in step with other windows and devices on the same daemon:
+    // `history` is a change made elsewhere (marked read, cleared).
     const unsubscribe = subscribe((event) => {
       if (event.kind === "settings") setSettings(event.payload as Settings);
-      else if (event.kind === "notification") loadHistory().catch(() => {});
+      else if (event.kind === "notification" || event.kind === "history") {
+        loadHistory().catch(() => {});
+      }
     }, "notify");
+    // Events sent while the stream was down are gone: start again from the
+    // daemon's state every time it (re)opens.
+    const unlisten = subscribe((event) => {
+      if (event.kind === "open") load();
+    }, "connection");
     return () => {
       unwatch();
       unsubscribe();
+      unlisten();
     };
   }, [load, loadHistory]);
 
@@ -156,7 +172,11 @@ export function Panel() {
       <section aria-labelledby="notify-system">
         <h2 id="notify-system">System notifications</h2>
         <p className="notify-muted" role="status">
-          {permission ? PERMISSION_TEXT[permission] : "Checking…"}
+          {permission === "granted" && isMacDevBuild()
+            ? DEV_BUILD_TEXT
+            : permission
+              ? PERMISSION_TEXT[permission]
+              : "Checking…"}
         </p>
         <div className="notify-actions">
           {permission === "default" ? (

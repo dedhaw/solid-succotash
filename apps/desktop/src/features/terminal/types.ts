@@ -13,6 +13,11 @@ export interface TerminalInfo {
   running: boolean;
   /** Null while running, and null when the process was killed. */
   exit_code: number | null;
+  /**
+   * True for the user's own shell (created without a program), false for a
+   * command something started. Missing from daemons older than the field.
+   */
+  shell?: boolean;
 }
 
 /** Body of `POST /api/terminal`. Everything is optional. */
@@ -34,11 +39,22 @@ export interface ResizeMessage {
   rows: number;
 }
 
-/** Text frame the daemon sends on the terminal WebSocket. */
+/** Text frame the daemon sends on the terminal WebSocket when the process ends. */
 export interface ExitMessage {
   type: "exit";
   exit_code: number | null;
 }
+
+/**
+ * Text frame the daemon sends when this client fell too far behind to be sent
+ * everything: the next binary frame is the whole scrollback, to be shown in
+ * place of what is on screen.
+ */
+export interface ResetMessage {
+  type: "reset";
+}
+
+export type ServerMessage = ExitMessage | ResetMessage;
 
 /** `detail` of the `workspace:focus-terminal` window event. */
 export interface FocusTerminalDetail {

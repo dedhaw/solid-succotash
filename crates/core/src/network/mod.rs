@@ -14,13 +14,14 @@ mod provider;
 mod tailscale;
 mod zerotier;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use tokio::sync::Mutex;
 use workspace_protocol::network::{
-    PeersResponse, ProbeRequest, ProbeResponse, ProviderStatus, SelfAddress, SelfInfo,
+    Peer, PeersResponse, ProbeRequest, ProbeResponse, ProviderStatus, SelfAddress, SelfInfo,
     DEFAULT_DAEMON_PORT,
 };
 
@@ -94,14 +95,14 @@ impl Service {
             .collect()
     }
 
-    /// Machines on this machine's mesh networks. With `probe`, each online
+    /// Other machines on this machine's mesh networks. With `probe`, each online
     /// peer with an address is also asked whether it runs Workspace on
     /// `port` (default 7433).
     pub async fn peers(&self, probe: bool, port: Option<u16>) -> Result<PeersResponse> {
         let port = checked_port(port)?;
         let scans = self.scan().await;
         let providers = scans.iter().map(|scan| scan.status.clone()).collect();
-        let mut peers: Vec<_> = scans.iter().flat_map(|scan| scan.peers.clone()).collect();
+        let mut peers = other_machines(&scans);
 
         if probe {
             let targets: Vec<(usize, String)> = peers
@@ -177,6 +178,32 @@ impl Service {
     }
 }
 
+/// The peers of every scan, without any that carries one of this machine's
+/// own mesh addresses. Providers list this machine separately, so this should
+/// drop nothing; it is here so that a tool that does report the machine among
+/// its own peers (or two meshes that bridge the same address) can never make
+/// the list offer "connect to yourself".
+fn other_machines(scans: &[Scan]) -> Vec<Peer> {
+    // Compared as addresses where they parse, so `::1` equals `0:0:0:0:0:0:0:1`.
+    let parse = |address: &String| address.parse::<IpAddr>().ok();
+    let own: Vec<IpAddr> = scans
+        .iter()
+        .flat_map(|scan| scan.status.self_addresses.iter().filter_map(parse))
+        .collect();
+    scans
+        .iter()
+        .flat_map(|scan| scan.peers.iter())
+        .filter(|peer| {
+            !peer
+                .addresses
+                .iter()
+                .filter_map(parse)
+                .any(|address| own.contains(&address))
+        })
+        .cloned()
+        .collect()
+}
+
 fn checked_port(port: Option<u16>) -> Result<u16> {
     match port {
         Some(0) => Err(Error::Invalid("port must be between 1 and 65535".into())),
@@ -224,12 +251,15 @@ mod tests {
         port
     }
 
-    /// Tailscale output where this machine and one peer are both 127.0.0.1,
-    /// so probing stays on the loopback interface.
-    fn loopback_tailnet() -> String {
+    /// An address for this machine that none of the loopback peers shares.
+    const ELSEWHERE: &str = "100.64.0.1";
+
+    /// Tailscale output whose peers are on 127.0.0.1 and ::1, so probing
+    /// stays on the loopback interface. `own` is this machine's address.
+    fn loopback_tailnet(own: &str) -> String {
         serde_json::json!({
             "BackendState": "Running",
-            "Self": { "HostName": "here", "TailscaleIPs": ["127.0.0.1"], "Online": true },
+            "Self": { "HostName": "here", "TailscaleIPs": [own], "Online": true },
             "Peer": {
                 "k1": { "HostName": "runs-it", "TailscaleIPs": ["127.0.0.1"], "Online": true, "OS": "linux" },
                 "k2": { "HostName": "does-not", "TailscaleIPs": ["::1"], "Online": true },
@@ -278,10 +308,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_peer_with_one_of_this_machines_addresses_is_dropped() {
+        // The fixture, with one peer given this machine's IPv6 address (in a
+        // longer spelling) next to an address of its own.
+        let mut status: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/tailscale_running.json")).unwrap();
+        let peers = status["Peer"].as_object_mut().unwrap();
+        let twin = peers
+            .values_mut()
+            .find(|node| node["HostName"] == "build-box")
+            .unwrap();
+        twin["TailscaleIPs"] = serde_json::json!(["100.64.10.2", "fd7a:115c:a1e0:0::a01"]);
+
+        let runner = FakeRunner::new()
+            .ok("tailscale status --json", &status.to_string())
+            .ok(
+                "netbird status --json",
+                include_str!("fixtures/netbird_running.json"),
+            );
+        let (service, _, _tmp) = service(runner);
+        let response = service.peers(false, None).await.unwrap();
+
+        let own: Vec<_> = response
+            .providers
+            .iter()
+            .flat_map(|provider| provider.self_addresses.clone())
+            .collect();
+        assert!(own.contains(&"fd7a:115c:a1e0::a01".to_owned()));
+        // NetBird has a "build-box" of its own, so look at Tailscale's peers.
+        let tailscale: Vec<_> = response
+            .peers
+            .iter()
+            .filter(|peer| peer.provider == ProviderKind::Tailscale)
+            .map(|peer| peer.name.as_str())
+            .collect();
+        assert_eq!(tailscale, ["pocket-phone", "old-laptop"]);
+        // Everyone else is still there: one peer fewer than the plain fixtures.
+        assert_eq!(response.peers.len(), 4);
+    }
+
+    #[tokio::test]
     async fn probing_marks_the_peers_that_run_workspace() {
         let port = fake_daemon().await;
         let (service, _, _tmp) =
-            service(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet()));
+            service(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet(ELSEWHERE)));
 
         let response = service.peers(true, Some(port)).await.unwrap();
         let by_name = |name: &str| {
@@ -308,8 +378,9 @@ mod tests {
     #[tokio::test]
     async fn self_info_says_whether_the_daemon_answers_on_each_address() {
         let port = fake_daemon().await;
-        let (service, _, _tmp) =
-            service(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet()));
+        let (service, _, _tmp) = service(
+            FakeRunner::new().ok("tailscale status --json", &loopback_tailnet("127.0.0.1")),
+        );
 
         let info = service.self_info(port).await;
         assert!(!info.hostname.is_empty());
@@ -336,7 +407,7 @@ mod tests {
     #[tokio::test]
     async fn scans_are_shared_for_a_moment() {
         let (service, runner, _tmp) =
-            service(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet()));
+            service(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet(ELSEWHERE)));
         service.providers().await;
         let after_first = runner.calls.lock().unwrap().len();
         service.providers().await;

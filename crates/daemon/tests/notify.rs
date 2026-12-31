@@ -291,3 +291,34 @@ async fn an_agent_finishing_reaches_the_history() {
     assert_eq!(history.notifications[0].title, "claude finished in feat");
     assert_eq!(history.notifications[0].source, "agents");
 }
+
+#[tokio::test]
+async fn marking_read_and_clearing_tell_other_clients() {
+    let d = daemon(None);
+    let (_, first): (_, Notification) = d.json(Method::POST, "/api/notify/test", None).await;
+    let (_, _second): (_, Notification) = d.json(Method::POST, "/api/notify/test", None).await;
+    let mut events = d.core.ctx.events.subscribe();
+    // What the routes published since the last look, as `(kind, payload)`.
+    let mut published = move || {
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            assert_eq!(event.topic, "notify");
+            seen.push((event.kind, event.payload));
+        }
+        seen
+    };
+    let history = |unread: u64| vec![("history".to_string(), json!({ "unread": unread }))];
+
+    let uri = format!("/api/notify/{}/read", first.id);
+    d.send(Method::POST, &uri, None).await;
+    assert_eq!(published(), history(1));
+    d.send(Method::POST, "/api/notify/read", None).await;
+    assert_eq!(published(), history(0));
+    d.send(Method::DELETE, "/api/notify", None).await;
+    assert_eq!(published(), history(0));
+
+    // Nothing left to change: nothing is published.
+    d.send(Method::POST, "/api/notify/read", None).await;
+    d.send(Method::DELETE, "/api/notify", None).await;
+    assert_eq!(published(), vec![]);
+}

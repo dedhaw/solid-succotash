@@ -19,6 +19,13 @@
   font-weight: 600;
 }
 
+.relay h4 {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-s);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .relay p {
   margin: 0;
   line-height: 1.5;

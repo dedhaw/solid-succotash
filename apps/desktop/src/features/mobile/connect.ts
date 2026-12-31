@@ -5,8 +5,15 @@
  * address it is given, so a typo never disconnects a working session.
  */
 
+import { isLoopbackUrl, normaliseDaemonAddress } from "../network/address";
+import { DEFAULT_DAEMON_PORT } from "../network/types";
+
+// Which daemon was chosen is the Machines feature's knowledge; this slot only
+// builds screens around it.
+export { hasChosenDaemon } from "../network/machines";
+
 /** The port `workspaced` listens on unless told otherwise. */
-export const DEFAULT_PORT = 7433;
+export const DEFAULT_PORT = DEFAULT_DAEMON_PORT;
 
 const TIMEOUT_MS = 6000;
 
@@ -22,37 +29,13 @@ export type CheckResult =
   { ok: true; url: string; version: string } | { ok: false; reason: CheckFailure; message: string };
 
 /**
- * Turns what a person types (`100.64.0.2`, `my-mac:7433`,
+ * Turns what a person types (`100.64.0.2`, `my-mac:7433`, `fd7a::1`,
  * `https://my-mac.tailnet.ts.net`) into a base URL, or null if it cannot be
- * one. A bare host gets `http://` and the default port.
+ * one. The rules are in `features/network/address.ts`, shared with the
+ * Machines panel.
  */
 export function normaliseAddress(input: string): string | null {
-  const text = input.trim();
-  if (!text || /\s/.test(text)) return null;
-  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
-  let url: URL;
-  try {
-    url = new URL(hasScheme ? text : `http://${text}`);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  // A token belongs in the token field, never in the address.
-  if (!url.hostname || url.username || url.password || url.search || url.hash) return null;
-  if (!hasScheme && !url.port) url.port = String(DEFAULT_PORT);
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-}
-
-/**
- * True if the user picked a daemon earlier (as opposed to the app falling back
- * to the embedded or default one). Reads the key `lib/daemon.ts` writes.
- */
-export function hasChosenDaemon(): boolean {
-  try {
-    return localStorage.getItem("workspace.daemon") !== null;
-  } catch {
-    return false;
-  }
+  return normaliseDaemonAddress(input);
 }
 
 async function get(url: string, token?: string): Promise<Response | null> {
@@ -92,7 +75,10 @@ export async function checkDaemon(address: string, token?: string): Promise<Chec
     return {
       ok: false,
       reason: "unreachable",
-      message: `Couldn't reach ${url}. Check that your VPN is on, the daemon is running on that machine, and the address and port are right.`,
+      // A VPN has no part in reaching this device's own loopback address.
+      message: isLoopbackUrl(url)
+        ? `Couldn't reach ${url}. Check that the daemon is running on this machine and the port is right.`
+        : `Couldn't reach ${url}. Check that your VPN is on, the daemon is running on that machine, and the address and port are right.`,
     };
   }
   let body: Partial<Health> | null = null;

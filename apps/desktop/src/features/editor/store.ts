@@ -1,8 +1,14 @@
 import { create } from "zustand";
 import { DaemonError } from "../../lib/daemon";
-import { readFile, writeFile } from "./api";
+import { listDir, readFile, writeFile } from "./api";
 
-export type Eol = "\n" | "\r\n";
+export type Eol = "\n" | "\r\n" | "\r";
+
+/**
+ * Why a tab can no longer be saved: its worktree (or folder) was removed, or
+ * the app now talks to another daemon and the path belongs to the old one.
+ */
+export type Gone = "worktree" | "daemon";
 
 export interface Notice {
   /** `conflict`: the file changed on disk, so the save was refused. */
@@ -23,8 +29,13 @@ export interface Tab {
   content: string;
   /** Text as last read from or written to disk, with `\n` line endings. */
   saved: string;
-  /** The file's own line ending, restored when saving. */
+  /** The file's line ending (the most common one), used for new lines. */
   eol: Eol;
+  /**
+   * Only for a file that mixes line endings: the ending after each line of
+   * `saved`, so a save leaves the lines that were not touched as they were.
+   */
+  eols: Eol[] | null;
   /** The file's modification time when `saved` was current. */
   modifiedMs: number | null;
   /** Bumped when `content` is replaced from disk, so the editor remounts. */
@@ -33,6 +44,8 @@ export interface Tab {
   notice: Notice | null;
   /** The user asked to close this tab while it has unsaved changes. */
   confirmClose: boolean;
+  /** Set when the file can no longer be saved; only tabs with edits are kept. */
+  gone: Gone | null;
 }
 
 interface EditorState {
@@ -51,6 +64,10 @@ interface EditorState {
   /** Picks up a change made on disk, but only if there are no local edits. */
   revalidate: (id: string) => Promise<void>;
   dismissNotice: (id: string) => void;
+  /** Asks the daemon whether each open tab's root still exists. */
+  checkRoots: () => Promise<void>;
+  /** The app switched daemon: no open tab can be saved any more. */
+  daemonChanged: () => void;
 }
 
 export function tabId(root: string, path: string): string {
@@ -65,13 +82,117 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function fromDisk(text: string): { content: string; eol: Eol } {
-  const eol: Eol = text.includes("\r\n") ? "\r\n" : "\n";
-  return { content: text.replace(/\r\n?/g, "\n"), eol };
+/** True if the daemon refused because the root folder itself is missing. */
+function rootIsGone(error: unknown, root: string): boolean {
+  return (
+    error instanceof DaemonError &&
+    error.code === "not_found" &&
+    error.message === `${root} does not exist`
+  );
 }
 
-function toDisk(content: string, eol: Eol): string {
-  return eol === "\n" ? content : content.replace(/\n/g, eol);
+/** The last segment of a root, which is how a worktree is named in the UI. */
+export function rootName(root: string): string {
+  return root.replace(/\/+$/, "").split("/").pop() || root;
+}
+
+export function sameRoot(a: string | null, b: string | null): boolean {
+  return a !== null && b !== null && a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+}
+
+interface DiskText {
+  content: string;
+  eol: Eol;
+  eols: Eol[] | null;
+}
+
+function fromDisk(text: string): DiskText {
+  const eols = (text.match(/\r\n|\r|\n/g) ?? []) as Eol[];
+  const count = (wanted: Eol) => eols.reduce((sum, eol) => sum + (eol === wanted ? 1 : 0), 0);
+  let eol: Eol = "\n";
+  for (const candidate of ["\r\n", "\r"] as const) {
+    if (count(candidate) > count(eol)) eol = candidate;
+  }
+  return {
+    content: text.replace(/\r\n?/g, "\n"),
+    eol,
+    eols: eols.every((item) => item === eol) ? null : eols,
+  };
+}
+
+/** Above this many cell comparisons the changed region is not diffed. */
+const DIFF_LIMIT = 4_000_000;
+
+/**
+ * For each line of `next`, the line of `previous` it is (or -1 for a new or
+ * changed line). Lines before and after the edited region match directly; the
+ * region itself is matched by longest common subsequence.
+ */
+function matchLines(previous: string[], next: string[]): Int32Array {
+  const match = new Int32Array(next.length).fill(-1);
+  let start = 0;
+  while (start < previous.length && start < next.length && previous[start] === next[start]) {
+    match[start] = start;
+    start += 1;
+  }
+  let oldEnd = previous.length;
+  let newEnd = next.length;
+  while (oldEnd > start && newEnd > start && previous[oldEnd - 1] === next[newEnd - 1]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+    match[newEnd] = oldEnd;
+  }
+  const rows = oldEnd - start;
+  const columns = newEnd - start;
+  if (rows === 0 || columns === 0 || rows * columns > DIFF_LIMIT) return match;
+
+  // lengths[i * width + j]: common lines of previous[start + i..] and next[start + j..].
+  const width = columns + 1;
+  const lengths = new Uint32Array((rows + 1) * width);
+  for (let i = rows - 1; i >= 0; i -= 1) {
+    for (let j = columns - 1; j >= 0; j -= 1) {
+      lengths[i * width + j] =
+        previous[start + i] === next[start + j]
+          ? (lengths[(i + 1) * width + j + 1] ?? 0) + 1
+          : Math.max(lengths[(i + 1) * width + j] ?? 0, lengths[i * width + j + 1] ?? 0);
+    }
+  }
+  let i = 0;
+  let j = 0;
+  while (i < rows && j < columns) {
+    if (previous[start + i] === next[start + j]) {
+      match[start + j] = start + i;
+      i += 1;
+      j += 1;
+    } else if ((lengths[(i + 1) * width + j] ?? 0) >= (lengths[i * width + j + 1] ?? 0)) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return match;
+}
+
+/**
+ * The text to write, and the line endings to remember for it. A file with one
+ * kind of ending gets that ending everywhere. A file that mixes them keeps the
+ * ending of every line that was not touched; new and changed lines get the
+ * file's usual one.
+ */
+function toDisk(content: string, tab: Pick<Tab, "saved" | "eol" | "eols">): DiskText {
+  if (!tab.eols) {
+    const text = tab.eol === "\n" ? content : content.replace(/\n/g, tab.eol);
+    return { content: text, eol: tab.eol, eols: null };
+  }
+  const lines = content.split("\n");
+  const match = matchLines(tab.saved.split("\n"), lines);
+  // The last piece is what follows the final line break; it has no ending.
+  const eols = lines.slice(0, -1).map((_, index) => tab.eols?.[match[index] ?? -1] ?? tab.eol);
+  return {
+    content: lines.map((line, index) => line + (eols[index] ?? "")).join(""),
+    eol: tab.eol,
+    eols,
+  };
 }
 
 export const useEditor = create<EditorState>((set, get) => {
@@ -81,6 +202,23 @@ export const useEditor = create<EditorState>((set, get) => {
       tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)),
     }));
 
+  /**
+   * The matching tabs can no longer be saved. Those without unsaved changes
+   * are closed; the others stay, marked, so the text can still be rescued.
+   */
+  const orphan = (matches: (tab: Tab) => boolean, gone: Gone) =>
+    set((state) => {
+      const kept = (tab: Tab) => !matches(tab) || isDirty(tab);
+      const tabs = state.tabs
+        .filter(kept)
+        .map((tab) => (matches(tab) && !tab.gone ? { ...tab, gone, notice: null } : tab));
+      if (tabs.some((tab) => tab.id === state.activeId)) return { tabs };
+      // The tab in front was closed: show the next one that is left.
+      const index = state.tabs.findIndex((tab) => tab.id === state.activeId);
+      const next = state.tabs.slice(index + 1).find(kept);
+      return { tabs, activeId: next?.id ?? tabs.at(-1)?.id ?? null };
+    });
+
   /** Reads the file and makes it the tab's content. */
   const load = async (id: string) => {
     const tab = find(id);
@@ -89,13 +227,14 @@ export const useEditor = create<EditorState>((set, get) => {
       const file = await readFile(tab.root, tab.path);
       const current = find(id);
       if (!current) return;
-      const { content, eol } = fromDisk(file.content);
+      const { content, eol, eols } = fromDisk(file.content);
       patch(id, {
         status: "ready",
         error: null,
         content,
         saved: content,
         eol,
+        eols,
         modifiedMs: file.modified_ms,
         revision: current.revision + 1,
         notice: null,
@@ -104,7 +243,9 @@ export const useEditor = create<EditorState>((set, get) => {
     } catch (error) {
       const current = find(id);
       if (!current) return;
-      if (current.status === "ready") {
+      if (current.status === "ready" && rootIsGone(error, current.root)) {
+        orphan((tab) => tab.root === current.root, "worktree");
+      } else if (current.status === "ready") {
         // Keep what the user has; a failed reload must not lose their text.
         patch(id, { notice: { kind: "error", message: message(error) } });
       } else {
@@ -133,11 +274,13 @@ export const useEditor = create<EditorState>((set, get) => {
         content: "",
         saved: "",
         eol: "\n",
+        eols: null,
         modifiedMs: null,
         revision: 0,
         saving: false,
         notice: null,
         confirmClose: false,
+        gone: null,
       };
       set((state) => ({ tabs: [...state.tabs, tab], activeId: id }));
       await load(id);
@@ -170,16 +313,30 @@ export const useEditor = create<EditorState>((set, get) => {
 
     save: async (id, overwrite = false) => {
       const tab = find(id);
-      if (tab?.status !== "ready" || tab.saving) return false;
+      if (tab?.status !== "ready" || tab.saving || tab.gone) return false;
       const content = tab.content;
+      const disk = toDisk(content, tab);
       const expected = overwrite ? undefined : (tab.modifiedMs ?? undefined);
       patch(id, { saving: true, notice: null });
       try {
-        const stat = await writeFile(tab.root, tab.path, toDisk(content, tab.eol), expected);
+        const stat = await writeFile(tab.root, tab.path, disk.content, expected);
         // `content`, not the latest text: typing may have continued meanwhile.
-        patch(id, { saving: false, saved: content, modifiedMs: stat.modified_ms });
+        patch(id, {
+          saving: false,
+          saved: content,
+          eols: disk.eols,
+          modifiedMs: stat.modified_ms,
+        });
+        // The daemon changed while this was on its way and nothing is unsaved.
+        const current = find(id);
+        if (current?.gone && !isDirty(current)) get().close(id, true);
         return true;
       } catch (error) {
+        if (rootIsGone(error, tab.root)) {
+          patch(id, { saving: false });
+          orphan((item) => item.root === tab.root, "worktree");
+          return false;
+        }
         const conflict = error instanceof DaemonError && error.code === "conflict";
         patch(id, {
           saving: false,
@@ -191,33 +348,54 @@ export const useEditor = create<EditorState>((set, get) => {
 
     reload: async (id) => {
       const tab = find(id);
-      if (!tab) return;
+      if (!tab || tab.gone) return;
       if (tab.status !== "ready") patch(id, { status: "loading", error: null });
       await load(id);
     },
 
     revalidate: async (id) => {
       const tab = find(id);
-      if (tab?.status !== "ready" || tab.saving || isDirty(tab)) return;
+      if (tab?.status !== "ready" || tab.saving || tab.gone || isDirty(tab)) return;
       try {
         const file = await readFile(tab.root, tab.path);
         const current = find(id);
         if (!current || current.saving || isDirty(current)) return;
         if (file.modified_ms === current.modifiedMs) return;
-        const { content, eol } = fromDisk(file.content);
+        const { content, eol, eols } = fromDisk(file.content);
         patch(id, {
           content,
           saved: content,
           eol,
+          eols,
           modifiedMs: file.modified_ms,
           revision: current.revision + 1,
         });
-      } catch {
+      } catch (error) {
         // A background check: the file may be gone or the daemon unreachable.
-        // Saving will report it if it still matters.
+        // Saving will report it if it still matters. A missing worktree does.
+        if (rootIsGone(error, tab.root)) orphan((item) => item.root === tab.root, "worktree");
       }
     },
 
     dismissNotice: (id) => patch(id, { notice: null }),
+
+    checkRoots: async () => {
+      const roots = new Set(
+        get()
+          .tabs.filter((tab) => !tab.gone)
+          .map((tab) => tab.root),
+      );
+      await Promise.all(
+        [...roots].map(async (root) => {
+          try {
+            await listDir(root, "");
+          } catch (error) {
+            if (rootIsGone(error, root)) orphan((tab) => tab.root === root, "worktree");
+          }
+        }),
+      );
+    },
+
+    daemonChanged: () => orphan(() => true, "daemon"),
   };
 });

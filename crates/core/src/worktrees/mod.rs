@@ -180,9 +180,26 @@ impl Service {
             Some(choice) => choice,
             None => !branch_exists(root, branch).await?,
         };
+        // A name that was not asked to be new, and that exactly one remote
+        // has, means that remote's branch: check it out and track it rather
+        // than start an unrelated branch of the same name from HEAD.
+        let upstream = if request.new_branch.is_none() && new_branch && base.is_none() {
+            remote_branch(root, branch).await?
+        } else {
+            None
+        };
 
         let mut args: Vec<&std::ffi::OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
-        if new_branch {
+        if let Some(upstream) = &upstream {
+            let track: [&std::ffi::OsStr; 5] = [
+                "--track".as_ref(),
+                "-b".as_ref(),
+                branch.as_ref(),
+                path.as_os_str(),
+                upstream.as_ref(),
+            ];
+            args.extend(track);
+        } else if new_branch {
             args.extend(["-b".as_ref(), branch.as_ref(), path.as_os_str()]);
             args.extend(base.map(std::ffi::OsStr::new));
         } else {
@@ -303,15 +320,35 @@ fn display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// An absolute path from what the user typed. A leading `~` is the home
+/// directory of the user the daemon runs as, as it would be in a shell.
 fn absolute(path: &str, what: &str) -> Result<PathBuf> {
+    expand(path, what, dirs::home_dir().as_deref())
+}
+
+fn expand(path: &str, what: &str, home: Option<&Path>) -> Result<PathBuf> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err(Error::Invalid(format!("{what} is empty")));
     }
+    if let Some(rest) = trimmed.strip_prefix('~') {
+        // `~name` is another user's home, which is not looked up.
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            return Err(Error::Invalid(format!(
+                "{what} can start with ~/ for your own home directory, but not with another user's (~name), got {trimmed}"
+            )));
+        }
+        let home = home.filter(|home| home.is_absolute()).ok_or_else(|| {
+            Error::Invalid(format!(
+                "{what} starts with ~ but the daemon's home directory is unknown; use an absolute path"
+            ))
+        })?;
+        return Ok(home.join(rest.trim_start_matches('/')));
+    }
     let path = PathBuf::from(trimmed);
     if !path.is_absolute() {
         return Err(Error::Invalid(format!(
-            "{what} must be an absolute path, got {trimmed}"
+            "{what} must be an absolute path (or start with ~/), got {trimmed}"
         )));
     }
     Ok(path)
@@ -346,6 +383,28 @@ async fn branch_exists(root: &Path, branch: &str) -> Result<bool> {
             .await?
             .success,
     )
+}
+
+/// The remote-tracking ref for `branch` (`refs/remotes/<remote>/<branch>`)
+/// when exactly one remote has a branch of that name. With none there is
+/// nothing to check out, and with several there is no telling which is meant.
+async fn remote_branch(root: &Path, branch: &str) -> Result<Option<String>> {
+    let remotes = git::run(root, ["remote"]).await?;
+    let mut found = Vec::new();
+    for remote in remotes
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let reference = format!("refs/remotes/{remote}/{branch}");
+        if git::output(root, ["show-ref", "--verify", "--quiet", &reference])
+            .await?
+            .success
+        {
+            found.push(reference);
+        }
+    }
+    Ok(if found.len() == 1 { found.pop() } else { None })
 }
 
 /// `<parent of the repository>/<repository name>-<branch>`, with anything
