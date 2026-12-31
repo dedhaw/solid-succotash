@@ -8,6 +8,7 @@ import type { Tab } from "../../app/workspace/model";
 import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import { SPAWN_SETTLE_MS, useWorkspaceSync } from "../../app/workspace/sync";
 import type { DaemonEvent } from "../../lib/events";
+import { AUTH_PATH, GROUPED, SWARM_PATH } from "../../test/groups";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, STAY_MS, staysIn, useAgentData } from "./agentData";
@@ -4405,5 +4406,24 @@ describe("retry", () => {
     emit("session", chat({ status: "done", seq: 11 }));
     expect(screen.getByText("Done")).toBeInTheDocument();
     expect(retry()).toBeNull();
+  });
+});
+
+describe("an agent tab in a workspace of several worktrees", () => {
+  it("starts its chat in the tab's own worktree, not the workspace's current one", async () => {
+    const user = userEvent.setup();
+    workspace().syncDaemon([GROUPED], []);
+    workspace().openRepo("r1");
+    act(() => workspace().selectWorkspace("ws_a"));
+    // "New agent in worktree…" gave the tab the swarm worktree; auth-rework stays current.
+    act(() => workspace().updateTab(onlyTab().id, { wt: SWARM_PATH }));
+    await show();
+
+    await user.type(box(), "Split the swarm{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "claude", worktree: SWARM_PATH, prompt: "Split the swarm" },
+    });
+    expect(workspace().workspaces.find((each) => each.id === "ws_a")?.path).toBe(AUTH_PATH);
   });
 });

@@ -8,6 +8,7 @@ import { Bell as BellIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useDismiss } from "../../app/shell/useDismiss";
+import { useShell } from "../../app/store";
 import { useWorkspace } from "../../app/workspace/store";
 import { AttentionList } from "../attention/AttentionList";
 import { attentionItems, useAttention } from "../attention/store";
@@ -102,7 +103,11 @@ export function Bell() {
         <AttentionList
           items={items}
           open={open}
-          onGo={() => setOpen(false)}
+          onGo={() => {
+            setOpen(false);
+            // The agent gone to is behind Settings.
+            useShell.getState().closeSettings();
+          }}
           onAnswered={() => popover.current?.focus()}
         />
       </div>

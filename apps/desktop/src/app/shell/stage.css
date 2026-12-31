@@ -332,6 +332,23 @@
   text-overflow: ellipsis;
 }
 
+/* The worktree a tab works in, while its workspace holds several. */
+.st-tab-wt {
+  flex: none;
+  max-width: 12ch;
+  padding: 1px 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The field a tab's name is typed in (double-click, F2). */
 .st-tab-name {
   flex: 1 1 auto;
