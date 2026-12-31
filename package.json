@@ -5,14 +5,14 @@
   "scripts": {
     "dev": "npm run dev -w @workspace/desktop",
     "tauri": "npm run tauri -w @workspace/desktop --",
-    "build": "npm run build -w @workspace/desktop",
+    "build": "npm run build --workspaces",
     "test": "npm run test -w @workspace/desktop",
     "test:slow": "npm run test:slow -w @workspace/desktop",
     "test:all": "npm run test:all -w @workspace/desktop",
     "test:coverage": "npm run test:coverage -w @workspace/desktop",
-    "typecheck": "npm run typecheck -w @workspace/desktop",
-    "lint": "npm run lint -w @workspace/desktop",
-    "fmt": "npm run fmt -w @workspace/desktop"
+    "typecheck": "npm run typecheck --workspaces",
+    "lint": "npm run lint --workspaces",
+    "fmt": "npm run fmt --workspaces"
   },
   "overrides": {
     "react": "^19.3.1",

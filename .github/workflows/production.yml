@@ -65,7 +65,7 @@ jobs:
         run: npm run build
 
   desktop:
-    name: Desktop shell (macOS)
+    name: App shells (macOS)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +80,9 @@ jobs:
       - run: npm ci
       - name: Build UI
         run: npm run build
-      - name: Lint and test the Tauri crate
+      - name: Lint and test the Tauri crates
         run: |
           cargo clippy -p workspace-desktop --all-targets -- -D warnings
           cargo test -p workspace-desktop
+          cargo clippy -p workspace-mobile --all-targets -- -D warnings
+          cargo test -p workspace-mobile

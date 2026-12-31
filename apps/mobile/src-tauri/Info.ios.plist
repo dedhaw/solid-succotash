@@ -11,12 +11,14 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Workspace scans the pairing code that your computer shows.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Workspace records your voice only while you dictate, to turn speech into text with the model you chose.</string>
 	<!-- workspace://pair links, from a QR code on the computer (src/features/links.rs). -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>app.workspace.desktop.pair</string>
+			<string>app.workspace.mobile.pair</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>workspace</string>

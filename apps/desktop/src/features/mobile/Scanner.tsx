@@ -6,7 +6,7 @@ import { openPairLink } from "./PairScreen";
 /** On a phone or tablet in the app. A Mac's web view has no touch points. */
 const canScan = (): boolean => isTauri() && navigator.maxTouchPoints > 0;
 
-/** Mirrors `Failure` in `src-tauri/src/features/scan.rs`. */
+/** Mirrors `Failure` in `apps/mobile/src-tauri/src/features/scan.rs`. */
 const MESSAGES: Record<string, string | null> = {
   denied:
     "Workspace may not use the camera. Allow it in the phone's Settings, or enter the address and token.",

@@ -146,8 +146,8 @@ make_plan() {
       crates/*)
         RUST=all ;;
 
-      # The Mac app shell (compiled and tested on macOS only).
-      apps/desktop/src-tauri/*)
+      # The app shells (compiled and tested on macOS only).
+      apps/desktop/src-tauri/* | apps/mobile/src-tauri/*)
         DESKTOP=true ;;
 
       # UI: source files let Vitest pick related tests; anything that can
@@ -156,7 +156,8 @@ make_plan() {
         WEB=all ;;
       apps/desktop/src/*)
         web_at_least_related ;;
-      apps/desktop/* | package.json | package-lock.json)
+      # The iPhone app has no tests of its own; the UI job lints and builds it.
+      apps/desktop/* | apps/mobile/* | package.json | package-lock.json)
         WEB=all ;;
 
       # Docs, Makefile, justfile, editor and agent config: no tests.

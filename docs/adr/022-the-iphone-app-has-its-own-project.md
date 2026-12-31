@@ -1,0 +1,83 @@
+# ADR-022: The iPhone app has its own project
+
+**Status:** Proposed
+**Date:** 2026-12-31
+**Decision makers:** dedhaw, who asked for the folders. The bundle id waits for them
+**Related:** [ADR-003](003-one-feature-one-slot-per-layer.md), [ADR-005](005-the-phone-runs-no-daemon.md), [ADR-008](008-native-access-through-narrow-commands.md), [ADR-013](013-the-phone-keeps-tokens-in-the-keychain.md)
+
+## Context
+
+One Tauri project, `apps/desktop`, built both the Mac app and the iPhone app.
+They had one bundle id, and each carried code of the other behind `cfg`: the
+Keychain, the camera and pairing links in the Mac app, windows and web views in
+the iPhone app. You could not tell from the folders that there is an iPhone app.
+
+## Decision
+
+Each app is an npm workspace and a Tauri project of its own, and the UI they
+share is a package:
+
+| Folder | What |
+|---|---|
+| `apps/mobile` | The iPhone app: entry point, `Info.ios.plist`, the Keychain, the camera, pairing links |
+| `apps/desktop` | The Mac app, with the embedded daemon |
+| `packages/ui` | The UI both show |
+
+It is done in steps that each leave both apps working. Until `packages/ui`
+exists, the shared UI stays in `apps/desktop/src` and `apps/mobile` imports it
+from there.
+
+The iPhone app's bundle id is `app.workspace.mobile`. The Mac app keeps
+`app.workspace.desktop`: its data folder is named after it.
+
+The shared UI asks both shells the same questions. A shell answers for what it
+does not have: the iPhone app says that it has no daemon, web views or windows
+(`features/not_here.rs`), the Mac app that it has no store for tokens
+(`features/secrets.rs`).
+
+## Consequences
+
+### Positive
+- Each project holds only what its app needs. The iPhone app's manifest does not
+  name the daemon, so no target condition has to keep it out.
+- The two apps can get their own version, icon, signing and permissions.
+
+### Negative
+- To iOS it is a new app. One installed before this stays beside it, with its
+  saved machines and tokens, until it is deleted. The new one has to be paired
+  again. While both are installed, iOS chooses which of them opens a
+  `workspace://pair` link.
+- The two entry points and Vite configurations are nearly the same, and a new
+  native command the shared UI calls needs an answer in both shells.
+- Until `packages/ui` exists, one app imports from the other's folder.
+
+### Rules
+- `apps/mobile` MUST NOT depend on `workspace-core` or `workspace-daemon`.
+- `apps/desktop` MUST NOT import from `apps/mobile`.
+- A command the shared UI calls in either app MUST have an answer in both, or
+  the UI MUST handle that it is missing.
+- The bundle ids MUST NOT change: what an app has stored belongs to its id.
+
+## Enforced by
+
+- `apps/mobile/src-tauri/src/lib.rs`: `the_phone_app_has_no_daemon`.
+- `apps/mobile/src-tauri/src/features/not_here.rs`:
+  `the_browser_panel_knows_the_answer`, `no_window_is_open_and_none_can_be`.
+- `apps/desktop/src-tauri/src/features/secrets.rs`:
+  `this_app_says_it_has_no_store`.
+- CI typechecks, lints and builds the UI of both on a pull request, and checks
+  both Tauri crates on macOS after a merge. It builds no iOS app: run
+  `make ios-sim`.
+- Review only for the rest.
+
+## Alternatives considered
+
+- **Keep one project:** Tauri supports it, and it is less configuration. Turned
+  down for the reasons under Context.
+- **Keep the old bundle id for the iPhone app:** no app has been released, so
+  nobody has to pair again but those who built it themselves, and changing it
+  after a release would cost every user their data.
+
+## References
+
+- [Mobile](../features/mobile.md), [Architecture](../architecture.md)

@@ -1,8 +1,8 @@
 //! Keeps daemon tokens in the system's store for secrets instead of the web
 //! page's storage. See `docs/adr/013-the-phone-keeps-tokens-in-the-keychain.md`.
 //!
-//! iOS only, in the Keychain. Everywhere else `load` answers `null`, and the
-//! UI keeps tokens as it did (`apps/desktop/src/lib/secrets.ts`).
+//! iOS only, in the Keychain. Anywhere else, as in the Mac app, `load` answers
+//! `null`, and the UI keeps tokens as it did (`apps/desktop/src/lib/secrets.ts`).
 //!
 //! Actions (`invoke("secrets_cmd", { action, args })`):
 //!
@@ -78,7 +78,7 @@ mod store {
 
     use super::Tokens;
 
-    const SERVICE: &str = "app.workspace.desktop";
+    const SERVICE: &str = "app.workspace.mobile";
     const ACCOUNT: &str = "daemon-tokens";
     /// `errSecItemNotFound`.
     const NOT_FOUND: i32 = -25300;
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     #[cfg(not(target_os = "ios"))]
-    fn a_desktop_says_it_has_no_store() {
+    fn anything_but_an_iphone_says_it_has_no_store() {
         let call = |action: &str, args| {
             tauri::async_runtime::block_on(secrets_cmd(action.to_string(), args))
         };

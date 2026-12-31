@@ -78,3 +78,10 @@ which no build exists yet.
 
 - [Machines](../features/network.md), "Where tokens are kept", and
   [Mobile](../features/mobile.md)
+
+## Amendment (2026-12-31)
+
+The Keychain side of `secrets_cmd`, with its test, is now in
+`apps/mobile/src-tauri/src/features/secrets.rs`
+([ADR-022](022-the-iphone-app-has-its-own-project.md)). The Mac app's answers
+`null`, as before.

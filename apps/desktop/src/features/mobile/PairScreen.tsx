@@ -9,7 +9,7 @@ import { checkDaemon, claimPairing, hasChosenDaemon } from "./connect";
 let show: ((link: string) => void) | null = null;
 export const openPairLink = (link: string) => show?.(link);
 
-/** The link that opened the app, if one did (`src-tauri/src/features/links.rs`). */
+/** The link that opened the app, if one did (`apps/mobile/src-tauri/src/features/links.rs`). */
 async function takeLink(): Promise<string | null> {
   const { invoke } = await import("@tauri-apps/api/core");
   const link = await invoke("links_cmd", { action: "take_pair" });

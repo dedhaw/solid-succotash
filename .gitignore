@@ -9,7 +9,7 @@ coverage/
 *.tsbuildinfo
 
 # Tauri generated mobile projects
-apps/desktop/src-tauri/gen/
+apps/*/src-tauri/gen/
 
 # OS / editors
 .DS_Store

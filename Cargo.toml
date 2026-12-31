@@ -6,9 +6,11 @@ members = [
   "crates/daemon",
   "crates/relay",
   "apps/desktop/src-tauri",
+  "apps/mobile/src-tauri",
 ]
-# `cargo test` / `cargo build` at the root skip the Tauri shell (slow, needs a
-# built frontend). Use `-p workspace-desktop` or `make build` for the app.
+# `cargo test` / `cargo build` at the root skip the Tauri shells (slow, need a
+# built frontend). Use `-p workspace-desktop` or `make build` for the Mac app, and
+# `-p workspace-mobile` or `make ios-sim` for the iPhone app.
 default-members = ["crates/protocol", "crates/core", "crates/daemon", "crates/relay"]
 
 [workspace.package]
