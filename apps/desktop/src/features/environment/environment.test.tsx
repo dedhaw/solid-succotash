@@ -428,25 +428,6 @@ describe("Changes", () => {
     expect(document.querySelector(".env-total")).toHaveTextContent("1+ file changed");
   });
 
-  it("keeps what it shows when the daemon cannot say, or says something else", async () => {
-    render(<EnvTray shown />);
-    const changes = page("changes");
-    await changes.findByText("2 files changed");
-    const asked = () => calls.filter((call) => call.path === "/api/changes").length;
-    for (const reply of [
-      () => {
-        throw new Error("gone");
-      },
-      () => ({ hello: "from a proxy" }),
-    ]) {
-      const before = asked();
-      routes["GET /api/changes"] = reply;
-      emit("terminal", "exited", { id: "t1" });
-      await waitFor(() => expect(asked()).toBe(before + 1));
-      expect(changes.getByText("2 files changed")).toBeInTheDocument();
-    }
-  });
-
   describe("asking on its own", () => {
     const asked = () => calls.filter((call) => call.path === "/api/changes").length;
     const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -477,6 +458,26 @@ describe("Changes", () => {
       view.unmount();
       await wait(QUIET_POLL_MS * 2);
       expect(asked()).toBe(4);
+    });
+
+    it("keeps what it shows when the daemon cannot say, or says something else", async () => {
+      render(<EnvTray shown />);
+      await wait(0);
+      const changes = page("changes");
+      expect(changes.getByText("2 files changed")).toBeInTheDocument();
+      for (const reply of [
+        () => {
+          throw new Error("gone");
+        },
+        () => ({ hello: "from a proxy" }),
+      ]) {
+        const before = asked();
+        routes["GET /api/changes"] = reply;
+        emit("terminal", "exited", { id: "t1" });
+        await wait(1000);
+        expect(asked()).toBe(before + 1);
+        expect(changes.getByText("2 files changed")).toBeInTheDocument();
+      }
     });
 
     it("does not ask while the window is hidden, and does at once when it is back", async () => {
