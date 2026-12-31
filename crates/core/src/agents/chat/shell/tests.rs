@@ -447,6 +447,29 @@ async fn a_daemon_that_ends_during_the_start_does_not_run_the_command() {
     assert!(!h.root().join("ran").exists());
 }
 
+/// The system may have started it already when the daemon is told to stop. A
+/// daemon that was gone by then could not end it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_waits_for_a_command_that_is_just_being_started() {
+    let (h, started, release) = hanging();
+    let h = Arc::new(h);
+    let id = h.start(None).await.id;
+    h.agents.chat.run_shell(&id, "echo one >>ran").unwrap();
+    started.recv_timeout(LONG).unwrap();
+    h.agents.chat.shutdown();
+    let gone = tokio::spawn({
+        let h = h.clone();
+        async move { h.agents.chat.gone().await }
+    });
+    moment().await;
+    assert!(!gone.is_finished(), "it may yet run");
+    release.send(()).unwrap();
+    gone.await.unwrap();
+    let entry = h.agents.chat.entry(&id).unwrap();
+    assert!(!entry.state.lock().unwrap().command_runs());
+    assert!(!h.root().join("ran").exists());
+}
+
 /// Whatever comes first, a command that says it was stopped before it started
 /// did not go on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
