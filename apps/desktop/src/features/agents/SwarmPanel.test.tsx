@@ -84,6 +84,20 @@ describe("SwarmPanel", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("looks done only when all of it is", () => {
+    const dot = () => head().querySelector(".sw-dot");
+    const { rerender } = render(panel([agent("a", { status: "done", background: true })]));
+    expect(dot()).toHaveAttribute("data-state", "done");
+    rerender(panel([agent("a", { status: "done" }), agent("b", { status: "stopped" })]));
+    expect(dot()).toHaveAttribute("data-state", "stopped");
+    // Its script broke, though none of its agents failed.
+    const agents = [{ index: 1, status: "done" as const }];
+    rerender(panel([flow({ status: "failed", agents })]));
+    expect(dot()).toHaveAttribute("data-state", "failed");
+    rerender(panel([flow({ status: "failed", agents: [] })]));
+    expect(screen.getByRole("button", { name: /^Workflow over/ })).toBeInTheDocument();
+  });
+
   it("shows one on a click, and the chat again on the next", () => {
     render(panel([agent("a"), flow()]));
     fireEvent.click(screen.getByRole("button", { name: "Show workflow audit, running" }));

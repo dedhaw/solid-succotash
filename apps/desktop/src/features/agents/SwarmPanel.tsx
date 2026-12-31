@@ -52,8 +52,9 @@ export function SwarmPanel({ chatId, items }: SwarmPanelProps) {
   const isDone = (entry: SwarmEntry) => entry.item.status === "done" && entry.item.id !== shown;
   const done = active && entries.length > MANY && !all ? entries.filter(isDone) : [];
   const lines = done.length > 1 ? entries.filter((entry) => !isDone(entry)) : entries;
-  // Only workflows that have started no agent yet: there is nothing to count.
-  const title = counts.total > 0 ? agentsText(counts.total) : "Workflow starting";
+  // Only workflows that have started no agent: there is nothing to count.
+  const none = active ? "Workflow starting" : "Workflow over";
+  const title = counts.total > 0 ? agentsText(counts.total) : none;
   return (
     <section className="sw" data-active={active || undefined} aria-label="Agents at work">
       <button
@@ -63,7 +64,7 @@ export function SwarmPanel({ chatId, items }: SwarmPanelProps) {
         aria-controls={list}
         onClick={() => setChosen({ active, open: !open })}
       >
-        <span className="sw-dot" data-state={headState(counts.failed, active)} aria-hidden="true" />
+        <span className="sw-dot" data-state={headState(entries, active)} aria-hidden="true" />
         <span className="sw-title">{title}</span>
         <span className="sw-counts" role="status">
           {countsText(counts)}
@@ -95,8 +96,13 @@ export function SwarmPanel({ chatId, items }: SwarmPanelProps) {
   );
 }
 
-const headState = (failed: number, active: boolean) =>
-  active ? "running" : failed > 0 ? "failed" : "done";
+/** Green only when every one of them did its work, a workflow's script included. */
+function headState(entries: readonly SwarmEntry[], active: boolean): string {
+  if (active) return "running";
+  const ended = (status: string) => entries.some((entry) => entry.item.status === status);
+  if (ended("failed") || ended("denied")) return "failed";
+  return ended("stopped") ? "stopped" : "done";
+}
 
 interface LineProps<T> {
   item: T;
