@@ -104,6 +104,9 @@ unchanged.
   (`crates/core/src/process.rs`), one at a time, or a pipe can leak into
   another program and stay open (macOS). `make ci-guard` fails otherwise. A
   start that hangs loses its turn after a second.
+  `process::spawn_later` is for work that comes in crowds (one `git status` per
+  worktree): everything else that wants to start, a terminal or an agent, goes
+  first.
 - **UI shared state**: `useShell` in `src/app/store.ts` (`activeWorktree`,
   `activeMain`, settings), which pop-out windows read too, and `useWorkspace`
   in `src/app/workspace/store.ts` (open repository, workspaces, split layout,

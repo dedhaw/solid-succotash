@@ -84,7 +84,21 @@ where
     S: AsRef<OsStr>,
 {
     let child = crate::process::spawn(&mut command(dir, args)).map_err(spawn_error)?;
+    finish(child, limit).await
+}
 
+/// [`output_within`] for one of many commands that run at once: whatever else
+/// wants to start, a terminal or an agent, goes first.
+pub(crate) async fn output_later<I, S>(dir: &Path, args: I, limit: Duration) -> Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let child = crate::process::spawn_later(&mut command(dir, args)).map_err(spawn_error)?;
+    finish(child, limit).await
+}
+
+async fn finish(child: tokio::process::Child, limit: Duration) -> Result<Output> {
     // Dropping the wait when the limit passes stops git (`kill_on_drop`).
     let finished = tokio::time::timeout(limit, child.wait_with_output())
         .await
