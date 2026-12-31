@@ -99,6 +99,12 @@ Settings, and `Mod+P`, `Mod+Shift+F` and `Ctrl+G` change what an open palette
 lists. Over a confirmation or the connect screen no shortcut runs. A command
 picked in the palette always runs. See "Covers" in docs/ui-shell.md.
 
+A field that acts on Return, Escape or the arrows itself first asks
+`isComposing(event)` (from `app/commands`): while someone writes Japanese or
+Chinese, those keys pick a word and are not the field's. Checking
+`event.isComposing` alone is not enough: Safari and the Mac app report such a
+key as key code 229 instead.
+
 The keymap is assigned here, so features do not collide:
 
 | Keys | Command | Owner |

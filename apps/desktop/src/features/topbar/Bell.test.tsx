@@ -225,6 +225,9 @@ describe("Bell", () => {
     bell().focus();
     fireEvent.click(bell());
     expect(list()).toHaveFocus();
+    // Dropping a word half typed in Japanese is not closing the menu.
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(bell()).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("dialog")).toBeNull();

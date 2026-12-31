@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useCover, useCovers, useKeyboardReturn } from "../covers";
 import {
   formatShortcut,
+  isComposing,
   leftToTerminal,
   leftToText,
   matchesShortcut,
@@ -102,7 +103,7 @@ function inReach(command: Command): boolean {
 export function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || isComposing(event) || event.repeat) return;
       if (!event.metaKey && !event.ctrlKey) return;
       const pressed = listCommands().filter((candidate) =>
         shortcutsOf(candidate).some(
@@ -214,7 +215,7 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     // The keys that pick a word while typing Japanese or Chinese are the input method's.
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActive(results.length ? (current + 1) % results.length : 0);

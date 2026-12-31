@@ -11,8 +11,10 @@
  * tabs, the panel's height animates to the new page, and the pages slide past
  * each other. Every page stays mounted so it can leave.
  */
+
 import { type CSSProperties, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { trayTabs, useEnvFeed } from "../../features/environment";
+import { isComposing } from "../commands";
 import { topCover, useCover } from "../covers";
 import { useWorkspace } from "../workspace/store";
 import { type Box, boxOf, flyTray, greetTray } from "./trayFlight";
@@ -181,7 +183,7 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
       close.current?.();
     };
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
       if (topCover() !== "menu" || document.querySelector(OVER_MENU)) return;
       close.current?.();
     };
