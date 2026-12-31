@@ -1072,6 +1072,22 @@ and `aria-hidden` while closed, `.ov-open` while open) so it animates both
 ways. Focus starts on the confirm button, or on Cancel when `danger`; Tab
 stays inside; focus returns to where it was on close.
 
+### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
+
+A view with a large library in it (the terminal, the diagram editor) is fetched
+when it is first shown. That request can fail, and an error in React's root
+takes the whole window away. So never use `React.lazy` directly:
+
+```tsx
+const clock = lazySource<ClockProps>("The clock", () => import("./Clock").then((m) => m.Clock));
+<Lazy source={clock} props={{ zone }} fallback={<Loader label="Loading…" fill />} />
+```
+
+In place of a view that did not load, or stopped with an error, it says so and
+offers "Try again". If that does not help the button becomes "Reload window":
+WebKit remembers for as long as the page lives that a file failed, when it was
+one the view's code imports, and no request for it is made again.
+
 ### Loading states: `app/ui/Loader.tsx`, `loader.css` (shared)
 
 The app has one loader. Anything that makes a person wait shows it, never a
