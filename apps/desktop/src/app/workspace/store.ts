@@ -35,6 +35,7 @@ import {
   sanitizePanes,
   setLayout,
   setSplitRatio,
+  setTabRef,
   splitPane,
   type TabKind,
 } from "./model";
@@ -91,6 +92,8 @@ export interface WorkspaceState extends PaneState {
   openTab: (kind: TabKind, options?: OpenOptions) => void;
   closeTab: (paneId: string, tabId: string) => void;
   activateTab: (paneId: string, tabId: string) => void;
+  /** Changes what an open tab shows (its `ref`) in place: a browser tab that went to another page. */
+  setTabRef: (tabId: string, ref: string | undefined) => void;
   /**
    * Moves a tab to another pane or reorders it in its own. `index` counts the
    * target pane's tabs without the moved one; omitted, the tab goes last.
@@ -295,6 +298,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     openTab: (kind, options) => change((state) => openTab(state, kind, options)),
     closeTab: (paneId, tabId) => change((state) => closeTab(state, paneId, tabId)),
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
+    setTabRef: (tabId, ref) => change((state) => setTabRef(state, tabId, ref)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
     splitPane: (targetPaneId, side, tabId) =>
       change((state) => splitPane(state, targetPaneId, side, tabId)),

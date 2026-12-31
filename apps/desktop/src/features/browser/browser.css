@@ -1,156 +1,275 @@
-.browser {
+/* The browser view (prototype module: tools, prefix tl-). Ported from
+   design/prototype/css/tools.css; the page inside the frame is a real one. */
+
+.tl-web {
+  position: relative;
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  animation: ws-fade var(--med) var(--ease);
 }
 
-.browser-tabs {
+/* ---------- address row ---------- */
+.tl-bar {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2) 0;
-  background: var(--bg-raised);
-}
-
-.browser-tabs ul {
-  display: flex;
-  gap: 2px;
-  min-width: 0;
+  gap: 4px;
+  flex: none;
+  height: 44px;
   margin: 0;
+  padding: 0 10px;
+}
+
+.tl-nb {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  list-style: none;
-  overflow-x: auto;
-}
-
-.browser-tabs li {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 220px;
-  padding-right: 2px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: var(--radius-m) var(--radius-m) 0 0;
-}
-
-.browser-tabs li:hover {
-  background: var(--bg-hover);
-}
-
-.browser-tabs li.active {
-  background: var(--bg);
-  border-color: var(--border);
-}
-
-.browser-tab {
-  min-width: 60px;
-  height: 28px;
-  padding: 0 var(--space-1) 0 var(--space-3);
   border: 0;
+  border-radius: 8px;
   background: none;
-  color: var(--text-muted);
-  font-size: var(--text-s);
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-faint);
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease,
+    transform var(--fast) ease,
+    opacity var(--fast) ease;
 }
 
-.browser-tab[aria-current="page"] {
+.tl-nb:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tl-nb:hover:not(:disabled) {
+  background: var(--bg-hover);
   color: var(--text);
 }
 
-.browser-tabs li .icon-button {
-  flex: none;
-  width: 20px;
-  height: 20px;
+.tl-nb:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
-.browser-bar {
+.tl-nb svg {
+  display: block;
+}
+
+/* Reload turns once per press. */
+.tl-spin {
+  display: block;
+  animation: tl-rot var(--slow) var(--ease);
+}
+
+@keyframes tl-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tl-addr {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-2);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-}
-
-.browser-bar .icon-button:disabled {
-  color: var(--text-faint);
-  background: none;
-  cursor: default;
-  opacity: 0.5;
-}
-
-/* A thin line under the toolbar while a page loads. It lives here, not in the
-   view, because the native webview covers the view. */
-.browser-bar[data-loading]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 -1px;
-  height: 2px;
-  background: var(--accent);
-  opacity: 0.7;
-}
-
-.browser-address {
+  gap: 8px;
   flex: 1;
   min-width: 0;
-  height: 26px;
-  margin-left: var(--space-1);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-m);
+  height: 28px;
+  margin-left: 6px;
+  padding: 0 12px;
+  border-radius: 999px;
   background: var(--bg-sunken);
-  font-family: var(--font-mono);
-  font-size: var(--text-s);
+  color: var(--text-faint);
+  font: 12px var(--font-mono);
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: box-shadow var(--fast) ease;
 }
 
-.browser-address[aria-invalid="true"] {
-  border-color: var(--danger);
+.tl-addr > svg {
+  flex: none;
 }
 
-.browser-go {
-  height: 26px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-m);
-  background: var(--bg-raised);
-  font-size: var(--text-s);
+.tl-addr:focus-within {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-.browser-go:hover {
-  background: var(--bg-hover);
+.tl-addr[data-invalid] {
+  box-shadow: inset 0 0 0 1px var(--danger);
 }
 
-.browser-message {
-  margin: 0;
-  padding: var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--border);
-  color: var(--text-muted);
-  font-size: var(--text-s);
-}
-
-.browser-message a {
-  color: var(--accent);
-}
-
-.browser-error {
-  color: var(--danger);
-}
-
-.browser-view {
+.tl-addr-field {
   position: relative;
   flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.tl-addr-input,
+.tl-addr-show {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Out of focus the field's own text is clear and `.tl-addr-show` is read through it. */
+.tl-addr-input {
+  color: transparent;
+  caret-color: var(--accent);
+}
+
+.tl-addr-input::placeholder {
+  color: var(--dim);
+}
+
+.tl-addr-input:focus {
+  color: var(--text);
+}
+
+/* The row draws its own focus ring (`.tl-addr:focus-within`). */
+.tl-addr .tl-addr-input:focus,
+.tl-addr .tl-addr-input:focus-visible {
+  outline: none;
+}
+
+.tl-addr-input::selection {
+  background: rgba(236, 220, 189, 0.22);
+}
+
+.tl-addr-show {
+  color: var(--text-muted);
+  pointer-events: none;
+  text-overflow: ellipsis;
+}
+
+.tl-addr-show i {
+  color: var(--text-faint);
+  font-style: normal;
+}
+
+.tl-addr:focus-within .tl-addr-show {
+  visibility: hidden;
+}
+
+/* Why an address was refused. */
+.tl-msg {
+  flex: none;
+  margin: -2px 0 0;
+  padding: 0 22px 8px 118px;
+  color: var(--danger);
+  font-size: 12px;
+  animation: ws-rise var(--fast) var(--ease);
+}
+
+/* ---------- the page ---------- */
+.tl-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
   min-height: 0;
+  margin: 0 8px 8px;
+  border-radius: 10px;
+  background: #f4f1ea;
+  color: #23201b;
+  overflow: hidden;
+  transition: background-color var(--med) ease;
+}
+
+.tl-frame[data-blank="true"] {
   background: var(--bg-sunken);
 }
 
-.browser-view iframe {
+/* A native webview is a plain rectangle laid over the frame: it cannot round
+   its corners, and it would cover the account pill, which floats over the
+   stage's bottom-left corner while the sidebar is closed. Keep clear of it. */
+.tl-web[data-mode="native"] .tl-frame {
+  border-radius: 0;
+  background: var(--bg-sunken);
+  transition:
+    background-color var(--med) ease,
+    margin-bottom var(--med) var(--ease);
+}
+
+.shell[data-sidebar="pill"]
+  .st-pane[data-edge-left][data-edge-bottom]
+  .tl-web[data-mode="native"]
+  .tl-frame {
+  /* The pill's top is 66px above the window's bottom; the frame's bottom, 28px. */
+  margin-bottom: 54px;
+}
+
+/* The loading bar. The prototype plays one 560ms keyframe (grow to 72%, fill,
+   fade); a real page takes as long as it takes, so the same three steps are
+   transitions between phases: it grows fast and then ever slower while the
+   page loads, and fills and fades when the page is in. */
+.tl-load {
   position: absolute;
-  inset: 0;
+  z-index: 2;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 3px;
+  background: #23201b;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tl-load[data-phase="run"] {
+  transform: scaleX(0.9);
+  opacity: 1;
+  transition: transform 6s cubic-bezier(0.08, 0.82, 0.17, 1);
+}
+
+.tl-load[data-phase="done"] {
+  transform: scaleX(1);
+  opacity: 0;
+  transition:
+    transform 185ms var(--ease-in-out),
+    opacity 70ms linear 185ms;
+}
+
+/* In the app the webview covers the frame, so the bar runs just above it, on
+   the dark surface. */
+.tl-load-rail {
+  position: relative;
+  flex: none;
+  height: 0;
+  margin: 0 8px;
+}
+
+.tl-load-rail .tl-load {
+  top: -3px;
+  border-radius: 2px;
+  background: var(--text-soft);
+}
+
+.tl-view {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  transition: opacity var(--fast) ease;
+}
+
+.tl-frame[data-loading="true"] .tl-view {
+  opacity: 0.45;
+}
+
+.tl-view iframe {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   height: 100%;
   border: 0;
@@ -159,29 +278,48 @@
   background: Canvas;
 }
 
-.browser-view iframe[hidden] {
-  display: none;
+/* Each new page rises in. */
+.tl-pg-in {
+  animation: tl-page var(--med) var(--ease) both;
 }
 
-.browser-empty {
-  max-width: 420px;
-  margin: 0;
-  padding: var(--space-5);
+@keyframes tl-page {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* A page that could not be opened. */
+.tl-404 {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  padding: 24px;
+  color: var(--text-soft);
+  text-align: center;
+  animation: tl-page var(--med) var(--ease) both;
+}
+
+.tl-404-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.tl-404-url {
   color: var(--text-muted);
+  font: 12px var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
-.browser-empty p {
-  margin: 0 0 var(--space-2);
+/* A pop-out window is the view alone. */
+.single > .tl-web {
+  background: var(--surf);
 }
 
-.browser-empty code {
-  font-family: var(--font-mono);
-  color: var(--text);
-}
-
-.browser-address:focus-visible,
-.browser-tab:focus-visible,
-.browser-go:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+.single.widget > .tl-web {
+  background: none;
 }

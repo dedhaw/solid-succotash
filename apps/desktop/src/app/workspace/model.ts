@@ -31,7 +31,7 @@ export interface Tab {
   kind: TabKind;
   /** Agent tabs: the workspace this tab is pinned to. Null or absent: follows the selected one. */
   ws?: string | null;
-  /** What the tab shows within its feature: a terminal id, a browser tab id, a file path. */
+  /** What the tab shows within its feature: a terminal id, a browser page's URL, a file path. */
   ref?: string;
 }
 
@@ -296,6 +296,21 @@ export function activateTab(state: PaneState, paneId: string, tabId: string): Pa
   if (!pane?.tabs.some((tab) => tab.id === tabId)) return state;
   if (pane.active === tabId && state.focusedPane === paneId) return state;
   return { ...replacePane(state, { ...pane, active: tabId }), focusedPane: paneId };
+}
+
+/**
+ * Changes what an open tab shows (its `ref`) without touching anything else:
+ * a browser tab that went to another page. `undefined` clears it.
+ */
+export function setTabRef(state: PaneState, tabId: string, ref: string | undefined): PaneState {
+  const hit = findTab(state, (tab) => tab.id === tabId);
+  if (!hit || hit.tab.ref === ref) return state;
+  const { ref: _dropped, ...rest } = hit.tab;
+  const next: Tab = ref === undefined ? rest : { ...rest, ref };
+  return replacePane(state, {
+    ...hit.pane,
+    tabs: hit.pane.tabs.map((tab) => (tab.id === tabId ? next : tab)),
+  });
 }
 
 export interface OpenOptions extends TabOptions {

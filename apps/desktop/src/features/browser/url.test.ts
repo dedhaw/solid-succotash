@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAppOrigin, normalizeUrl, shortLabel } from "./url";
+import { isAppOrigin, normalizeUrl, shortLabel, storedUrl, urlParts } from "./url";
 
 const APP = "http://localhost:1420/";
 
@@ -102,5 +102,27 @@ describe("shortLabel", () => {
     expect(shortLabel("http://localhost:5173/")).toBe("localhost:5173");
     expect(shortLabel("https://example.com/docs/a")).toBe("example.com/docs/a");
     expect(shortLabel("not a url")).toBe("not a url");
+  });
+});
+
+describe("urlParts", () => {
+  it("splits an address into the host and the dimmed rest", () => {
+    expect(urlParts("http://localhost:3000/")).toEqual({ host: "localhost:3000", rest: "" });
+    expect(urlParts("http://localhost:3000/checkout?step=2#pay")).toEqual({
+      host: "localhost:3000",
+      rest: "/checkout?step=2#pay",
+    });
+    expect(urlParts("not a url")).toEqual({ host: "not a url", rest: "" });
+  });
+});
+
+describe("storedUrl", () => {
+  it("brings back a saved http(s) address and nothing else", () => {
+    expect(storedUrl("http://localhost:3000/cart", APP)).toBe("http://localhost:3000/cart");
+    expect(storedUrl(undefined, APP)).toBe("");
+    expect(storedUrl("web1", APP)).toBe("");
+    expect(storedUrl("localhost:3000", APP)).toBe("");
+    expect(storedUrl("javascript:alert(1)", APP)).toBe("");
+    expect(storedUrl("http://tauri.localhost/", APP)).toBe("");
   });
 });

@@ -94,6 +94,7 @@ stylesheet with its component, `mobile.css` last.
 | `openTab(kind, { ws?, ref?, paneId?, fresh? })` | Jumps to the open tab that matches (same `ref`; agents: same `ws`; no `ref` given: any tab of the kind), else opens one in `paneId` or the focused pane. `fresh: true` always opens. |
 | `closeTab(paneId, tabId)` | An emptied pane goes away and its sibling in the tree takes the space; the last tab of the last pane is replaced by an agent tab. |
 | `activateTab(paneId, tabId)` | Shows the tab and focuses its pane. |
+| `setTabRef(tabId, ref \| undefined)` | Changes what an open tab shows, in place (no remount, nothing else moves): a browser tab that went to another page. |
 | `moveTab(tabId, toPaneId, index?)` | Reorders within a pane or moves across panes (`index` counts the target's tabs without the moved one; omitted: last). A source pane left empty is removed. The view is not remounted. |
 | `splitPane(targetPaneId, side, tabId)` | The tab leaves its pane and opens in a new pane on that side (`left \| right \| top \| bottom`) of the target. A pane's only tab cannot split its own pane. |
 | `setSplitRatio(splitId, ratio)` | Moves a divider; clamped to 0.2–0.8. |
@@ -185,7 +186,7 @@ interface TabKindDef {
 |---|---|---|---|
 | `agent` | `features/agents/tab.tsx` | agent / chat PR | Old Agents panel in a column (`.ag-placeholder`); `Label` shows status dot + provider id. |
 | `term` | `features/terminal/tab.tsx` | terminal PR | Whole `TerminalPanel` (its own inner tab bar). |
-| `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
+| `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row) and follows the page as it navigates, so it is saved with the layout. `Label` shows the host (`localhost:3000`). Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
 | `editor` | `features/editor/tab.tsx` | editor PR | Whole `EditorPanel` (its own file tree + open files). Target: one tab per file, `ref` = repo-relative path, opened from the Files tab. |
 
@@ -209,6 +210,26 @@ most one tab of that kind (which is what `openTab(kind)` without `ref` does).
 The prototype's model — one pane tab per terminal / browser tab, listed in
 the sidebar — is the target: give each tab a `ref`, and render titles with
 `Label`.
+
+**Browser tabs** (`features/browser/`, docs/features/browser.md). Open one
+with `openTab("browser", { fresh: true })` (empty) or `openTab("browser", {
+ref: url })` (jumps to the tab already on that URL, else opens one); from
+another feature, dispatch `workspace:open-url` as before. For a list of them
+(the sidebar's Browsers): the pane tabs of kind `browser`, with, from
+`features/browser/pages.ts`, `browserTabLabel(tab)` (the host, or "New tab"),
+`browserTabUrl(tab)` and `useBrowserPages((state) => state.titles[tab.id])`
+(the page's document title while it is loaded: the row's second line).
+
+In the desktop app the page is a native webview floating over the view's
+`.tl-frame`, not DOM. The view hides it while something is drawn over that
+rectangle and follows the rectangle through layout animations
+(`features/browser/follow.ts`). It notices menus, dialogs and toasts by
+selector (`.ws-menu`, `.ov-toast`, `.ov-scrim`, `.palette`, `[role=menu]`,
+`[role=dialog]`, `[role=listbox]`, `[role=tooltip]`, `[popover]`) and anything
+else by asking the page what is on top at a grid of points. So: **an overlay
+over the stage must take pointer events or carry one of those roles**, or a
+browser page will cover it; and **a see-through layer over the stage must have
+`pointer-events: none`**, or browser pages under it stay hidden.
 
 To add a kind: add it to `TabKind`, `TAB_KINDS` and `KIND_FEATURE` in
 `model.ts`, write `features/<feature>/tab.tsx`, and list it in
@@ -299,7 +320,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `stage.*` | `st-` | `app/shell/Stage.tsx`, `TabStrip.tsx`, `stage.css` | Stage edge slides with the sidebar; panes glide to their new rectangles and fade in; strip grows in/out for solo; body radius/background; tab views crossfade; strip clears the tray | Tab drag (lift, ghost, drop zones, reorder); sliding tab highlight (`.st-hl`); tab enter/leave; pane leave; handle keyboard |
 | `agent.*` | `ag-` | `features/agents/tab.tsx` (+ new files there) | — | All: chat, text bar, pills, approvals, harness menu |
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out | Travelling tab indicator (`.env-ind`); height animation between tabs; page slide; folds; badge tick |
-| `tools.*` | `tl-` | `features/terminal/tab.tsx`, `features/browser/tab.tsx` | — | All |
+| `tools.*` | `tl-` | `features/terminal/tab.tsx`, `features/browser/*` (`BrowserView.tsx`, `browser.css`) | Browser: view fades in; loading bar (`tl-load`, as transitions: a real load has no fixed length); page rises in (`tl-page`, iframe mode); page dims while loading; reload icon turns (`tl-rot`); address row focus ring | Terminal: all. Browser: the "Reloaded" chip (needs a hot-reload signal); `tl-page` and the dimming do not apply to a native webview |
 | `editor.*` | `ed-` | `features/editor/tab.tsx` | — | All |
 | `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
 
