@@ -8,6 +8,10 @@
 //!   `terminal`/`exited` on the event bus and turns that into a session status
 //!   and an `agents`/`finished` event.
 //!
+//! - **Chat sessions** ([`chat`]) run a provider as a structured conversation
+//!   instead: a plain child process speaking JSON lines, with a transcript,
+//!   permission requests and a status. Only some providers can.
+//!
 //! Credentials: this module never reads, stores, logs or returns a provider
 //! credential. Sign-in and sign-out run the provider's own login and logout
 //! commands in a terminal the user completes them in, and sign-in status is the
@@ -15,10 +19,12 @@
 //! Signing out deletes nothing itself: whatever is removed, the provider's own
 //! command removes.
 
+pub mod chat;
 pub mod providers;
 pub mod runner;
 pub mod testing;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,6 +64,8 @@ pub struct Service {
     runner: Arc<dyn CommandRunner>,
     shared: Arc<Shared>,
     listener: JoinHandle<()>,
+    /// Chat sessions: providers run as structured conversations.
+    pub chat: chat::Service,
 }
 
 impl Service {
@@ -73,6 +81,17 @@ impl Service {
         ctx: Context,
         spawner: Arc<dyn Spawner>,
         runner: Arc<dyn CommandRunner>,
+    ) -> Self {
+        Self::with_chat_adapters(ctx, spawner, runner, chat::builtin_adapters())
+    }
+
+    /// Like [`Service::with_runner`] with the chat dialects replaced too, by
+    /// provider id. Tests use it to run a script in place of a real CLI.
+    pub fn with_chat_adapters(
+        ctx: Context,
+        spawner: Arc<dyn Spawner>,
+        runner: Arc<dyn CommandRunner>,
+        chat_adapters: HashMap<String, Arc<dyn chat::ChatAdapter>>,
     ) -> Self {
         let shared = Arc::new(Shared {
             events: ctx.events.clone(),
@@ -98,6 +117,7 @@ impl Service {
             }
         });
         Self {
+            chat: chat::Service::new(ctx.clone(), runner.clone(), chat_adapters),
             ctx,
             spawner,
             runner,
@@ -115,20 +135,11 @@ impl Service {
     }
 
     fn definition(&self, id: &str) -> Result<ProviderDef> {
-        self.definitions()
-            .into_iter()
-            .find(|provider| provider.id == id)
-            .ok_or_else(|| Error::NotFound(format!("agent provider \"{id}\"")))
+        find_definition(&self.agents_dir(), id)
     }
 
     fn installed_program(&self, provider: &ProviderDef) -> Result<String> {
-        let path = self.runner.locate(&provider.program).ok_or_else(|| {
-            Error::Invalid(format!(
-                "{} is not installed on this machine (looked for \"{}\")",
-                provider.name, provider.program
-            ))
-        })?;
-        Ok(path.to_string_lossy().into_owned())
+        locate_installed(self.runner.as_ref(), provider)
     }
 
     /// Every known provider with whether it is installed and signed in.
@@ -159,6 +170,7 @@ impl Service {
             can_login: definition.login_args.is_some(),
             can_logout: definition.logout_args.is_some(),
             builtin: definition.builtin,
+            chat: self.chat.supports(&definition.id, definition.builtin),
             id: definition.id,
             name: definition.name,
         }
@@ -334,6 +346,23 @@ impl Shared {
         };
         self.events.publish("agents", "finished", finished);
     }
+}
+
+fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {
+    providers::load(agents_dir)
+        .into_iter()
+        .find(|provider| provider.id == id)
+        .ok_or_else(|| Error::NotFound(format!("agent provider \"{id}\"")))
+}
+
+fn locate_installed(runner: &dyn CommandRunner, provider: &ProviderDef) -> Result<String> {
+    let path = runner.locate(&provider.program).ok_or_else(|| {
+        Error::Invalid(format!(
+            "{} is not installed on this machine (looked for \"{}\")",
+            provider.name, provider.program
+        ))
+    })?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn now_ms() -> u64 {

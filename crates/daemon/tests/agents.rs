@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use workspace_core::{
     agents::{
         self,
-        testing::{FakeRunner, FakeSpawner},
+        testing::{scripted_claude, FakeRunner, FakeSpawner},
     },
     changes, fs, models, network, notify, relay, statusline, terminal, worktrees, Context, Core,
     EventBus,
@@ -42,6 +42,16 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// Like `new`, but chat sessions with `claude` run the scripted stand-in
+    /// (`sh` printing what Claude Code prints) instead of looking for a CLI.
+    fn with_scripted_chat() -> Self {
+        Self::build(true)
+    }
+
+    fn build(scripted_chat: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("worktree")).unwrap();
         let ctx = Context {
@@ -55,11 +65,16 @@ impl Harness {
             statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
             worktrees,
             terminal: Arc::new(terminal::Service::new(ctx.clone())),
-            agents: Arc::new(agents::Service::with_runner(
-                ctx.clone(),
-                spawner.clone(),
-                Arc::new(runner()),
-            )),
+            agents: Arc::new(if scripted_chat {
+                agents::Service::with_chat_adapters(
+                    ctx.clone(),
+                    spawner.clone(),
+                    Arc::new(runner().at("claude", "/bin/sh")),
+                    scripted_claude(),
+                )
+            } else {
+                agents::Service::with_runner(ctx.clone(), spawner.clone(), Arc::new(runner()))
+            }),
             fs: Arc::new(fs::Service::new(ctx.clone())),
             network: Arc::new(network::Service::new(ctx.clone())),
             notify: Arc::new(notify::Service::new(ctx.clone())),
@@ -104,6 +119,20 @@ impl Harness {
         self.send("POST", "/api/agents/sessions", Some(body)).await
     }
 
+    /// Polls a chat's transcript until its session has `status`.
+    async fn wait_for_chat(&self, id: &str, status: &str) -> Value {
+        for _ in 0..1000 {
+            let (_, transcript) = self
+                .send("GET", &format!("/api/agents/chats/{id}"), None)
+                .await;
+            if transcript["session"]["status"] == status {
+                return transcript;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("chat never became {status}");
+    }
+
     /// Polls the sessions route until the first session has `status`.
     async fn wait_for_status(&self, status: &str) -> Value {
         for _ in 0..100 {
@@ -139,9 +168,16 @@ async fn providers_lists_install_and_sign_in_state() {
             "can_login": true,
             "can_logout": true,
             "builtin": true,
+            "chat": true,
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
+    // Only Claude Code has a chat mode; the others run in a terminal.
+    let chat: Vec<bool> = providers
+        .iter()
+        .map(|p| p["chat"].as_bool().unwrap())
+        .collect();
+    assert_eq!(chat, [true, false, false, false, false]);
     assert_eq!(providers[2]["can_logout"], false);
     assert_eq!(providers[2]["auth"], "unknown");
     assert_eq!(providers[3]["installed"], false);
@@ -340,12 +376,325 @@ async fn forgetting_an_unknown_session_is_not_found() {
 async fn agents_routes_require_the_token() {
     let h = Harness::new();
     let app = workspace_daemon::app(h.core.clone(), Some("secret".into()));
-    for uri in ["/api/agents/providers", "/api/agents/sessions"] {
+    for uri in [
+        "/api/agents/providers",
+        "/api/agents/sessions",
+        "/api/agents/chats",
+    ] {
         let response = app
             .clone()
             .oneshot(Request::get(uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
+// ---- chat sessions --------------------------------------------------------
+
+#[tokio::test]
+async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
+    let h = Harness::with_scripted_chat();
+    let mut events = h.core.ctx.events.subscribe();
+    let (status, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!((status, chats), (StatusCode::OK, json!([])));
+
+    let (status, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({
+                "provider": "claude",
+                "worktree": h.worktree(),
+                "prompt": "permission to install",
+                "title": "Install",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(session["status"], "working");
+    let id = session["id"].as_str().unwrap().to_string();
+
+    // The agent wants to run a command and waits for a person.
+    let waiting = h.wait_for_chat(&id, "needs").await;
+    let session = &waiting["session"];
+    let pending = &session["pending"][0];
+    let at_ms = pending["at_ms"].as_u64().unwrap();
+    assert_eq!(
+        *pending,
+        json!({
+            "request_id": "req-1",
+            "item_id": "i3",
+            "tool": "Bash",
+            "kind": "command",
+            "target": "npm install",
+            "at_ms": at_ms,
+        })
+    );
+    // Exactly the shapes the UI builds against.
+    assert_eq!(
+        *session,
+        json!({
+            "id": id,
+            "provider": "claude",
+            "worktree": h.worktree(),
+            "title": "Install",
+            "status": "needs",
+            "running": true,
+            "model": "claude-test-1",
+            "cost_usd": null,
+            "pending": [pending],
+            "subagents": [],
+            "started_at_ms": session["started_at_ms"],
+            "updated_at_ms": session["updated_at_ms"],
+            "seq": session["seq"],
+        })
+    );
+    let items = waiting["items"].as_array().unwrap();
+    assert_eq!(
+        items[0],
+        json!({ "id": "i1", "at_ms": items[0]["at_ms"], "type": "user",
+                "text": "permission to install" })
+    );
+    assert_eq!(
+        items[1],
+        json!({ "id": "i2", "at_ms": items[1]["at_ms"], "type": "tool", "tool": "Bash",
+                "kind": "command", "target": "npm install", "status": "running",
+                "added": null, "removed": null, "subagent": null })
+    );
+    assert_eq!(
+        items[2],
+        json!({ "id": "i3", "at_ms": items[2]["at_ms"], "type": "permission",
+                "request_id": "req-1", "tool": "Bash", "kind": "command",
+                "target": "npm install", "status": "pending" })
+    );
+    // The list route says the same without the transcript.
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats[0]["status"], "needs");
+    assert_eq!(chats[0]["pending"][0]["request_id"], "req-1");
+
+    let answer = format!("/api/agents/chats/{id}/permissions/req-1");
+    let (status, error) = h
+        .send("POST", &answer, Some(json!({ "decision": "maybe" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    let (status, _) = h
+        .send("POST", &answer, Some(json!({ "decision": "allow" })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let done = h.wait_for_chat(&id, "done").await;
+    let kinds: Vec<&str> = done["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["user", "tool", "permission", "assistant", "result"]);
+    assert_eq!(done["items"][1]["status"], "done");
+    assert_eq!(done["items"][2]["status"], "allowed");
+    assert_eq!(
+        done["items"][3],
+        json!({ "id": "i4", "at_ms": done["items"][3]["at_ms"], "type": "assistant",
+                "text": "Installed", "streaming": false })
+    );
+    assert_eq!(
+        done["items"][4],
+        json!({ "id": "i5", "at_ms": done["items"][4]["at_ms"], "type": "result",
+                "ok": true, "interrupted": false, "error": null, "duration_ms": 12 })
+    );
+    assert_eq!(done["session"]["cost_usd"], 0.5);
+    assert_eq!(done["session"]["pending"], json!([]));
+
+    // Answering twice is not found, not a second answer.
+    let (status, error) = h
+        .send("POST", &answer, Some(json!({ "decision": "deny" })))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
+
+    // The same went out as events, in transcript order.
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.topic == "agent_chat" {
+            seen.push(event);
+        }
+    }
+    assert_eq!(seen[0].kind, "session");
+    assert_eq!(seen[0].payload["id"], id.as_str());
+    // Every event of a session is numbered, with no gap.
+    let seqs: Vec<u64> = seen
+        .iter()
+        .map(|event| {
+            let session_id = match event.kind.as_str() {
+                "session" => &event.payload["id"],
+                _ => &event.payload["session_id"],
+            };
+            assert_eq!(*session_id, id.as_str());
+            event.payload["seq"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
+    assert_eq!(seqs.len() as u64, done["session"]["seq"].as_u64().unwrap());
+    assert!(seen.iter().any(|event| event.kind == "session"
+        && event.payload["status"] == "needs"
+        && event.payload["pending"][0]["request_id"] == "req-1"));
+
+    // The next message starts the next turn in the same session.
+    let (status, item) = h
+        .send(
+            "POST",
+            &format!("/api/agents/chats/{id}/messages"),
+            Some(json!({ "text": "hello" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        item,
+        json!({ "id": "i6", "at_ms": item["at_ms"], "type": "user", "text": "hello" })
+    );
+    let done = h.wait_for_chat(&id, "done").await;
+    assert_eq!(done["items"][6]["text"], "Hello");
+    // Chat sessions never go through a terminal.
+    assert!(h.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_chat_can_be_interrupted_stopped_and_removed() {
+    let h = Harness::with_scripted_chat();
+    let (_, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree(), "prompt": "hang" })),
+        )
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let chat = format!("/api/agents/chats/{id}");
+    h.wait_for_chat(&id, "working").await;
+
+    // One turn at a time.
+    let (status, error) = h
+        .send(
+            "POST",
+            &format!("{chat}/messages"),
+            Some(json!({ "text": "hello" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["message"].as_str().unwrap().contains("still working"));
+
+    let (status, _) = h.send("POST", &format!("{chat}/interrupt"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let idle = h.wait_for_chat(&id, "idle").await;
+    assert_eq!(idle["session"]["running"], true);
+    let last = idle["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["type"], &last["interrupted"]),
+        (&json!("result"), &json!(true))
+    );
+
+    // Stop ends the process and keeps the transcript.
+    let (status, _) = h.send("POST", &format!("{chat}/stop"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, stopped) = h.send("GET", &chat, None).await;
+    assert_eq!(stopped["session"]["running"], false);
+    assert_eq!(stopped["session"]["status"], "idle");
+    assert_eq!(stopped["items"], idle["items"]);
+    let (status, error) = h
+        .send(
+            "POST",
+            &format!("{chat}/messages"),
+            Some(json!({ "text": "hello" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["message"].as_str().unwrap().contains("ended"));
+
+    let (status, _) = h.send("DELETE", &chat, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, error) = h.send("GET", &chat, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats, json!([]));
+}
+
+#[tokio::test]
+async fn a_chat_whose_agent_dies_is_failed_and_says_why() {
+    let h = Harness::with_scripted_chat();
+    let (_, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree(), "prompt": "crash" })),
+        )
+        .await;
+    let id = session["id"].as_str().unwrap();
+    let failed = h.wait_for_chat(id, "failed").await;
+    assert_eq!(failed["session"]["running"], false);
+    let last = failed["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["type"], "error");
+    assert!(last["message"].as_str().unwrap().contains("exit code 3"));
+}
+
+#[tokio::test]
+async fn bad_chat_requests_get_json_errors() {
+    let h = Harness::with_scripted_chat();
+    let start = |body: Value| h.send("POST", "/api/agents/chats", Some(body));
+
+    let (status, error) = start(json!({ "provider": "nope", "worktree": h.worktree() })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
+
+    // Codex is installed but has no chat mode: the terminal is the way.
+    let (status, error) = start(json!({ "provider": "codex", "worktree": h.worktree() })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["message"].as_str().unwrap().contains("terminal"));
+
+    for body in [
+        json!({ "provider": "claude", "worktree": "not/absolute" }),
+        json!({ "provider": "claude" }),
+        json!("just a string"),
+    ] {
+        let (status, error) = start(body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error["code"], "invalid", "{body}");
+    }
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats, json!([]));
+
+    for (method, uri, body) in [
+        ("GET", "/api/agents/chats/nope", None),
+        ("DELETE", "/api/agents/chats/nope", None),
+        ("POST", "/api/agents/chats/nope/interrupt", None),
+        ("POST", "/api/agents/chats/nope/stop", None),
+        (
+            "POST",
+            "/api/agents/chats/nope/messages",
+            Some(json!({ "text": "hello" })),
+        ),
+        (
+            "POST",
+            "/api/agents/chats/nope/permissions/r1",
+            Some(json!({ "decision": "allow" })),
+        ),
+    ] {
+        let (status, error) = h.send(method, uri, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(error["code"], "not_found", "{method} {uri}");
+    }
+
+    let (_, session) = start(json!({ "provider": "claude", "worktree": h.worktree() })).await;
+    assert_eq!(session["status"], "idle");
+    let messages = format!(
+        "/api/agents/chats/{}/messages",
+        session["id"].as_str().unwrap()
+    );
+    for body in [json!({ "text": "  " }), json!({}), json!([])] {
+        let (status, error) = h.send("POST", &messages, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error["code"], "invalid", "{body}");
     }
 }

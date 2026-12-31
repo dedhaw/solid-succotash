@@ -1,0 +1,270 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DaemonEvent } from "../../lib/events";
+import type { ChatItem, ChatSession, ChatTranscript } from "./chat";
+import type { Provider } from "./types";
+
+const api = vi.fn();
+let deliver: (event: DaemonEvent) => void = () => {};
+const unsubscribe = vi.fn();
+
+vi.mock("../../lib/daemon", () => ({ api: (...args: unknown[]) => api(...args) }));
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: (event: DaemonEvent) => void) => {
+    deliver = handler;
+    return unsubscribe;
+  },
+}));
+
+const chat = await import("./chat");
+
+function session(overrides: Partial<ChatSession> = {}): ChatSession {
+  return {
+    id: "c1",
+    provider: "claude",
+    worktree: "/repo/wt",
+    title: "Fix it",
+    status: "working",
+    running: true,
+    model: null,
+    cost_usd: null,
+    pending: [],
+    subagents: [],
+    started_at_ms: 1,
+    updated_at_ms: 1,
+    seq: 2,
+    ...overrides,
+  };
+}
+
+const user: ChatItem = { id: "i1", at_ms: 1, type: "user", text: "Fix it" };
+
+function transcript(overrides: Partial<ChatSession> = {}, items: ChatItem[] = [user]) {
+  return { session: session(overrides), items } satisfies ChatTranscript;
+}
+
+function event(kind: string, payload: unknown): DaemonEvent {
+  return { topic: "agent_chat", kind, payload, ts_ms: 0 };
+}
+
+function itemEvent(seq: number, item: ChatItem, sessionId = "c1") {
+  return event("item", { session_id: sessionId, seq, item });
+}
+
+function deltaEvent(seq: number, text: string, itemId = "i2") {
+  return event("delta", { session_id: "c1", seq, item_id: itemId, text });
+}
+
+const answer: ChatItem = { id: "i2", at_ms: 2, type: "assistant", text: "Loo", streaming: true };
+
+/** Lets resolved fetches run their callbacks. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+beforeEach(() => {
+  api.mockReset();
+  unsubscribe.mockReset();
+});
+
+describe("applyChatEvent", () => {
+  it("adds new items, replaces known ones and appends streamed text", () => {
+    let state: ChatTranscript = transcript();
+    state = chat.applyChatEvent(state, itemEvent(3, answer));
+    state = chat.applyChatEvent(state, deltaEvent(4, "king"));
+    expect(state.items).toEqual([user, { ...answer, text: "Looking" }]);
+    expect(state.session.seq).toBe(4);
+
+    state = chat.applyChatEvent(
+      state,
+      itemEvent(5, { ...answer, text: "Looking.", streaming: false }),
+    );
+    expect(state.items).toHaveLength(2);
+    expect(state.items[1]).toMatchObject({ text: "Looking.", streaming: false });
+  });
+
+  it("ignores what the transcript already includes, other sessions and other topics", () => {
+    const state = transcript({ seq: 5 });
+    expect(chat.applyChatEvent(state, itemEvent(5, answer))).toBe(state);
+    expect(chat.applyChatEvent(state, deltaEvent(4, "x", "i1"))).toBe(state);
+    expect(chat.applyChatEvent(state, itemEvent(9, answer, "other"))).toBe(state);
+    expect(chat.applyChatEvent(state, event("session", session({ seq: 5, status: "done" })))).toBe(
+      state,
+    );
+    expect(
+      chat.applyChatEvent(state, { topic: "agents", kind: "item", payload: {}, ts_ms: 0 }),
+    ).toBe(state);
+    expect(chat.applyChatEvent(state, event("item", null))).toBe(state);
+  });
+
+  it("takes a newer session as it is, and does not mutate its input", () => {
+    const state = transcript();
+    const needs = session({
+      seq: 3,
+      status: "needs",
+      pending: [
+        {
+          request_id: "r1",
+          item_id: "i2",
+          tool: "Bash",
+          kind: "command",
+          target: "npm i",
+          at_ms: 3,
+        },
+      ],
+    });
+    const next = chat.applyChatEvent(state, event("session", needs));
+    expect(next.session).toEqual(needs);
+    expect(next.items).toBe(state.items);
+    expect(state.session.status).toBe("working");
+  });
+});
+
+describe("applyChatListEvent", () => {
+  it("adds, updates and removes sessions", () => {
+    let list: ChatSession[] = [];
+    list = chat.applyChatListEvent(list, event("session", session({ seq: 1 })));
+    list = chat.applyChatListEvent(list, event("session", session({ id: "c2", seq: 1 })));
+    list = chat.applyChatListEvent(list, event("session", session({ seq: 4, status: "needs" })));
+    expect(list.map((s) => [s.id, s.status])).toEqual([
+      ["c1", "needs"],
+      ["c2", "working"],
+    ]);
+    // An older event that arrives late changes nothing.
+    expect(chat.applyChatListEvent(list, event("session", session({ seq: 3 })))).toBe(list);
+    expect(chat.applyChatListEvent(list, itemEvent(9, answer))).toBe(list);
+    list = chat.applyChatListEvent(list, event("removed", { id: "c1" }));
+    expect(list.map((s) => s.id)).toEqual(["c2"]);
+    expect(chat.applyChatListEvent(list, event("removed", { id: "gone" }))).toBe(list);
+  });
+});
+
+describe("watchChat", () => {
+  it("applies events that arrived during the fetch, without repeating the snapshot's", async () => {
+    let resolve: (value: ChatTranscript) => void = () => {};
+    api.mockReturnValueOnce(new Promise<ChatTranscript>((r) => (resolve = r)));
+    const seen: (ChatTranscript | null)[] = [];
+    const stop = chat.watchChat("c1", (next) => seen.push(next));
+
+    // seq 3 is already in the snapshot below; seq 4 is not.
+    deliver(itemEvent(3, answer));
+    deliver(deltaEvent(4, "king"));
+    resolve(transcript({ seq: 3 }, [user, answer]));
+    await settle();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.items[1]).toMatchObject({ text: "Looking" });
+
+    deliver(deltaEvent(5, "!"));
+    expect(seen[1]?.items[1]).toMatchObject({ text: "Looking!" });
+    // Another chat's events are not this watcher's business.
+    deliver(itemEvent(1, answer, "other"));
+    expect(seen).toHaveLength(2);
+
+    stop();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    deliver(deltaEvent(6, "?"));
+    expect(seen).toHaveLength(2);
+  });
+
+  it("refetches after a reconnect and after a gap, and reports removal", async () => {
+    api.mockResolvedValue(transcript({ seq: 2 }));
+    const seen: (ChatTranscript | null)[] = [];
+    chat.watchChat("c1", (next) => seen.push(next));
+    await settle();
+    expect(api).toHaveBeenCalledTimes(1);
+
+    deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: 0 });
+    await settle();
+    expect(api).toHaveBeenCalledTimes(2);
+
+    // seq 3 never arrived.
+    deliver(deltaEvent(4, "lost"));
+    await settle();
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(seen).toHaveLength(3);
+
+    deliver(event("removed", { id: "c1" }));
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  it("hands a failed fetch to onError", async () => {
+    const failure = new Error("not found");
+    api.mockRejectedValueOnce(failure);
+    const onChange = vi.fn();
+    const onError = vi.fn();
+    chat.watchChat("nope", onChange, onError);
+    await settle();
+    expect(onError).toHaveBeenCalledWith(failure);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("watchChats", () => {
+  it("keeps the session list current from events", async () => {
+    api.mockResolvedValueOnce([session({ seq: 2 })]);
+    const seen: ChatSession[][] = [];
+    const stop = chat.watchChats((sessions) => seen.push(sessions));
+    deliver(event("session", session({ seq: 3, status: "needs" })));
+    await settle();
+    expect(seen.at(-1)?.map((s) => s.status)).toEqual(["needs"]);
+
+    deliver(event("session", session({ id: "c2", seq: 1 })));
+    expect(seen.at(-1)?.map((s) => s.id)).toEqual(["c1", "c2"]);
+    deliver(event("removed", { id: "c1" }));
+    expect(seen.at(-1)?.map((s) => s.id)).toEqual(["c2"]);
+    stop();
+  });
+});
+
+describe("chat API calls", () => {
+  it("call the documented routes", async () => {
+    api.mockResolvedValue(undefined);
+    await chat.startChat({ provider: "claude", worktree: "/w", prompt: "hi" });
+    await chat.fetchChat("a/b");
+    await chat.sendChatMessage("c1", "more");
+    await chat.interruptChat("c1");
+    await chat.stopChat("c1");
+    await chat.removeChat("c1");
+    await chat.answerPermission("c1", "r 1", "allow");
+    await chat.answerPermission("c1", "r1", "deny", "not now");
+    expect(api.mock.calls).toEqual([
+      [
+        "/api/agents/chats",
+        { method: "POST", body: { provider: "claude", worktree: "/w", prompt: "hi" } },
+      ],
+      ["/api/agents/chats/a%2Fb"],
+      ["/api/agents/chats/c1/messages", { method: "POST", body: { text: "more" } }],
+      ["/api/agents/chats/c1/interrupt", { method: "POST" }],
+      ["/api/agents/chats/c1/stop", { method: "POST" }],
+      ["/api/agents/chats/c1", { method: "DELETE" }],
+      ["/api/agents/chats/c1/permissions/r%201", { method: "POST", body: { decision: "allow" } }],
+      [
+        "/api/agents/chats/c1/permissions/r1",
+        { method: "POST", body: { decision: "deny", message: "not now" } },
+      ],
+    ]);
+  });
+
+  it("treats anything that is not a list of chats as none", async () => {
+    api.mockResolvedValueOnce({ code: "not_found" });
+    expect(await chat.fetchChats()).toEqual([]);
+    api.mockResolvedValueOnce([session()]);
+    expect(await chat.fetchChats()).toHaveLength(1);
+  });
+});
+
+describe("providerSupportsChat", () => {
+  const provider: Provider = {
+    id: "codex",
+    name: "Codex",
+    installed: true,
+    version: null,
+    auth: "unknown",
+    can_login: true,
+    can_logout: true,
+    builtin: true,
+  };
+
+  it("is true only when the daemon says so", () => {
+    expect(chat.providerSupportsChat(provider)).toBe(false);
+    expect(chat.providerSupportsChat({ ...provider, chat: false } as Provider)).toBe(false);
+    expect(chat.providerSupportsChat({ ...provider, chat: true } as Provider)).toBe(true);
+  });
+});

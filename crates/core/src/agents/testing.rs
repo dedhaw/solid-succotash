@@ -7,6 +7,7 @@ use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
 
+use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
 use super::CommandRunner;
 use crate::{Error, EventBus, Result, SpawnRequest, Spawner};
 
@@ -15,6 +16,8 @@ use crate::{Error, EventBus, Result, SpawnRequest, Spawner};
 pub struct FakeRunner {
     /// program name -> (version line, exit code of any status command)
     installed: HashMap<String, (Option<String>, Option<i32>)>,
+    /// program name -> where it "is", for programs that really get started.
+    paths: HashMap<String, PathBuf>,
     calls: StdMutex<Vec<String>>,
 }
 
@@ -27,8 +30,22 @@ impl FakeRunner {
         self
     }
 
+    /// Makes `program` resolve to the real file `path` instead of a made-up
+    /// one under `/fake/bin`. For chat sessions, which start a process.
+    pub fn at(mut self, program: &str, path: impl Into<PathBuf>) -> Self {
+        self.paths.insert(program.to_string(), path.into());
+        self
+    }
+
     fn entry(&self, program: &Path) -> &(Option<String>, Option<i32>) {
-        let name = program.file_name().unwrap().to_str().unwrap();
+        let placed = self
+            .paths
+            .iter()
+            .find(|(_, path)| path.as_path() == program);
+        let name = match placed {
+            Some((name, _)) => name.as_str(),
+            None => program.file_name().unwrap().to_str().unwrap(),
+        };
         &self.installed[name]
     }
 
@@ -48,6 +65,9 @@ impl FakeRunner {
 #[async_trait]
 impl CommandRunner for FakeRunner {
     fn locate(&self, program: &str) -> Option<PathBuf> {
+        if let Some(path) = self.paths.get(program) {
+            return Some(path.clone());
+        }
         self.installed
             .contains_key(program)
             .then(|| PathBuf::from("/fake/bin").join(program))
@@ -122,3 +142,132 @@ impl Spawner for FakeSpawner {
         Ok(id)
     }
 }
+
+/// A stand-in for Claude Code's chat mode: `sh` running [`FAKE_CLAUDE_SCRIPT`],
+/// which speaks the same JSON lines as the real CLI. Lines are decoded by the
+/// real Claude codec, so a test exercises everything but the CLI itself.
+///
+/// Use it with `FakeRunner::default().at("claude", "/bin/sh")` and
+/// `agents::Service::with_chat_adapters(ctx, spawner, runner, scripted_claude())`.
+pub struct ScriptedClaude;
+
+impl ChatAdapter for ScriptedClaude {
+    fn args(&self) -> Vec<String> {
+        vec!["-c".to_string(), FAKE_CLAUDE_SCRIPT.to_string()]
+    }
+
+    fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
+        ClaudeAdapter.codec(worktree)
+    }
+}
+
+/// Chat adapters with [`ScriptedClaude`] as provider `claude`.
+pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
+    let mut adapters: HashMap<String, std::sync::Arc<dyn ChatAdapter>> = HashMap::new();
+    adapters.insert("claude".to_string(), std::sync::Arc::new(ScriptedClaude));
+    adapters
+}
+
+/// What the fake does is chosen by a word in the user message:
+///
+/// | word | behaviour |
+/// |---|---|
+/// | `hello` | streams "Hello", ends the turn |
+/// | `edit` | reads a file, edits it (+2 −1), ends the turn |
+/// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
+/// | `subagent` | starts an Explore sub-agent that runs `ls`, ends the turn |
+/// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
+/// | `garbage` | prints lines that are not messages, then answers "Still here" |
+/// | `fail` | ends the turn with an error |
+/// | `crash` | starts a tool, complains on stderr and exits with code 3 |
+/// | `quit` | exits with code 0 |
+///
+/// It uses shell built-ins only, so it runs with any `PATH`. The lines are
+/// shortened copies of what Claude Code 2.1.352 printed.
+pub const FAKE_CLAUDE_SCRIPT: &str = r#"
+say() { printf '%s\n' "$1"; }
+init() { say '{"type":"system","subtype":"init","model":"claude-test-1","apiKeySource":"must never be kept"}'; }
+text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
+delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
+text_end() {
+  say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"'"$1"'"}]}}'
+  say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}}'
+}
+ok() { say '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":12,"total_cost_usd":0.5,"credential_expires_at":"must never be kept"}'; }
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*) ;;
+    *) continue ;;
+  esac
+  init
+  case "$line" in
+    *hello*)
+      text_start; delta 'Hel'; delta 'lo'; text_end 'Hello'; ok ;;
+    *edit*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"'"$PWD"'/lib/auth.ts"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]},"tool_use_result":{"type":"text"}}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"'"$PWD"'/lib/auth.ts","old_string":"a","new_string":"b"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"updated"}]},"tool_use_result":{"structuredPatch":[{"lines":[" one","-two","+three","+four"]}]}}'
+      text_start; delta 'Edited'; text_end 'Edited'; ok ;;
+    *permission*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install"}}]}}'
+      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm install"},"tool_use_id":"t1"}}'
+      IFS= read -r answer || exit 0
+      case "$answer" in
+        *'"behavior":"allow"'*'"command":"npm install"'*)
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
+          text_start; delta 'Installed'; text_end 'Installed'; ok ;;
+        *'"behavior":"deny"'*)
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"denied","is_error":true}]},"tool_result_meta":[{"id":"t1","non_execution_kind":"permission-rule","permission_decision":{"decision":"reject","source":"user_reject"}}]}'
+          text_start; delta 'Not installed'; text_end 'Not installed'; ok ;;
+        *'"subtype":"interrupt"'*)
+          say '{"type":"control_cancel_request","request_id":"req-1"}'
+          say '{"type":"control_response","response":{"subtype":"success","request_id":"interrupt-1","response":{"still_queued":[]}}}'
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"rejected","is_error":true}]},"tool_result_meta":[{"id":"t1","non_execution_kind":"user-rejected"}]}'
+          say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5}' ;;
+        *)
+          say '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"unexpected answer"}' ;;
+      esac ;;
+    *subagent*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore","description":"List the files","prompt":"..."}}]}}'
+      say '{"type":"system","subtype":"task_started","tool_use_id":"a1","subagent_type":"Explore"}'
+      say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"ls"}}]}}'
+      say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"a.txt"}]}]},"tool_use_result":{"status":"completed","agentType":"Explore"}}'
+      text_start; delta 'One file'; text_end 'One file'; ok ;;
+    *hang*)
+      text_start; delta 'Thinking'
+      while IFS= read -r next; do
+        case "$next" in
+          *'"subtype":"interrupt"'*)
+            say '{"type":"control_response","response":{"subtype":"success","request_id":"interrupt-1","response":{"still_queued":[]}}}'
+            say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":7}'
+            break ;;
+        esac
+      done ;;
+    *garbage*)
+      say 'this is not json'
+      say '{"type":"assistant","message":{"content":[{"type":"te'
+      say '[1,2,3]'
+      say '{"no_type":true}'
+      say '{"type":"from_the_future","anything":{"at":"all"}}'
+      say '{"type":"assistant"}'
+      say '{"type":"user","message":{"content":"plain"}}'
+      say '{"type":"stream_event","event":7}'
+      say '{"type":"control_request","request_id":"odd-1","request":{"subtype":"something_new"}}'
+      say ''
+      text_start; delta 'Still here'; text_end 'Still here'; ok ;;
+    *fail*)
+      say '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Not signed in. Run the sign-in first.","duration_ms":3}' ;;
+    *crash*)
+      text_start; delta 'Half an ans'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 100"}}]}}'
+      printf '%s\n' 'fatal: something broke' >&2
+      exit 3 ;;
+    *quit*)
+      exit 0 ;;
+    *)
+      text_start; delta 'What?'; text_end 'What?'; ok ;;
+  esac
+done
+"#;
