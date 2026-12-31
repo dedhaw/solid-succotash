@@ -27,9 +27,10 @@ import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
-import { useWorkspace, type Workspace } from "../../app/workspace/store";
+import { everyTab, tabWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { canReveal, fileManagerName } from "../../lib/native";
+import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
@@ -328,7 +329,7 @@ function DraftRow({
           type="button"
           className="ws-iconbtn sb-act sb-act-close"
           aria-label="Discard the new workspace"
-          title="Discard (nothing was created)"
+          title="Discard this workspace (its open tabs move to the main workspace)"
           disabled={busy}
           // The press must not take the focus from the name field first: leaving it names the draft.
           onPointerDown={(event) => event.preventDefault()}
@@ -490,6 +491,46 @@ function fallbackTitle(tab: Tab): string | undefined {
   );
 }
 
+/** The harness an agent tab talks to, by name: what its row says until a name is typed. */
+function useHarnessName(tab: Tab): string | undefined {
+  const fallback = useWorkspace((state) =>
+    tab.kind === "agent" ? tabWorkspace(state, tab)?.harness : undefined,
+  );
+  const provider = useAgentData((state) =>
+    tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref)?.provider : undefined,
+  );
+  const providers = useAgentData((state) => state.providers);
+  const models = useAgentData((state) => state.models);
+  const picked = useAgentData((state) => state.picked);
+  if (tab.kind !== "agent") return undefined;
+  return providerName(
+    providers,
+    provider ?? harnessFor(tab.id, { providers, models, picked }, fallback),
+  );
+}
+
+/** Where the keyboard goes when a row's tab was closed with it: the next row, the one before, the list's "+". */
+function afterClose(from: HTMLElement): HTMLElement | null {
+  const item = from.closest("li");
+  const row = (sibling: Element | null | undefined, step: "next" | "previous") => {
+    let at = sibling;
+    while (at) {
+      const button = at.matches(".sb-leaving")
+        ? null
+        : at.querySelector<HTMLElement>("button.sb-row");
+      if (button) return button;
+      at = step === "next" ? at.nextElementSibling : at.previousElementSibling;
+    }
+    return null;
+  };
+  return (
+    row(item?.nextElementSibling, "next") ??
+    row(item?.previousElementSibling, "previous") ??
+    from.closest("section")?.querySelector<HTMLElement>(".sb-head button") ??
+    null
+  );
+}
+
 /**
  * One open tab: a button that shows it, and a close button laid over the
  * row's right edge on hover. Double-click (or F2) turns the name into a field.
@@ -511,9 +552,12 @@ function ToolRow({
   const renaming = useIsRenaming(tab.id, "sidebar") && !row.leaving;
   const button = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const harness = useHarnessName(tab);
   const { Icon, Label, label } = tabKind(tab.kind);
+  /** The name the tab gives itself. */
+  const automatic = tab.title ?? fallbackTitle(tab) ?? harness ?? label;
   const title = tabTitle(tab) ?? fallbackTitle(tab);
-  const called = title ?? label;
+  const called = title ?? automatic;
 
   // Back on the row once the name was typed with the keyboard.
   useEffect(() => {
@@ -526,8 +570,9 @@ function ToolRow({
     <Row
       entering={row.entering}
       leaving={row.leaving}
+      instant={row.instant}
       order={at}
-      className={tab.dirty ? "sb-tool sb-tool-dirty" : "sb-tool"}
+      className="sb-tool"
     >
       {renaming ? (
         <div className={active ? "sb-row sb-active sb-renaming" : "sb-row sb-renaming"}>
@@ -536,8 +581,8 @@ function ToolRow({
           </span>
           <RenameField
             tab={tab}
-            className="sb-title sb-name sb-tab-name"
-            placeholder={tab.title ?? fallbackTitle(tab) ?? label}
+            className="sb-name sb-tab-name"
+            placeholder={automatic}
             onDone={(byKey) => {
               refocus.current = byKey;
             }}
@@ -549,6 +594,7 @@ function ToolRow({
           ref={button}
           className={active ? "sb-row sb-active" : "sb-row"}
           aria-current={active ? "true" : undefined}
+          title={`${called}\nDouble-click to rename`}
           onClick={() => activateTab(paneId, tab.id)}
           onDoubleClick={() => startRename(tab.id, "sidebar")}
           onKeyDown={(event) => {
@@ -557,18 +603,24 @@ function ToolRow({
             startRename(tab.id, "sidebar");
           }}
         >
-          {title ? (
+          {/* A label made for a row (the agent's: its status dot, and the typed name) comes first. */}
+          {RowLabel ? (
+            <span className="sb-tab">
+              <RowLabel tab={tab} />
+            </span>
+          ) : title ? (
             <>
               <span className="sb-ico">
                 <Icon size={14} />
               </span>
               <span className="sb-title">{title}</span>
-              {tab.sub ? <span className="sb-sub">{tab.sub}</span> : null}
+              {tab.sub ? (
+                <>
+                  <span className="sr-only">, </span>
+                  <span className="sb-sub">{tab.sub}</span>
+                </>
+              ) : null}
             </>
-          ) : RowLabel ? (
-            <span className="sb-tab">
-              <RowLabel tab={tab} />
-            </span>
           ) : Label ? (
             <span className="sb-tab">
               <Label tab={tab} active={active} />
@@ -596,7 +648,13 @@ function ToolRow({
             className="ws-iconbtn sb-act sb-act-close"
             aria-label={`Close ${called}${tab.dirty ? " (unsaved changes)" : ""}`}
             title="Close"
-            onClick={() => closeTab(paneId, tab.id)}
+            onClick={(event) => {
+              // Closed with the keyboard, the keyboard needs somewhere to be.
+              const next = event.detail === 0 ? afterClose(event.currentTarget) : null;
+              closeTab(paneId, tab.id);
+              const gone = !everyTab(useWorkspace.getState()).some((other) => other.id === tab.id);
+              if (gone) next?.focus();
+            }}
           >
             <XIcon size={13} />
           </button>
@@ -638,7 +696,12 @@ function ToolList({
 
   return (
     <section aria-label={title}>
-      <div className="sb-item sb-head sb-head-add" style={order(from)}>
+      <div
+        className={
+          rows.some((row) => !row.leaving) ? "sb-item sb-head" : "sb-item sb-head sb-head-empty"
+        }
+        style={order(from)}
+      >
         <h2 className="sb-label">{title}</h2>
         <button
           type="button"
@@ -667,6 +730,8 @@ function ToolList({
 
 function useToolTabs(kind: TabKind): Presence<ToolTab>[] {
   const panes = useWorkspace((state) => state.panes);
+  // Another workspace's tabs are another list: swapped, not collapsed and grown.
+  const scope = useWorkspace((state) => state.workspaceId);
   const open = useMemo(
     () =>
       panes.flatMap((pane) =>
@@ -676,7 +741,7 @@ function useToolTabs(kind: TabKind): Presence<ToolTab>[] {
       ),
     [panes, kind],
   );
-  return usePresence(open);
+  return usePresence(open, scope);
 }
 
 /** One repository's lists. Keyed by repository, so switching does not animate every row. */
@@ -697,6 +762,7 @@ function Lists() {
   const afterAgents = afterWorkspaces + 1 + agents.length;
   const afterTerminals = afterAgents + 1 + terminals.length;
   const afterBrowsers = afterTerminals + 1 + browsers.length;
+  const afterEditors = afterBrowsers + 1 + editors.length;
   // A draft needs the repository's main worktree to stand on: not before the daemon has listed it.
   const canAdd = useWorkspace((state) => state.repo !== null && !state.repo.provisional);
   const newDraft = useWorkspace((state) => state.newDraft);
@@ -714,7 +780,7 @@ function Lists() {
   return (
     <>
       <section aria-label="Workspaces">
-        <div className="sb-item sb-head sb-head-add sb-head-first" style={order(0)}>
+        <div className="sb-item sb-head sb-head-first" style={order(0)}>
           <h2 className="sb-label">Workspaces</h2>
           <button
             type="button"
@@ -766,7 +832,7 @@ function Lists() {
         title="Drawings"
         add="New drawing"
         rows={drawings}
-        from={afterBrowsers + 1 + editors.length}
+        from={afterEditors}
       />
     </>
   );
