@@ -8,6 +8,7 @@ import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
 import { useSubagentView } from "../agents/subagent";
+import { useReviewAgainst } from "../editor/open";
 import { diffLines, PEEK_LINES } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
 import { agentRows, BUSY_POLL_MS, busyCount, QUIET_POLL_MS, resetEnv } from "./data";
@@ -577,6 +578,21 @@ describe("Changes", () => {
     expect(useWorkspace.getState().trayMenuOpen).toBe(true);
     await userEvent.click(changes.getByRole("button", { name: "Review changes" }));
     expect(useWorkspace.getState().trayMenuOpen).toBe(false);
+  });
+
+  it("offers the branch when nothing is uncommitted, but not in the repository's own checkout", async () => {
+    routes["GET /api/changes"] = () => changesOf([]);
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await changes.findByText("No changes");
+    expect(changes.queryByRole("button", { name: "Review branch" })).toBeNull();
+
+    act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
+    await userEvent.click(await changes.findByRole("button", { name: "Review branch" }));
+    expect(useReviewAgainst.getState()["/code/app-feature"]).toBe("branch");
+    expect(
+      useWorkspace.getState().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ref)),
+    ).toContain("review:/code/app-feature");
   });
 
   it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {
