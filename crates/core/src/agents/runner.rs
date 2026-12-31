@@ -337,7 +337,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cli_is_asked_for_its_help_and_one_that_cannot_answer_has_no_flag() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let runner = SystemRunner::new();
         // One prints its help as output, the other as an error.
@@ -345,8 +344,16 @@ mod tests {
             let program = tmp.path().join(name);
             let script =
                 format!("#!/bin/sh\n[ \"$1\" = --help ] && echo '  --own  Alone' >&{stream}\n");
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by a shell, not by this process: a program another test
+            // starts meanwhile holds a copy of every file open here, and Linux
+            // does not run a file that is open for writing.
+            let wrote = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"printf '%s' "$2" > "$1" && chmod +x "$1""#, "sh"])
+                .arg(&program)
+                .arg(&script)
+                .status()
+                .unwrap();
+            assert!(wrote.success());
             assert!(runner.knows_flag(&program, "--own"), "{name}");
             assert!(!runner.knows_flag(&program, "--other"), "{name}");
         }
