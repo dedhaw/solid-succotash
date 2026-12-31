@@ -1,6 +1,6 @@
 //! Where daemon tokens are kept. This app has no store of its own for them:
 //! `load` answers `null`, and the UI then keeps a token with the machine it
-//! belongs to (`src/lib/secrets.ts`). The iPhone app has the Keychain
+//! belongs to (`packages/ui/src/lib/secrets.ts`). The iPhone app has the Keychain
 //! (`apps/mobile/src-tauri/src/features/secrets.rs`, ADR-013).
 
 use serde_json::Value;

@@ -272,7 +272,7 @@ exactly what a client attaching at that moment would see.
   process is killed. `Service::shutdown()` ends commands and what they started
   before it returns (at most half a second). Processes do not survive a daemon restart; terminals do
   (next section).
-- `apps/desktop/src/features/terminal/`: `TerminalView` connects one
+- `packages/ui/src/features/terminal/`: `TerminalView` connects one
   terminal's WebSocket to the screen, and `Xterm` is the only file that uses
   xterm.js (tests mock it). xterm.js is loaded when the first terminal is
   shown. `TerminalTab` is a pane tab, `terminals.ts` the window's list of the

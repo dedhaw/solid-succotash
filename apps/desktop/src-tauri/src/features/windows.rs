@@ -1541,7 +1541,7 @@ mod tests {
         // the UI, which closes the active tab with Command-W.
         assert_ne!(CLOSE_WINDOW_SHORTCUT, "CmdOrCtrl+W");
         // New Window answers the same keys as the UI's `windows.new`.
-        let ui = include_str!("../../../src/features/windows/Background.tsx");
+        let ui = include_str!("../../../../../packages/ui/src/features/windows/Background.tsx");
         let shortcut = NEW_WINDOW_SHORTCUT.replace("CmdOrCtrl", "Mod");
         let command = ui.split_once("id: \"windows.new\"").unwrap().1;
         let command = command.split_once("run:").unwrap().0;

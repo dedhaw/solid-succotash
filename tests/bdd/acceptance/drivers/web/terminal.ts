@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { click, press, q, read, see, typeKeys } from "./page.js";
 import { selectedWorktree, tabsOf, viewOf } from "./shell.js";
 
-// Terminal tabs (apps/desktop/src/features/terminal). One tab of the stage is
+// Terminal tabs (packages/ui/src/features/terminal). One tab of the stage is
 // one terminal on the machine: a new tab starts a shell in the selected
 // worktree, and closing the tab ends it.
 //

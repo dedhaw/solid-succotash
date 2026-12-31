@@ -6,7 +6,7 @@ page**: an address row (back, forward, reload, the address) over the page.
 Any number can be open, in any panes, side by side.
 
 There is no daemon or core part. The feature is UI
-(`apps/desktop/src/features/browser/`) plus one native command
+(`packages/ui/src/features/browser/`) plus one native command
 (`apps/desktop/src-tauri/src/features/browser.rs`).
 
 | File | What |

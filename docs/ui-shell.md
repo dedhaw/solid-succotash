@@ -13,7 +13,7 @@ own below.** The shell files (`app/App.tsx`, `app/shell.css`, `app/tokens.css`,
 `features/tabs.ts`, `features/registry.ts`) are shared: change them only when
 the contract itself has to change, and keep such a change small.
 
-All paths are under `apps/desktop/src/`.
+All paths are under `packages/ui/src/`.
 
 ## The window
 

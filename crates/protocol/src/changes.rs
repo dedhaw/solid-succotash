@@ -2,7 +2,7 @@
 //! in a worktree, or everything its branch changed.
 //!
 //! The TypeScript mirror is
-//! `apps/desktop/src/features/environment/changes.ts`.
+//! `packages/ui/src/features/environment/changes.ts`.
 
 use serde::{Deserialize, Serialize};
 

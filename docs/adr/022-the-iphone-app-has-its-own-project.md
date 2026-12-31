@@ -21,11 +21,11 @@ share is a package:
 |---|---|
 | `apps/mobile` | The iPhone app: entry point, `Info.ios.plist`, the Keychain, the camera, pairing links |
 | `apps/desktop` | The Mac app, with the embedded daemon |
-| `packages/ui` | The UI both show |
+| `packages/ui` | The UI both show, with its tests, and the place where it is put on the page (`src/main.tsx`) |
 
-It is done in steps that each leave both apps working. Until `packages/ui`
-exists, the shared UI stays in `apps/desktop/src` and `apps/mobile` imports it
-from there.
+An app's own `src/main.tsx` only loads that of `packages/ui`, by path and not by
+package name. Git worktrees here often borrow another checkout's `node_modules`,
+where the name leads to that checkout's UI.
 
 The iPhone app's bundle id is `app.workspace.mobile`. The Mac app keeps
 `app.workspace.desktop`: its data folder is named after it.
@@ -47,13 +47,14 @@ does not have: the iPhone app says that it has no daemon, web views or windows
   saved machines and tokens, until it is deleted. The new one has to be paired
   again. While both are installed, iOS chooses which of them opens a
   `workspace://pair` link.
-- The two entry points and Vite configurations are nearly the same, and a new
-  native command the shared UI calls needs an answer in both shells.
-- Until `packages/ui` exists, one app imports from the other's folder.
+- The two Vite configurations are nearly the same, and a new native command the
+  shared UI calls needs an answer in both shells.
+- What only a phone shows (scanning, pairing) is still in `packages/ui`, next to
+  the connect screen, which a browser tab uses too.
 
 ### Rules
 - `apps/mobile` MUST NOT depend on `workspace-core` or `workspace-daemon`.
-- `apps/desktop` MUST NOT import from `apps/mobile`.
+- One app MUST NOT import from the other, and `packages/ui` from neither.
 - A command the shared UI calls in either app MUST have an answer in both, or
   the UI MUST handle that it is missing.
 - The bundle ids MUST NOT change: what an app has stored belongs to its id.

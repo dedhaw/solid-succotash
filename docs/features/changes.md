@@ -16,7 +16,7 @@ This is an API with a TypeScript client. The tab itself is built on top of it.
 | Wire types | `crates/protocol/src/changes.rs` |
 | Logic | `crates/core/src/changes/` (`mod.rs`, `parse.rs`); git is run by `crates/core/src/worktrees/git.rs` |
 | HTTP | `crates/daemon/src/routes/changes.rs` |
-| Client | `apps/desktop/src/features/environment/changes.ts` (mirrors the wire types) |
+| Client | `packages/ui/src/features/environment/changes.ts` (mirrors the wire types) |
 
 Nothing is stored. Every call asks git, so the answer cannot disagree with
 `git status`.
@@ -155,7 +155,7 @@ background is not needed
 
 ## TypeScript client
 
-`apps/desktop/src/features/environment/changes.ts`:
+`packages/ui/src/features/environment/changes.ts`:
 
 | Export | |
 |---|---|
@@ -204,13 +204,13 @@ From Rust: `core.changes.list(worktree, against)` and
   not leak into the diff).
 - `crates/daemon/tests/changes.rs`: the routes end to end, including the exact
   JSON the client mirrors.
-- `apps/desktop/src/features/environment/changes.test.ts`: the client.
-- `apps/desktop/src/features/environment/environment.test.tsx`: the Changes
-  tab. `apps/desktop/src/features/editor/ReviewView.test.tsx`: the review tab.
+- `packages/ui/src/features/environment/changes.test.ts`: the client.
+- `packages/ui/src/features/environment/environment.test.tsx`: the Changes
+  tab. `packages/ui/src/features/editor/ReviewView.test.tsx`: the review tab.
 
 ## The Changes tab
 
-`apps/desktop/src/features/environment/ChangesTab.tsx`, fed by
+`packages/ui/src/features/environment/ChangesTab.tsx`, fed by
 `features/environment/data.ts` (`useEnvFeed`, mounted by the tray; the answer
 is kept per worktree in the `useEnv` store, which the Files tab's change dots
 read too).
@@ -234,7 +234,7 @@ read too).
 
 ## The review tab
 
-`apps/desktop/src/features/editor/ReviewView.tsx` (data: `reviewData.ts`,
+`packages/ui/src/features/editor/ReviewView.tsx` (data: `reviewData.ts`,
 styles: `review.css`). **Review changes** calls `openReview(worktree)`
 (`features/editor/open.ts`), which shows the editor tab whose `ref` is
 `review:<worktree path>`, or opens it: one per worktree, remembered with the

@@ -3,8 +3,7 @@
 On a phone or tablet, Workspace runs no daemon of its own. It is a remote
 control for a daemon on your Mac or server, reached over your mesh VPN
 (Tailscale, ZeroTier, NetBird, ...). The mobile app is a Tauri project of its own,
-`apps/mobile`, and shows the same React UI as the desktop app, which is in
-`apps/desktop/src`
+`apps/mobile`, and shows the same React UI as the desktop app, `packages/ui`
 ([ADR-022](../adr/022-the-iphone-app-has-its-own-project.md)).
 
 Status: early. The iOS app builds, runs in the iPhone simulator and connects to
@@ -15,14 +14,14 @@ build has been produced yet** (see [What is verified](#what-is-and-is-not-verifi
 
 | Piece | Where |
 |---|---|
-| One-column layout, drawer, tab strip, safe areas, touch targets | `apps/desktop/src/app/mobile.css` |
+| One-column layout, drawer, tab strip, safe areas, touch targets | `packages/ui/src/app/mobile.css` |
 | Room for the on-screen keyboard | `features/mobile/keyboard.ts` |
-| Drawer state and its top-bar button | `apps/desktop/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
+| Drawer state and its top-bar button | `packages/ui/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
 | First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (in the feature's `Background`) |
 | Settings → Connection | `features/mobile/ConnectionPanel.tsx` |
 | The pre-save checks | `features/mobile/connect.ts` |
 | Address parsing, shared with the Machines panel | `features/network/address.ts` |
-| Entry point | `apps/mobile/src/main.tsx` |
+| Entry point | `apps/mobile/src/main.tsx`, which loads `packages/ui/src/main.tsx` |
 | Pairing links, camera, Keychain | `apps/mobile/src-tauri/src/features/` (`links.rs`, `scan.rs`, `secrets.rs`) |
 | Answers for what a phone does not have | `apps/mobile/src-tauri/src/features/not_here.rs` |
 | `make ios-init`, `ios-sim`, `ios-dev`, `android-init`, `android-dev` (same in `just`) | `Makefile`, `justfile`, `scripts/ios.sh` |

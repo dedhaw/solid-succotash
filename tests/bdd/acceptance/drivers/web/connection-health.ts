@@ -4,7 +4,7 @@ import { open, read, see } from "./page.js";
 import { connected } from "./shell.js";
 
 // What the top bar says about the machine when the machine is not there:
-// the status next to the worktree name (apps/desktop/src/app/App.tsx).
+// the status next to the worktree name (packages/ui/src/app/App.tsx).
 //
 // "Not there" is played by a listener inside the session, next to the browser:
 // it accepts a connection and then says nothing, which is what a mesh address

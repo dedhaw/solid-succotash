@@ -23,7 +23,7 @@ asked; it is not in the history and has no toast, because the bell in the top
 bar already lists it. It is skipped while the window is in front and showing
 that agent's workspace, for what was already waiting when the window opened,
 and when the "agents" setting is off; the "sound" setting applies. Code:
-`apps/desktop/src/features/attention/sync.ts`.
+`packages/ui/src/features/attention/sync.ts`.
 
 Agents that end because the daemon stops raise nothing: they come back.
 
@@ -88,7 +88,7 @@ type Settings = {
 ```
 
 Wire types: `crates/protocol/src/notify.rs`, mirrored in
-`apps/desktop/src/features/notifications/types.ts`.
+`packages/ui/src/features/notifications/types.ts`.
 
 ## Events
 

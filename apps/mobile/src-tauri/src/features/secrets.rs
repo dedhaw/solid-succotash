@@ -2,7 +2,7 @@
 //! page's storage. See `docs/adr/013-the-phone-keeps-tokens-in-the-keychain.md`.
 //!
 //! iOS only, in the Keychain. Anywhere else, as in the Mac app, `load` answers
-//! `null`, and the UI keeps tokens as it did (`apps/desktop/src/lib/secrets.ts`).
+//! `null`, and the UI keeps tokens as it did (`packages/ui/src/lib/secrets.ts`).
 //!
 //! Actions (`invoke("secrets_cmd", { action, args })`):
 //!

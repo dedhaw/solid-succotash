@@ -2,7 +2,7 @@
 //!
 //! What a person approves must look like what will run. These do not show,
 //! look like a space without being one, or change the order others are shown
-//! in. The app has the same set in `apps/desktop/src/lib/unseen.ts`, and both
+//! in. The app has the same set in `packages/ui/src/lib/unseen.ts`, and both
 //! are tested with the same samples: change them together.
 
 use std::sync::LazyLock;

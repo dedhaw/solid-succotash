@@ -69,8 +69,9 @@ scenario: [tests/bdd/CONTRIBUTING.md](tests/bdd/CONTRIBUTING.md).
 | `crates/core` | Domain logic, one module per feature |
 | `crates/daemon` | `workspaced`: HTTP + WebSocket API over core |
 | `crates/relay` | `workspace-relay`: lets cloud agents reach a daemon |
-| `apps/desktop` | The Mac app: Tauri shell, and the React UI both apps show |
+| `apps/desktop` | The Mac app: its Tauri shell, with the daemon in it, and entry point |
 | `apps/mobile` | The iPhone app: its Tauri shell and entry point |
+| `packages/ui` | The React UI both apps show |
 | `tests/bdd` | BDD scenarios for the core journeys |
 
 How the pieces fit, and how to add a feature: [docs/architecture.md](docs/architecture.md).

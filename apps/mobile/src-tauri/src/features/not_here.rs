@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn the_browser_panel_knows_the_answer() {
-        let ui = include_str!("../../../../desktop/src/features/browser/BrowserView.tsx");
+        let ui = include_str!("../../../../../packages/ui/src/features/browser/BrowserView.tsx");
         let words = "not available on this platform";
         assert!(ui.contains(&format!("text.includes(\"{words}\")")));
         assert!(browser_cmd().unwrap_err().contains(words));

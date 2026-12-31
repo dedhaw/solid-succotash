@@ -4,7 +4,7 @@
 //! daemon's machine) and a `path` relative to it, using `/` separators. The
 //! daemon refuses any path that resolves outside the root.
 //!
-//! The TypeScript mirror is `apps/desktop/src/features/editor/api.ts`.
+//! The TypeScript mirror is `packages/ui/src/features/editor/api.ts`.
 
 use serde::{Deserialize, Serialize};
 

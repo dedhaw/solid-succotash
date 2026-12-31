@@ -66,7 +66,7 @@ coverage-rust:
     cargo llvm-cov --html -- --include-ignored
     cargo llvm-cov report
 
-# UI line coverage (report in apps/desktop/coverage)
+# UI line coverage (report in packages/ui/coverage)
 coverage-web:
     npm run test:coverage
 

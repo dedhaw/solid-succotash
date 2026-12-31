@@ -4,7 +4,7 @@ import { clickText, fill, press, textContaining } from "./page.js";
 import { tabView } from "./shell.js";
 
 // A plan an agent wants to carry out: the card in its chat that shows it
-// (apps/desktop/src/features/agents/Approval.tsx). The stand-in agent has one
+// (packages/ui/src/features/agents/Approval.tsx). The stand-in agent has one
 // when it is told "please plan the move" (tests/bdd/fakes/claude.mjs).
 
 const CARD = `${tabView("Agent")} .ag-approval-card[data-approval="pending"]`;

@@ -122,7 +122,7 @@ All under `/api/models`, with the daemon token like every other route.
 A `Backend` is `{ name, kind: "command", program, args, timeout_secs? }` or
 `{ name, kind: "http", base_url, model, api_key_env?, timeout_secs? }`. The Rust
 types are in `crates/protocol/src/models.rs`; the TypeScript mirror is
-`apps/desktop/src/features/models/types.ts`.
+`packages/ui/src/features/models/types.ts`.
 
 `POST /test` runs half a second of silence (a WAV generated in code) through
 the named backend, or the selected one. A backend that fails is still a `200`,

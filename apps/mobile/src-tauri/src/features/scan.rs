@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn the_codes_are_the_ones_the_ui_has_words_for() {
-        let ui = include_str!("../../../../desktop/src/features/mobile/Scanner.tsx");
+        let ui = include_str!("../../../../../packages/ui/src/features/mobile/Scanner.tsx");
         for failure in [Failure::Denied, Failure::Cancelled, Failure::Unavailable] {
             assert!(
                 ui.contains(&format!("\n  {}:", failure.code())),

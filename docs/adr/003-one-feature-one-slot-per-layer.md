@@ -20,7 +20,7 @@ A feature has at most one slot in each layer, under the same name where it can:
 | Wire types | `crates/protocol/src/<feature>.rs` |
 | Logic | `crates/core/src/<feature>/` |
 | HTTP | `crates/daemon/src/routes/<feature>.rs` |
-| UI | `apps/desktop/src/features/<feature>/` |
+| UI | `packages/ui/src/features/<feature>/` |
 | Native | `apps/desktop/src-tauri/src/features/<feature>.rs` |
 
 A feature uses only the layers it needs. Shared files wire the slots together.

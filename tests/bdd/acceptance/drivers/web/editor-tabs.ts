@@ -3,7 +3,7 @@ import { click, q, read, see, textContaining } from "./page.js";
 import { typeIntoFile } from "./editor.js";
 import { openFileFromTree, SHELL, selectWorktree, tabView } from "./shell.js";
 
-// Several files open in the editor (apps/desktop/src/features/editor): how
+// Several files open in the editor (packages/ui/src/features/editor): how
 // tabs are named when files come from several worktrees of the repository,
 // what the editor's header says about where a file lives, and what a tab
 // says when its worktree is gone.

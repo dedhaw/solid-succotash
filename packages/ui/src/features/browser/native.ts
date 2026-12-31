@@ -1,6 +1,6 @@
 /**
  * The desktop app's side of the Browser panel: each tab is a native child
- * webview driven through `browser_cmd` (see `src-tauri/src/features/browser.rs`).
+ * webview driven through `browser_cmd` (see `apps/desktop/src-tauri/src/features/browser.rs`).
  * Nothing here may be called outside Tauri; check `isTauri()` first.
  */
 import { invoke } from "@tauri-apps/api/core";

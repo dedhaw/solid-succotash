@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { daemonFacts, repoPath } from "../daemon/api.js";
 import { click, clickText, fill, open, press, q, read, see } from "./page.js";
 
-// The app shell (apps/desktop/src/app, docs/ui-shell.md): loading Workspace,
+// The app shell (packages/ui/src/app, docs/ui-shell.md): loading Workspace,
 // the connection status, opening a repository, the workspaces in the sidebar,
 // the tabs of the stage and the Settings dialog. Feature panels have their
 // own modules and come here for all of that.
@@ -412,7 +412,7 @@ export const verbs = {
    * this browser and already talking to the machine.
    *
    * It seeds the connection the way the app itself remembers one (the
-   * `workspace.daemon` entry in localStorage, see apps/desktop/src/lib/daemon.ts)
+   * `workspace.daemon` entry in localStorage, see packages/ui/src/lib/daemon.ts)
    * instead of clicking through the connect screen, which has its own
    * scenario in connection.feature.
    */

@@ -9,7 +9,7 @@ and a remote one.
 | Wire types | `crates/protocol/src/fs.rs` |
 | Logic | `crates/core/src/fs/` (`mod.rs`, `paths.rs`) |
 | HTTP | `crates/daemon/src/routes/fs.rs`, mounted at `/api/fs` |
-| UI | `apps/desktop/src/features/editor/` |
+| UI | `packages/ui/src/features/editor/` |
 
 ## What the user gets
 

@@ -2,7 +2,7 @@ import type { VerbContext } from "@sageox/attest";
 import { click, clickText, fill, gone, q, read, see, textContaining } from "./page.js";
 import { openSettings } from "./shell.js";
 
-// Settings -> Local models (apps/desktop/src/features/models/ModelsPanel.tsx).
+// Settings -> Local models (packages/ui/src/features/models/ModelsPanel.tsx).
 
 const PANEL = ".models";
 const FORM = `${PANEL} form[aria-label="Add backend"]`;

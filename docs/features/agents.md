@@ -1710,7 +1710,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 
 ### TypeScript client
 
-`apps/desktop/src/features/agents/chat.ts` has the types above and:
+`packages/ui/src/features/agents/chat.ts` has the types above and:
 
 | Export | Does |
 |---|---|
