@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { runCommand } from "../../app/commands";
+import { settleConfirm, useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import type { Tab } from "../../app/workspace/model";
 import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
@@ -156,6 +158,8 @@ let daemon: {
   chats: Map<string, ChatTranscript>;
   /** Changing a chat's model fails with this. */
   modelError?: string;
+  /** Removing a chat fails with this. */
+  removeError?: string;
   commands: ChatCommand[];
   /** The files of every worktree, as `GET /api/fs/files` lists them. */
   files: string[];
@@ -210,7 +214,21 @@ function route(path: string, options: { method?: string; body?: unknown } = {}):
   if (id) {
     const transcript = daemon.chats.get(id);
     if (!transcript) throw new DaemonError(404, "not_found", "no such chat");
+    if (!rest && method === "DELETE") {
+      if (daemon.removeError) throw new DaemonError(500, "internal", daemon.removeError);
+      daemon.chats.delete(id);
+      return undefined;
+    }
     if (!rest) return transcript;
+    if (rest === "/title") {
+      const session = {
+        ...transcript.session,
+        title: body?.title ?? "",
+        seq: transcript.session.seq + 1,
+      };
+      daemon.chats.set(id, { ...transcript, session });
+      return session;
+    }
     if (rest === "/messages") return said("u-next", body?.text ?? "");
     if (rest === "/stop") {
       daemon.chats.set(id, { ...transcript, session: { ...transcript.session, running: false } });
@@ -724,7 +742,7 @@ describe("slash commands", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
 
     await user.type(box(), "/");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(8));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(10));
     const [path] =
       api.mock.calls.find(([called]) => called.startsWith("/api/agents/commands")) ?? [];
     expect(new URLSearchParams(String(path).split("?")[1]).get("worktree")).toBe(WT);
@@ -735,6 +753,8 @@ describe("slash commands", () => {
       "/model <model>Change the model",
       "/mode <auto|ask|accept-edits|plan>Change how much the agent does without asking",
       "/planPlan mode: the agent reads and plans, and changes nothing",
+      "/resume [title]Show this workspace's chats: open, rename or delete one",
+      "/rename <title>Give this chat another title",
       "/stopStop the agent's turn",
       "/compact [instructions]Does compact",
       "/usageDoes usage",
@@ -951,6 +971,8 @@ describe("slash commands", () => {
         "/model",
         "/mode",
         "/plan",
+        "/resume",
+        "/rename",
         "/stop",
       ]),
     );
@@ -2791,5 +2813,465 @@ describe("files in a message", () => {
     const spaced = new File(["png"], "Screen Shot.png", { type: "image/png" });
     expect(fireEvent.paste(box(), { clipboardData: transfer([spaced]) })).toBe(false);
     await waitFor(() => expect(box()).toHaveValue('"/data/drops/1/Screen Shot.png" '));
+  });
+});
+
+describe("the chat history", () => {
+  const MIN = 60_000;
+  const first = said("i1", "Fix the redirect.");
+  /** The chat on the tab, and two more of the workspace; one of another workspace. */
+  const three = () => {
+    const now = Date.now();
+    hold(
+      {
+        session: chat({ status: "idle", title: "Fix the redirect", updated_at_ms: now - 2 * MIN }),
+        items: [first],
+      },
+      {
+        session: chat({
+          id: "c2",
+          status: "done",
+          running: false,
+          resumable: true,
+          title: "Add the login page",
+          updated_at_ms: now - 5 * MIN,
+        }),
+        items: [said("j1", "Add a login page.")],
+      },
+      {
+        session: chat({
+          id: "c3",
+          status: "working",
+          title: "Write the tests",
+          updated_at_ms: now,
+        }),
+        items: [said("k1", "Write the tests.")],
+      },
+      {
+        session: chat({ id: "other", worktree: WT2, title: "Elsewhere", updated_at_ms: now }),
+        items: [],
+      },
+    );
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  };
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+  const list = () => screen.getByRole("dialog", { name: "Chat history" });
+  const filter = () => within(list()).getByRole("combobox", { name: "Filter chats by title" });
+  const titles = () =>
+    within(list())
+      .getAllByRole("option")
+      .map((option) => option.querySelector(".ag-history-title")?.textContent);
+  const asked = () => useOverlays.getState().confirm;
+  const answer = async (sure: boolean) => {
+    await act(async () => settleConfirm(sure));
+    await act(async () => {});
+  };
+
+  beforeEach(() => {
+    settleConfirm(false);
+  });
+
+  it("lists the workspace's chats on /resume, newest first, with what each is doing", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+
+    await user.type(box(), "/resume{Enter}");
+
+    expect(titles()).toEqual(["Write the tests", "Fix the redirect", "Add the login page"]);
+    expect(box()).toHaveValue("");
+    expect(filter()).toHaveFocus();
+    const rows = within(list()).getAllByRole("option");
+    expect(rows[0]).toHaveTextContent("Working");
+    expect(rows[0]).toHaveTextContent("Claude Code");
+    expect(rows[0]).toHaveTextContent("now");
+    // The chat on this tab is marked, and has nothing to say of itself.
+    expect(rows[1]).toHaveAttribute("aria-current", "true");
+    expect(rows[1]).toHaveTextContent("This tab");
+    expect(rows[1]).toHaveTextContent("2m ago");
+    expect(rows[2]).toHaveTextContent("Ended");
+    expect(rows[2]).toHaveTextContent("5m ago");
+    expect(rows[2]).not.toHaveAttribute("aria-current");
+  });
+
+  it("opens the chat picked with the keys in this tab, and stops the idle agent it leaves", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+
+    await user.type(box(), "/history{Enter}");
+    expect(within(list()).getByRole("option", { selected: true })).toHaveTextContent(
+      "Write the tests",
+    );
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(filter()).toHaveAttribute(
+      "aria-activedescendant",
+      within(list()).getByRole("option", { selected: true }).id,
+    );
+    await user.keyboard("{Enter}");
+
+    expect(onlyTab().ref).toBe("c2");
+    expect(screen.queryByRole("dialog", { name: "Chat history" })).toBeNull();
+    await screen.findByText("Add a login page.");
+    expect(screen.queryByText("Fix the redirect.")).toBeNull();
+    expect(box()).toHaveFocus();
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(1);
+
+    // Its next message goes to that chat: the daemon starts its agent again.
+    await user.type(box(), "And a sign-up page{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c2/messages")).toHaveLength(1));
+  });
+
+  it("leaves an agent in the middle of a turn to finish it, and holds what was queued for it", async () => {
+    const user = userEvent.setup();
+    three();
+    hold({
+      session: chat({ status: "working", title: "Fix the redirect", updated_at_ms: 5 }),
+      items: [first],
+    });
+    await ready();
+    await user.type(box(), "Then the tests{Enter}");
+    expect(document.querySelectorAll(".ag-queued-text")).toHaveLength(1);
+
+    await user.type(box(), "/chats{Enter}");
+    await user.click(within(list()).getByRole("option", { name: /Add the login page/ }));
+
+    expect(onlyTab().ref).toBe("c2");
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+    await screen.findByText("Add a login page.");
+    // Written for the chat it left: it is not sent into this one by itself.
+    expect(screen.getByRole("group", { name: "Queue paused" })).toBeInTheDocument();
+    expect(calls("POST", "/api/agents/chats/c2/messages")).toHaveLength(0);
+  });
+
+  it("narrows by title as it is typed, and closes on Escape", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+
+    // What follows the command is what the filter starts with.
+    await user.type(box(), "/resume LOGIN{Enter}");
+    expect(filter()).toHaveValue("LOGIN");
+    expect(titles()).toEqual(["Add the login page"]);
+
+    await user.clear(filter());
+    await user.type(filter(), "te");
+    expect(titles()).toEqual(["Write the tests"]);
+    await user.type(filter(), "zz");
+    expect(within(list()).queryAllByRole("option")).toHaveLength(0);
+    expect(within(list()).getByRole("status")).toHaveTextContent("No chat has that in its title");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Chat history" })).toBeNull();
+    expect(box()).toHaveFocus();
+    expect(onlyTab().ref).toBe("c1");
+
+    // A press anywhere else closes it too.
+    await user.type(box(), "/resume{Enter}");
+    await user.click(screen.getByRole("log", { name: "Chat" }));
+    expect(screen.queryByRole("dialog", { name: "Chat history" })).toBeNull();
+  });
+
+  it("brings the tab that already shows a chat to the front instead of showing it twice", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+    act(() => newAgentTab());
+    const [mine, other] = workspace().panes.flatMap((pane) => pane.tabs);
+    if (!mine || !other) throw new Error("no tabs");
+    act(() => {
+      workspace().updateTab(other.id, { ref: "c2" });
+      workspace().activateTab(workspace().panes[0]?.id ?? "", mine.id);
+    });
+    await act(async () => {});
+    const view = within(screen.getByTestId(`view-${mine.id}`));
+
+    await user.type(view.getByRole("textbox", { name: "Message" }), "/resume{Enter}");
+    const row = within(list()).getByRole("option", { name: /Add the login page/ });
+    expect(row).toHaveTextContent("In another tab");
+    await user.click(row);
+
+    expect(workspace().panes[0]?.active).toBe(other.id);
+    const tabs = workspace().panes.flatMap((pane) => pane.tabs);
+    expect(tabs.map((tab) => tab.ref)).toEqual(["c1", "c2"]);
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(0);
+  });
+
+  it("shows only its own chats in a workspace with no worktree yet", async () => {
+    const user = userEvent.setup();
+    three();
+    await show();
+    act(() => {
+      workspace().newDraft();
+    });
+    await act(async () => {});
+
+    await user.type(box(), "/resume{Enter}");
+    expect(within(list()).queryAllByRole("option")).toHaveLength(0);
+    expect(within(list()).getByRole("status")).toHaveTextContent("No chats in this workspace yet");
+  });
+
+  it("deletes a chat after asking, and says so first when it is in the middle of a turn", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+    await user.type(box(), "/resume{Enter}");
+
+    await user.click(within(list()).getByRole("button", { name: "Delete Add the login page" }));
+    expect(asked()).toMatchObject({
+      title: 'Delete "Add the login page"?',
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    expect(asked()?.body).not.toMatch(/turn/);
+    // Not sure after all: nothing is removed.
+    await answer(false);
+    expect(calls("DELETE", "/api/agents/chats/c2")).toHaveLength(0);
+    expect(titles()).toContain("Add the login page");
+
+    await user.click(within(list()).getByRole("button", { name: "Delete Add the login page" }));
+    await answer(true);
+    expect(calls("DELETE", "/api/agents/chats/c2")).toHaveLength(1);
+    expect(titles()).toEqual(["Write the tests", "Fix the redirect"]);
+    expect(filter()).toHaveFocus();
+    expect(onlyTab().ref).toBe("c1");
+
+    await user.click(within(list()).getByRole("button", { name: "Delete Write the tests" }));
+    expect(asked()?.body).toMatch(/in the middle of a turn and is stopped/);
+    expect(asked()?.confirmLabel).toBe("Stop and delete");
+    await answer(true);
+    expect(titles()).toEqual(["Fix the redirect"]);
+  });
+
+  it("leaves the tab an empty chat when its own chat is deleted", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+    await user.type(box(), "/resume{Enter}");
+
+    await user.click(within(list()).getByRole("button", { name: "Delete Fix the redirect" }));
+    await answer(true);
+    emit("removed", { id: "c1" });
+
+    expect(calls("DELETE", "/api/agents/chats/c1")).toHaveLength(1);
+    // Not the workspace's next chat in its place: an empty one, as after /clear.
+    expect(onlyTab().ref).toBeUndefined();
+    expect(screen.queryByText("Fix the redirect.")).toBeNull();
+    expect(titles()).toEqual(["Write the tests", "Add the login page"]);
+  });
+
+  it("keeps a chat that cannot be deleted, and says why", async () => {
+    const user = userEvent.setup();
+    three();
+    daemon.removeError = "the disk is full";
+    await ready();
+    await user.type(box(), "/resume{Enter}");
+
+    await user.click(within(list()).getByRole("button", { name: "Delete Fix the redirect" }));
+    await answer(true);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("the disk is full");
+    expect(onlyTab().ref).toBe("c1");
+    expect(titles()).toHaveLength(3);
+    expect(screen.getByText("Fix the redirect.")).toBeInTheDocument();
+  });
+
+  it("renames a chat from its row", async () => {
+    const user = userEvent.setup();
+    three();
+    await ready();
+    await user.type(box(), "/resume{Enter}");
+
+    await user.click(within(list()).getByRole("button", { name: "Rename Add the login page" }));
+    const name = within(list()).getByRole("textbox", { name: "New title for Add the login page" });
+    expect(name).toHaveValue("Add the login page");
+    // Escape gives the title up, not the list.
+    await user.keyboard("{Escape}");
+    expect(list()).toBeInTheDocument();
+    expect(calls("POST", "/api/agents/chats/c2/title")).toHaveLength(0);
+
+    await user.click(within(list()).getByRole("button", { name: "Rename Add the login page" }));
+    await user.clear(
+      within(list()).getByRole("textbox", { name: "New title for Add the login page" }),
+    );
+    await user.keyboard("  Login   page {Enter}");
+
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c2/title")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c2/title")[0]?.[1]).toMatchObject({
+      body: { title: "Login page" },
+    });
+    await waitFor(() => expect(titles()).toContain("Login page"));
+    expect(filter()).toHaveFocus();
+  });
+
+  it("is a command too, and so is renaming", async () => {
+    three();
+    const tab = onlyTab();
+    render(<View tab={tab} paneId={workspace().panes[0]?.id ?? ""} visible focused />);
+    await screen.findByText("Fix the redirect.");
+
+    // A command runs a moment after it is asked for.
+    expect(runCommand("agents.history")).toBe(true);
+    await screen.findByRole("dialog", { name: "Chat history" });
+    expect(titles()).toHaveLength(3);
+    await userEvent.keyboard("{Escape}");
+
+    expect(runCommand("agents.rename")).toBe(true);
+    await waitFor(() => expect(box()).toHaveValue("/rename Fix the redirect"));
+  });
+});
+
+describe("a chat's title", () => {
+  const first = said("i1", "Fix the redirect.");
+  const bind = (session: ChatSession) => {
+    hold({ session, items: [first] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  };
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+  const renames = () => calls("POST", "/api/agents/chats/c1/title");
+
+  it("is on the tab after the harness, and in full when pointed at", async () => {
+    bind(chat({ status: "idle", title: "Fix the redirect" }));
+    await ready();
+    const tab = screen.getByTestId(`view-${onlyTab().id}`);
+    expect(tab.querySelector(".st-tab-title")).toHaveTextContent("Claude Code");
+    expect(tab.querySelector(".ag-tab-chat")).toHaveTextContent("Fix the redirect");
+    expect(tab.querySelector(".st-tab-title")).toHaveAttribute(
+      "title",
+      "Claude Code: Fix the redirect",
+    );
+    // The model menu's button is still the tab's.
+    expect(screen.getByRole("button", { name: "Change model" })).toBeInTheDocument();
+
+    // Renamed anywhere: the tab says so.
+    emit("session", chat({ status: "idle", title: "Redirects", seq: 2 }));
+    expect(tab.querySelector(".ag-tab-chat")).toHaveTextContent("Redirects");
+  });
+
+  it("is not said when it only repeats the harness, or there is no chat", async () => {
+    bind(chat({ status: "idle", title: "Claude Code" }));
+    await ready();
+    expect(document.querySelector(".ag-tab-chat")).toBeNull();
+    expect(document.querySelector(".st-tab-title")).not.toHaveAttribute("title");
+  });
+
+  it("changes with /rename, which starts from the title in use when none is given", async () => {
+    const user = userEvent.setup();
+    bind(chat({ status: "idle", title: "Fix the redirect" }));
+    await ready();
+
+    // Enter on the command's row writes it with the title, to be changed.
+    await user.type(box(), "/rena{Enter}");
+    expect(box()).toHaveValue("/rename Fix the redirect");
+    expect(renames()).toHaveLength(0);
+
+    await user.clear(box());
+    await user.type(box(), "/rename   Redirect   after login {Enter}");
+    await waitFor(() => expect(renames()).toHaveLength(1));
+    expect(renames()[0]?.[1]).toMatchObject({ body: { title: "Redirect after login" } });
+    expect(box()).toHaveValue("");
+    expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
+    await waitFor(() =>
+      expect(document.querySelector(".ag-tab-chat")).toHaveTextContent("Redirect after login"),
+    );
+
+    // Too long for the daemon: said here, and nothing is sent.
+    await user.type(box(), `/rename ${"x".repeat(121)}{Enter}`);
+    expect(screen.getByRole("alert")).toHaveTextContent("at most 120 characters");
+    expect(renames()).toHaveLength(1);
+  });
+
+  it("cannot be given before there is a chat", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "/rename Something{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent("There is no chat to rename yet.");
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+});
+
+describe("retry", () => {
+  const first = said("i1", "Fix the redirect.");
+  const ended = (more: Partial<Extract<ChatItem, { type: "result" }>> = {}): ChatItem => ({
+    id: "r1",
+    at_ms: 2,
+    type: "result",
+    ok: false,
+    interrupted: false,
+    error: "The provider is overloaded.",
+    duration_ms: 10,
+    ...more,
+  });
+  const bind = (session: ChatSession, items: ChatItem[]) => {
+    hold({ session, items });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+  };
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+  const messages = () => calls("POST", "/api/agents/chats/c1/messages");
+  const retry = () => screen.queryByRole("button", { name: "Retry" });
+
+  it("sends the last message again when the turn failed, without touching what is typed", async () => {
+    const user = userEvent.setup();
+    bind(chat({ status: "failed", seq: 5 }), [first, ended()]);
+    await ready();
+    await user.type(box(), "half a thought");
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Fix the redirect." } });
+    expect(box()).toHaveValue("half a thought");
+    // The turn runs again: nothing to retry meanwhile.
+    emit("item", { session_id: "c1", seq: 6, item: said("u-next", "Fix the redirect.") });
+    emit("session", chat({ status: "working", seq: 7 }));
+    expect(retry()).toBeNull();
+  });
+
+  it("is offered after Stop, and for a chat whose agent died in its turn", async () => {
+    const user = userEvent.setup();
+    bind(chat({ status: "failed", running: false, resumable: true, seq: 5 }), [
+      first,
+      ended({ interrupted: true, error: null }),
+      { id: "e1", at_ms: 3, type: "error", message: "Claude Code stopped unexpectedly." },
+    ]);
+    await ready();
+
+    // On the last row only.
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(screen.getByRole("alert")).toContainElement(retry());
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    // The daemon starts the agent again on the same chat.
+    await waitFor(() => expect(messages()).toHaveLength(1));
+    expect(onlyTab().ref).toBe("c1");
+  });
+
+  it("is not offered on a turn that ended well, an older turn, or one that runs", async () => {
+    bind(chat({ status: "working", seq: 9 }), [
+      first,
+      ended({ interrupted: true, error: null }),
+      said("i2", "Try another way."),
+    ]);
+    await ready();
+    expect(screen.getByText("Stopped")).toBeInTheDocument();
+    expect(retry()).toBeNull();
+
+    emit("item", {
+      session_id: "c1",
+      seq: 10,
+      item: ended({ id: "r2", ok: true, error: null }),
+    });
+    emit("session", chat({ status: "done", seq: 11 }));
+    expect(screen.getByText("Done")).toBeInTheDocument();
+    expect(retry()).toBeNull();
   });
 });

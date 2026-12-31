@@ -181,6 +181,8 @@ export function AgentsTab() {
         const open = hasSubs && !closed[row.key];
         const word = shownWord(row.status);
         const selected = frontRef === row.id;
+        /** Two chats of one harness are told apart by their titles. */
+        const called = row.title ? `${row.title}, ${row.name}` : row.name;
         return (
           <Fold key={row.key} className="env-awrap" open={!gone} appear={fresh}>
             <div
@@ -193,14 +195,22 @@ export function AgentsTab() {
                   className="env-amain"
                   aria-label={
                     STATUS_WORD[row.status]
-                      ? `${row.name}, ${STATUS_WORD[row.status].toLowerCase()}`
-                      : row.name
+                      ? `${called}, ${STATUS_WORD[row.status].toLowerCase()}`
+                      : called
                   }
+                  title={row.title ?? undefined}
                   aria-current={selected ? "true" : undefined}
                   onClick={() => workspace && showAgentTab(workspace.id, row)}
                 >
                   <span className="env-sdot" aria-hidden="true" />
-                  <span className="env-aname">{row.name}</span>
+                  {row.title ? (
+                    <>
+                      <span className="env-aname env-atitle">{row.title}</span>
+                      <span className="env-aharness">{row.name}</span>
+                    </>
+                  ) : (
+                    <span className="env-aname">{row.name}</span>
+                  )}
                   {word ? <span className="env-aword">{word}</span> : null}
                 </button>
                 {hasSubs ? (
