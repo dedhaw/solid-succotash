@@ -10,7 +10,10 @@
  * With `onAgent` a sub-agent's row is a button that shows the sub-agent.
  */
 import { memo, type ReactNode, useRef, useState } from "react";
+import { CopyButton } from "./Copy";
 import type { PermissionItem, SubagentItem, ToolItem, ToolKind, ToolStatus } from "./chat";
+import { openInEditor } from "./files";
+import { locateFile } from "./html";
 import { fold, summarize, toolLabel, type Unit } from "./tools";
 
 const VERBS: Record<ToolKind, [running: string, done: string]> = {
@@ -61,15 +64,28 @@ interface RowProps {
   fresh: boolean;
   /** Drawn under a sub-agent's row, or inside its fold. */
   sub?: boolean;
+  /** The folder the agent works in: where the file a row names is. */
+  root?: string | null;
 }
 
-const ToolRow = memo(function ToolRow({ item, fresh, sub = false }: RowProps & { item: ToolItem }) {
+/** Kinds of call whose target is a file. */
+const FILE_KINDS = new Set<ToolKind>(["read", "edit", "write"]);
+
+const ToolRow = memo(function ToolRow({
+  item,
+  fresh,
+  sub = false,
+  root = null,
+}: RowProps & { item: ToolItem }) {
   const [open, setOpen] = useState(false);
   const live = item.status === "running";
   const counted = item.added !== null || item.removed !== null;
   const label = toolLabel(item);
   // The agent's own words need no verb, unless the call did not run.
   const verb = !label.described || item.status === "denied";
+  // "Read lib/auth.ts": the file opens from its row.
+  const file =
+    FILE_KINDS.has(item.kind) && item.target !== null ? locateFile(item.target, root) : null;
   return (
     <>
       <div
@@ -82,7 +98,16 @@ const ToolRow = memo(function ToolRow({ item, fresh, sub = false }: RowProps & {
       >
         <span className="ag-dot" />
         {verb ? <Verb text={toolVerb(item.kind, item.status)} /> : null}
-        {label.command === null ? (
+        {file ? (
+          <button
+            type="button"
+            className="ag-what ag-more ag-path"
+            title={label.title}
+            onClick={() => openInEditor(file.root, file.path)}
+          >
+            {label.text}
+          </button>
+        ) : label.command === null ? (
           <span className="ag-what" title={label.title}>
             {label.text}
           </span>
@@ -107,9 +132,10 @@ const ToolRow = memo(function ToolRow({ item, fresh, sub = false }: RowProps & {
         ) : null}
       </div>
       {open && label.command !== null ? (
-        <pre className={sub || item.subagent ? "ag-msg ag-cmd ag-sub" : "ag-msg ag-cmd"}>
-          {label.command}
-        </pre>
+        <div className={sub || item.subagent ? "ag-msg ag-cmd ag-sub" : "ag-msg ag-cmd"}>
+          <pre className="ag-cmd-text">{label.command}</pre>
+          <CopyButton text={label.command} what="command" className="ag-cmd-copy" />
+        </div>
       ) : null}
     </>
   );
@@ -175,6 +201,8 @@ export interface RunProps {
   onAgent?: (id: string) => void;
   /** These are a sub-agent's own calls. */
   sub?: boolean;
+  /** The folder the agent works in: a row that names a file opens it from there. */
+  root?: string | null;
   /** False: every unit is a row. For the inside of an open fold. */
   cut?: boolean;
 }
@@ -192,6 +220,7 @@ export function runRows({
   permission,
   onAgent,
   sub = false,
+  root = null,
   cut = true,
 }: RunProps): ReactNode[] {
   const { folded, shown } = cut ? fold(units, active) : { folded: [], shown: units };
@@ -205,13 +234,16 @@ export function runRows({
         permission={permission}
         onAgent={onAgent}
         sub={sub}
+        root={root}
       />,
     );
   }
   for (const { item, children } of shown) {
     if (item.type === "permission") rows.push(permission(item, isFresh(item.id)));
     else if (item.type === "tool") {
-      rows.push(<ToolRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} />);
+      rows.push(
+        <ToolRow key={item.id} item={item} fresh={isFresh(item.id)} sub={sub} root={root} />,
+      );
     } else {
       rows.push(
         <SubagentRow
@@ -224,7 +256,9 @@ export function runRows({
       );
       // Its own calls, under it.
       const active = item.status === "running";
-      rows.push(...runRows({ units: children, active, isFresh, permission, onAgent, sub: true }));
+      rows.push(
+        ...runRows({ units: children, active, isFresh, permission, onAgent, sub: true, root }),
+      );
     }
   }
   return rows;
@@ -245,10 +279,10 @@ function sameUnits(a: Unit[], b: Unit[]): boolean {
   );
 }
 
-type FoldProps = Pick<RunProps, "units" | "permission" | "onAgent" | "sub">;
+type FoldProps = Pick<RunProps, "units" | "permission" | "onAgent" | "sub" | "root">;
 
 /** The summary row of calls that are over. It opens to their rows. */
-const Fold = memo(function Fold({ units, permission, onAgent, sub }: FoldProps) {
+const Fold = memo(function Fold({ units, permission, onAgent, sub, root }: FoldProps) {
   const [open, setOpen] = useState(false);
   const summary = summarize(units);
   const bad = [
@@ -277,7 +311,7 @@ const Fold = memo(function Fold({ units, permission, onAgent, sub }: FoldProps) 
       </button>
       {open ? (
         <div className="ag-group-rows">
-          {runRows({ units, active: false, isFresh: never, permission, onAgent, cut: false })}
+          {runRows({ units, active: false, isFresh: never, permission, onAgent, cut: false, root })}
         </div>
       ) : null}
     </div>
@@ -289,6 +323,7 @@ function sameFold(before: FoldProps, after: FoldProps): boolean {
     before.permission === after.permission &&
     before.onAgent === after.onAgent &&
     before.sub === after.sub &&
+    before.root === after.root &&
     sameUnits(before.units, after.units)
   );
 }

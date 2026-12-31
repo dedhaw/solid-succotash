@@ -1008,15 +1008,29 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   "Stopped" / the error at the end of a turn. It follows the end until the
   reader scrolls up, more than 48px from it; sending brings the end back.
   (Only scrolling up lets go: content that grows, or a smooth scroll still
-  on its way, does not.)
+  on its way, does not.) While the reader is away from the end a "Jump to
+  latest" button floats over the bottom of the transcript, clear of the
+  Environment tray; it reads "Needs your answer", in the accent colour, when
+  a pending request's card is further down than what is on screen.
+  - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
+    ("text" when none is given) and Copy; an agent's message that is
+    finished has Copy under it, for its markdown as written; a user bubble
+    has Copy to its left. The last two show when the message is pointed at
+    or has the keyboard (always, where there is no pointer). The button says
+    "Copied" for 1.5 seconds, or "Could not copy".
+  - **A long user message** (more than 14 lines or 1400 characters) shows
+    its first twelve lines, faded at the end, and "Show more" / "Show less".
 - **Tool activity** (`tools.ts`, `ToolRows.tsx`): the agent's words are the
   content; what it does is one quiet line.
   - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
     "Running npm test", "Edited lib/auth.ts +9 −4". A command with a
     `description` shows that and no verb ("Run the unit tests"). One without
     shows its first line, less any `cd <dir> &&` (or `;`) it starts with. In
-    both cases the row is then a button that opens the command under it, and
-    its tooltip is the stored `target`. Nothing stored is changed.
+    both cases the row is then a button that opens the command under it,
+    with Copy beside it, and its tooltip is the stored `target`. Nothing
+    stored is changed. The path of a Read, Edited or Wrote row is a button
+    that opens the file in an editor tab (a relative path is in the chat's
+    worktree).
   - A run is tool calls, sub-agents and allowed requests with nothing else
     between them. In a run, everything before the first call that is still
     `running` folds into one row, "Ran 3 commands, read 2 files, edited 1
@@ -1060,9 +1074,15 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
   (`POST /permissions/{request_id}`). The whole target shows: a long command
-  wraps, and past about seven lines its block scrolls. Once answered, anywhere, it collapses
-  to "Allowed" / "Denied" / "Not answered" and the target. There is no
-  "always allow": the API has none.
+  wraps, and past about seven lines its block scrolls. Deny opens a field,
+  "Tell the agent what to do instead": Enter (or Deny) sends the denial,
+  with what was written as its `message`, or with none; Escape (or Back)
+  goes back to the two buttons. With the keyboard on one of the card's
+  buttons, A or Y allows and D or N opens the field. The card itself never
+  takes the keyboard, so a click on its text followed by typing cannot
+  answer. The pending card is `[data-approval="pending"]`. Once answered,
+  anywhere, it collapses to "Allowed" / "Denied" / "Not answered" and the
+  target. There is no "always allow": the API has none.
 - **Model**: with no tab strip it is a selector on the text bar's top-left;
   with one, the tab's label names the provider and a menu button sits beside
   it. The menu lists `GET /models` (asked again each time it opens): one
@@ -1102,6 +1122,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 | `[text](https://…)`, `<https://…>`, a bare `http(s)://…` | A link that opens in a browser tab (`workspace:open-url`) |
 | `![alt](https://…)`, `<img src>` | The image. One in the worktree (`![x](docs/shot.png)`) comes from `GET /api/fs/image` |
 | `[text](docs/plan.html)`, `` `docs/plan.html` ``, a bare path ending in `.html` | A button that opens the page as a preview under the message. A link to any other file opens it in an editor tab |
+| A file's path: `` `lib/auth.ts:42` `` in backticks, or bare (`src/main.rs:10:4`) | A button that opens the file in an editor tab, with the cursor on the line (and column) when one is written. A path needs a `/` and an extension, so `and/or` and `1/2` are not links; a bare path also needs a common ending (`ts rs py md json` … the list is `FILE_EXTENSIONS` in `Markdown.tsx`), and `example.com/a.html` is not a file. Whether the file exists is not checked |
 | Inline tags: `a b strong i em u s del ins code kbd samp var mark small sub sup span br wbr img picture source abbr cite q time` | The element, with markdown still read inside it. `&nbsp;`, `&#39;` and the like are decoded |
 | `<details>` with `<summary>` | A fold, with markdown read inside it |
 | A line that starts with `div p table center h1`…`h6 ul ol dl blockquote pre hr figure` or a sectioning tag | That block, to its closing tag, through the allowlist |
