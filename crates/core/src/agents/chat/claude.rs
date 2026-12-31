@@ -2050,7 +2050,7 @@ fn makes_worktree(tool: &str, input: &Value) -> Option<Option<String>> {
 
 /// True if a shell command runs `git worktree add`, with or without options
 /// between `git` and `worktree` (`git -C ../repo worktree add ...`).
-fn adds_worktree(command: &str) -> bool {
+pub(super) fn adds_worktree(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
     let is_git = |word: &str| word == "git" || word.ends_with("/git");
     words.windows(2).enumerate().any(|(index, pair)| {
@@ -2131,7 +2131,7 @@ fn commands(list: &Value) -> Option<Vec<ChatCommand>> {
     Some(commands)
 }
 
-fn bounded_target(text: &str) -> String {
+pub(super) fn bounded_target(text: &str) -> String {
     text.chars().take(MAX_TARGET_CHARS).collect()
 }
 
@@ -2352,10 +2352,22 @@ fn result_text(block: &Value, result: &Value) -> Option<String> {
     bounded_output(&text)
 }
 
+/// The hunks of a change, each with where it starts before and after, cut to
+/// fit, and whether anything was cut.
+pub(super) fn bounded_hunks<'a>(
+    hunks: impl IntoIterator<Item = (u32, u32, Vec<&'a str>)>,
+) -> (Vec<DiffHunk>, bool) {
+    let mut diff = Diff::default();
+    for (old_start, new_start, lines) in hunks {
+        diff.hunk(old_start, new_start, lines.into_iter());
+    }
+    (diff.hunks, diff.truncated)
+}
+
 /// Output as it is kept: all of a short one; of a long one the start and the
 /// end, with a line between them that says how much is missing. `None` when
 /// there is nothing but white space.
-fn bounded_output(text: &str) -> Option<String> {
+pub(super) fn bounded_output(text: &str) -> Option<String> {
     let text = text.trim_end();
     if text.trim().is_empty() {
         return None;
