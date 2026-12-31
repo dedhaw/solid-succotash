@@ -13,11 +13,13 @@ import { PlusIcon, XIcon } from "../../app/icons/ws";
 import { toast } from "../../app/overlays";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { reveal } from "../../lib/unseen";
 import { AgentLogo } from "../agents/AgentLogo";
 import { stopTerminal } from "../agents/api";
 import { answerPermission, type PermissionDecision, stopChat } from "../agents/chat";
 import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
 import { showSubagent, useSubagentView } from "../agents/subagent";
+import { showsWhole } from "../agents/whole";
 import { type AgentRow, type AgentStatus, agentRows, busyCount, type SubRow, useEnv } from "./data";
 import { Fold, Tick, useLingering } from "./motion";
 
@@ -133,13 +135,16 @@ function Subs({
   );
 }
 
-function Ask({ row }: { row: AgentRow }) {
+/** `onShow`: to the chat, whose card shows all that is asked where this cannot. */
+function Ask({ row, onShow }: { row: AgentRow; onShow: () => void }) {
   const [busy, setBusy] = useState(false);
   const pending = row.pending;
   // Keep the last request's words while the block folds away.
   const [last, setLast] = useState(pending);
   if (pending && pending !== last) setLast(pending);
   const shown = pending ?? last;
+  const what = shown ? reveal(shown.target ?? shown.tool) : "";
+  const whole = shown !== null && showsWhole(shown);
 
   const answer = async (decision: PermissionDecision) => {
     if (!pending || busy) return;
@@ -160,24 +165,40 @@ function Ask({ row }: { row: AgentRow }) {
     <Fold className="env-ask" open={pending !== null}>
       {shown ? (
         <div className="env-ask-box">
-          <span className="env-ask-what" title={shown.target ?? shown.tool}>
-            {shown.target ?? shown.tool}
+          <span className="env-ask-what" data-partial={whole ? undefined : true}>
+            {what}
           </span>
+          {whole ? null : (
+            <span className="env-ask-more">
+              There is more to it. Read it all before you allow it.
+            </span>
+          )}
           <span className="env-ask-btns">
-            <button
-              type="button"
-              className="env-ask-btn is-allow"
-              disabled={busy}
-              aria-label={`Allow ${row.name}: ${shown.target ?? shown.tool}`}
-              onClick={() => void answer("allow")}
-            >
-              Allow
-            </button>
+            {whole ? (
+              <button
+                type="button"
+                className="env-ask-btn is-allow"
+                disabled={busy}
+                aria-label={`Allow ${row.name}: ${what}`}
+                onClick={() => void answer("allow")}
+              >
+                Allow
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="env-ask-btn is-allow"
+                aria-label={`Show ${row.name}'s request in its chat`}
+                onClick={onShow}
+              >
+                Show in chat
+              </button>
+            )}
             <button
               type="button"
               className="env-ask-btn"
               disabled={busy}
-              aria-label={`Deny ${row.name}: ${shown.target ?? shown.tool}`}
+              aria-label={`Deny ${row.name}: ${what}`}
               onClick={() => void answer("deny")}
             >
               Deny
@@ -329,7 +350,7 @@ function AgentList() {
                   <XIcon size={12} />
                 </button>
               </div>
-              <Ask row={row} />
+              <Ask row={row} onShow={() => workspace && showAgentTab(workspace.id, row)} />
               <Subs
                 row={row}
                 open={open}

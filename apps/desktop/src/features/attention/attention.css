@@ -219,7 +219,7 @@
   white-space: nowrap;
 }
 
-/* Never cut short: Allow is right under it. */
+/* Not cut short where Allow is right under it. */
 .at-what {
   color: var(--text-soft);
   font-size: 12px;
@@ -233,6 +233,14 @@
   white-space: pre-wrap;
 }
 
+/* The row says that there is more, and has no Allow. */
+.at-target[data-partial] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
 .at-where {
   overflow: hidden;
   color: var(--text-faint);
@@ -243,6 +251,13 @@
 
 .at-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 0 10px 10px 27px;
+}
+
+.at-more {
+  flex: 1 1 100%;
+  color: var(--warn);
+  font-size: 11.5px;
 }

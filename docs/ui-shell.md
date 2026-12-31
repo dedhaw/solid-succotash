@@ -892,7 +892,10 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
   of their own.
 - `AttentionList.tsx`: the popover's rows. A row has the whole command, over as
-  many lines as it takes, because it can be allowed there. It names the workspace the chat
+  many lines as it takes, because it can be allowed there. Where it cannot show
+  all that is asked (`showsWhole`, `features/agents/whole.ts`: a long command, a
+  file's new text, a tool's input, empty lines, a character that does not show),
+  it says so and has "Go to workspace" in place of Allow. It names the workspace the chat
   belongs in (`item.home`, the store's `homeOf`). `goToAgent(item)` shows the
   chat that asked: the workspace of the tab that already has it, else the
   draft it was started in, else its home (opening its repository if needed),
@@ -956,7 +959,8 @@ too, and mounts `useEnvFeed(shown)`.
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
   docs/features/agents.md "A sub-agent's view") and, while it
-  waits, what it asks for with Allow / Deny (`answerPermission`); then agents
+  waits, what it asks for with Allow / Deny (`answerPermission`), or "Show in
+  chat" in place of Allow by the bell's rule (`showsWhole`); then agents
   run in a terminal as plain rows. A click shows the agent tab whose `ref` is
   the session id, else the workspace's agent tab, else opens one. `AgentsBadge`
   counts the agents working or waiting.
