@@ -320,6 +320,22 @@ pub struct SubagentSummary {
     pub status: ToolStatus,
 }
 
+/// How much a chat's agent does without asking first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMode {
+    /// The agent acts by itself; the provider's own safety check stops what
+    /// looks risky. The default.
+    Auto,
+    /// Every edit and every command that is not plainly harmless is asked
+    /// about first.
+    Ask,
+    /// File edits are made without asking; other actions are asked about.
+    AcceptEdits,
+    /// The agent only reads and plans; it changes nothing.
+    Plan,
+}
+
 /// One chat session. `GET /api/agents/chats` returns an array of these, and
 /// the `agent_chat`/`session` event carries one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -338,6 +354,10 @@ pub struct ChatSession {
     /// What the session has cost so far in US dollars, as the provider reports
     /// it at the end of each turn. Null until then, or if it does not say.
     pub cost_usd: Option<f64>,
+    /// How much the agent does without asking. Null when the provider has
+    /// no such modes.
+    #[serde(default)]
+    pub mode: Option<ChatMode>,
     /// Unanswered permission requests, oldest first.
     pub pending: Vec<PendingPermission>,
     /// Every sub-agent started in this session, oldest first.
@@ -373,6 +393,15 @@ pub struct StartChat {
     /// Defaults to the prompt's first line, or the provider's name.
     #[serde(default)]
     pub title: Option<String>,
+    /// Defaults to `auto`. Ignored by a provider that has no modes.
+    #[serde(default)]
+    pub mode: Option<ChatMode>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/mode`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetChatMode {
+    pub mode: ChatMode,
 }
 
 /// Body of `POST /api/agents/chats/{id}/messages`.

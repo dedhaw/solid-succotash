@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
+use workspace_protocol::agents::ChatMode;
 
 use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
 use super::CommandRunner;
@@ -202,6 +203,15 @@ impl ChatAdapter for ScriptedClaude {
         ClaudeAdapter.resume_args(session_id)
     }
 
+    fn default_mode(&self) -> Option<ChatMode> {
+        ClaudeAdapter.default_mode()
+    }
+
+    /// The script looks for these among all its arguments.
+    fn mode_args(&self, mode: ChatMode) -> Vec<String> {
+        ClaudeAdapter.mode_args(mode)
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         ClaudeAdapter.codec(worktree)
     }
@@ -229,10 +239,14 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `fail` | ends the turn with an error |
 /// | `crash` | starts a tool, complains on stderr and exits with code 3 |
 /// | `quit` | exits with code 0 |
+/// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
 ///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
+/// Its permission mode is the one after `--permission-mode` in its arguments,
+/// until a `set_permission_mode` request changes it; it answers such a
+/// request, between turns, the way the CLI does.
 ///
 /// It uses shell built-ins only, so it runs with any `PATH`. The lines are
 /// shortened copies of what Claude Code 2.1.352 printed.
@@ -240,7 +254,12 @@ pub const FAKE_CLAUDE_SCRIPT: &str = r#"
 say() { printf '%s\n' "$1"; }
 session='fake-session-1'; started='fresh'
 if [ "$0" = '--resume' ]; then session="$1"; started="resumed $1"; fi
-init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"claude-test-1","apiKeySource":"must never be kept"}'; }
+mode=''; prev="$0"
+for arg in "$@"; do
+  if [ "$prev" = '--permission-mode' ]; then mode="$arg"; fi
+  prev="$arg"
+done
+init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"claude-test-1","permissionMode":"'"$mode"'","apiKeySource":"must never be kept"}'; }
 text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
 delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
 text_end() {
@@ -251,6 +270,12 @@ ok() { say '{"type":"result","subtype":"success","is_error":false,"result":"ok",
 while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*) ;;
+    *'"subtype":"set_permission_mode"'*)
+      mode="${line##*\"mode\":\"}"; mode="${mode%%\"*}"
+      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"mode":"'"$mode"'"}}}'
+      say '{"type":"system","subtype":"status","status":null,"permissionMode":"'"$mode"'"}'
+      continue ;;
     *) continue ;;
   esac
   init
@@ -328,6 +353,8 @@ while IFS= read -r line; do
       exit 3 ;;
     *quit*)
       exit 0 ;;
+    *'"text":"mode"'*)
+      text_start; text_end "mode $mode"; ok ;;
     *which*)
       text_start; text_end "$started"; ok ;;
     *'app was closed'*)

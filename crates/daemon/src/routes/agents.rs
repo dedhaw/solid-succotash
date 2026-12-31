@@ -9,7 +9,7 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AnswerPermission, ChatItem, ChatSession, ChatTranscript, LoginStarted, Provider,
-    SendChatMessage, Session, SpawnedWorktree, StartChat, StartSession,
+    SendChatMessage, Session, SetChatMode, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/messages", post(send_message))
         .route("/chats/{id}/interrupt", post(interrupt_chat))
         .route("/chats/{id}/stop", post(stop_chat))
+        .route("/chats/{id}/mode", post(set_chat_mode))
         .route(
             "/chats/{id}/permissions/{request_id}",
             post(answer_permission),
@@ -113,6 +114,14 @@ async fn interrupt_chat(
 ) -> ApiResult<StatusCode> {
     core.agents.chat.interrupt(&id)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_chat_mode(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<SetChatMode>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    Ok(Json(core.agents.chat.set_mode(&id, json(body)?.mode)?))
 }
 
 async fn stop_chat(State(core): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {

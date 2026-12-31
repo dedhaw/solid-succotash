@@ -132,6 +132,41 @@ export interface SubagentSummary {
   status: ToolStatus;
 }
 
+/**
+ * How much the agent does without asking first. `auto`: it acts by itself and
+ * the provider's own safety check stops what looks risky. `ask`: edits and
+ * commands are asked about. `accept_edits`: file edits are made, the rest is
+ * asked about. `plan`: it reads and plans, and changes nothing.
+ */
+export type ChatMode = "auto" | "ask" | "accept_edits" | "plan";
+
+/** Every mode, in the order the mode switch goes through them. */
+export const CHAT_MODES: readonly ChatMode[] = ["auto", "ask", "accept_edits", "plan"];
+
+/** A chat starts in this mode. */
+export const DEFAULT_CHAT_MODE: ChatMode = "auto";
+
+const MODE_LABELS: Record<ChatMode, { name: string; does: string }> = {
+  auto: { name: "Auto", does: "Works by itself; only risky actions are stopped" },
+  ask: { name: "Ask", does: "Asks before edits and commands" },
+  accept_edits: { name: "Accept edits", does: "Edits files by itself; asks before commands" },
+  plan: { name: "Plan", does: "Reads and plans; changes nothing" },
+};
+
+export function chatModeName(mode: ChatMode): string {
+  return MODE_LABELS[mode].name;
+}
+
+/** One line on what the agent does in a mode. */
+export function chatModeDoes(mode: ChatMode): string {
+  return MODE_LABELS[mode].does;
+}
+
+/** The mode after `mode` in the switch's order, around to the first. */
+export function nextChatMode(mode: ChatMode): ChatMode {
+  return CHAT_MODES[(CHAT_MODES.indexOf(mode) + 1) % CHAT_MODES.length] ?? DEFAULT_CHAT_MODE;
+}
+
 export interface ChatSession {
   id: string;
   /** Provider id. */
@@ -146,6 +181,8 @@ export interface ChatSession {
   model: string | null;
   /** Cost so far in US dollars as the provider reports it; null if unknown. */
   cost_usd: number | null;
+  /** Null for a provider without modes; missing on an older daemon. */
+  mode?: ChatMode | null;
   /** Unanswered permission requests, oldest first. */
   pending: PendingPermission[];
   /** Every sub-agent started in this session, oldest first. */
@@ -169,6 +206,8 @@ export interface StartChat {
   /** First message. Omit to start the agent idle. */
   prompt?: string;
   title?: string;
+  /** Defaults to `auto`. */
+  mode?: ChatMode;
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -226,6 +265,15 @@ export function sendChatMessage(id: string, text: string): Promise<UserItem> {
 /** Stops the current turn; the session stays usable. No-op when idle. */
 export function interruptChat(id: string): Promise<void> {
   return api<void>(`${chatPath(id)}/interrupt`, { method: "POST" });
+}
+
+/**
+ * Changes how much the agent does without asking, from its next action on.
+ * Works in the middle of a turn. Rejects (`invalid`) once the session has
+ * ended.
+ */
+export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/mode`, { method: "POST", body: { mode } });
 }
 
 /** Ends the agent's process. The session and its transcript stay listed. */

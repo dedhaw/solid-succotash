@@ -63,6 +63,7 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
 | `Mod+Shift+A` | New agent | agents |
+| `Mod+Shift+M` | Change agent mode (while an agent chat is focused; `Shift+Tab` in its text bar does the same) | agents |
 | `Mod+T` | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |
 | `Mod+Shift+]` / `Mod+Shift+[` | Next / previous tab | terminal, editor, browser |

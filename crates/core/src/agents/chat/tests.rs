@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::broadcast::Receiver;
 use workspace_protocol::agents::{
-    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatSession,
+    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatSession,
     ChatStatus, ChatTranscript, PermissionDecision, PermissionStatus, StartChat, ToolKind,
     ToolStatus,
 };
@@ -72,6 +72,7 @@ impl Harness {
                 worktree: self.worktree(),
                 prompt: prompt.map(str::to_string),
                 title: None,
+                mode: None,
             })
             .await
             .unwrap()
@@ -624,6 +625,7 @@ async fn bad_requests_are_refused_with_a_reason() {
         worktree,
         prompt: None,
         title: None,
+        mode: None,
     };
     let unknown = h.agents.chat.start(start("nope", h.worktree())).await;
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
@@ -716,6 +718,7 @@ impl Harness {
             worktree: self.dir(name),
             prompt: prompt.map(str::to_string),
             title: None,
+            mode: None,
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -1377,4 +1380,70 @@ async fn a_chat_the_user_interrupted_while_it_was_coming_back_does_not_go_on() {
         == ChatItemBody::User {
             text: CONTINUE_MESSAGE.into()
         }));
+}
+
+#[tokio::test]
+async fn a_chat_starts_in_auto_mode_unless_another_is_asked_for() {
+    let h = Harness::new();
+    let session = h.start(Some("mode")).await;
+    assert_eq!(session.mode, Some(ChatMode::Auto));
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    // The fake names the mode it was started in.
+    assert_eq!(texts(&transcript), vec!["mode auto"]);
+    assert_eq!(transcript.session.mode, Some(ChatMode::Auto));
+
+    let request = StartChat {
+        provider: "claude".into(),
+        worktree: h.worktree(),
+        prompt: Some("mode".into()),
+        title: None,
+        mode: Some(ChatMode::Plan),
+    };
+    let session = h.agents.chat.start(request).await.unwrap();
+    assert_eq!(session.mode, Some(ChatMode::Plan));
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["mode plan"]);
+}
+
+#[tokio::test]
+async fn the_mode_of_a_running_chat_can_be_changed_and_survives_a_restart() {
+    let mut h = Harness::new();
+    let session = h.start(None).await;
+    h.drain();
+    let changed = h.agents.chat.set_mode(&session.id, ChatMode::Ask).unwrap();
+    assert_eq!(changed.mode, Some(ChatMode::Ask));
+    let events = h.drain();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "session" && event.payload["mode"] == "ask"),
+        "{events:?}"
+    );
+
+    h.agents.chat.send(&session.id, "mode").unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["mode default"]);
+    assert_eq!(transcript.session.mode, Some(ChatMode::Ask));
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    again.agents.chat.send(&session.id, "mode").unwrap();
+    let transcript = again
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done && texts(transcript).len() == 2
+        })
+        .await;
+    assert_eq!(texts(&transcript), vec!["mode default", "mode default"]);
+    assert_eq!(transcript.session.mode, Some(ChatMode::Ask));
+}
+
+#[tokio::test]
+async fn the_mode_of_an_ended_chat_cannot_be_changed() {
+    let h = Harness::new();
+    let session = h.start(None).await;
+    h.agents.chat.stop(&session.id).await.unwrap();
+    let refused = h.agents.chat.set_mode(&session.id, ChatMode::Plan);
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    let unknown = h.agents.chat.set_mode("nope", ChatMode::Plan);
+    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
 }
