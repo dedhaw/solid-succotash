@@ -2,9 +2,11 @@
  * The sidebar as a slide-over drawer on narrow screens. `App.tsx` renders
  * these pieces; the layout itself is in `app/mobile.css`.
  */
+
 import { PanelLeft } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
+import { isComposing } from "../../app/commands";
 import { useShell } from "../../app/store";
 
 /** Must match the media query in `app/mobile.css`. */
@@ -68,7 +70,7 @@ export function useDrawer(): "open" | "closed" | undefined {
   useEffect(() => {
     if (!narrow || !open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !isComposing(event)) setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     // Choosing a worktree, or anything that switches the main tab (opening a
