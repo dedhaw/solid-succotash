@@ -20,6 +20,13 @@
   margin: auto 0;
 }
 
+/* The app's mark, over the heading of the connect and pair screens. */
+.connect-mark {
+  /* The drawing starts 12.3% inside its box: this puts its left edge on the
+     heading's (56px × 0.123). */
+  margin: 0 0 var(--space-4) -7px;
+}
+
 .connect-card h1 {
   margin: 0 0 var(--space-2);
   font-size: 20px;

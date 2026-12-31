@@ -170,3 +170,18 @@ it("offers to open a repository and nothing else on a wide screen", () => {
   expect(screen.getAllByRole("button")).toHaveLength(1);
   expect(screen.queryByRole("heading")).toBeNull();
 });
+
+it("shows the app's mark over the prompt, hidden from screen readers", () => {
+  show([], [], false);
+  const welcome = section("Welcome");
+  const mark = welcome.querySelector(".ws-mark");
+  expect(mark).toHaveAttribute("aria-hidden", "true");
+  expect(welcome.firstElementChild).toBe(mark);
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+it("keeps the mark while the path of a repository is asked for", () => {
+  useRepoPrompt.setState({ open: true });
+  show([], [], false);
+  expect(section("Welcome").querySelector(".ws-mark")).toHaveAttribute("aria-hidden", "true");
+});

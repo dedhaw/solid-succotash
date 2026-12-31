@@ -1,0 +1,47 @@
+/* The app's mark (app/ui/AppMark.tsx). Prefix ws-mark.
+   The six colours are the icon's own (design/icon/README.md, "Colours"), not
+   the theme's tokens: the mark looks the same wherever it is shown. The dark
+   drawing goes with the dark scheme, the light one with the light scheme. */
+.ws-mark {
+  --ws-mark-tile: #1b1917;
+  --ws-mark-box: #ecdcbd;
+  --ws-mark-big: #ffb3c1;
+  --ws-mark-frog: #ecdcbd;
+  --ws-mark-eye: #fff4ec;
+  --ws-mark-pupil: #1b1917;
+  display: block;
+  flex: none;
+}
+
+@media (prefers-color-scheme: light) {
+  .ws-mark {
+    --ws-mark-tile: #ffffff;
+    --ws-mark-box: #1b1917;
+    --ws-mark-frog: #1b1917;
+    --ws-mark-eye: #ecdcbd;
+  }
+}
+
+.ws-mark-tile {
+  fill: var(--ws-mark-tile);
+}
+
+.ws-mark-box {
+  fill: var(--ws-mark-box);
+}
+
+.ws-mark-big {
+  fill: var(--ws-mark-big);
+}
+
+.ws-mark-frog {
+  fill: var(--ws-mark-frog);
+}
+
+.ws-mark-eye {
+  fill: var(--ws-mark-eye);
+}
+
+.ws-mark-pupil {
+  fill: var(--ws-mark-pupil);
+}
