@@ -20,6 +20,7 @@ import {
 } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { useEffect, useRef, useState } from "react";
+import { focusForTyping } from "../../lib/touch";
 import { languageByName, languageFor } from "./language";
 import type { LineMark } from "./marks";
 import { attachView } from "./reveal";
@@ -274,7 +275,7 @@ export function CodeEditor({
     if (!view || !visible) return;
     view.requestMeasure();
     const idle = !document.activeElement || document.activeElement === document.body;
-    if (takeFocus && idle) view.focus();
+    if (takeFocus && idle) focusForTyping(view);
   }, [visible, takeFocus]);
 
   return <div ref={host} className="code-editor" />;

@@ -15,6 +15,7 @@ import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
+import { focusForTyping } from "../../lib/touch";
 import { terminalSocketUrl } from "./api";
 import type { ResizeMessage, ServerMessage } from "./types";
 import { Xterm, type XtermHandle } from "./Xterm";
@@ -162,7 +163,7 @@ export function TerminalView({
       now instanceof HTMLElement &&
       (now.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(now.tagName)) &&
       !now.closest(".tl-term");
-    if (!typing) xterm.current?.focus();
+    if (!typing) focusForTyping(xterm.current);
   }, [active]);
 
   useEffect(() => {
