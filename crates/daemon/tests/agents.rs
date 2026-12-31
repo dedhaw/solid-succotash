@@ -189,7 +189,11 @@ async fn providers_lists_install_and_sign_in_state() {
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
-    assert_eq!(providers[1]["modes"], false);
+    // None that never asks.
+    assert_eq!(
+        providers[1]["chat_modes"],
+        json!(["ask", "accept_edits", "plan"])
+    );
     // The others run in a terminal.
     let chat: Vec<bool> = providers
         .iter()

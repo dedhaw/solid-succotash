@@ -70,8 +70,8 @@ Codex in a terminal. The chat, with the real CLI:
 | Usage and limits | yes, with #502: both limits, and a refused turn that can go on at the reset [^later]. Not seen with a real account |
 | Slash commands | yes, with #509: the skills and `/compact` [^later]. The other commands are in Codex's terminal screen only |
 | MCP servers | yes, with #503: a list with one that failed, which could be connected again [^later] |
+| Modes | Ask, Accept edits and Plan. No Auto |
 | Fork and rewind | yes, with #515 [^later]. A turn that was cut off is left out of a copy, which says so |
-| Modes | no: #498 |
 | Message during a turn | the app keeps it and sends it after the turn [^web]; the daemon refuses it (400) |
 | When signed out | the app lists it as signed out and offers no models; a chat that is there fails with Codex's 401. That it says "not signed in" is only in a test |
 | When not installed | not offered; the daemon names the program it looked for |

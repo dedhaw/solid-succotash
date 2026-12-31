@@ -841,17 +841,19 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialized"'*) ;;
     *'"method":"thread/start"'*)
-      sid="t-$$"; : > ".talk-$sid"; say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$sid\"}}}" ;;
+      sid="t-$$"; : > ".talk-$sid"; say "{\"id\":$id,\"result\":{\"model\":\"m\",\"thread\":{\"id\":\"$sid\"}}}" ;;
     *'"method":"thread/resume"'*)
-      sid=$(field threadId); say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$sid\"}}}" ;;
+      sid=$(field threadId); say "{\"id\":$id,\"result\":{\"model\":\"m\",\"thread\":{\"id\":\"$sid\"}}}" ;;
     *'"method":"thread/fork"'*)
       from=$(field threadId); at=$(field lastTurnId); sid="t-$$"
       if [ -n "$at" ] && ! grep -q "^$at " ".talk-$from"; then
         say "{\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"lastTurnId '$at' identifies an in-progress turn\"}}"; continue
       fi
       if [ -n "$at" ]; then sed "/^$at /q" ".talk-$from" > ".talk-$sid"; else cat ".talk-$from" > ".talk-$sid"; fi
-      say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$sid\"}}}" ;;
+      say "{\"id\":$id,\"result\":{\"model\":\"m\",\"thread\":{\"id\":\"$sid\"}}}" ;;
     *'"method":"turn/start"'*)
+      say_mode=$(printf '%s' "$line" | sed -n 's/.*"mode":"\([a-z]*\)".*/\1/p')
+      printf '%s\n' "${say_mode:-none}" >> .modes
       turn=$((turn + 1)); it="turn-$$-$turn"; text=$(field text)
       say "{\"id\":$id,\"result\":{\"turn\":{\"id\":\"$it\"}}}"
       say "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"$sid\",\"turn\":{\"id\":\"$it\"}}}"
@@ -880,6 +882,12 @@ impl ChatAdapter for Codex {
     }
     fn told_in_conversation(&self) -> bool {
         true
+    }
+    fn default_mode(&self) -> Option<ChatMode> {
+        CodexAdapter.default_mode()
+    }
+    fn modes(&self) -> &'static [ChatMode] {
+        CodexAdapter.modes()
     }
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         CodexAdapter.codec(worktree)
@@ -991,4 +999,24 @@ async fn a_codex_chat_cut_off_in_its_first_turn_has_nothing_to_copy() {
     let source = h.start_as(false).await.id;
     h.cut_off(&source).await;
     assert!(h.refusal(&source, None).contains("nothing to copy"));
+}
+
+#[tokio::test]
+async fn a_copy_of_a_codex_chat_in_plan_mode_can_leave_it() {
+    let h = Harness::codex();
+    let told = || std::fs::read_to_string(h.tmp.path().join(".modes")).unwrap();
+    // It starts in Plan.
+    let source = h.two_words().await;
+    let (fork, asks) = (h.fork(&source, None), h.fork(&source, None).id);
+    assert_eq!(fork.mode, Some(ChatMode::Plan));
+    h.agents.chat.set_mode(&asks, ChatMode::Ask).unwrap();
+    assert_eq!(told(), "plan\nplan\n");
+
+    h.say(&fork.id, "TIGER").await;
+    assert!(told().ends_with("plan\nplan\nplan\n"));
+    // Codex copies its plan mode along, so it has to be told.
+    assert_eq!(h.say(&asks, "MANGO").await, "PLUM+ROCKET+MANGO");
+    assert!(told().ends_with("plan\ndefault\n"));
+    h.say(&asks, "KIWI").await;
+    assert!(told().ends_with("default\nnone\n"));
 }
