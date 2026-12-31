@@ -88,6 +88,17 @@ describe("modelChoices", () => {
     expect(modelChoices([section], "claude", null)[0]).toMatchObject({ current: true });
   });
 
+  it("leave out a model the menu does not show, unless it is the one in use", () => {
+    const more: ProviderModels = {
+      ...section,
+      models: [...section.models, { id: "old", name: "Old", description: null, shown: false }],
+    };
+    const values = (current: string | null) =>
+      modelChoices([more], "claude", current).map((choice) => choice.value);
+    expect(values(null)).toEqual(["default", "fable", "sonnet"]);
+    expect(values("old")).toEqual(["default", "fable", "sonnet", "old"]);
+  });
+
   it("are none for a provider without a list, and before the list has come", () => {
     expect(modelChoices([{ ...section, models: [] }], "claude", null)).toEqual([]);
     expect(modelChoices([section], "codex", null)).toEqual([]);

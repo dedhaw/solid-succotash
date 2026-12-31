@@ -55,6 +55,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /providers/{id}/login` | Starts the provider's sign-in in a terminal | `{ terminal_id }` |
 | `POST /providers/{id}/logout` | Starts the provider's sign-out in a terminal | `{ terminal_id }` |
 | `GET /models` | Lists the models of every usable provider (`?refresh=true`: ask the CLIs again) | `ProviderModels[]` |
+| `PUT /models/shown` | Puts one model of a provider in the model menu, or takes it out. Body `{ provider, model, shown }` | `204` |
 | `GET /sessions` | Lists sessions, oldest first | `Session[]` |
 | `POST /sessions` | Starts an agent | `201` and the `Session` |
 | `DELETE /sessions/{id}` | Forgets a session that has ended | `204` |
@@ -76,12 +77,14 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       models: AgentModel[]; empty when the CLI gave no list
       default_effort_levels: the effort levels of the CLI's default model; absent
                      when it has none or the CLI does not say
-    AgentModel { id, name, description, effort_levels?, text_only? }
+    AgentModel { id, name, description, effort_levels?, text_only?, shown? }
       id: what follows the CLI's model flag, verbatim
       effort_levels: how hard it can be told to think, least first, in the CLI's
                      words ("low", "xhigh"); absent when it has no levels
       text_only: true when the CLI says that the model takes no pictures (Codex:
                      `input_modalities`); absent otherwise
+      shown: false when the model menu leaves it out (see "The model menu's
+                     models" below); absent when it is in the menu
       name: the id again when the CLI gives no name; description: null when it gives none
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home, report? }
@@ -168,6 +171,29 @@ whose sign-in state is `unknown` has.
   `?refresh=true`, which asks every CLI. A listing that failed is tried again
   after 30 seconds. Each call still runs the status commands.
 - `?refresh` takes `true` or `false`; anything else is `400 invalid`.
+
+**The model menu's models.** `GET /models` lists every model, and marks the
+ones the model menu leaves out with `shown: false`:
+
+- With nothing chosen, the menu has the **first three** models of a provider,
+  in the order its CLI lists them. No CLI says which of its models are its
+  best; the order of its own list is the nearest thing to that.
+- Ids that differ only in the effort level they end in (`gemini-4-neon-high`,
+  `gemini-4-neon-low`; the words are `minimal`, `none`, `low`, `medium`,
+  `high`, `xhigh`, `max`) are one model, and only the first listed of them is
+  shown. Antigravity lists 23 ids that are 8 models; its menu starts with 3.
+- `PUT /models/shown` with `{ provider, model, shown }` keeps a person's
+  choice for one model, which wins over the rule above in both directions.
+  Taking one of the first three out does not bring a fourth in. The provider
+  must exist (`404 not_found`); the model must be an id that could be listed
+  (`400 invalid`: empty, over 200 characters, with a blank, or starting with
+  `-`), and is not checked against the list. At most 500 choices are kept per
+  provider.
+- The choices are in `<data dir>/agents/model-menu.json`, by provider and
+  model id, so every window and device on the daemon has the same menu. A
+  file that cannot be read counts as no choices.
+- `shown` only says what the menu lists. A model that is left out can still
+  be asked for in any request.
 
 A `model` in a request (`POST /sessions`, `POST /chats`,
 `POST /chats/{id}/model`):
@@ -2910,7 +2936,12 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   not running says the model picked for its next message. The menu lists
   `GET /models` (asked again each time it opens): one
   section per provider that is installed and not signed out, and in it
-  "Default" (the CLI's own choice) and each model the CLI lists. Providers
+  "Default" (the CLI's own choice) and each model chosen for the menu
+  (`menuModels` in `types.ts`: those not marked `shown: false`, three per
+  provider until more are added, and the model in use whatever is chosen).
+  When any model is left out, the menu ends in "More models…", which opens
+  Settings > Agent accounts. `/model` lists the same models; a model that is
+  left out can still be typed in full. Providers
   that are not installed or are signed out are not in the menu. Picking a
   model of the provider a live chat runs changes that chat's model
   (`POST /chats/{id}/model`); picking one of another provider starts a new
@@ -3184,6 +3215,11 @@ Installed, sign-in unknown, Not installed) and offers:
 - Closing Settings does not stop a running flow: its terminal stays in the
   Terminal tab and can be finished there.
 - With a daemon on another machine, a note says the sign-in runs there.
+- **Models**, under each provider that lists any (`GET /models`): how many of
+  them are in the model menu, and, opened, every model with a tick. Ticking
+  one puts it in the menu and unticking takes it out (`PUT /models/shown`),
+  at once and for every window on the daemon. A change the daemon refuses is
+  undone and said. On a daemon without `GET /models` there is no such list.
 
 ### Settings: Chats
 
