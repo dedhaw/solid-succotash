@@ -1,8 +1,8 @@
 # ADR-018: What an agent CLI keeps in its own files is an extra, and only read
 
-**Status:** Accepted
+**Status:** Proposed
 **Date:** 2026-12-31
-**Decision makers:** dedhaw's overnight agents; for dedhaw to confirm by merging
+**Decision makers:** Waiting for dedhaw
 **Related:** [ADR-004](004-agent-chats-are-child-processes.md), [ADR-007](007-logs-never-hold-what-people-or-agents-wrote.md)
 
 ## Context
