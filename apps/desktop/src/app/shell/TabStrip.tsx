@@ -42,8 +42,9 @@ export function useLeaving<T extends { id: string }>(
   return [list, gone];
 }
 
-/** The tab's title where its kind gives no `Label`: an editor tab names its file. */
+/** The tab's title where its kind gives no `Label`: its own, or an editor tab's file. */
 function titleOf(tab: Tab, label: string): string {
+  if (tab.title) return tab.title;
   if (tab.kind === "editor" && tab.ref) return tab.ref.split("/").pop() || label;
   return label;
 }
@@ -141,7 +142,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
       <button
         type="button"
         className="st-tab-btn st-tab-x"
-        aria-label={`Close ${label} tab${tab.dirty ? " (unsaved changes)" : ""}`}
+        aria-label={`Close ${tab.title ?? label} tab${tab.dirty ? " (unsaved changes)" : ""}`}
         onClick={(event) => {
           event.stopPropagation();
           closeTab(pane.id, tab.id);
@@ -179,12 +180,19 @@ export function newAgentWorkspace(
   return state.workspaces.find((workspace) => !shown(workspace.id))?.id ?? null;
 }
 
+/**
+ * Kinds whose every tab is a thing of its own (one terminal each): the menu
+ * always opens a new one. For the others it jumps to the tab already open,
+ * because their panel is still one shared panel.
+ */
+const PER_TAB: TabKind[] = ["term"];
+
 /** What the new-tab menu does for a kind. */
 export function openNewTab(paneId: string, kind: TabKind): void {
   const state = useWorkspace.getState();
   state.focusPane(paneId);
   if (kind === "agent") state.openTab(kind, { paneId, ws: newAgentWorkspace(state) });
-  else state.openTab(kind, { paneId });
+  else state.openTab(kind, { paneId, fresh: PER_TAB.includes(kind) });
 }
 
 export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
@@ -221,6 +229,8 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
     }
   }, []);
 
+  const observer = useRef<ResizeObserver | null>(null);
+
   useLayoutEffect(() => {
     const bar = highlight.current;
     if (!settled.current && bar) {
@@ -231,6 +241,13 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
       bar.style.transition = "";
       settled.current = true;
     }
+    // A tab whose label changes width (a new title, another harness) takes the highlight with it.
+    const watch = observer.current;
+    if (watch && row.current) {
+      watch.disconnect();
+      watch.observe(row.current);
+      for (const tab of row.current.querySelectorAll(".st-tab")) watch.observe(tab);
+    }
     startTrack();
   });
 
@@ -238,11 +255,14 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
     const unregister = registerStrip(sync);
     const tabsElement = row.current;
     if (!tabsElement || typeof ResizeObserver === "undefined") return unregister;
-    const observer = new ResizeObserver(sync);
-    observer.observe(tabsElement);
+    const watch = new ResizeObserver(sync);
+    observer.current = watch;
+    watch.observe(tabsElement);
+    for (const tab of tabsElement.querySelectorAll(".st-tab")) watch.observe(tab);
     return () => {
       unregister();
-      observer.disconnect();
+      watch.disconnect();
+      observer.current = null;
     };
   }, [sync]);
 

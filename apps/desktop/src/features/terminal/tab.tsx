@@ -1,18 +1,18 @@
 /**
- * The "term" tab kind. For now the view is the whole Terminal panel as it was
- * in the old shell: one shared panel, so open one tab of this kind at a time.
- * Its owner replaces this file. See docs/ui-shell.md.
+ * The "term" tab kind: one tab is one daemon terminal, named by `tab.ref`.
+ * See docs/ui-shell.md and docs/features/terminal.md.
  */
 import { SquareTerminal } from "lucide-react";
 import type { TabKindDef } from "../tabs";
-import { TerminalPanel } from "./TerminalPanel";
+import { TerminalTab, TerminalTabLabel } from "./TerminalTab";
 
 const tab: TabKindDef = {
   kind: "term",
   feature: "terminal",
   label: "Terminal",
   Icon: SquareTerminal,
-  View: () => <TerminalPanel />,
+  View: TerminalTab,
+  Label: TerminalTabLabel,
 };
 
 export default tab;

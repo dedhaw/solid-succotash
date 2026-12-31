@@ -317,14 +317,28 @@ describe("the new-tab menu", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("jumps to the tab of a kind that is already open", async () => {
+  it("opens another terminal each time, and jumps to the open tab of a shared-panel kind", async () => {
     render(<Stage shown />);
-    act(() => state().openTab("term"));
+    act(() => state().openTab("browser"));
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     await userEvent.click(screen.getByRole("button", { name: "New tab" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
-    expect(kinds()).toEqual([["agent", "term"]]);
-    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Browser" }));
+    expect(kinds()).toEqual([["agent", "browser"]]);
+    expect(screen.getByRole("tab", { name: "Browser" })).toHaveAttribute("aria-selected", "true");
+
+    for (const _ of [1, 2]) {
+      await userEvent.click(screen.getByRole("button", { name: "New tab" }));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
+    }
+    expect(kinds()).toEqual([["agent", "browser", "term", "term"]]);
+  });
+
+  it("shows the title a feature gave its tab, in the tab and on its close button", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("browser"));
+    act(() => state().updateTab(state().panes[0]?.tabs[1]?.id ?? "", { title: "localhost:3000" }));
+    expect(screen.getByRole("tab", { name: "localhost:3000" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close localhost:3000 tab" })).toBeInTheDocument();
   });
 
   it("opens a second agent for a workspace that is not on screen yet", async () => {

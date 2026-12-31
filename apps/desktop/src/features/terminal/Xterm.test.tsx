@@ -63,8 +63,8 @@ vi.mock("@xterm/addon-fit", () => ({
   },
 }));
 
-/** The panel became visible, or changed size, with room for this many cells. */
-function layout(cols: number, rows: number) {
+/** The container changed size, with room for this many cells. Nothing has settled yet. */
+function resizing(cols: number, rows: number) {
   fake.proposed = { cols, rows };
   fake.width = cols * 8;
   fake.height = rows * 16;
@@ -73,12 +73,24 @@ function layout(cols: number, rows: number) {
   });
 }
 
+/**
+ * The panel became visible, or changed size, with room for this many cells,
+ * and stayed that size. The first size is taken at once; a later one once the
+ * container has stopped changing (a pane glides to its new size).
+ */
+function layout(cols: number, rows: number) {
+  resizing(cols, rows);
+  act(() => {
+    vi.advanceTimersByTime(200);
+  });
+}
+
 function mount() {
   const handle = createRef<XtermHandle>();
   const onResize = vi.fn();
   render(<Xterm ref={handle} label="Terminal: zsh" onInput={() => {}} onResize={onResize} />);
   const size = () => handle.current?.size();
-  return { size, onResize };
+  return { size, onResize, handle };
 }
 
 const original = {
@@ -87,6 +99,7 @@ const original = {
 };
 
 beforeEach(() => {
+  vi.useFakeTimers();
   fake.proposed = { cols: 80, rows: 24 };
   fake.width = 0;
   fake.height = 0;
@@ -115,6 +128,7 @@ afterEach(() => {
   if (original.width) Object.defineProperty(Element.prototype, "clientWidth", original.width);
   if (original.height) Object.defineProperty(Element.prototype, "clientHeight", original.height);
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("Xterm", () => {
@@ -146,6 +160,39 @@ describe("Xterm", () => {
       [132, 50],
     ]);
     expect(size()).toEqual({ cols: 132, rows: 50 });
+  });
+
+  it("tells the process once when its pane glides to a new size", () => {
+    const { size, onResize } = mount();
+    layout(100, 30);
+    // A split is animating: the container changes size on every frame.
+    resizing(96, 30);
+    resizing(90, 30);
+    resizing(84, 30);
+    expect(onResize.mock.calls).toEqual([[100, 30]]);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(onResize.mock.calls).toEqual([
+      [100, 30],
+      [84, 30],
+    ]);
+    expect(size()).toEqual({ cols: 84, rows: 30 });
+  });
+
+  it("fits at once when asked to, as when its tab comes to the front", () => {
+    const { size, onResize, handle } = mount();
+    layout(100, 30);
+    resizing(120, 40);
+    act(() => handle.current?.fit());
+    expect(size()).toEqual({ cols: 120, rows: 40 });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(onResize.mock.calls).toEqual([
+      [100, 30],
+      [120, 40],
+    ]);
   });
 
   it("waits while the renderer cannot measure a cell yet", () => {

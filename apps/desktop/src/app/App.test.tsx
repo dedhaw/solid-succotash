@@ -164,7 +164,7 @@ describe("App shell", () => {
   it("lists the repository's worktrees as workspaces, with what their agents are doing", async () => {
     render(<App />);
     const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
-    const row = await lists.findByRole("button", { name: /feat\/login/ });
+    const row = await lists.findByRole("button", { name: /^feat\/login/ });
     expect(row).toHaveTextContent("claude · working");
     expect(lists.getByRole("button", { name: /main/ })).toHaveAttribute("aria-current", "true");
 
@@ -175,7 +175,7 @@ describe("App shell", () => {
 
   it("selects workspaces with Mod+1…9 and collapses the sidebar to the pill with Mod+B", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /feat\/login/ });
+    await screen.findByRole("button", { name: /^feat\/login/ });
     await userEvent.keyboard("{Control>}2{/Control}");
     expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
 
@@ -190,7 +190,7 @@ describe("App shell", () => {
 
   it("opens a second tab: the strip appears, the tool takes the pane and the tray hides", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /feat\/login/ });
+    await screen.findByRole("button", { name: /^feat\/login/ });
     await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
 
     const strip = within(screen.getByRole("tablist"));
@@ -217,7 +217,7 @@ describe("App shell", () => {
 
   it("splits side by side with Mod+\\ without remounting a tab's view, and back", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /feat\/login/ });
+    await screen.findByRole("button", { name: /^feat\/login/ });
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
 
@@ -234,7 +234,7 @@ describe("App shell", () => {
 
   it("moves the visible tab into a new pane from the command palette's commands", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /feat\/login/ });
+    await screen.findByRole("button", { name: /^feat\/login/ });
     await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
     const terminalView = container.querySelector('.st-view[data-kind="term"]');
     expect(runCommand("layout.split.right")).toBe(true);

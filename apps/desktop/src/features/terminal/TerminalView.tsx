@@ -14,8 +14,14 @@ const RECONNECT_MS = 1500;
 export interface TerminalViewProps {
   id: string;
   title: string;
-  /** True when this is the selected terminal. */
+  /** True when this is the terminal the keyboard should go to: it takes the focus. */
   active: boolean;
+  /**
+   * For a terminal that stays mounted while something else is in front (a
+   * pane tab): true while it is the one on screen. It is fitted again each
+   * time it comes back.
+   */
+  visible?: boolean;
   /**
    * True when this is the user's own shell rather than a command something
    * started. Its exit code is not shown: leaving a shell is not a failure,
@@ -50,6 +56,7 @@ export function TerminalView({
   id,
   title,
   active,
+  visible,
   shell = false,
   onDisconnect,
 }: TerminalViewProps) {
@@ -138,11 +145,22 @@ export function TerminalView({
   }, [id, sendResize]);
 
   useEffect(() => {
-    if (active) xterm.current?.focus();
+    if (!active) return;
+    // Someone typing elsewhere (the command palette, a form) keeps the keyboard.
+    const now = document.activeElement;
+    const typing =
+      now instanceof HTMLElement &&
+      (now.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(now.tagName)) &&
+      !now.closest(".tl-term");
+    if (!typing) xterm.current?.focus();
   }, [active]);
 
+  useEffect(() => {
+    if (visible) xterm.current?.fit();
+  }, [visible]);
+
   return (
-    <div className="terminal-view">
+    <div className="tl-term">
       <Xterm
         ref={xterm}
         label={`Terminal: ${title}`}
@@ -151,7 +169,7 @@ export function TerminalView({
         onLink={openLink}
       />
       {connected === false ? (
-        <p className="terminal-notice" role="status">
+        <p className="tl-notice" role="status">
           Connection lost. Reconnecting…
         </p>
       ) : null}

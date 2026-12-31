@@ -35,6 +35,10 @@ export interface Tab {
   ref?: string;
   /** Unsaved changes: the tab shows a dot in place of its close button. Not remembered. */
   dirty?: boolean;
+  /** What the tab is called, when its feature has a name for it ("Terminal 1"). Kept by the feature. */
+  title?: string;
+  /** A second, quieter line for lists that show one (the sidebar): "zsh". Kept by the feature. */
+  sub?: string;
 }
 
 export interface Pane {
@@ -291,6 +295,23 @@ function replacePane(state: PaneState, next: Pane): PaneState {
 export function focusPane(state: PaneState, paneId: string): PaneState {
   if (state.focusedPane === paneId || !findPane(state, paneId)) return state;
   return { ...state, focusedPane: paneId };
+}
+
+/** What a feature may change about one of its tabs once it is open. */
+export type TabPatch = Partial<Pick<Tab, "ref" | "title" | "sub">>;
+
+/** Changes a tab's `ref`, `title` or `sub` in place. The tab keeps its id, so its view is not remounted. */
+export function patchTab(state: PaneState, tabId: string, patch: TabPatch): PaneState {
+  const hit = findTab(state, (tab) => tab.id === tabId);
+  if (!hit) return state;
+  const keys = Object.keys(patch) as (keyof TabPatch)[];
+  if (keys.every((key) => hit.tab[key] === patch[key])) return state;
+  const next: Tab = { ...hit.tab, ...patch };
+  for (const key of keys) if (patch[key] === undefined) delete next[key];
+  return replacePane(state, {
+    ...hit.pane,
+    tabs: hit.pane.tabs.map((tab) => (tab.id === tabId ? next : tab)),
+  });
 }
 
 export function activateTab(state: PaneState, paneId: string, tabId: string): PaneState {
@@ -584,6 +605,8 @@ export function sanitizePanes(value: unknown): PaneState | null {
       const clean: Tab = { id: tab.id, kind: tab.kind as TabKind };
       if (clean.kind === "agent") clean.ws = typeof tab.ws === "string" ? tab.ws : null;
       if (typeof tab.ref === "string") clean.ref = tab.ref;
+      if (typeof tab.title === "string") clean.title = tab.title;
+      if (typeof tab.sub === "string") clean.sub = tab.sub;
       tabs.push(clean);
     }
     if (tabs.length === 0 || seen.has(pane.id)) continue;

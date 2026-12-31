@@ -41,9 +41,29 @@ export function startLogout(providerId: string): Promise<LoginStarted> {
 }
 
 /**
- * Stops a running agent by closing its terminal. That route belongs to the
- * terminal feature; the agents service notices the exit by itself.
+ * Stops a running agent by ending its process. The terminal stays, so what the
+ * agent printed can still be read. That route belongs to the terminal feature;
+ * the agents service notices the exit by itself.
  */
 export function stopTerminal(terminalId: string): Promise<void> {
+  return api<void>(`/api/terminal/${encodeURIComponent(terminalId)}/kill`, { method: "POST" });
+}
+
+/**
+ * Removes a terminal, ending whatever still runs in it. For the short-lived
+ * sign-in and sign-out terminals, which have nothing worth keeping.
+ */
+export function removeTerminal(terminalId: string): Promise<void> {
   return api<void>(`/api/terminal/${encodeURIComponent(terminalId)}`, { method: "DELETE" });
+}
+
+/**
+ * Ids of the terminals that still exist (the terminal feature's list). A
+ * session outlives its terminal when the user closes the terminal's tab.
+ */
+export async function fetchTerminalIds(): Promise<Set<string>> {
+  const terminals = list<{ id?: unknown }>(await api("/api/terminal"));
+  return new Set(
+    terminals.flatMap((terminal) => (typeof terminal.id === "string" ? [terminal.id] : [])),
+  );
 }
