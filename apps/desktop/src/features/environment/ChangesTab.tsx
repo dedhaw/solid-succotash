@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { Loader } from "../../app/ui/Loader";
+import { samePath, useWorkspace } from "../../app/workspace/store";
 import { openReview } from "../editor/open";
 import { type FileChange, fileDiff, splitPath } from "./changes";
 import { useEnv, useTrayWorktree } from "./data";
@@ -112,7 +113,19 @@ export function ChangesTab({ active }: { active: boolean }) {
   const [peeks, setPeeks] = useState<Record<string, boolean>>({});
   const peekKey = (path: string) => `${worktree}\n${path}`;
 
+  // The repository's own checkout is on the default branch: no branch to review.
+  const isMain = useWorkspace((state) =>
+    state.workspaces.some(
+      (workspace) =>
+        workspace.main &&
+        (samePath(workspace.path, worktree) ||
+          workspace.worktrees.some((each) => samePath(each.path, worktree))),
+    ),
+  );
+
   const count = files.length;
+  // Once an agent commits nothing is uncommitted, and its work is on the branch.
+  const branchOnly = count === 0 && changes !== undefined && worktree !== "" && !isMain;
   const added = changes?.totals?.added ?? files.reduce((sum, file) => sum + file.added, 0);
   const removed = changes?.totals?.removed ?? files.reduce((sum, file) => sum + file.removed, 0);
 
@@ -169,9 +182,13 @@ export function ChangesTab({ active }: { active: boolean }) {
           );
         })}
       </div>
-      <Fold className="env-review-fold" open={count > 0}>
-        <button type="button" className="env-review" onClick={() => openReview(worktree)}>
-          Review changes
+      <Fold className="env-review-fold" open={count > 0 || branchOnly}>
+        <button
+          type="button"
+          className="env-review"
+          onClick={() => openReview(worktree, branchOnly ? "branch" : "head")}
+        >
+          {branchOnly ? "Review branch" : "Review changes"}
         </button>
       </Fold>
     </>

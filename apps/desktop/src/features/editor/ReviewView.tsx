@@ -1,6 +1,6 @@
 /**
- * The review tab: every uncommitted change of one worktree on one scrolling
- * page, like the "Files changed" page of a pull request. A list of the files
+ * The review tab: every uncommitted change of one worktree, or everything its
+ * branch changed, on one scrolling page, like the "Files changed" page of a pull request. A list of the files
  * to jump from, then a section per file with its diff. It is an editor tab
  * whose `ref` is `review:<worktree>` (`open.ts`); the Environment tray's
  * "Review changes" opens it. See docs/features/changes.md.
@@ -26,10 +26,15 @@ import {
 import { CodeIcon } from "../../app/icons/ws";
 import { Loader } from "../../app/ui/Loader";
 import { useWorkspace, type Workspace } from "../../app/workspace/store";
-import { type ChangeStatus, type FileChange, splitPath } from "../environment/changes";
+import {
+  type Against,
+  type ChangeStatus,
+  type FileChange,
+  splitPath,
+} from "../environment/changes";
 import type { TabViewProps } from "../tabs";
 import { DiffTable } from "./DiffTable";
-import { openFile } from "./open";
+import { openFile, setReviewAgainst, useReviewAgainst } from "./open";
 import { type DiffEntry, useDiffs, useReviewFeed } from "./reviewData";
 import { useCurrentFile } from "./reviewNav";
 import { rootName, sameRoot } from "./store";
@@ -51,6 +56,15 @@ const STATUS: Record<ChangeStatus, { word: string; letter: string }> = {
   untracked: { word: "Untracked", letter: "U" },
   conflicted: { word: "Conflict", letter: "!" },
 };
+
+const AGAINST: { value: Against; label: string; title: string }[] = [
+  { value: "head", label: "Uncommitted", title: "What is not committed yet" },
+  {
+    value: "branch",
+    label: "Branch",
+    title: "Everything since this branch left the default one, committed or not",
+  },
+];
 
 const NONE: FileChange[] = [];
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
@@ -315,7 +329,9 @@ function branchOfRoot(workspaces: readonly Workspace[], root: string): string | 
 }
 
 export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree: string }) {
-  const { changes, error, asking, ask } = useReviewFeed(worktree, visible);
+  const against = useReviewAgainst((state) => state[worktree]) ?? "head";
+  const { changes, error, asking, ask } = useReviewFeed(worktree, visible, against);
+  const base = changes?.base;
   const files = changes?.files ?? NONE;
   const branch = useWorkspace((state) => branchOfRoot(state.workspaces, worktree));
   const where = branch ?? rootName(worktree);
@@ -350,7 +366,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
     }
     return paths;
   }, [files, collapsed, forced, near, lazy]);
-  const { diffs, retry } = useDiffs(worktree, files, wanted, round, visible);
+  const { diffs, retry } = useDiffs(worktree, files, wanted, round, visible, against, base?.commit);
 
   // The strip and the close button name the tab by its title (docs/ui-shell.md).
   useEffect(() => {
@@ -473,7 +489,23 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
       <Loader label="Loading changes…" fill />
     );
   } else if (count === 0) {
-    page = <p className="rv-note rv-alone">{`No uncommitted changes in ${where}.`}</p>;
+    page =
+      against === "head" ? (
+        <p className="rv-note rv-alone">
+          <span>{`No uncommitted changes in ${where}.`}</span>
+          <button
+            type="button"
+            className="ed-btn ed-quiet"
+            onClick={() => setReviewAgainst(worktree, "branch")}
+          >
+            Show the whole branch
+          </button>
+        </p>
+      ) : (
+        <p className="rv-note rv-alone">
+          {base ? `${where} has no changes since ${base.name}.` : `No changes in ${where}.`}
+        </p>
+      );
   } else {
     page = files.map((file) => (
       <Section
@@ -512,13 +544,27 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
         </h2>
         {changes ? <Counts added={added} removed={removed} /> : null}
         <span className="rv-where" title={worktree}>
-          {where}
+          {base ? `${where} since ${base.name}` : where}
         </span>
         {changes && error ? (
           <span className="rv-warn" role="status" title={error}>
             Could not refresh
           </span>
         ) : null}
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls */}
+        <div className="rv-against" role="group" aria-label="Compare with">
+          {AGAINST.map((each) => (
+            <button
+              key={each.value}
+              type="button"
+              aria-pressed={against === each.value}
+              title={each.title}
+              onClick={() => setReviewAgainst(worktree, each.value)}
+            >
+              {each.label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           className="ws-iconbtn rv-wrap"
@@ -556,6 +602,11 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
       </div>
       {changes?.truncated ? (
         <p className="rv-cut">{`Truncated: more files changed than can be listed. These are the first ${count}.`}</p>
+      ) : null}
+      {against === "branch" && changes && !base ? (
+        <p className="rv-cut">
+          There is no other branch to compare this one with: only uncommitted changes are shown.
+        </p>
       ) : null}
       <div className="rv-main">
         {count > 0 ? (
