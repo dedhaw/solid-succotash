@@ -1,0 +1,359 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCommand } from "../../app/commands";
+import { useOverlays } from "../../app/overlays";
+import { Overlays } from "../../app/overlays/Overlays";
+import { useShell } from "../../app/store";
+import { resetWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
+import { resetDaemon, setDaemon } from "../../lib/daemon";
+import * as native from "../../lib/native";
+import type { Session } from "../agents/types";
+import type { RepoWorktrees, Worktree } from "../worktrees/api";
+import { ROW_MS } from "./rows";
+import { SidebarContents, subtitle } from "./SidebarContents";
+
+vi.mock("../../lib/native", async (original) => ({
+  ...(await original<typeof import("../../lib/native")>()),
+  canReveal: vi.fn(() => false),
+  fileManagerName: () => "Finder",
+  revealInFileManager: vi.fn(async () => {}),
+}));
+
+const worktree = (path: string, branch: string, main = false): Worktree => ({
+  repo: "r1",
+  path,
+  branch,
+  head: "abc1234def",
+  detached: false,
+  bare: false,
+  locked: false,
+  prunable: false,
+  main,
+  dirty: false,
+});
+
+const MAIN = worktree("/code/app", "main", true);
+const LOGIN = worktree("/code/app-login", "feat/login");
+const CART = worktree("/code/app-cart", "fix/cart");
+
+const listing = (...worktrees: Worktree[]): RepoWorktrees[] => [
+  { repo: { id: "r1", path: "/code/app", name: "app" }, worktrees, error: null },
+];
+
+const session = (path: string, status: Session["status"], at: number): Session => ({
+  id: `s${at}`,
+  provider: "claude",
+  worktree: path,
+  terminal_id: `t${at}`,
+  title: "",
+  status,
+  exit_code: status === "running" ? null : 0,
+  started_at_ms: at,
+});
+
+type Route = (url: URL, init?: RequestInit) => Response | undefined;
+
+/** Answers daemon requests; anything a test does not route is an empty list. */
+function daemon(route: Route = () => undefined) {
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      calls.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+      return route(url, init) ?? new Response("[]", { status: 200 });
+    }),
+  );
+  return calls;
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+const store = () => useWorkspace.getState();
+
+function open(worktrees: Worktree[] = [MAIN, LOGIN], sessions: Session[] = []) {
+  store().syncDaemon(listing(...worktrees), sessions);
+  store().openRepo("r1");
+}
+
+beforeEach(() => {
+  setDaemon({ url: "http://daemon.test" });
+  daemon();
+  useShell.setState({ activeWorktree: null, welcomeDismissed: false });
+  resetWorkspace();
+  vi.mocked(native.canReveal).mockReturnValue(false);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  useOverlays.setState({ toasts: [], confirm: null });
+  resetDaemon();
+});
+
+const rows = (name: string) =>
+  within(screen.getByRole("region", { name })).queryAllByRole("listitem");
+
+describe("subtitle", () => {
+  const workspace = (over: Partial<Workspace>): Workspace => ({
+    id: "/w",
+    branch: "feat/x",
+    path: "/w",
+    harness: "claude",
+    status: "idle",
+    main: false,
+    ...over,
+  });
+
+  it("says who is doing what, and for how long while working", () => {
+    const now = 10 * 60_000;
+    expect(subtitle(workspace({ main: true }), "Claude Code", now)).toBe("your checkout");
+    expect(subtitle(workspace({ status: "needs" }), "Codex", now)).toBe("Codex · needs you");
+    expect(subtitle(workspace({ status: "done" }), "opencode", now)).toBe("opencode · done");
+    expect(subtitle(workspace({ status: "working", since: 8 * 60_000 }), "Claude Code", now)).toBe(
+      "Claude Code · working 2m",
+    );
+    expect(subtitle(workspace({ status: "working", since: now - 5_000 }), "Claude Code", now)).toBe(
+      "Claude Code · working",
+    );
+    expect(
+      subtitle(workspace({ status: "working", since: -55 * 60_000 }), "Claude Code", now),
+    ).toBe("Claude Code · working 1h 5m");
+    expect(subtitle(workspace({ harness: null }), null, now)).toBe("idle");
+  });
+});
+
+describe("Workspaces", () => {
+  it("lists one row per worktree, main first, and selects on click", async () => {
+    open();
+    render(<SidebarContents />);
+    const [main, login] = rows("Workspaces");
+    expect(main).toHaveTextContent("main");
+    expect(main).toHaveTextContent("your checkout");
+    expect(login).toHaveTextContent("feat/login");
+    expect(within(main as HTMLElement).getByRole("button", { name: /^main/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /^feat\/login/ }));
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(screen.getByRole("button", { name: /^feat\/login/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(document.querySelector(".sb-hl")).toHaveClass("sb-on");
+  });
+
+  it("shows the harness by name with its status and a status dot", async () => {
+    daemon((url) =>
+      url.pathname === "/api/agents/providers"
+        ? json([{ id: "claude", name: "Claude Code" }])
+        : undefined,
+    );
+    open([MAIN, LOGIN], [session("/code/app-login", "running", Date.now() - 2 * 60_000 - 500)]);
+    render(<SidebarContents />);
+    const login = rows("Workspaces")[1] as HTMLElement;
+    await waitFor(() => expect(login).toHaveTextContent("Claude Code · working 2m"));
+    expect(login.querySelector(".sb-dot")).toHaveAttribute("data-status", "working");
+  });
+
+  it("offers Reveal only where the folder is on this computer, and never Close on main", async () => {
+    open();
+    const view = render(<SidebarContents />);
+    expect(screen.queryByRole("button", { name: /Reveal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close workspace main" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close workspace feat/login" })).toBeInTheDocument();
+
+    vi.mocked(native.canReveal).mockReturnValue(true);
+    view.unmount();
+    render(<SidebarContents />);
+    await userEvent.click(screen.getByRole("button", { name: "Reveal feat/login in Finder" }));
+    expect(native.revealInFileManager).toHaveBeenCalledWith("/code/app-login");
+    expect(screen.getByRole("button", { name: "Reveal main in Finder" })).toBeInTheDocument();
+  });
+
+  it("closes a workspace after a confirm: the worktree is deleted and its row collapses", async () => {
+    let removed = false;
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "DELETE") {
+        removed = true;
+        return new Response(null, { status: 204 });
+      }
+      return json(listing(...(removed ? [MAIN] : [MAIN, LOGIN])));
+    });
+    open();
+    store().selectWorkspace("/code/app-login");
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Close feat/login?" });
+    expect(dialog).toHaveTextContent("/code/app-login");
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
+
+    await waitFor(() => expect(store().workspaces).toHaveLength(1));
+    expect(calls).toContain("DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-login&force=false");
+    expect(store().workspaceId).toBe("/code/app");
+    expect(screen.getByText("Deleted /code/app-login")).toBeInTheDocument();
+    // The row stays while it collapses, out of reach, then goes.
+    const leaving = document.querySelector(".sb-leaving");
+    expect(leaving).toHaveTextContent("feat/login");
+    expect(rows("Workspaces")).toHaveLength(1);
+    await waitFor(() => expect(document.querySelector(".sb-leaving")).toBeNull(), {
+      timeout: ROW_MS + 1000,
+    });
+    expect(screen.queryByText("feat/login")).not.toBeInTheDocument();
+  });
+
+  it("asks again before forcing when git refuses a worktree with changes", async () => {
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees" || init?.method !== "DELETE") return undefined;
+      return url.searchParams.get("force") === "true"
+        ? new Response(null, { status: 204 })
+        : json({ code: "invalid", message: "feat/login has uncommitted changes" }, 400);
+    });
+    open();
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
+    const again = await screen.findByRole("alertdialog", { name: "Delete feat/login anyway?" });
+    expect(again).toHaveTextContent("feat/login has uncommitted changes");
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete anyway" }));
+    await waitFor(() =>
+      expect(calls).toContain("DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-login&force=true"),
+    );
+  });
+
+  it("leaves the worktree alone when the confirm is cancelled", async () => {
+    const calls = daemon();
+    open();
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("grows a new row in, and does not animate the rows it starts with", () => {
+    open();
+    render(<SidebarContents />);
+    expect(document.querySelector(".sb-entering")).toBeNull();
+    act(() => store().syncDaemon(listing(MAIN, LOGIN, CART), null));
+    const added = rows("Workspaces")[2] as HTMLElement;
+    expect(added).toHaveTextContent("fix/cart");
+    expect(added).toHaveClass("sb-entering");
+    expect(rows("Workspaces")[0]).not.toHaveClass("sb-entering");
+  });
+});
+
+describe("New workspace", () => {
+  it("is a command that asks for a branch, creates its worktree and selects it", async () => {
+    let created = false;
+    const calls = daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      if (init?.method === "POST") {
+        created = true;
+        expect(JSON.parse(String(init.body))).toEqual({ repo: "r1", branch: "fix/cart" });
+        return json(CART);
+      }
+      return json(listing(...(created ? [MAIN, LOGIN, CART] : [MAIN, LOGIN])));
+    });
+    open();
+    render(<SidebarContents />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    act(() => {
+      expect(runCommand("workspace.new")).toBe(true);
+    });
+    const dialog = await screen.findByRole("dialog", { name: "New workspace" });
+    const field = within(dialog).getByRole("textbox", { name: "Branch name" });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "fix/cart{Enter}");
+
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(calls).toContain("POST /api/worktrees");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(rows("Workspaces")).toHaveLength(3);
+  });
+
+  it("shows why it failed and closes on Escape", async () => {
+    daemon((url, init) =>
+      url.pathname === "/api/worktrees" && init?.method === "POST"
+        ? json({ code: "invalid", message: "a branch named main is already checked out" }, 400)
+        : undefined,
+    );
+    open();
+    render(<SidebarContents />);
+    act(() => void runCommand("workspace.new"));
+    const field = await screen.findByRole("textbox", { name: "Branch name" });
+    await userEvent.type(field, "main{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("already checked out");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("is not offered without a repository", () => {
+    render(<SidebarContents />);
+    expect(runCommand("workspace.new")).toBe(false);
+  });
+});
+
+describe("Terminals and Browsers", () => {
+  it("list the open tabs, light the one in front, and focus a tab on click", async () => {
+    open();
+    render(<SidebarContents />);
+    expect(rows("Terminals")).toHaveLength(0);
+
+    act(() => store().openTab("term"));
+    act(() => store().openTab("browser"));
+    const terminal = within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+      name: "Terminal",
+    });
+    const browser = within(screen.getByRole("region", { name: "Browsers" })).getByRole("button", {
+      name: "Browser",
+    });
+    expect(browser).toHaveAttribute("aria-current", "true");
+    expect(terminal).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(terminal);
+    expect(terminal).toHaveAttribute("aria-current", "true");
+    expect(terminal).toHaveClass("sb-active");
+    expect(browser).not.toHaveAttribute("aria-current");
+  });
+
+  it("open another tab with +, and drop the row when its tab closes", async () => {
+    open();
+    render(<SidebarContents />);
+    await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    expect(rows("Terminals")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "New browser tab" }));
+    expect(rows("Browsers")).toHaveLength(1);
+
+    const pane = store().panes[0];
+    const first = pane?.tabs.find((tab) => tab.kind === "term");
+    act(() => store().closeTab(pane?.id ?? "", first?.id ?? ""));
+    expect(rows("Terminals")).toHaveLength(1);
+    await waitFor(() => expect(document.querySelector(".sb-leaving")).toBeNull(), {
+      timeout: ROW_MS + 1000,
+    });
+  });
+});

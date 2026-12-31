@@ -49,6 +49,10 @@
   color: var(--text);
 }
 
+.sb-foot > svg {
+  transition: transform var(--fast) ease;
+}
+
 .sb-foot:active > svg {
   transform: scale(0.88);
 }
