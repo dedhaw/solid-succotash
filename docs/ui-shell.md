@@ -136,9 +136,7 @@ Persistence (`localStorage["workspace.layout"]`, first workspace window only):
 
 `app/workspace/sync.ts`: `useWorkspaceSync()` (mounted by the shell: loads
 `/api/worktrees` and `/api/agents/sessions`, refetches on the `worktrees`,
-`agents` and `connection` events; the worktrees also when a terminal's
-process exits, an agent finishes, or the window gets the focus back, because
-the daemon does not watch git), `refreshWorktrees()`, `refreshSessions()`,
+`agents` and `connection` events), `refreshWorktrees()`, `refreshSessions()`,
 `openRepoByPath(path)` (registers a repository and opens it; rejects with the
 daemon's message), `askForRepository()` (what "Open a repository" and Mod+O
 do: the system folder dialog where `lib/native.ts` has one, else it asks for
@@ -552,4 +550,4 @@ tab`, `Move this tab to a new pane on the right / below`
 - Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page
-  (and `.st-view[aria-label][aria-hidden]`). Renaming one of them means fixing that file.
+  (and `.st-view[data-tab][aria-label][aria-hidden]`, `.st-tab[data-tab]`). Renaming one of them means fixing that file.

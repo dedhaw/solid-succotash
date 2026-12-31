@@ -94,24 +94,31 @@ export async function openRepository(ctx: VerbContext, repo: string): Promise<vo
     const field = `${REPO_MENU} input[aria-label="Path of the repository to open"]`;
     await see(ctx, field, "The switcher offers a path field");
     await fill(ctx, field, path, "Type the repository's path");
-    await click(ctx, field, "Put the keyboard in the path field");
     await press(ctx, "Enter", "Open it");
   } else {
-    if (!state.asking) {
-      await clickText(
+    const field = `${WELCOME} input[aria-label="Path of the repository to open"]`;
+    const ask = () =>
+      clickText(
         ctx,
         { within: WELCOME, candidates: "button", text: "Open a repository", contains: true },
         "Ask to open a repository",
       );
+    if (!state.asking) {
+      // The welcome screen is centred and its list of known repositories
+      // grows while other scenarios run, so the button can move under the
+      // pointer once. Ask again if the first click went astray.
+      const asked = await ask().then(
+        () => see(ctx, field, "The path field is ready", { optional: true, timeoutMs: 5_000 }),
+        () => false,
+      );
+      if (!asked) await ask();
     }
-    const field = `${WELCOME} input[aria-label="Path of the repository to open"]`;
     await see(ctx, field, "The path field is ready");
     await fill(ctx, field, path, "Type the repository's path");
-    await clickText(
-      ctx,
-      { within: WELCOME, candidates: 'button[type="submit"]', text: "Open" },
-      "Open it",
-    );
+    // Enter, not the Open button: the list of known repositories beside the
+    // form grows while other scenarios run, and a button that moves under the
+    // pointer is a click on something else.
+    await press(ctx, "Enter", "Open it");
   }
   await repositoryOpen(ctx, name);
 }
