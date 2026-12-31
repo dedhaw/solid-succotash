@@ -281,7 +281,7 @@ export interface TranscriptProps {
   pendingImages?: readonly MessageImage[] | undefined;
   /** The agent works and nothing on screen says so yet. */
   thinking: boolean;
-  /** What it is doing meanwhile, when it says so: shown in place of the dots. */
+  /** What it is doing meanwhile, when it says so: compacting is said in place of the dots. */
   activity?: ChatActivity | undefined;
   /** Something the app could not do (send, answer), said under the transcript. */
   error: string | null;
@@ -466,6 +466,9 @@ export function Transcript({
     if (glide) node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
   };
 
+  // Thinking has no words: the dots say it.
+  const doing = activity ? activityText(activity) : null;
+
   // What makes the transcript taller: more rows, more text in the last one, the dots.
   const last = items[items.length - 1];
   const count = items.length + (pending === null ? 0 : 1) + afterCount;
@@ -593,8 +596,8 @@ export function Transcript({
           </div>
         ) : null}
         <div className={thinking ? "ag-thinking ag-on" : "ag-thinking"} aria-hidden="true">
-          {activity ? (
-            <span className="ag-activity">{activityText(activity)}</span>
+          {doing ? (
+            <span className="ag-activity">{doing}</span>
           ) : (
             <>
               <i />

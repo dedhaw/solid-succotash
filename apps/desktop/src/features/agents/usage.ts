@@ -41,10 +41,9 @@ export function turnSummary(
   return parts.join(" · ");
 }
 
-/** "Thinking… ~269 tokens". */
-export function activityText(activity: ChatActivity): string {
-  if (activity.kind === "compacting") return "Compacting the conversation…";
-  return activity.tokens ? `Thinking… ~${counted(activity.tokens)}` : "Thinking…";
+/** What to say of it in place of the dots. Null: nothing, thinking is what the dots say. */
+export function activityText(activity: ChatActivity): string | null {
+  return activity.kind === "compacting" ? "Compacting the conversation…" : null;
 }
 
 /** When something was said, for a tooltip. Undefined: not known. */
