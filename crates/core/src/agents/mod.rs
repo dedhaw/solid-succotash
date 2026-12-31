@@ -79,8 +79,10 @@ const TERMINAL_ACTIVE_WINDOW_MS: u64 = 15 * 1000;
 const RESUME_GRACE_MS: u64 = 20 * 1000;
 /// Two worktrees put down to the same agent less than this apart are a burst:
 /// the agent is handing out work, not moving, so it stays where it was before
-/// the first of them.
-const FAN_OUT_WINDOW_MS: u64 = 2000;
+/// the first of them. Shorter than the time a window waits before it follows
+/// an agent (`SPAWN_SETTLE_MS`, 1.2 s, in the UI), so a move it follows is not
+/// undone afterwards.
+const FAN_OUT_WINDOW_MS: u64 = 1000;
 
 /// What this service needs of the worktrees feature: implemented by
 /// [`crate::worktrees::Service`], and handed over with

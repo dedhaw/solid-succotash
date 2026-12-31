@@ -325,12 +325,12 @@ the agent is listed.
     `git worktree add` that a sub-agent ran: the worktree is for the
     sub-agent to work in.
   - **A burst.** Another worktree was put down to the same agent less than
-    2 seconds earlier (`FAN_OUT_WINDOW_MS`). This one does not move the
+    1 second earlier (`FAN_OUT_WINDOW_MS`). This one does not move the
     agent, and the move the first worktree of the burst made is taken back:
     `home` is again what it was before the burst began (announced like any
     change of `home`, before this worktree's `worktree_spawned`, whose `from`
     is the worktree the agent is taken out of). Every further worktree within
-    2 seconds of the one before it belongs to the same burst. If the home
+    1 second of the one before it belongs to the same burst. If the home
     from before the burst was removed meanwhile, the agent goes to its
     `worktree`, or to the main worktree when that is gone too. What was made
     when is kept in memory only: after a restart of the daemon the next
@@ -365,11 +365,11 @@ list asked for after falling behind the bus) moves the same way: to its
 tied to the repository (its own worktree is gone and it made none) stays as
 it is.
 
-What can still go wrong: the 2 seconds are a guess at what an agent is doing.
-An agent that hands out two worktrees more than 2 seconds apart (two
+What can still go wrong: the 1 second is a guess at what an agent is doing.
+An agent that hands out two worktrees more than 1 second apart (two
 `git worktree add` commands, one after the other, for others to work in)
 moves to each in turn and ends in the last. An agent that makes two worktrees
-for itself within 2 seconds moves to neither. A terminal agent's sub-agents
+for itself within 1 second moves to neither. A terminal agent's sub-agents
 cannot be seen, so a single worktree its harness makes for one moves the
 terminal agent there.
 
