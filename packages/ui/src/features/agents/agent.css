@@ -127,8 +127,9 @@
   animation: ws-rise var(--med) var(--ease) both;
 }
 
-/* A message the reader sent: the bubble, "Show more" under a long one, and
-   "Rewind to here" and Copy to its left when it is pointed at. */
+/* A message the reader sent: the bubble, and under its right end one line
+   with "Rewind to here" and Copy, seen when it is pointed at, and "Show more"
+   for a long one. */
 .ag-user-box {
   position: relative;
   display: flex;
@@ -156,7 +157,6 @@
 }
 
 .ag-user-more {
-  margin-top: 2px;
   padding: 2px 6px;
   border: 0;
   border-radius: 6px;
@@ -224,20 +224,29 @@
   outline-offset: 2px;
 }
 
-/* Left of the bubble, touching it, so the pointer can go from one to the other. */
-.ag-user-acts {
+/* Under the bubble, at its right end. A short message has only the two
+   buttons there: they lie in the gap before the next row, which is as tall as
+   they are (22px), so the next row is not over them. A long one has "Show
+   more" too, and the line takes its own room. */
+.ag-user-foot {
   position: absolute;
-  right: 100%;
-  bottom: 2px;
+  top: 100%;
+  right: 0;
+  z-index: 1;
   display: flex;
-  margin-right: 4px;
-  opacity: 0;
+  align-items: center;
+  gap: 2px;
+  margin-top: 2px;
 }
 
-.ag-user-acts::after {
-  position: absolute;
-  inset: 0 -4px 0 100%;
-  content: "";
+.ag-user-foot:has(.ag-user-more) {
+  position: static;
+}
+
+.ag-user-acts {
+  display: flex;
+  opacity: 0;
+  transition: opacity var(--fast) ease;
 }
 
 .ag-user-acts:focus-within,
@@ -267,6 +276,15 @@
    button lay under the next row, which took its presses. */
 .ag-say + .ag-msg {
   margin-top: 24px;
+}
+
+/* The same after a sent message, for the line under its bubble (2px + 22px). */
+.ag-user-box + .ag-msg {
+  margin-top: 26px;
+}
+
+.ag-user-box:has(.ag-user-more) + .ag-msg {
+  margin-top: 14px;
 }
 
 /* Copy for the whole message: just under its text, in the gap before the
@@ -306,9 +324,15 @@
     pointer-events: auto;
   }
 
-  .ag-user-acts {
+  .ag-user-foot {
     position: static;
-    margin: 2px 0 0;
+  }
+
+  .ag-user-box + .ag-msg {
+    margin-top: 14px;
+  }
+
+  .ag-user-acts {
     opacity: 1;
   }
 }
