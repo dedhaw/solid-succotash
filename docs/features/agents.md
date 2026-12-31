@@ -657,8 +657,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `mode` says how much the agent does without asking: `"auto"` (the default:
   it acts by itself, and the provider's own safety check stops what looks
   risky, so routine commands are not asked about), `"ask"` (edits and commands
-  are asked about), `"accept_edits"` (file edits are made, the rest is asked
-  about) or `"plan"` (it reads and plans and changes nothing). There is no
+  are asked about), `"accept_edits"` (file edits are made, also with commands
+  such as `mv` and `mkdir` in the folder, and the rest is asked about) or
+  `"plan"` (it reads and plans and changes nothing). There is no
   mode that skips every check. `POST /mode` works in the middle of a turn and
   holds from the agent's next action. In an ended chat that is `resumable` it
   starts nothing: the mode is kept on the session (and `session` published),
@@ -1570,16 +1571,24 @@ What a Claude Code chat does and does not do:
   "acceptEdits"` (the session's `mode` follows) and an `Edit` and a `Write`
   ran without a request. A rule that allows also covers a command with
   `dangerouslyDisableSandbox: true`, without a request (documented, and seen
-  with 2.1.352). So with any suggestion chosen, but for
-  auto mode, the daemon sends a second rule
-  for the session, to ask about `Bash(dangerouslyDisableSandbox:true)`; it wins
-  over those that allow (checked: the same command then asked). For a request
-  that is itself outside the sandbox, or has a field the daemon does not know,
-  no suggestion is offered. `addDirectories` was not sent back in any run. A
+  with 2.1.352); see "Leaving the sandbox" below. For a request that is itself
+  outside the sandbox, or has a field the daemon does not know, no suggestion
+  is offered. `addDirectories` was not sent back in any run. A
   `setMode` to a mode the app does not have (`bypassPermissions`, `dontAsk`),
   to `default` or to `plan`, a rule that denies, and any kind not named here
   are not offered. `ExitPlanMode` asks with the plan in `input.plan` and no
   suggestions.
+- **Leaving the sandbox is always asked about.** The CLI lets a command with
+  `dangerouslyDisableSandbox: true` run without a request when a rule allows
+  the command, in accept-edits mode when it only touches files in the folder,
+  and in auto mode. So the daemon gives every process it starts a rule to ask
+  about `Bash(dangerouslyDisableSandbox:true)`, right after `initialize`, with
+  an `apply_flag_settings` request. It wins over all of these. It is not
+  written anywhere, ends with the process and leaves the person's own settings
+  and `--settings` flag as they are. Checked with 2.1.352 and a stand-in API:
+  in all four modes, at the start, after a resume and a fork, and after a
+  change of mode or effort. If the CLI refuses the rule, the chat says so.
+  Agents in a terminal are not given it.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a

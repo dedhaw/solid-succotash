@@ -624,23 +624,27 @@ fn a_command_outside_the_sandbox_says_so_and_is_never_allowed_for_good() {
 }
 
 #[test]
-fn always_allow_does_not_cover_a_later_command_outside_the_sandbox() {
+fn a_cli_that_does_not_take_the_rule_to_ask_is_no_secret() {
     let mut codec = codec();
-    asked_for(&mut codec, "Bash", json!({ "command": "npm test" }));
-    let line = codec
-        .answer("req-1", super::PermissionDecision::Allow, None, Some("s0"))
-        .unwrap();
-    let answer: Value = serde_json::from_str(&line).unwrap();
-    let rule = |behavior: &str, what: &str| {
-        json!({ "type": "addRules", "behavior": behavior, "destination": "session",
-                "rules": [{ "toolName": "Bash", "ruleContent": what }] })
-    };
+    let [_, rule] = codec.hello().try_into().unwrap();
+    let rule: Value = serde_json::from_str(&rule).unwrap();
     assert_eq!(
-        answer["response"]["response"]["updatedPermissions"],
-        json!([
-            rule("allow", "npm test *"),
-            rule("ask", "dangerouslyDisableSandbox:true"),
-        ])
+        rule["request"]["settings"],
+        json!({ "permissions": { "ask": ["Bash(dangerouslyDisableSandbox:true)"] } })
+    );
+    let mut answer = |subtype: &str| {
+        let response = json!({ "subtype": subtype, "request_id": rule["request_id"] });
+        decode(
+            &mut codec,
+            json!({ "type": "control_response", "response": response }),
+        )
+    };
+    assert_eq!(answer("success"), vec![]);
+    let updates = answer("error");
+    assert!(
+        matches!(updates.as_slice(), [Update::Notice { text, level: super::NoticeLevel::Warning, .. }]
+            if text.contains("may run without a request")),
+        "{updates:?}"
     );
 }
 

@@ -538,6 +538,11 @@ while IFS= read -r line; do
     *'"type":"user"'*) ;;
     *'"subtype":"get_context_usage"'*) context "$line"; continue ;;
     *'"subtype":"mcp_'*) mcp "$line"; continue ;;
+    *'"ask":["Bash(dangerouslyDisableSandbox:true)"]'*)
+      rule=1
+      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}'
+      continue ;;
     *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
@@ -573,6 +578,9 @@ while IFS= read -r line; do
       text_start; text_end "Saw $saw"; ok ;;
     *'Keep working there'*)
       text_start; text_end "Told it works in ${PWD##*/}"; ok ;;
+    *'leave the sandbox'*)
+      if [ -n "${rule:-}" ]; then said='I would ask'; else said='I would not ask'; fi
+      text_start; text_end "$said"; ok ;;
     *whereami*)
       text_start; text_end "in ${PWD##*/}"; ok ;;
     *'has no worktree yet'*)
@@ -683,7 +691,7 @@ while IFS= read -r line; do
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'
       gate; answer="$gate"
       case "$answer" in
-        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"},{"behavior":"ask","destination":"session","rules":[{"ruleContent":"dangerouslyDisableSandbox:true","toolName":"Bash"}],"type":"addRules"}]'*)
+        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"}]'*)
           say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
           text_start; delta 'Installed, always'; text_end 'Installed, always'; ok ;;
         *'"updatedPermissions"'*)
