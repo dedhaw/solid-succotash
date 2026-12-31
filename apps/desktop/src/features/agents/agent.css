@@ -519,6 +519,62 @@
   padding-left: 142px;
 }
 
+/* Messages written while the agent works: they wait above the text bar. */
+.ag-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.ag-queued {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 6px 5px 12px;
+  border-radius: 12px;
+  background: var(--ag-chip);
+  font: 12.5px / 18px var(--font-ui);
+  animation: ws-rise var(--fast) var(--ease);
+}
+
+.ag-queued-tag {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.ag-queued-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-queued-x {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ag-queued-x:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 .ag-row {
   display: flex;
   /* No room for the pills beside the selector: they take the line above it

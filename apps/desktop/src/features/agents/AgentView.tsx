@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown } from "lucide-react";
+import { ArrowUp, ChevronDown, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -166,6 +166,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** A message on its way: shown until the transcript has more user messages than `after`. */
   const [pending, setPending] = useState<{ text: string; after: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Messages written while the agent was working, oldest first: each is sent
+   * when the turn before it ends. Kept by this view only, not by the daemon.
+   */
+  const [queue, setQueue] = useState<{ id: number; text: string }[]>([]);
+  const queued = useRef(0);
+  /** A queued message could not be sent: the rest wait until the next message goes. */
+  const [held, setHeld] = useState(false);
   const [sent, setSent] = useState(0);
   const [focus, setFocus] = useState(false);
   /** Files are being dragged over the text bar. */
@@ -178,6 +186,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     setLayer({ worktree, count: layer.count + 1 });
     setPending(null);
     setError(null);
+    setQueue([]);
+    setHeld(false);
   }
 
   const providerId =
@@ -240,7 +250,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const ended = session?.status === "done" || session?.status === "failed";
   const status =
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
-  const canSend = worktree !== null && !busy && !loading && text.trim() !== "";
+  const ready = worktree !== null && !loading;
+  const canSend = ready && !busy && text.trim() !== "";
 
   const fitInput = useCallback(() => {
     const node = input.current;
@@ -276,11 +287,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (focused && chatMode) input.current?.focus({ preventScroll: true });
   }, [focused, chatMode, paneId]);
 
-  const submit = async () => {
-    const value = text.trim();
-    if (!canSend || !worktree) return;
+  /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
+  const send = async (value: string): Promise<boolean> => {
+    if (!worktree) return false;
     setError(null);
-    setText("");
     setSent((count) => count + 1);
     try {
       if (session?.running) {
@@ -299,12 +309,49 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         noteChat(started);
         updateTab(tab.id, { ref: started.id });
       }
+      return true;
     } catch (cause) {
       setPending(null);
       setText((current) => current || value);
       setError(message(cause));
+      return false;
     }
   };
+
+  /**
+   * Enter. With the agent idle the message goes at once. While it works the
+   * message waits in the queue for the turn to end; `now` (Control+Enter)
+   * puts it first and stops the turn, so it goes as soon as the agent lets go.
+   */
+  const submit = async (now = false) => {
+    const value = text.trim();
+    if (!ready || value === "") return;
+    setHeld(false);
+    if (!busy && queue.length === 0) {
+      setText("");
+      await send(value);
+      return;
+    }
+    setText("");
+    setError(null);
+    const entry = { id: ++queued.current, text: value };
+    setQueue((current) => (now ? [entry, ...current] : [...current, entry]));
+    if (now && turn && session) {
+      interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
+    }
+  };
+
+  // The turn is over: the oldest queued message goes, then the next after its turn.
+  const next = queue[0];
+  const sendNext = useRef(send);
+  sendNext.current = send;
+  useEffect(() => {
+    if (!next || busy || !ready || held) return;
+    setQueue((current) => current.filter((entry) => entry.id !== next.id));
+    void sendNext.current(next.text).then((went) => {
+      if (!went) setHeld(true);
+    });
+  }, [next, busy, ready, held]);
 
   const stopTurn = () => {
     if (!session) return;
@@ -322,7 +369,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     // reports it as not composing, with key code 229.
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
-    void submit();
+    // Control+Enter (Command+Enter too) does not wait for the agent to finish.
+    void submit(event.ctrlKey || event.metaKey);
   };
 
   /**
@@ -437,6 +485,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         ) : null}
       </div>
       <div className="ag-foot" ref={foot} data-under-tray={underTray || undefined}>
+        {chatMode && queue.length > 0 ? (
+          <ul className="ag-queue" aria-label="Queued messages">
+            {queue.map((entry) => (
+              <li key={entry.id} className="ag-queued">
+                <span className="ag-queued-tag">Queued</span>
+                <span className="ag-queued-text">{entry.text}</span>
+                <button
+                  type="button"
+                  className="ag-queued-x"
+                  aria-label={`Remove queued message: ${entry.text}`}
+                  onClick={() => setQueue((current) => current.filter((other) => other !== entry))}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <div className="ag-row">
           <div className="ag-selwrap">
             <button
@@ -516,7 +582,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               className="ag-input"
               rows={1}
               value={text}
-              placeholder="Ask anything"
+              placeholder={turn ? "Queue a message" : "Ask anything"}
+              title={
+                turn
+                  ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now.`
+                  : undefined
+              }
               aria-label="Message"
               autoComplete="off"
               spellCheck={false}

@@ -223,6 +223,14 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /messages` answers `400 invalid` when the text is empty or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
   interrupt it first), and once the session has ended (`running: false`).
+- The chat view does not send into a turn. A message written while the agent
+  works is **queued** in the view (a list above the text bar, each row
+  removable) and sent when the turn ends, oldest first, one per turn.
+  Control+Enter (or Command+Enter) puts the message first in the queue and
+  interrupts the turn, so it goes as soon as the agent lets go. The queue is
+  the view's own: it is not saved, and it is dropped when the tab moves to
+  another workspace. A queued message that fails to send goes back to the
+  text bar and the rest wait for the next message.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
   running. The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.

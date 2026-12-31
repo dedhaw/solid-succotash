@@ -409,39 +409,83 @@ describe("a running chat", () => {
     expect(within(card).queryByRole("button")).toBeNull();
   });
 
-  it("turns send into stop while a turn runs, and does not send into it", async () => {
+  const ends = (seq: number, interrupted = false) => {
+    emit("item", {
+      session_id: "c1",
+      seq,
+      item: {
+        id: `i${seq}`,
+        at_ms: seq,
+        type: "result",
+        ok: !interrupted,
+        interrupted,
+        error: null,
+        duration_ms: null,
+      },
+    });
+    emit("session", chat({ status: "idle", seq: seq + 1 }));
+  };
+  const messages = () => calls("POST", "/api/agents/chats/c1/messages");
+
+  it("turns send into stop while a turn runs, and queues what is written meanwhile", async () => {
     const user = userEvent.setup();
     await show();
     await screen.findByText("Fix the redirect after login.");
 
     await user.type(box(), "And the tests{Enter}");
-    expect(calls("POST", "/api/agents/chats/c1/messages")).toHaveLength(0);
-    expect(box()).toHaveValue("And the tests");
+    await user.type(box(), "Then the docs{Enter}");
+    expect(messages()).toHaveLength(0);
+    expect(box()).toHaveValue("");
+    const queue = screen.getByRole("list", { name: "Queued messages" });
+    expect(within(queue).getAllByRole("listitem")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
 
+    // The turn ends: the oldest queued message goes to the same chat, alone.
+    ends(9);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests" } });
+    expect(within(queue).getAllByRole("listitem")).toHaveLength(1);
+    expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
+  });
+
+  it("drops a queued message that is removed", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    await user.type(box(), "And the tests{Enter}");
+    await user.click(screen.getByRole("button", { name: /Remove queued message/ }));
+    expect(screen.queryByRole("list", { name: "Queued messages" })).toBeNull();
+    ends(9);
+    await Promise.resolve();
+    expect(messages()).toHaveLength(0);
+  });
+
+  it("stops the turn and sends first on Control+Enter", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
+    await user.type(box(), "Later{Enter}");
+    await user.type(box(), "Stop, do this{Control>}{Enter}{/Control}");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
+    expect(messages()).toHaveLength(0);
+
+    ends(9, true);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "Stop, do this" } });
+  });
+
+  it("stops with the button, and sends the next message to the same chat", async () => {
+    const user = userEvent.setup();
+    await show();
+    await screen.findByText("Fix the redirect after login.");
     await user.click(screen.getByRole("button", { name: "Stop" }));
     expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(1);
-
-    // The turn ends: the next message goes to the same chat.
-    emit("item", {
-      session_id: "c1",
-      seq: 9,
-      item: {
-        id: "i9",
-        at_ms: 9,
-        type: "result",
-        ok: false,
-        interrupted: true,
-        error: null,
-        duration_ms: null,
-      },
-    });
-    emit("session", chat({ status: "idle", seq: 10 }));
+    ends(9, true);
     expect(screen.getByText("Stopped")).toBeInTheDocument();
+    await user.type(box(), "And the tests");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(calls("POST", "/api/agents/chats/c1/messages")[0]?.[1]).toMatchObject({
-      body: { text: "And the tests" },
-    });
+    expect(messages()[0]?.[1]).toMatchObject({ body: { text: "And the tests" } });
     expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
   });
 
