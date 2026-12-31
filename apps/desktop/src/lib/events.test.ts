@@ -60,7 +60,10 @@ describe("event stream", () => {
     let answer: (info: { url: string; token: string }) => void = () => {};
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     vi.doMock("@tauri-apps/api/core", () => ({
-      invoke: () => new Promise((resolve) => (answer = resolve)),
+      invoke: (command: string) =>
+        command === "secrets_cmd"
+          ? Promise.resolve(null)
+          : new Promise((resolve) => (answer = resolve)),
     }));
     const { subscribe } = await load();
 

@@ -96,12 +96,25 @@ explanation. Neither is an error. Each tool gets 4 seconds to answer.
 
 ## Where tokens are kept
 
-Saved machines (name, URL and token) are stored on the client device, in the
-app's `localStorage` under `workspace.network.machines`. The machine the app
-is currently pointed at is stored under `workspace.daemon` by
-`lib/daemon.ts`. Tokens are not encrypted at rest and are not sent to any
-daemon other than the one they belong to. "Forget" removes a saved machine
-from that device. To revoke access for every device, restart `workspaced`
+Saved machines (name and URL) are stored on the client device, in the app's
+`localStorage` under `workspace.network.machines`. The machine the app is
+currently pointed at is stored under `workspace.daemon` by `lib/daemon.ts`.
+Their tokens go through `lib/secrets.ts`:
+
+| Device | Tokens are in |
+|---|---|
+| iPhone, iPad | the Keychain, readable only while the device is unlocked, never copied to another device |
+| Android | the same `localStorage` records, not encrypted. No Android build exists yet; it should use the Keystore |
+| Desktop app, browser tab | the same `localStorage` records, not encrypted |
+
+On an iPhone a token saved by an earlier version moves to the Keychain at the
+next launch, and leaves `localStorage` once that worked. If the Keychain cannot
+be written, the app works until it is closed and then asks for the token again.
+[ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md) says why.
+
+A token is not sent to any daemon other than the one it belongs to. "Forget"
+removes a saved machine from that device, and its token when nothing else on
+the device uses it. To revoke access for every device, restart `workspaced`
 with a new token (or, if it made its own, delete `<data dir>/daemon-token`
 first).
 
