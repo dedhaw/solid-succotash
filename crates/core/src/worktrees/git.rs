@@ -1,11 +1,12 @@
 //! Running `git`. Always an argument array, never a shell string.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::{Error, Result};
@@ -221,6 +222,40 @@ pub(crate) fn readable(stderr: &str) -> String {
         })
         .collect();
     if marked.is_empty() { lines } else { marked }.join("; ")
+}
+
+/// Which of `paths` git ignores in the worktree `dir`, each as it was given.
+/// A folder that may not exist there needs a `/` at its end, or a pattern
+/// like `dist/` does not match it.
+pub(crate) async fn ignored(dir: &Path, paths: &[String]) -> Result<HashSet<String>> {
+    if paths.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut child = command(dir, ["check-ignore", "-z", "--stdin"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // `./`: a name that starts with `:` would mean something else to git.
+    let names: String = paths.iter().map(|path| format!("./{path}\0")).collect();
+    // On its own task: git answers while it still reads.
+    tokio::spawn(async move {
+        // Git says itself why it stopped reading.
+        let _ = stdin.write_all(names.as_bytes()).await;
+    });
+    let finished = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| Error::other("git did not finish in time"))??;
+    // 1: none of them.
+    if !matches!(finished.status.code(), Some(0 | 1)) {
+        let said = readable(&String::from_utf8_lossy(&finished.stderr));
+        return Err(Error::other(format!("git check-ignore failed: {said}")));
+    }
+    Ok(String::from_utf8_lossy(&finished.stdout)
+        .split('\0')
+        .filter_map(|path| path.strip_prefix("./"))
+        .map(str::to_string)
+        .collect())
 }
 
 #[cfg(test)]
