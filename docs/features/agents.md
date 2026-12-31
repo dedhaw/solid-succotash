@@ -351,7 +351,7 @@ updated in place), `at_ms`, and `type` with these fields:
 |---|---|---|
 | `user` | `text` | A message a person sent |
 | `assistant` | `text`, `streaming` | The agent's text. While `streaming` is true more arrives as `delta` events |
-| `tool` | `tool`, `kind`, `target`, `status`, `added`, `removed`, `subagent` | One tool call |
+| `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent` | One tool call |
 | `subagent` | `name`, `description`, `status` | A sub-agent the agent started. `name` is its type, e.g. `Explore` |
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
@@ -372,6 +372,11 @@ updated in place), `at_ms`, and `type` with these fields:
 
   A path inside the worktree is relative to it (`lib/auth.ts`); any other path
   is absolute. `target` is cut at 2000 characters.
+- `description` on a `tool` item is what the call is for in the agent's own
+  words ("Run the unit tests"), when the provider gives one: Claude Code does
+  for `Bash`. Null otherwise, and absent from a transcript saved before the
+  field existed (read it as null). It is cut at 2000 characters. A
+  `permission` item has none: a person who answers sees the command itself.
 - Tool and sub-agent `status`: `running`, `done`, `failed` (it reported an
   error, was interrupted while running, or the agent died first) or `denied`
   (a person or a permission rule refused it; it did not run).
@@ -616,11 +621,35 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`running: false`) starts a new chat with the same provider.
 - **Transcript**: user bubbles, the agent's text as modest markdown
   (paragraphs, headings, lists, code, bold, italic, `http(s)` links; built as
-  elements, never as HTML), one row per tool call worded from `kind` and
-  `status` ("Read lib/auth.ts", "Running npm test", "Edited lib/auth.ts +9
-  −4"), sub-agents by name with their calls indented, "Done 1m 12s" /
+  elements, never as HTML), tool activity (below), "Done 1m 12s" /
   "Stopped" / the error at the end of a turn. It follows the end unless the
   reader has scrolled more than 48px up; sending brings the end back.
+- **Tool activity** (`tools.ts`, `ToolRows.tsx`): the agent's words are the
+  content; what it does is one quiet line.
+  - A call is a row worded from `kind` and `status`: "Read lib/auth.ts",
+    "Running npm test", "Edited lib/auth.ts +9 −4". A command with a
+    `description` shows that and no verb ("Run the unit tests"). One without
+    shows its first line, less any `cd <dir> &&` (or `;`) it starts with. In
+    both cases the row is then a button that opens the command under it, and
+    its tooltip is the stored `target`. Nothing stored is changed.
+  - A run is tool calls, sub-agents and allowed requests with nothing else
+    between them. In a run, everything before the first call that is still
+    `running` folds into one row, "Ran 3 commands, read 2 files, edited 1
+    file +12 −4": counts by kind in the order they first came, and the lines
+    changed. It is a button (`aria-expanded`) that opens to the rows. Fewer
+    than two calls never fold.
+  - Calls that are `running` stay rows. In the run that ends the transcript,
+    when nothing is running, the last call stays a row too: the next call
+    takes its place, so the transcript keeps its height while the agent works
+    through one call after another. The run folds whole once text or the end
+    of the turn follows it.
+  - Failed and denied calls fold with the rest and are counted in red on the
+    folded row ("2 failed"), whose dot is red too. A request that is pending,
+    denied or withdrawn is never folded: it ends the run.
+  - A sub-agent's calls are drawn under its row and fold there by the same
+    rules while it works. Once it is over it folds with the calls around it
+    as "ran 1 agent"; opened, its row is followed by its own folded calls.
+    Calls that failed inside it count on every fold above them.
 - **Approval**: a `permission` item that is `pending` is a card,
   "<Harness> wants to run a command" with the target, Deny and Allow
   (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
