@@ -421,6 +421,11 @@ Notes for callers:
   the window does each time something changed: with 160 worktrees the list
   takes tens of milliseconds instead of a second. Only the Worktrees page
   asks for `dirty`.
+- As many `git status` run at once as the machine has cores, whoever asks
+  (`worktrees/uncommitted.rs`). One that takes over a second no longer counts.
+  Requests that come together share the ones that have not begun, so five
+  clients cost little more than one, and `dirty` is never older than the
+  request.
 - `POST /` fails with git's explanation when git reports a failure, also
   when git made the worktree first (a `post-checkout` hook that exits
   non-zero, a checkout that ran out of time). The worktree is then there all

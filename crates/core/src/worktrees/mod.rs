@@ -36,6 +36,7 @@ mod pulls;
 mod run;
 mod setup;
 mod shown;
+mod uncommitted;
 mod watch;
 
 use std::collections::HashMap;
@@ -51,9 +52,6 @@ use workspace_protocol::worktrees::{
 };
 
 use crate::{Context, Error, Result};
-
-/// How long `git status` gets to say whether a worktree has changes.
-const DIRTY_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Service {
     inner: Arc<Inner>,
@@ -83,6 +81,8 @@ struct Inner {
     seen: Mutex<HashMap<String, Arc<Seen>>>,
     /// Tells the watching task that the list of repositories changed.
     wake: Arc<tokio::sync::Notify>,
+    /// Looks for uncommitted changes.
+    looks: Arc<uncommitted::Looks>,
     /// Which linked worktrees are the user's workspaces.
     shown: shown::Store,
     /// Which workspace each of them is in.
@@ -178,6 +178,7 @@ impl Service {
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
+            looks: uncommitted::Looks::new(),
             wake: Arc::new(tokio::sync::Notify::new()),
         });
         listen(&inner);
@@ -1054,7 +1055,7 @@ impl Inner {
                 let dirty = changes == Changes::Look
                     && !entry.bare
                     && !entry.prunable
-                    && is_dirty(Path::new(&entry.path), DIRTY_LIMIT).await;
+                    && self.looks.is_dirty(Path::new(&entry.path)).await;
                 let main = index == 0;
                 let shown = main
                     || self
@@ -1505,22 +1506,6 @@ fn stamp(folder: &Path) -> Option<String> {
     #[cfg(not(unix))]
     let number = 0u64;
     Some(format!("{number}-{born}"))
-}
-
-/// Uncommitted or untracked changes. A worktree that cannot be inspected
-/// counts as clean: the flag is a hint, not a guarantee.
-///
-/// `limit` is how long git gets: every listing asks this of every worktree,
-/// so one where `git status` hangs (a dead network mount, a huge tree) must
-/// not hold up the list of every repository.
-async fn is_dirty(path: &Path, limit: Duration) -> bool {
-    match git::output_within(path, ["status", "--porcelain"], limit).await {
-        Ok(output) => output.success && !output.stdout.trim().is_empty(),
-        Err(error) => {
-            tracing::debug!(path = %path.display(), %error, "worktrees: could not tell whether it has changes");
-            false
-        }
-    }
 }
 
 #[cfg(test)]
