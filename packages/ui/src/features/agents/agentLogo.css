@@ -1,12 +1,13 @@
-/* An agent's mark (AgentLogo.tsx). It takes the theme's text colours, so it
-   reads the same on every surface, also inside a row that dims its icons. */
+/* An agent's mark (AgentLogo.tsx). */
 .ag-logo {
   flex: none;
   color: var(--text-soft);
   user-select: none;
 }
 
-.ag-logo rect {
+/* The neutral mark takes the theme's text colours, so it reads the same on
+   every surface, also inside a row that dims its icons. */
+.ag-logo:not(.ag-logo-brand) rect {
   fill: currentColor;
   fill-opacity: 0.16;
 }
@@ -15,4 +16,38 @@
   fill: currentColor;
   font: 700 8.6px var(--font-ui);
   letter-spacing: -0.02em;
+}
+
+/* Codex has a white and a black version: white on black over a light theme,
+   black on white over the dark one, so the tile never melts into the surface
+   behind it. */
+.ag-logo-tile {
+  fill: #fff;
+}
+
+.ag-logo-glyph {
+  fill: #000;
+}
+
+@media (prefers-color-scheme: light) {
+  .ag-logo-tile {
+    fill: #000;
+  }
+
+  .ag-logo-glyph {
+    fill: #fff;
+  }
+}
+
+/* Antigravity's tile is white in both themes; on a light surface a hairline
+   keeps its edge. */
+.ag-logo-edge {
+  fill: none;
+}
+
+@media (prefers-color-scheme: light) {
+  .ag-logo-edge {
+    stroke: var(--border-strong);
+    stroke-width: 8;
+  }
 }

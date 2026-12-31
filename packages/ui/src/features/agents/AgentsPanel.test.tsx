@@ -340,8 +340,8 @@ describe("AgentsPanel", () => {
     const providers = within(await screen.findByRole("region", { name: "Agent providers" }));
     const rows = await providers.findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
-      "CCClaude CodeSigned in",
-      "CoCodexSigned outSign in",
+      "Claude CodeSigned in",
+      "CodexSigned outSign in",
       "GCGemini CLINot installed",
     ]);
   });

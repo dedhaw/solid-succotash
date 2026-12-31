@@ -225,7 +225,7 @@ describe("an entry about an agent", () => {
     ];
     render(<Panel />);
     const [agent, terminal] = await screen.findAllByRole("listitem");
-    expect(agent?.querySelector(".ag-logo")).toHaveTextContent("CC");
+    expect(agent?.querySelector(".ag-logo")).toHaveAttribute("data-brand", "claude");
     expect(terminal?.querySelector(".ag-logo")).toBeNull();
   });
 });
