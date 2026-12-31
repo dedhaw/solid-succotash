@@ -80,6 +80,8 @@ export interface AgentModel {
   description: string | null;
   /** The effort levels it has, least first. Missing: none, or an older daemon. */
   effort_levels?: string[];
+  /** The CLI says that it takes no pictures. Missing: it does, or nobody knows. */
+  text_only?: boolean;
 }
 
 /**

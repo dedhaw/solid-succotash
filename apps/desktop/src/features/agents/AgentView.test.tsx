@@ -3948,6 +3948,60 @@ describe("pictures in a message", () => {
     expect(sent("/api/agents/chats")[0]).not.toHaveProperty("images");
     expect(screen.queryByText(/cannot be sent pictures/)).toBeNull();
   });
+
+  /** The models of the harness: one that sees, one that does not. */
+  const oneBlind = () => {
+    const both = [
+      { id: "sees", name: "Sees", description: null },
+      { id: "reads", name: "Reads", description: null, text_only: true },
+    ];
+    daemon.models = [
+      { provider: "claude", name: "Claude Code", chat: true, default_label: null, models: both },
+    ];
+  };
+
+  it("keeps a picture in the bar while the model takes none, and says so", async () => {
+    oneBlind();
+    const user = userEvent.setup();
+    hold({
+      session: chat({ status: "done", model: "reads", requested_model: "reads" }),
+      items: [],
+    });
+    await show();
+    await user.type(box(), "What is this?");
+    await add(picture("a.png"));
+    const why = "Reads takes no pictures. Choose another model, or remove them.";
+    expect(await screen.findByText(why)).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(sent("/api/agents/chats/c1/messages")).toEqual([]);
+    expect(box()).toHaveValue("What is this?");
+    expect(inBar()).toEqual(["a.png"]);
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    // With another model it goes, picture and all.
+    act(() =>
+      emit("session", chat({ status: "done", model: "sees", requested_model: "sees", seq: 2 })),
+    );
+    expect(screen.queryByText(why)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(sent("/api/agents/chats/c1/messages")).toMatchObject([
+      { text: "What is this?", images: [kept("a.png")] },
+    ]);
+  });
+
+  it("sends the text once the picture is out", async () => {
+    oneBlind();
+    const user = userEvent.setup();
+    // No model was asked for: it is the one the chat says it is on.
+    hold({ session: chat({ status: "done", model: "reads", requested_model: null }), items: [] });
+    await show();
+    await user.type(box(), "Hello");
+    await add(picture("a.png"));
+    expect(await screen.findByText(/^Reads takes no pictures/)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Remove picture: a.png" }));
+    expect(screen.queryByText(/takes no pictures/)).toBeNull();
+    await user.type(box(), "{Enter}");
+    expect(sent("/api/agents/chats/c1/messages")).toMatchObject([{ text: "Hello" }]);
+  });
 });
 
 describe("the chat history", () => {

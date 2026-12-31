@@ -73,10 +73,12 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       models: AgentModel[]; empty when the CLI gave no list
       default_effort_levels: the effort levels of the CLI's default model; absent
                      when it has none or the CLI does not say
-    AgentModel { id, name, description, effort_levels? }
+    AgentModel { id, name, description, effort_levels?, text_only? }
       id: what follows the CLI's model flag, verbatim
       effort_levels: how hard it can be told to think, least first, in the CLI's
                      words ("low", "xhigh"); absent when it has no levels
+      text_only: true when the CLI says that the model takes no pictures (Codex:
+                     `input_modalities`); absent otherwise
       name: the id again when the CLI gives no name; description: null when it gives none
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home, report? }
@@ -2218,7 +2220,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   detail than that, and it keeps within the lower limits some services have
   (5 MB in base64 on Amazon Bedrock) and the API has for a conversation with
   more than 20 pictures (3000 pixels). A file that says it is a picture and
-  cannot be read as one goes in as a path. The pictures are part of the
+  cannot be read as one goes in as a path. While the chosen model is
+  `text_only`, a message with pictures stays in the text bar and a line over
+  it says why: Codex would leave them out and say nothing. The model a CLI
+  uses by default is known only once a chat runs on it. The pictures are part of the
   draft, of a queued message (also while it is changed), of a message put
   back because it could not be sent, of Retry, and of a message brought back
   with Up. In the transcript they are over the words of the person's bubble;
