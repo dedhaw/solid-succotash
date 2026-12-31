@@ -1397,7 +1397,9 @@ null, an empty list or false); a daemon from before the field never sends it:
   edits in this chat", "Always allow access to `/path` in this chat"). Send
   the `id` as `suggestion` with `allow`. They are only of use while the
   request is `pending`. Which are offered is the provider's choice; see
-  [Providers](#providers).
+  [Providers](#providers). `label` is never cut: one that a button cannot show
+  whole is not offered (over 1000 characters or 10 lines, an empty line, or a
+  character that does not show, `core/src/unseen.rs`).
 - `result`: `ok` false with `interrupted` true is an interrupted turn (`error`
   null); `ok` false otherwise carries the reason in `error`, for example that
   the CLI is not signed in. `duration_ms` is the provider's own figure.
@@ -2355,7 +2357,12 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   `json` as the tool's name and its input. Without a `detail`, or with a
   type the app does not know, it shows the target. Nothing is shortened in
   silence: each block scrolls in a box of its own (with the arrow keys too),
-  and a `truncated` one says "There is more than is shown here."
+  and a `truncated` one says "There is more than is shown here." Under a text
+  of several lines is their number ("13 lines."), and under a box that scrolls
+  "Scroll to see all of it.", as scrollbars can hide themselves. Long lines
+  wrap. A character that does not show, or that turns the text around, is
+  written as its code (`‹U+202E›`, `lib/unseen.ts`; the daemon has the same
+  set in `core/src/unseen.rs`), in the "Always allow" buttons too.
   Deny opens a field, "Tell the agent what to do instead": Enter (or Deny)
   sends the denial, with what was written as its `message`, or with none;
   Escape (or Back) goes back to the two buttons. With the keyboard on one of

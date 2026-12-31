@@ -1262,7 +1262,32 @@
 .ag-approval-block {
   color: var(--text-soft);
   font: 12px / 1.5 var(--font-mono);
-  white-space: pre;
+  /* Nothing to the side, where nobody would look for it. */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval .ag-diff-lines {
+  width: auto;
+}
+
+.ag-approval .ag-diff-line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-approval .ag-diff-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ag-approval-sight {
+  min-width: 0;
+}
+
+.ag-approval-more {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* A plan is read, not skimmed: it has more room. */
@@ -1413,22 +1438,6 @@ label.ag-choice:hover {
   min-width: 0;
 }
 
-.ag-btn-quiet {
-  height: auto;
-  min-height: 26px;
-  max-width: 100%;
-  padding: 4px 12px;
-  border-radius: 13px;
-  font-size: 12px;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.ag-btn-quiet code {
-  color: var(--accent);
-  font: 11.5px var(--font-mono);
-}
-
 /* An answered plan's line opens to the plan. */
 .ag-approval-again {
   padding: 0;
@@ -1550,6 +1559,26 @@ label.ag-choice:hover {
 
 .ag-btn:active {
   transform: scale(0.96);
+}
+
+/* After `.ag-btn`, whose fixed height would cut a long label off, and with one
+   class, so that the rules for a phone further down still win. */
+.ag-btn-quiet {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 13px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+  /* A line break in a rule is one: as a space it could pass for a comment. */
+  white-space: pre-wrap;
+}
+
+.ag-btn-quiet code {
+  color: var(--accent);
+  font: 11.5px var(--font-mono);
 }
 
 .ag-btn-primary {
