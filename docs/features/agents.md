@@ -508,6 +508,7 @@ updated in place), `at_ms`, and `type` with these fields:
 | `permission` | `request_id`, `tool`, `kind`, `target`, `status` | The agent asks to be allowed a tool call |
 | `result` | `ok`, `interrupted`, `error`, `duration_ms` | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
+| `notice` | `text`, `level` | Something the harness or one of its hooks says to the person |
 
 - `tool` is the provider's own name for the tool (`Bash`, `Edit`,
   `mcp__server__tool`). `kind` says what it does, so the UI chooses the words:
@@ -547,6 +548,10 @@ updated in place), `at_ms`, and `type` with these fields:
   the CLI is not signed in. `duration_ms` is the provider's own figure.
 - `error` items are written by the daemon: "Claude Code stopped unexpectedly
   (exit code 3). It said: …" with the end of the CLI's error output.
+- `notice`: plain text, cut at 2000 characters. `level` is `info` or
+  `warning` (something was stopped: a hook blocked the prompt). A daemon
+  older than this item never sends it; a saved transcript without any reads
+  as before.
 
 ### Events
 
@@ -636,6 +641,22 @@ What a Claude Code chat does and does not do:
   (`requested_model` went back to `haiku`) and with null (`model` became the
   default's). That a turn then runs on the new model, and `--model` together
   with `--resume`, were not exercised with the real CLI.
+- **What hooks and the harness say to the person** becomes a `notice` item.
+  Seen from Claude Code 2.1.352, with hooks set up for it:
+  - a `system`/`informational` line (`content`, `level`): a hook's
+    `systemMessage` ("Stop says: …", "UserPromptSubmit says: …") and a prompt
+    a hook blocked (`level: "warning"`);
+  - a `system`/`hook_response` line, which the CLI prints for `SessionStart`
+    hooks. Its `output` is what the hook printed: a JSON object, then perhaps
+    context for the agent (SageOx prints both). Only the object's
+    `systemMessage` is read; the rest is for the agent and is not kept or
+    shown. A start hook runs again each time the chat is carried on in a new
+    process, so its message is shown once per chat;
+  - a `system`/`compact_boundary` line: "The conversation was compacted to
+    make room."
+
+  A tool call a hook refused is a `denied` tool item, as before. What a hook
+  adds for the agent (`additionalContext`, plain output) is never shown.
 - **One turn at a time.** A message sent during a turn is refused, not queued.
 - **Thinking is not in the transcript**: the CLI sent it empty.
 - **Usage**: `cost_usd` (dollars, cumulative) and `model` are all that is
@@ -866,9 +887,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
-- **Transcript**: user bubbles, the agent's text as modest markdown
-  (paragraphs, headings, lists, tables, code, bold, italic, `http(s)` links; built as
-  elements, never as HTML), tool activity (below), "Done 1m 12s" /
+- **Transcript**: user bubbles, the agent's text as markdown with the HTML
+  agents mix into it (see "What the agent's text may draw" below), a
+  `notice` as a quiet row of plain text (a hook's words are never read as
+  markdown or markup), tool activity (below), "Done 1m 12s" /
   "Stopped" / the error at the end of a turn. It follows the end until the
   reader scrolls up, more than 48px from it; sending brings the end back.
   (Only scrolling up lets go: content that grows, or a smooth scroll still
@@ -931,6 +953,75 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Status pills**: `StatusPills` (features/statusline) on the text bar's
   line, given the worktree and, once there is a chat, its id, model and cost.
   Context and plan usage are not known to the chat API and are not passed.
+
+#### What the agent's text may draw
+
+`Markdown.tsx` (the parser), `html.tsx` (the HTML allowlist), `HtmlPreview.tsx`
+(whole pages), `files.ts` (files through the daemon).
+
+| Written | Drawn |
+|---|---|
+| Paragraphs, headings, fenced and inline code, `**bold**`, `*italic*`, `~~struck~~` | As such. Headings never above `h3` |
+| Lists | Nested, numbered, and task lists (`- [x]`) with a box that cannot be ticked |
+| Tables (`\| a \| b \|` over `\|---\|---\|`) | A table that scrolls sideways in its own box. Column alignment is kept |
+| `> quotes`, `---` rules | As such |
+| `[text](https://…)`, `<https://…>`, a bare `http(s)://…` | A link that opens in a browser tab (`workspace:open-url`) |
+| `![alt](https://…)`, `<img src>` | The image. One in the worktree (`![x](docs/shot.png)`) comes from `GET /api/fs/image` |
+| `[text](docs/plan.html)`, `` `docs/plan.html` ``, a bare path ending in `.html` | A button that opens the page as a preview under the message. A link to any other file opens it in an editor tab |
+| Inline tags: `a b strong i em u s del ins code kbd samp var mark small sub sup span br wbr img picture source abbr cite q time` | The element, with markdown still read inside it. `&nbsp;`, `&#39;` and the like are decoded |
+| `<details>` with `<summary>` | A fold, with markdown read inside it |
+| A line that starts with `div p table center h1`…`h6 ul ol dl blockquote pre hr figure` or a sectioning tag | That block, to its closing tag, through the allowlist |
+| A fenced `html` block, or a page written straight into the text (`<!doctype html>` … `</html>`) | A preview: Preview / Source. A page starts on Preview, a snippet on Source |
+| `<!-- comments -->` | Nothing |
+| A fenced `mermaid` block | Its source, as code. Not drawn: the diagrams feature is a canvas, not a Mermaid renderer |
+| Any other tag (`<script>`, `Vec<String>`) | In running text, the text as written. Inside an HTML block, unknown tags keep only what is inside them |
+
+Safety rules. The agent's text is not trusted: it can quote a web page or a
+file that was written to attack whoever reads it.
+
+- **Nothing the agent writes reaches the app's page as markup.** There is no
+  `innerHTML`. HTML is parsed into an inert document (`DOMParser`: no script
+  runs, nothing loads) and React elements are built from it, tag by tag.
+- **Allowlist, not blocklist.** Only the tags above are built, and for each
+  only these attributes: `title`; `href` on `a`; `src`, `alt`, `width`,
+  `height`, `align` on `img`; `srcset`, `media`, `type` on `source`;
+  `colspan`, `rowspan`, `align` on cells; `start` on `ol`; `open` on
+  `details`. No `style`, `class`, `id`, `name`, `target` or `on…` attribute
+  is ever copied. `script`, `style`, `iframe`, `object`, `embed`, `svg`,
+  `math`, `form` and its controls, `template`, `link`, `meta`, `base`,
+  `audio`, `video` are dropped with everything inside them.
+- **Addresses.** A link or image address is kept only if it is plain
+  `http://` or `https://`, or a path on this machine. `javascript:`, `data:`,
+  `file:`, `blob:`, `tauri:` and protocol-relative (`//host`) addresses are
+  refused: the words stay, the link does not. A click never moves the app's
+  own page; a web link goes to a browser tab, which has its own checks
+  (docs/features/browser.md).
+- **A whole page is shown in `<iframe sandbox="" srcdoc>`.** The empty
+  `sandbox` gives the page an origin of its own that matches nothing and
+  switches off scripts, forms, pop-ups and navigating the app, so the page
+  cannot call the daemon's API with the app's token or reach the desktop
+  shell's commands. A content policy written into the page says it again
+  (`default-src 'none'`; only images, styles and fonts may load) and its
+  links do nothing. **Scripts stay off**, so an interactive page (tabs, a
+  SageOx plan's inspectors) shows its first state only. Never add
+  `allow-scripts` or `allow-same-origin` there without showing that the
+  frame still cannot reach the daemon or Tauri: together they undo the
+  sandbox.
+- **A page is not opened in a browser tab.** A browser tab loads `http(s)`
+  only, and serving the file from the daemon would hand the page the
+  daemon's own origin. A page an agent serves itself (`ox plan render`
+  prints a `http://localhost` address) opens in a browser tab like any link.
+- **Remote images and styles do load** (in the transcript and in a preview),
+  without a referrer. That tells the server it was fetched, as in any
+  markdown viewer.
+- **Bounds.** HTML nested deeper than 24 levels is drawn as its text, a block
+  stops at 2000 elements, a page over 2 MB is shown as source only, an image
+  file over 20 MB is refused.
+- **Streaming.** Text may end mid-construct. An open fence, tag or fold runs
+  to the end; half a tag at the very end (`<a href="htt`) is held back until
+  it is whole; a table is a table once its rule line is there; a page is
+  previewed only once its fence is closed, so the frame does not reload with
+  every word.
 
 #### Wrapping around the tray
 

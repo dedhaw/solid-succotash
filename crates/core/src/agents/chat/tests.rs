@@ -7,8 +7,8 @@ use std::time::Duration;
 use tokio::sync::broadcast::Receiver;
 use workspace_protocol::agents::{
     AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatSession,
-    ChatStatus, ChatTranscript, PermissionDecision, PermissionStatus, StartChat, ToolKind,
-    ToolStatus,
+    ChatStatus, ChatTranscript, NoticeLevel, PermissionDecision, PermissionStatus, StartChat,
+    ToolKind, ToolStatus,
 };
 use workspace_protocol::Event;
 
@@ -239,6 +239,53 @@ async fn a_turn_streams_into_the_transcript_and_ends_done() {
         })
         .await;
     assert_eq!(texts(&transcript), vec!["Hello", "Hello"]);
+}
+
+#[tokio::test]
+async fn what_hooks_say_to_the_person_is_shown_and_their_context_is_not() {
+    let mut h = Harness::new();
+    let session = h.start(Some("hooks please")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    h.agents.chat.send(&session.id, "hooks again").unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.status == ChatStatus::Done
+                && matches!(
+                    transcript
+                        .items
+                        .iter()
+                        .filter(|item| matches!(item.body, ChatItemBody::Result { .. }))
+                        .count(),
+                    2
+                )
+        })
+        .await;
+    let notices: Vec<&str> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::Notice { text, level } => {
+                assert_eq!(*level, NoticeLevel::Info);
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    // The start hook's message is said once, however often the hook runs.
+    assert_eq!(
+        notices,
+        vec![
+            "This session is recorded.",
+            "UserPromptSubmit says: Be kind.",
+            "UserPromptSubmit says: Be kind.",
+        ]
+    );
+    let kept = format!(
+        "{}{}",
+        serde_json::to_string(&transcript).unwrap(),
+        serde_json::to_string(&h.drain()).unwrap()
+    );
+    assert!(!kept.contains("must never be kept"), "{kept}");
 }
 
 #[tokio::test]

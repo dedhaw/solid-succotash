@@ -3,6 +3,7 @@
 //! - `GET    /tree?root=&path=&show_ignored=`: one directory level
 //! - `GET    /files?root=`: every file under the root that git does not ignore
 //! - `GET    /file?root=&path=`: read a text file
+//! - `GET    /image?root=&path=`: the bytes of an image file
 //! - `PUT    /file`: write a file (`409 conflict` if it changed on disk)
 //! - `DELETE /file?root=&path=`: delete a file or folder
 //! - `POST   /create`: new empty file or folder
@@ -16,7 +17,10 @@ use axum::{
         rejection::{BytesRejection, JsonRejection, QueryRejection},
         DefaultBodyLimit, Query, State,
     },
-    http::StatusCode,
+    http::{
+        header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+        HeaderName, StatusCode,
+    },
     routing::{get, post},
     Json, Router,
 };
@@ -40,6 +44,7 @@ pub fn router() -> Router<AppState> {
         .route("/tree", get(tree))
         .route("/files", get(files))
         .route("/file", get(read).put(write).delete(delete))
+        .route("/image", get(image))
         .route("/create", post(create))
         .route("/rename", post(rename))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -97,6 +102,29 @@ async fn read(
     let query = query(extracted)?;
     Ok(Json(
         core.fs.read(query.root, query.path).await.map_err(fail)?,
+    ))
+}
+
+/// An image, to be drawn in an `<img>`. The headers keep it an image: the
+/// type is not guessed from the bytes, and an SVG opened as a page of its own
+/// runs no script and loads nothing.
+async fn image(
+    State(core): State<AppState>,
+    extracted: Result<Query<PathQuery>, QueryRejection>,
+) -> ApiResult<([(HeaderName, &'static str); 4], Bytes)> {
+    let query = query(extracted)?;
+    let file = core.fs.image(query.root, query.path).await.map_err(fail)?;
+    Ok((
+        [
+            (CONTENT_TYPE, file.media_type),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            ),
+            (CACHE_CONTROL, "no-store"),
+        ],
+        Bytes::from(file.bytes),
     ))
 }
 

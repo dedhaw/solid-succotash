@@ -315,6 +315,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `has no worktree yet` | answers "Asked to make a worktree" (the note of a chat started with `make_worktree`) |
 /// | `now has its own worktree` | answers "Told where to work" (the note after `adopt`) |
 /// | `hello` | streams "Hello", ends the turn |
+/// | `hooks` | a start hook and a prompt hook each say something to the person, then as `hello` |
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
 /// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
 /// | `subagent` | starts an Explore sub-agent that runs `ls`, ends the turn |
@@ -395,6 +396,11 @@ while IFS= read -r line; do
     *'now has its own worktree'*)
       text_start; text_end 'Told where to work'; ok ;;
     *hello*)
+      text_start; delta 'Hel'; delta 'lo'; text_end 'Hello'; ok ;;
+    *hooks*)
+      say '{"type":"system","subtype":"hook_started","hook_event":"SessionStart","hook_name":"SessionStart:startup"}'
+      say '{"type":"system","subtype":"hook_response","hook_event":"SessionStart","outcome":"success","exit_code":0,"stderr":"","output":"{\"systemMessage\":\"This session is recorded.\"}\ncontext that must never be kept","stdout":"stdout that must never be kept"}'
+      say '{"type":"system","subtype":"informational","content":"UserPromptSubmit says: Be kind.","level":"notice"}'
       text_start; delta 'Hel'; delta 'lo'; text_end 'Hello'; ok ;;
     *edit*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"'"$PWD"'/lib/auth.ts"}}]}}'

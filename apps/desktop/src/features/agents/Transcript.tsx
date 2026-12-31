@@ -158,6 +158,7 @@ function row(
   fresh: boolean,
   harness: string,
   onAnswer: (item: PermissionItem, decision: PermissionDecision) => void,
+  root: string | null,
 ): ReactNode {
   switch (item.type) {
     case "user":
@@ -171,7 +172,7 @@ function row(
       if (item.text === "") return null;
       return (
         <div key={item.id} className={rowClass("ag-say", fresh)}>
-          <Markdown text={item.text} />
+          <Markdown text={item.text} streaming={item.streaming} root={root} />
         </div>
       );
     case "permission":
@@ -215,6 +216,13 @@ function row(
           {item.message}
         </div>
       );
+    case "notice":
+      // What the harness or a hook says to the person: quiet, and plain text.
+      return (
+        <div key={item.id} className={rowClass("ag-notice", fresh)} data-level={item.level}>
+          {item.text}
+        </div>
+      );
     default:
       return null;
   }
@@ -242,6 +250,8 @@ export interface TranscriptProps {
   sent: number;
   /** Fades in: the tab moved on to another workspace's chat. */
   entering: boolean;
+  /** The folder the agent works in: where the files its messages name are. */
+  root?: string | null;
   onAnswer: (item: PermissionItem, decision: PermissionDecision) => void;
 }
 
@@ -257,6 +267,7 @@ export function Transcript({
   visible,
   sent,
   entering,
+  root = null,
   onAnswer,
 }: TranscriptProps) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -360,13 +371,13 @@ export function Transcript({
       <div className="ag-chat" role="log" aria-live="polite" aria-label="Chat">
         {blocks(arrange(items)).flatMap((block) =>
           block.type === "item"
-            ? [row(block.item, isFresh(block.item.id), harness, onAnswer)]
+            ? [row(block.item, isFresh(block.item.id), harness, onAnswer, root)]
             : // Tool activity: calls that are over fold into one quiet row.
               runRows({
                 units: block.units,
                 active: block.active,
                 isFresh,
-                permission: (item, isNew) => row(item, isNew, harness, onAnswer),
+                permission: (item, isNew) => row(item, isNew, harness, onAnswer, root),
               }),
         )}
         {pending !== null ? <div className="ag-msg ag-user ag-new">{pending}</div> : null}

@@ -334,6 +334,19 @@ pub enum ChatItemBody {
     },
     /// The agent's process failed (could not continue, or died).
     Error { message: String },
+    /// Something the harness or one of its hooks says to the person: a
+    /// hook's message, a blocked prompt, a compacted conversation. Plain
+    /// text, never the context a hook adds for the agent.
+    Notice { text: String, level: NoticeLevel },
+}
+
+/// How loud a [`ChatItemBody::Notice`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    /// Something was stopped or went wrong (a hook blocked the prompt).
+    Warning,
 }
 
 /// An unanswered permission request, as listed in [`ChatSession::pending`].
@@ -740,6 +753,27 @@ mod tests {
         let mut old = json;
         old.as_object_mut().unwrap().remove("description");
         assert_eq!(serde_json::from_value::<ChatItem>(old).unwrap(), item);
+    }
+
+    #[test]
+    fn notice_items_carry_text_and_a_level() {
+        let item = ChatItem {
+            id: "i5".into(),
+            at_ms: 2,
+            body: ChatItemBody::Notice {
+                text: "This session is recorded.".into(),
+                level: NoticeLevel::Info,
+            },
+        };
+        let json = serde_json::json!({
+            "id": "i5",
+            "at_ms": 2,
+            "type": "notice",
+            "text": "This session is recorded.",
+            "level": "info",
+        });
+        assert_eq!(serde_json::to_value(&item).unwrap(), json);
+        assert_eq!(serde_json::from_value::<ChatItem>(json).unwrap(), item);
     }
 
     #[test]

@@ -30,8 +30,8 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode,
-    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, PendingPermission, PermissionDecision,
-    PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
+    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, NoticeLevel, PendingPermission,
+    PermissionDecision, PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
 use super::models::validate_model;
@@ -146,6 +146,14 @@ pub enum Update {
         error: Option<String>,
         duration_ms: Option<u64>,
         cost_usd: Option<f64>,
+    },
+    /// Something the harness or a hook says to the person. `once`: not said
+    /// again if the transcript already has it (a start hook runs again each
+    /// time the conversation is carried on in a new process).
+    Notice {
+        text: String,
+        level: NoticeLevel,
+        once: bool,
     },
     /// The slash commands the agent takes, all of them: the list replaces
     /// the one before.
@@ -1321,6 +1329,15 @@ impl State {
                     error: if interrupted { None } else { error },
                     duration_ms,
                 });
+            }
+            Update::Notice { text, level, once } => {
+                let said = once
+                    && self.items.iter().any(|item| {
+                        matches!(&item.body, ChatItemBody::Notice { text: earlier, .. } if *earlier == text)
+                    });
+                if !said {
+                    self.push(ChatItemBody::Notice { text, level });
+                }
             }
             Update::Send(line) => self.write(line),
             Update::Malformed => {
