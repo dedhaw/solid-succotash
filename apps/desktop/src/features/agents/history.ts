@@ -5,9 +5,9 @@
  *     const rows = historyRows(chatsOf(workspace, chats), "login"); // newest first
  *     const mark = chatMark(rows[0]);         // "working" | "needs" | "ended" | null
  *     const title = chatTitle(chat, "Claude Code"); // null when it says nothing new
- *     const again = retryOf(items);           // the message Retry sends, or null
+ *     const again = retryItem(items);         // the message Retry sends, or null
  */
-import type { ChatItem, ChatSession } from "./chat";
+import type { ChatItem, ChatSession, UserItem } from "./chat";
 
 /** The longest title the daemon takes. */
 export const TITLE_MAX = 120;
@@ -71,7 +71,7 @@ export function cleanTitle(typed: string): string {
  * agent. Null otherwise: the last turn ended well or still runs, or the
  * agent began it by itself.
  */
-export function retryOf(all: readonly ChatItem[]): string | null {
+export function retryItem(all: readonly ChatItem[]): UserItem | null {
   // The person's own shell commands are no part of any turn.
   const items = all.filter((item) => item.type !== "shell");
   let at = items.length - 1;
@@ -90,7 +90,12 @@ export function retryOf(all: readonly ChatItem[]): string | null {
   for (; at >= 0; at -= 1) {
     const item = items[at];
     if (!item || item.type === "result") return null;
-    if (item.type === "user") return item.text;
+    if (item.type === "user") return item;
   }
   return null;
+}
+
+/** The words of that message (`retryItem`). */
+export function retryOf(items: readonly ChatItem[]): string | null {
+  return retryItem(items)?.text ?? null;
 }

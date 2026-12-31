@@ -6,7 +6,7 @@
  * The chat is bound to the tab by `tab.ref` (the chat's id), which survives
  * moves, splits and reloads for as long as the daemon keeps the chat.
  */
-import { ArrowUp, ChevronDown, ChevronLeft } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, Paperclip } from "lucide-react";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -58,6 +58,7 @@ import {
   adoptWorktree,
   answerPermission,
   answerQuestion,
+  type ChatImageRef,
   type ChatMode,
   type ChatSession,
   type ChatTranscript,
@@ -105,10 +106,21 @@ import {
   saveEdit,
   useDrafts,
 } from "./drafts";
-import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
+import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
+import {
+  keepPictures,
+  MAX_PICTURES,
+  type MessageImage,
+  picturesSaid,
+  sortFiles,
+  takesPictures,
+  withPaths,
+  writtenPath,
+} from "./messageImages";
+import { Pictures } from "./Pictures";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
@@ -132,6 +144,7 @@ const INPUT_MAX_PX = 160;
  */
 interface Pending {
   text: string;
+  images: MessageImage[];
   /** The chat it goes to. Null while that chat is being started. */
   chat: string | null;
   /** The message's `user` item, once the daemon has answered with it. */
@@ -139,6 +152,9 @@ interface Pending {
   /** Until then: the transcript has it once it has more `user` items than this. */
   after: number;
 }
+
+/** No pictures, the same list every time, so that nothing is drawn again for it. */
+const NO_IMAGES: MessageImage[] = [];
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
@@ -381,12 +397,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   // The text bar and the queue of this tab in this workspace (`drafts.ts`):
   // what is typed for one workspace stays there, and is there after a reload.
-  // `text`: what is in the bar. `queue`: messages written while the agent
+  // `text`, `images`: what is in the bar. `queue`: messages written while the agent
   // worked, oldest first, each sent when the turn before it ends; the daemon
   // knows nothing of it. `held`: the queue is paused. `editing`: a queued
   // message is in the bar to be changed.
   const key = draftKey(tab.id, scope);
-  const { text, queue, held, editing } = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
+  const {
+    text,
+    images = NO_IMAGES,
+    queue,
+    held,
+    editing,
+  } = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
   const editingId = editing?.id ?? null;
   const setText = useCallback(
     (next: string) =>
@@ -405,11 +427,17 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const [focus, setFocus] = useState(false);
   /** Files are being dragged over the text bar. */
   const [dropping, setDropping] = useState(false);
-  /** Files dropped or pasted whose paths are not in the text yet. */
+  /** Files dropped, pasted or picked that are not in the message yet. */
   const [adding, setAdding] = useState(0);
   /** Enter was pressed meanwhile: the message goes when they are. True: at once (Control+Enter). */
   const [sendAfterAdding, setSendAfterAdding] = useState<boolean | null>(null);
+  /** A picture went in as a path, because this harness cannot be sent one. */
+  const [asPath, setAsPath] = useState(false);
+  // Said until that message has gone.
+  if (asPath && text === "" && adding === 0) setAsPath(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  /** The file picker the attach button opens. */
+  const picker = useRef<HTMLInputElement>(null);
   /** Where the caret goes once the text bar has drawn the text just set. */
   const caret = useRef<number | null>(null);
   /** Where the caret is, for what is typed there (a file named with `@`). */
@@ -420,7 +448,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * Going back through earlier messages with Up: how far back (0 is the
    * newest), and what was being typed, which Down past the newest brings back.
    */
-  const [recall, setRecall] = useState<{ back: number; typed: string } | null>(null);
+  const [recall, setRecall] = useState<{
+    back: number;
+    typed: string;
+    images: MessageImage[];
+  } | null>(null);
   /**
    * The chat history is open over the text bar (`ChatHistory.tsx`), with
    * what its filter starts with. `count` tells one opening from the next.
@@ -440,6 +472,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setPending(null);
       setError(null);
       setAdding(0);
+      setAsPath(false);
       setSendAfterAdding(null);
       setSentHere([]);
       setRecall(null);
@@ -575,7 +608,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
   const shell = chatMode && !editing ? shellCommand(text) : null;
   const canSend =
-    worktree !== null && text.trim() !== "" && (shell === null ? !busy : ready && shell !== "");
+    worktree !== null &&
+    (shell === null ? !busy && (text.trim() !== "" || images.length > 0) : ready && shell !== "");
   /**
    * The chat cannot be trusted with the queue: its agent has gone, or its
    * last turn failed. A queued message is not sent into that by itself.
@@ -757,7 +791,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * and binds the tab to it. In a workspace with no worktree yet the agent is
    * asked to make one.
    */
-  const startHere = (first: { prompt: string } | { title: string }): Promise<ChatSession> => {
+  const startHere = (
+    first: { prompt: string; images?: ChatImageRef[] } | { title: string },
+  ): Promise<ChatSession> => {
     const begin = async (at: string): Promise<ChatSession> => {
       // Its chat is announced before the answer: no other tab takes it meanwhile.
       const settled = beginStart(
@@ -849,26 +885,40 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
-  const send = async (value: string): Promise<boolean> => {
+  const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
     if (!worktree) return false;
+    // The harness was changed since they were added: it gets their paths.
+    const canSee = takesPictures(provider);
+    const value = canSee ? words : withPaths(words, sentImages);
+    const going = canSee ? sentImages : NO_IMAGES;
     // The message goes to the agent itself: back to where its answer comes.
     if (session) closeSubagent(session.id);
     setError(null);
     setSent((count) => count + 1);
     setSentHere((earlier) => [...earlier, asTyped(value)]);
+    const named = going.map(({ path, name }) => ({ path, name }));
     const known = session && live ? session.id : null;
-    const mine: Pending = { text: value, chat: known, id: null, after: userCount };
+    const mine: Pending = {
+      text: value,
+      images: going,
+      chat: known,
+      id: null,
+      after: userCount,
+    };
     setPending(mine);
     try {
       const to = known ?? (await chatHere())?.id;
       if (to) {
-        const item = await sendChatMessage(to, value);
+        const item = await sendChatMessage(to, value, named);
         const id = typeof item?.id === "string" ? item.id : null;
         setPending((current) => (current === mine ? { ...mine, chat: to, id } : current));
       } else {
         // The first message starts the chat. So does one after the agent has
         // gone for good: the chat it leaves stays on screen until the new one is there.
-        const started = await startHere({ prompt: value });
+        const started = await startHere({
+          prompt: value,
+          ...(named.length > 0 ? { images: named } : {}),
+        });
         setPending((current) =>
           current === mine ? { ...mine, chat: started.id, after: 0 } : current,
         );
@@ -886,18 +936,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * text bar; if something else was typed meanwhile, to the head of the
    * queue, which then waits. It is never dropped.
    */
-  const sendTyped = async (value: string) => {
-    if (await send(value)) return;
+  const sendTyped = async (value: string, typedImages: MessageImage[]) => {
+    if (await send(value, typedImages)) return;
     editDraft(key, (draft) =>
-      draft.text.trim() === ""
-        ? { ...draft, text: asTyped(value) }
-        : { ...draft, queue: [queuedMessage(value), ...draft.queue], held: true },
+      draft.text.trim() === "" && !draft.images?.length
+        ? { ...draft, text: asTyped(value), images: typedImages }
+        : { ...draft, queue: [queuedMessage(value, typedImages), ...draft.queue], held: true },
     );
   };
 
   /** Sends a message that has left the queue. If it cannot be sent it is first in it again. */
   const sendQueued = (entry: QueuedMessage) => {
-    void send(entry.text).then((went) => {
+    void send(entry.text, entry.images).then((went) => {
       if (!went) putBack(entry);
     });
   };
@@ -924,8 +974,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       if (now && saved) sendQueuedNow(saved);
       return;
     }
-    if (!worktree || value === "") return;
-    // A shell command runs now, also while the agent works: it is never queued.
+    const withImages = draftOf(key).images ?? NO_IMAGES;
+    if (!worktree || (value === "" && withImages.length === 0)) return;
+    // A shell command runs now, also while the agent works: it is never
+    // queued. Pictures in the bar stay there for the next message.
     const command = shellCommand(typed ?? draftOf(key).text);
     if (command !== null) {
       if (command === "" || !ready) return;
@@ -945,12 +997,17 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     const waiting = draftOf(key).queue.length;
     // A paused queue stays where it is: this message is not one of it.
     if (ready && !busy && (waiting === 0 || paused)) {
-      editDraft(key, (draft) => ({ ...draft, text: "", held: draft.queue.length > 0 }));
-      await sendTyped(value);
+      editDraft(key, (draft) => ({
+        ...draft,
+        text: "",
+        images: undefined,
+        held: draft.queue.length > 0,
+      }));
+      await sendTyped(value, withImages);
       return;
     }
     setError(null);
-    const entry = queuedMessage(value);
+    const entry = queuedMessage(value, withImages);
     editDraft(key, (draft) => ({
       text: "",
       queue: now ? [entry, ...draft.queue] : [...draft.queue, entry],
@@ -1159,16 +1216,19 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * "Retry" on the last turn, when it failed or was stopped: its message is
    * sent again as any message is (at once, or queued behind what waits).
    */
-  const again = useMemo(() => retryOf(items), [items]);
+  const again = useMemo(() => retryItem(items), [items]);
   const retry = () => {
     if (again === null || !worktree) return;
     focusInput();
     const waiting = draftOf(key).queue.length;
     if (ready && !busy && (waiting === 0 || paused)) {
-      void send(again);
+      void send(again.text, again.images);
       return;
     }
-    editDraft(key, (draft) => ({ ...draft, queue: [...draft.queue, queuedMessage(again)] }));
+    editDraft(key, (draft) => ({
+      ...draft,
+      queue: [...draft.queue, queuedMessage(again.text, again.images)],
+    }));
   };
 
   /**
@@ -1247,7 +1307,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       const saved = saveEdit(draft);
       const current = saved.queue.find((other) => other.id === entry.id);
       if (!current) return saved;
-      return { ...saved, text: current.text, editing: { id: current.id, typed: saved.text } };
+      return {
+        ...saved,
+        text: current.text,
+        images: current.images,
+        editing: { id: current.id, typed: saved.text, images: saved.images },
+      };
     });
     setRecall(null);
     // A command being changed does not open its menu: the arrows go on through the queue.
@@ -1304,13 +1369,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const recallBy = (step: 1 | -1) => {
     const back = (recall?.back ?? -1) + step;
     if (back >= history.length) return;
-    const typed = recall?.typed ?? draftOf(key).text;
+    const draft = draftOf(key);
+    const typed = recall?.typed ?? draft.text;
+    const typedImages = recall?.images ?? draft.images ?? NO_IMAGES;
     const shown = back < 0 ? typed : (history[history.length - 1 - back] ?? "");
-    setRecall(back < 0 ? null : { back, typed });
+    const shownImages = back < 0 ? typedImages : picturesSaid(items, shown);
+    setRecall(back < 0 ? null : { back, typed, images: typedImages });
     // A command brought back does not open its menu: the arrows go on through the messages.
     setSlashClosed(shown);
     caret.current = shown.length;
-    setText(shown);
+    editDraft(key, (now) => ({ ...now, text: shown, images: shownImages }));
   };
 
   /**
@@ -1556,10 +1624,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   /**
-   * A file dropped or pasted into the message goes in as its path, which is
-   * how the agent is given a file: it reads the path with its own tools. The
-   * daemon keeps the file first, so the path is one the agent can read.
-   * Enter waits for it (`adding`).
+   * Files dropped on the message, pasted into it or picked for it. A picture
+   * is sent as a picture: it shows over the text until then. Any other file
+   * goes in as its path, which the agent reads with its own tools; so does a
+   * picture when the harness cannot be sent one. The daemon keeps the file
+   * first, so the path is one it can read. Enter waits for it (`adding`).
    */
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
@@ -1567,12 +1636,28 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     const at = node ? { start: node.selectionStart, end: node.selectionEnd } : null;
     setError(null);
     setAdding((count) => count + 1);
-    keepFiles(files)
+    const { pictures, others } = sortFiles(files);
+    const canSee = takesPictures(provider);
+    if (pictures.length > 0 && !canSee && provider) setAsPath(true);
+    const add = async () => {
+      const seen = canSee ? await keepPictures(pictures) : null;
+      const kept = await keepFiles(seen ? [...others, ...seen.unreadable] : files);
+      if (seen && seen.images.length > 0) {
+        const have = draftOf(key).images ?? [];
+        if (have.length + seen.images.length > MAX_PICTURES) {
+          throw new Error(`a message can have at most ${MAX_PICTURES} pictures`);
+        }
+        editDraft(key, (draft) => ({ ...draft, images: [...have, ...seen.images] }));
+        // A message brought back with Up is now one being written.
+        setRecall(null);
+        focusInput();
+      }
+      return kept;
+    };
+    add()
       .then((kept) => {
-        // In quotes when it has a space, so the agent reads it as one path.
-        const paths = kept
-          .map((file) => (/\s/.test(file.path) ? `"${file.path}"` : file.path))
-          .join(" ");
+        if (kept.length === 0) return;
+        const paths = kept.map((file) => writtenPath(file.path)).join(" ");
         const current = draftOf(key).text;
         const start = Math.min(at?.start ?? current.length, current.length);
         const end = Math.min(at?.end ?? current.length, current.length);
@@ -1590,6 +1675,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         setError(dropFailure(cause));
       })
       .finally(() => setAdding((count) => Math.max(0, count - 1)));
+  };
+
+  const removePicture = (index: number) => {
+    editDraft(key, (draft) => ({
+      ...draft,
+      images: (draft.images ?? []).filter((_, at) => at !== index),
+    }));
+    setRecall(null);
+    focusInput();
   };
 
   const onDragOver = (event: DragEvent) => {
@@ -1702,6 +1796,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             loaded={transcript !== null}
             loading={loading}
             pending={pendingShown && pending ? pending.text : null}
+            pendingImages={pendingShown && pending ? pending.images : undefined}
             thinking={thinking}
             activity={activity}
             error={error}
@@ -1818,6 +1913,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         {chatMode && adding > 0 ? (
           <div className="ag-adding" role="status">
             {sendAfterAdding === null ? "Adding file…" : "Adding file, then sending…"}
+          </div>
+        ) : null}
+        {chatMode && asPath ? (
+          <div className="ag-adding" role="note">
+            {name} cannot be sent pictures here: it gets the path of the file.
           </div>
         ) : null}
         <div className="ag-row">
@@ -1955,6 +2055,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 Shell
               </span>
             ) : null}
+            <Pictures images={images} look="bar" onRemove={removePicture} />
             <textarea
               ref={input}
               className="ag-input"
@@ -2006,6 +2107,28 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               onFocus={() => setFocus(true)}
               onBlur={() => setFocus(false)}
             />
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              aria-label="Files to add"
+              onChange={(event) => {
+                addFiles(Array.from(event.target.files ?? []));
+                // The same file picked again is a change again.
+                event.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="ag-attach"
+              aria-label="Add files"
+              title="Add pictures or files to the message"
+              disabled={worktree === null}
+              onClick={() => picker.current?.click()}
+            >
+              <Paperclip size={15} aria-hidden="true" />
+            </button>
             {turn && shell === null ? (
               <button
                 type="button"

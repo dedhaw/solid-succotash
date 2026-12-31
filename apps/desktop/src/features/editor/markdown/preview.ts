@@ -39,7 +39,7 @@ import {
 } from "./commands";
 import { frontMatterEnd } from "./frontMatter";
 import { linkTarget } from "./links";
-import { activeCell, enterTable, tables } from "./tableWidget";
+import { activeCell, enterTable, tables, typeAfterTable } from "./tableWidget";
 
 const setAway = StateEffect.define<null>();
 
@@ -420,6 +420,7 @@ export function markdownPreview(openLink: (url: string) => void): Extension {
     engaged,
     activeCell,
     tables,
+    typeAfterTable,
     drawing,
     EditorView.lineWrapping,
     EditorView.editorAttributes.of({ class: "md-rich" }),

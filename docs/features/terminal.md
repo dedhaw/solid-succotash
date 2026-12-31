@@ -297,7 +297,7 @@ When things are written:
   is taken: a save at any moment includes everything a client has been
   shown, or leaves the flag set for the next one.
 - `Service::shutdown()` (called through `Core::shutdown()` when the app quits
-  or `workspaced` gets Ctrl+C) writes what is pending and then stops saving
+  or `workspaced` gets Ctrl+C or SIGTERM) writes what is pending and then stops saving
   for good. The daemon going away kills every process; without this those
   kills would be saved as "ended" and no shell would be restarted. Dropping
   the service does the same.

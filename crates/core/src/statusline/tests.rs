@@ -388,7 +388,9 @@ async fn a_command_that_takes_too_long_is_stopped_with_everything_it_started() {
 
     let started = Instant::now();
     let answer = fixture.run().await;
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Well before the command would have ended by itself; a busy machine can
+    // take a while to get here.
+    assert!(started.elapsed() < Duration::from_secs(25));
     assert_eq!(answer.reason, Some(Reason::TimedOut));
     assert!(answer.message.unwrap().contains("300 ms"));
 

@@ -42,6 +42,9 @@ export function encodeCell(text: string): string {
     .replace(/(\\*)\|/g, (pipe, slashes: string) => (slashes.length % 2 ? pipe : `${slashes}\\|`));
 }
 
+const cellsOf = (line: string) => spans(line).map(({ from, to }) => decode(line.slice(from, to)));
+
+/** A table as it is shown. Cells beyond the header's columns are in the text only. */
 export function parseTable(source: string): TableModel {
   const [head = "", rule = "", ...body] = source.split("\n");
   const align = spans(rule).map(({ from, to }): Align => {
@@ -52,7 +55,7 @@ export function parseTable(source: string): TableModel {
     return right ? "right" : left ? "left" : null;
   });
   const rows = [head, ...body].map((line) => {
-    const cells = spans(line).map(({ from, to }) => decode(line.slice(from, to)));
+    const cells = cellsOf(line);
     // As GFM does: missing cells are empty, extra ones are not part of the table.
     return align.map((_, column) => cells[column] ?? "");
   });
@@ -61,14 +64,6 @@ export function parseTable(source: string): TableModel {
 
 const writeRow = (cells: string[]) =>
   `|${cells.map((cell) => ` ${encodeCell(cell)} `.replace(/^ {2}$/, "  ")).join("|")}|`;
-
-const RULES = { left: ":---", center: ":---:", right: "---:" };
-
-export function writeTable({ rows, align }: TableModel): string {
-  const [head = [], ...body] = rows;
-  const rule = `| ${align.map((side) => (side ? RULES[side] : "---")).join(" | ")} |`;
-  return [writeRow(head), rule, ...body.map(writeRow)].join("\n");
-}
 
 /**
  * The smallest change that puts `text` in a cell: offsets in `source`. The
@@ -88,10 +83,11 @@ export function cellChange(
   const cell = spans(line)[column];
   const insert = encodeCell(text);
   if (!cell || !line.trimStart().startsWith("|")) {
-    const cells = parseTable(source).rows[row];
-    if (!cells) return null;
-    const next = writeRow(cells.map((old, at) => (at === column ? text : old)));
-    return { from: start, to: start + line.length, insert: next };
+    // All of the row's cells, those the table does not show too.
+    const cells = cellsOf(line);
+    while (cells.length < spans(lines[1] ?? "").length) cells.push("");
+    cells[column] = text;
+    return { from: start, to: start + line.length, insert: writeRow(cells) };
   }
   const raw = line.slice(cell.from, cell.to);
   const old = raw.trim();
@@ -106,45 +102,82 @@ export function cellChange(
   return { from, to, insert: open ? `${insert} ` : insert };
 }
 
-/** A copy of `list` with `count` items at `at` replaced by `items`. */
-function splice<T>(list: T[], at: number, count: number, ...items: T[]): T[] {
-  return [...list.slice(0, at), ...items, ...list.slice(at + count)];
-}
-
 export type TableEdit = "rowBelow" | "columnRight" | "deleteRow" | "deleteColumn";
 
-/** The table after adding or removing a row or column at a cell; null when nothing is left. */
+const cut = (text: string, from: number, to: number, insert = "") =>
+  text.slice(0, from) + insert + text.slice(to);
+
+/** The row with a pipe at both its ends. */
+function fenced(line: string): string {
+  const text = line.trim();
+  if (!text) return "|  |";
+  const open = text.startsWith("|") ? "" : "| ";
+  const close = spans(text).at(-1)?.to === text.length ? " |" : "";
+  return open + text + close;
+}
+
+function addCell(line: string, column: number, cell: string): string {
+  const before = spans(line)[column];
+  // A short row: its missing cells are empty as it is.
+  if (!before) return line;
+  if (line[before.to] === "|") return cut(line, before.to + 1, before.to + 1, `${cell}|`);
+  return cut(line, before.to, line.length, ` |${cell}|`);
+}
+
+function removeCell(line: string, column: number): string {
+  if (!spans(line)[column]) return line;
+  const row = fenced(line);
+  const cell = spans(row)[column];
+  const next = cell ? cut(row, cell.from, cell.to + 1) : row;
+  return next === "|" ? "|  |" : next;
+}
+
+/** A row as the header, which must have as many cells as the table has columns. */
+function asHeader(line: string, columns: number): string {
+  let row = fenced(line);
+  const cells = spans(row);
+  if (cells.length < columns) return row + "  |".repeat(columns - cells.length);
+  const last = cells[columns - 1];
+  const extra = cells.slice(columns);
+  if (!last || extra.length === 0) return row;
+  if (!cellsOf(row).slice(columns).some(Boolean)) return row.slice(0, last.to + 1);
+  // More than that would end the table: what is over becomes text of the last cell.
+  for (const { from } of extra.reverse()) row = cut(row, from - 1, from, "\\|");
+  return row;
+}
+
+/**
+ * The table's text after adding or removing a row or column at a cell; null
+ * when nothing is left. The rest stays as it was written: the spacing, and
+ * the cells a row has beyond the header's columns.
+ */
 export function editTable(
-  { rows, align }: TableModel,
+  source: string,
   edit: TableEdit,
   row: number,
   column: number,
-): TableModel | null {
+): string | null {
+  const [head = "", rule = "", ...body] = source.split("\n");
+  const columns = spans(rule).length;
   switch (edit) {
     case "rowBelow":
-      return {
-        align,
-        rows: splice(
-          rows,
-          row + 1,
-          0,
-          align.map(() => ""),
-        ),
-      };
+      body.splice(row, 0, `|${"  |".repeat(columns)}`);
+      return [head, rule, ...body].join("\n");
     case "columnRight":
-      return {
-        align: splice(align, column + 1, 0, null),
-        rows: rows.map((cells) => splice(cells, column + 1, 0, "")),
-      };
-    case "deleteRow":
+      return [
+        addCell(head, column, "  "),
+        addCell(rule, column, " --- "),
+        ...body.map((line) => addCell(line, column, "  ")),
+      ].join("\n");
+    case "deleteRow": {
+      if (body.length === 0) return null;
+      if (row > 0) return [head, rule, ...body.filter((_, at) => at !== row - 1)].join("\n");
       // Without its header row a table's next row becomes the header.
-      return rows.length <= 1 ? null : { align, rows: splice(rows, row, 1) };
+      const [first = "", ...others] = body;
+      return [asHeader(first, columns), rule, ...others].join("\n");
+    }
     case "deleteColumn":
-      return align.length <= 1
-        ? null
-        : {
-            align: splice(align, column, 1),
-            rows: rows.map((cells) => splice(cells, column, 1)),
-          };
+      if (columns <= 1) return null;
+      return [head, rule, ...body].map((line) => removeCell(line, column)).join("\n");
   }
 }

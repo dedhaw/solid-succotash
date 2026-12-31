@@ -467,7 +467,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   for the change to be saved (`Draft.editing` in `drafts.ts`).
   Control+Enter (or Command+Enter) puts the message first in the queue and
   interrupts the turn, so it goes as soon as the agent lets go. The queue is
-  the view's own, not the daemon's: it is kept with the text being typed, for
+  the view's own, not the daemon's: it is kept with what is being written, for
   each tab in each workspace (see "Drafts" under "The agent tab"). The view
   takes the chat for working from the moment a new `user` item arrives, not
   only from the `session` event after it, so it never sends into the turn
@@ -836,6 +836,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 | `result` | `ok`, `interrupted`, `error`, `duration_ms`, `cost_usd`?, `output_tokens`?, `num_turns`? | The end of a turn |
 | `error` | `message` | The agent's process died or could not go on |
 | `notice` | `text`, `level` | Something the harness or one of its hooks says to the person |
+| `shell` | `command`, `cwd`, `main_worktree?`, `status`, `exit_code?`, `output?`, `duration_ms?` | A shell command the person ran, see [Shell commands](#shell-commands) |
 | `question` | `request_id`, `questions`, `answers`, `status` | The agent asks the person to choose |
 
 - `tool` is the provider's own name for the tool (`Bash`, `Edit`,
@@ -1496,11 +1497,31 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   until the new one has started, and stays if it cannot start. After Stop,
   the mode switch, a queued row's button and Allow or Deny, the focus is
   back in the text bar. With no repository open the bar says so.
-- **Files**: a file dropped on the text bar, or pasted into it, is kept by
-  the daemon (`POST /api/fs/drop`) and its path is written where the caret
-  was, with the caret after it. While it is on its way the bar says "Adding
-  file…", and Enter or Send waits for it, so a message never goes without
-  the file. A dropped folder is refused with a line that says so.
+- **Files**: a file dropped on the text bar, pasted into it or picked with
+  its paperclip button is kept by the daemon (`POST /api/fs/drop`). A picture
+  goes with the message as a picture (next item); the path of any other file
+  is written where the caret was, with the caret after it. While it is on its
+  way the bar says "Adding file…", and Enter or Send waits for it, so a
+  message never goes without the file. A dropped folder is refused with a
+  line that says so.
+- **Pictures** (`messageImages.ts`, `Pictures.tsx`): a PNG, JPEG, GIF or
+  WebP shows as a small square over the text, with a button that takes it
+  out, and is sent in the message's `images`; at most 20, and a message can
+  be pictures alone. One longer than 2576 pixels on a side, or over 3.75 MB,
+  is drawn smaller before it is sent to the daemon: the models see no more
+  detail than that, and it keeps within the lower limits some services have
+  (5 MB in base64 on Amazon Bedrock) and the API has for a conversation with
+  more than 20 pictures (3000 pixels). A file that says it is a picture and
+  cannot be read as one goes in as a path. The pictures are part of the
+  draft, of a queued message (also while it is changed), of a message put
+  back because it could not be sent, of Retry, and of a message brought back
+  with Up. In the transcript they are over the words of the person's bubble;
+  a press on one shows it large, until Escape or another press. One whose
+  file is gone shows its name in a dashed box. A long transcript loads only
+  the pictures near the screen. A harness without `Provider.images` (or an
+  older daemon) gets the path in the text as any file, and a line over the
+  text bar says so before the message is sent. A picture a tool returned (the
+  agent reading one, say) is not drawn: the transcript does not carry it.
 - **Mode**: the pill on the status line; a press, Shift+Tab in the text bar
   or `agents.cycleMode` goes to the next mode. A chat shows its own mode
   (`session.mode`), also once it has ended, and a live chat is told
@@ -1670,6 +1691,20 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   latest" button floats over the bottom of the transcript, clear of the
   Environment tray; it reads "Needs your answer", in the accent colour, when
   the card of a pending request or question is further down than what is on screen.
+  - **A long chat** (`useEarlier.ts`): a chat opens with its newest 200
+    blocks in the page (a block is a message, a card, or a run of tool
+    calls). Earlier ones come in above them, 100 at a time, as the reader
+    scrolls up to within 1200px of the first, or presses "Show earlier
+    messages" at the top. What the reader sees stays where it is: the row
+    that was first is measured before and after, and the scroll position
+    corrected before the paint, because the app's web view (WebKit) does no
+    scroll anchoring. For the same reason rows must not change height as they
+    come into view (`content-visibility: auto`). What is drawn stays drawn
+    until the chat is opened again, so an opened row, a selection and the
+    reader's place are never lost to new messages. A request or question that
+    waits for an answer is always in the page, with all that follows it, and
+    so is a shell command of the person's that runs: its row has the Stop.
+    Copying or selecting everything takes what is drawn.
   - **The end of a turn** (`turnSummary`, `usage.ts`): "Done · 1m 12s · 18.4k
     tokens · $0.0025", from the `result` item's `duration_ms`,
     `output_tokens` and `cost_usd`, each only when it is there (and not 0);

@@ -5,13 +5,13 @@
  */
 import { redo, undo } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { isMac } from "../../../app/commands";
 import type { InlineMark } from "./commands";
 import { frontMatterEnd } from "./frontMatter";
 import { renderInline } from "./inline";
-import { cellChange, editTable, parseTable, type TableEdit, writeTable } from "./tables";
+import { cellChange, editTable, parseTable, type TableEdit } from "./tables";
 
 /** The cell with the keyboard: its table's position in the text, and where in the table. */
 export interface ActiveCell {
@@ -67,10 +67,10 @@ export function changeTable(view: EditorView, edit: TableEdit): void {
   const active = view.state.field(activeCell, false);
   const range = active && tableAt(view.state, active.table);
   if (!active || !range) return;
-  const model = parseTable(view.state.sliceDoc(range.from, range.to));
-  const next = editTable(model, edit, active.row, active.column);
+  const source = view.state.sliceDoc(range.from, range.to);
+  const next = editTable(source, edit, active.row, active.column);
   view.dispatch({
-    changes: { from: range.from, to: range.to, insert: next ? writeTable(next) : "" },
+    changes: { from: range.from, to: range.to, insert: next ?? "" },
     userEvent: "input.table",
   });
   if (!next) {
@@ -78,9 +78,10 @@ export function changeTable(view: EditorView, edit: TableEdit): void {
     view.focus();
     return;
   }
-  const row = edit === "rowBelow" ? active.row + 1 : Math.min(active.row, next.rows.length - 1);
+  const { rows, align } = parseTable(next);
+  const row = edit === "rowBelow" ? active.row + 1 : Math.min(active.row, rows.length - 1);
   const column =
-    edit === "columnRight" ? active.column + 1 : Math.min(active.column, next.align.length - 1);
+    edit === "columnRight" ? active.column + 1 : Math.min(active.column, align.length - 1);
   focusCell(view, { table: range.from, row, column });
 }
 
@@ -300,16 +301,17 @@ function listen(box: HTMLElement, view: EditorView): void {
     const at = place(cell);
     const range = tableAt(view.state, at.table);
     if (!range) return;
-    const { rows, align } = parseTable(view.state.sliceDoc(range.from, range.to));
+    const source = view.state.sliceDoc(range.from, range.to);
+    const { rows, align } = parseTable(source);
     const mod = isMac() ? event.metaKey : event.ctrlKey;
     const go = (row: number, column: number) => focusCell(view, { table: range.from, row, column });
-    /** Back to the text above or below the table. */
-    const leave = (side: -1 | 1) => {
-      const { doc } = view.state;
-      if (side > 0 && range.to === doc.length) {
-        view.dispatch({ changes: { from: range.to, insert: "\n\n" }, userEvent: "input" });
+    /** Back to the text above or below the table. `line`: make one below if there is none. */
+    const leave = (side: -1 | 1, line = false) => {
+      if (line && range.to === view.state.doc.length) {
+        view.dispatch({ changes: { from: range.to, insert: "\n" }, userEvent: "input" });
       }
-      const anchor = side > 0 ? range.to + 1 : Math.max(0, range.from - 1);
+      const below = Math.min(range.to + 1, view.state.doc.length);
+      const anchor = side > 0 ? below : Math.max(0, range.from - 1);
       view.dispatch({ selection: { anchor }, scrollIntoView: true, userEvent: "select" });
       view.focus();
     };
@@ -331,16 +333,16 @@ function listen(box: HTMLElement, view: EditorView): void {
       else if (next < rows.length * align.length) {
         go(Math.floor(next / align.length), next % align.length);
       } else {
-        const longer = { align, rows: [...rows, align.map(() => "")] };
+        const longer = editTable(source, "rowBelow", rows.length - 1, 0) ?? source;
         view.dispatch({
-          changes: { from: range.from, to: range.to, insert: writeTable(longer) },
+          changes: { from: range.from, to: range.to, insert: longer },
           userEvent: "input.table",
         });
         go(rows.length, 0);
       }
     } else if (event.key === "Enter" || event.key === "ArrowDown") {
       if (at.row + 1 < rows.length) go(at.row + 1, at.column);
-      else leave(1);
+      else leave(1, true);
     } else if (event.key === "ArrowUp") {
       if (at.row > 0) go(at.row - 1, at.column);
       else leave(-1);
@@ -377,6 +379,33 @@ export const tables = StateField.define<DecorationSet>({
     EditorView.atomicRanges.of((view) => view.state.field(field)),
   ],
 });
+
+/**
+ * Typing right after a table, or on the line under it, would be a cell of it.
+ * The blank line that ends the table is written with the first letter, not by
+ * going there. A `|` there is meant as a row.
+ */
+export const typeAfterTable = Prec.highest(
+  EditorView.inputHandler.of((view, from, to, text) => {
+    if (from !== to || view.composing || text.startsWith("|") || !text.trim()) return false;
+    const { doc } = view.state;
+    const line = doc.lineAt(from);
+    const end = line.length === 0 ? from - 1 : from;
+    let after = false;
+    view.state.field(tables).between(end, end, (_start, tableEnd) => {
+      if (tableEnd === end) after = true;
+    });
+    if (!after) return false;
+    const insert = (end === from ? "\n\n" : "\n") + text;
+    view.dispatch({
+      changes: { from, insert },
+      selection: { anchor: from + insert.length },
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+    return true;
+  }),
+);
 
 /** Up or down out of the text and into a table's row next to it. */
 export function enterTable(view: EditorView, side: -1 | 1): boolean {

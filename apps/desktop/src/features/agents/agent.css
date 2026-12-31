@@ -102,6 +102,27 @@
   margin-top: 0;
 }
 
+/* At the top of a long chat of which only the newest part is drawn. */
+.ag-earlier {
+  align-self: center;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  font: 500 12px var(--font-ui);
+  cursor: pointer;
+}
+
+.ag-earlier:hover {
+  color: var(--text);
+}
+
+.ag-earlier:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
 .ag-msg.ag-new {
   animation: ws-rise var(--med) var(--ease) both;
 }
@@ -1973,6 +1994,8 @@ label.ag-choice:hover {
 .ag-bar {
   position: relative;
   display: flex;
+  /* The pictures of the message have a line of their own over the text. */
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
   min-height: 44px;

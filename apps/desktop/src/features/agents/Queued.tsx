@@ -7,6 +7,8 @@
  */
 import { Play, X } from "lucide-react";
 import type { QueuedMessage } from "./drafts";
+import { saidText } from "./messageImages";
+import { Pictures } from "./Pictures";
 
 export interface QueuedProps {
   queue: QueuedMessage[];
@@ -25,6 +27,7 @@ export function Queued({ queue, editing, turn, onEdit, onSendNow, onRemove }: Qu
     <ul className="ag-queue" aria-label="Queued messages">
       {queue.map((entry) => {
         const mine = entry.id === editing;
+        const says = saidText(entry.text, entry.images);
         return (
           <li key={entry.id} className="ag-queued" data-editing={mine || undefined}>
             <div className="ag-queued-head">
@@ -32,7 +35,7 @@ export function Queued({ queue, editing, turn, onEdit, onSendNow, onRemove }: Qu
               <button
                 type="button"
                 className="ag-queued-x"
-                aria-label={`Send queued message now: ${entry.text}`}
+                aria-label={`Send queued message now: ${says}`}
                 title={turn ? "Stop the agent and send this now" : "Send this now"}
                 onClick={() => onSendNow(entry)}
               >
@@ -41,24 +44,25 @@ export function Queued({ queue, editing, turn, onEdit, onSendNow, onRemove }: Qu
               <button
                 type="button"
                 className="ag-queued-x"
-                aria-label={`Remove queued message: ${entry.text}`}
+                aria-label={`Remove queued message: ${says}`}
                 title="Remove it from the queue"
                 onClick={() => onRemove(entry)}
               >
                 <X size={12} aria-hidden="true" />
               </button>
             </div>
+            <Pictures images={entry.images ?? []} look="said" />
             <button
               type="button"
               className="ag-queued-text"
-              aria-label={`Edit queued message: ${entry.text}`}
+              aria-label={`Edit queued message: ${says}`}
               aria-pressed={mine}
               title={
                 mine ? "Being changed in the text bar" : "Change it in the text bar (or Up there)"
               }
               onClick={() => onEdit(entry)}
             >
-              {entry.text}
+              {says}
             </button>
           </li>
         );
