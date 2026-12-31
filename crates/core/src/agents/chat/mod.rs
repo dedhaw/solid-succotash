@@ -1373,13 +1373,13 @@ impl Service {
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
+        // Between turns only a background sub-agent can be waiting for the person.
+        let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
         if !state.session.running {
             return Ok(());
         }
         if !state.turn_active {
             let rest = state.codec.interrupt_rest();
-            // Between turns only a background sub-agent can be waiting for the person.
-            let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
             if !rest.is_empty() || !asked {
                 for line in rest {
                     state.write(line);
