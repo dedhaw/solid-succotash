@@ -14,6 +14,8 @@ export interface Provider {
   can_logout: boolean;
   /** False for providers the user defined in `agents/providers.toml`. */
   builtin: boolean;
+  /** True when a chat message to it can carry pictures. Missing: an older daemon, which cannot. */
+  images?: boolean;
 }
 
 export type SessionStatus = "running" | "finished" | "failed";

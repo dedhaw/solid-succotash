@@ -77,6 +77,20 @@
 //!   line has `rate_limit_info.unifiedWindows`, by window, with
 //!   `utilization`, `resetsAt` (seconds) and `status`.
 //!
+//! - `--resume <session_id> --fork-session` starts on a copy of that
+//!   conversation under a new `session_id` and leaves the file of the first
+//!   as it is. The hidden `--resume-session-at <uuid>` ends the copy with the
+//!   message of that `uuid`, that message included; every `assistant` and
+//!   `user` line has one. Checked for the uuid of an answer, a tool call
+//!   whose result is left out, a tool result, an interrupted turn, a slash
+//!   command's answer, and for messages from before a `/compact` or, by the
+//!   earlier `session_id`, a `/clear`. A copy keeps the uuids, so it can be
+//!   copied at them again. An unknown uuid ends the CLI with "No message found
+//!   with message.uuid of: ...". The conversation is read as the CLI starts,
+//!   not with the first message. A copy's `total_cost_usd` begins with the
+//!   source's when the source's process has ended, and without it when it is
+//!   still running; the turn's own cost is right in both.
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 
@@ -189,6 +203,15 @@ impl ChatAdapter for ClaudeAdapter {
 
     fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
         Some(vec!["--resume".to_string(), session_id.to_string()])
+    }
+
+    fn fork_args(&self, session_id: &str, at: Option<&str>) -> Option<Vec<String>> {
+        let mut args = self.resume_args(session_id)?;
+        args.push("--fork-session".to_string());
+        if let Some(at) = at {
+            args.extend(["--resume-session-at".to_string(), at.to_string()]);
+        }
+        Some(args)
     }
 
     fn default_mode(&self) -> Option<ChatMode> {
@@ -1431,6 +1454,12 @@ impl ChatCodec for ClaudeCodec {
             // later version adds.
             _ => {}
         }
+        // A message of the conversation itself, not of a sub-agent's.
+        if matches!(kind, "assistant" | "user") && message["parent_tool_use_id"].is_null() {
+            if let Some(id) = message["uuid"].as_str() {
+                updates.push(Update::At(id.to_string()));
+            }
+        }
         updates
     }
 
@@ -2196,6 +2225,29 @@ mod tests {
         let not_ours = json!({ "type": "control_response", "response": {
             "subtype": "error", "request_id": "interrupt-1", "error": "no turn" } });
         assert_eq!(decode(&mut codec, not_ours), vec![]);
+    }
+
+    #[test]
+    fn each_message_of_the_conversation_says_where_it_is_now() {
+        let mut codec = codec();
+        let mut line = |kind: &str, parent: Value| {
+            let updates = decode(
+                &mut codec,
+                json!({ "type": kind, "uuid": "u-1", "parent_tool_use_id": parent,
+                    "message": { "content": [] } }),
+            );
+            updates == vec![Update::At("u-1".into())]
+        };
+        assert!(line("assistant", Value::Null) && line("user", Value::Null));
+        assert!(!line("assistant", json!("a1")) && !line("user", json!("a1")));
+        assert!(!line("rate_limit_event", Value::Null));
+
+        let args = |at| ClaudeAdapter.fork_args("abc", at).unwrap().join(" ");
+        assert_eq!(args(None), "--resume abc --fork-session");
+        assert_eq!(
+            args(Some("u-1")),
+            "--resume abc --fork-session --resume-session-at u-1"
+        );
     }
 
     #[test]

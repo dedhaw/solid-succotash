@@ -49,15 +49,16 @@ describe("MarkdownEditor", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("ticks a box in the text", () => {
+  it("ticks a box in the text", async () => {
     const { onChange } = show();
-    const [first] = screen.getAllByRole("checkbox", { name: "Done" });
+    const [first] = await screen.findAllByRole("checkbox", { name: "Done" });
     fireEvent.click(first as HTMLElement);
     expect(onChange).toHaveBeenLastCalledWith(TEXT.replace("[ ] todo", "[x] todo"));
   });
 
   it("writes what is typed in a cell to the text", async () => {
     const { container, onChange } = show();
+    await waitFor(() => expect(container.querySelector("td strong")).toBeInTheDocument());
     const cell = container.querySelector<HTMLElement>('td [data-column="0"]');
     if (!cell) throw new Error("no cell");
     cell.tabIndex = 0;

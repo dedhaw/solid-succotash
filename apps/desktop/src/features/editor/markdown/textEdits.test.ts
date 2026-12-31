@@ -1,5 +1,6 @@
 /** Edits to the markdown text must keep everything they were not asked to change. */
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, type StateCommand } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import {
@@ -18,7 +19,7 @@ import {
 import { frontMatterEnd } from "./frontMatter";
 import { renderInline } from "./inline";
 import { destination } from "./links";
-import { cellChange, editTable, parseTable, writeTable } from "./tables";
+import { cellChange, editTable, parseTable, type TableEdit } from "./tables";
 
 /** Runs a command on `text`, where `^` is the caret and two of them a selection. */
 function run(text: string, command: StateCommand) {
@@ -28,6 +29,9 @@ function run(text: string, command: StateCommand) {
     selection: EditorSelection.single(a.length, c === undefined ? a.length : a.length + b.length),
     extensions: [markdown({ base: markdownLanguage, addKeymap: false })],
   });
+  // On a busy machine the first parse runs out of time, and commands work with what there is.
+  ensureSyntaxTree(state, state.doc.length, 10_000);
+  state = state.update({}).state;
   const handled = command({ state, dispatch: (transaction) => (state = transaction.state) });
   return { handled, text: state.doc.toString() };
 }
@@ -53,10 +57,11 @@ describe("table text", () => {
     },
   );
 
-  it("reads back what it writes, backslashes and pipes included", () => {
-    const source = "| a\\|b | c\\\\\\|d |\n| :---: | :--- |\n| C:\\\\ | `x\\|y` |";
+  it("keeps backslashes and pipes when a row is rewritten or added", () => {
+    const source = "a\\|b | c\\\\\\|d\n:-: | :--\nC:\\\\ | `x\\|y`";
     expect(parseTable(source).rows[0]).toEqual(["a|b", "c\\\\|d"]);
-    expect(writeTable(parseTable(source))).toBe(source);
+    expect(put(source, 0, 0, "z")).toBe(source.replace("a\\|b | c\\\\\\|d", "| z | c\\\\\\|d |"));
+    expect(editTable(source, "rowBelow", 1, 0)).toBe(`${source}\n|  |  |`);
   });
 
   it("keeps a pasted text with line breaks in its row", () => {
@@ -68,20 +73,84 @@ describe("table text", () => {
   });
 
   it("makes the next row the header when the header is deleted", () => {
-    const next = editTable(parseTable(COMPACT), "deleteRow", 0, 0);
-    expect(next && writeTable(next)).toBe("| 1 | 2 |\n| --- | --- |");
+    expect(editTable(COMPACT, "deleteRow", 0, 0)).toBe("|1|2|\n|-|-|");
   });
 
   it("has nothing left without its last row or column", () => {
-    const single = parseTable("| a |\n| --- |");
+    const single = "| a |\n| --- |";
     expect(editTable(single, "deleteRow", 0, 0)).toBeNull();
     expect(editTable(single, "deleteColumn", 0, 0)).toBeNull();
   });
 
   it("keeps each column's alignment when one is added or removed before it", () => {
-    const model = parseTable("| a | b |\n| :-- | --: |\n| 1 | 2 |");
-    expect(editTable(model, "columnRight", 0, 0)?.align).toEqual(["left", null, "right"]);
-    expect(editTable(model, "deleteColumn", 0, 0)?.align).toEqual(["right"]);
+    const source = "| a | b |\n| :-- | --: |\n| 1 | 2 |";
+    const align = (edit: TableEdit) => parseTable(editTable(source, edit, 0, 0) ?? "").align;
+    expect(align("columnRight")).toEqual(["left", null, "right"]);
+    expect(align("deleteColumn")).toEqual(["right"]);
+  });
+});
+
+describe("rows and columns of a table written by hand", () => {
+  /** Uneven spacing, more cells than the header has, fewer, and no pipes at the ends. */
+  const ODD = "| Name |b|\n|:--  | -:|\n|1  | 2 | extra \\| 3 |4|\n| short |\nx | y | z";
+
+  it("adds a row and touches no other", () => {
+    const lines = ODD.split("\n");
+    expect(editTable(ODD, "rowBelow", 0, 0)).toBe(
+      [...lines.slice(0, 2), "|  |  |", ...lines.slice(2)].join("\n"),
+    );
+    expect(editTable(ODD, "rowBelow", 3, 1)).toBe(`${ODD}\n|  |  |`);
+  });
+
+  it("takes a row out and touches no other", () => {
+    expect(editTable(ODD, "deleteRow", 2, 0)).toBe(ODD.replace("\n| short |", ""));
+  });
+
+  it("adds a column before the cells the header has no column for", () => {
+    expect(editTable(ODD, "columnRight", 0, 1)).toBe(
+      "| Name |b|  |\n|:--  | -:| --- |\n|1  | 2 |  | extra \\| 3 |4|\n| short |\nx | y |  | z",
+    );
+    expect(editTable(ODD, "columnRight", 0, 0)).toBe(
+      "| Name |  |b|\n|:--  | --- | -:|\n|1  |  | 2 | extra \\| 3 |4|\n| short |  |\nx |  | y | z",
+    );
+    expect(editTable("a | b\n- | -\n1 | 2", "columnRight", 0, 1)).toBe(
+      "a | b |  |\n- | - | --- |\n1 | 2 |  |",
+    );
+  });
+
+  it("takes out a column and leaves those cells in their row", () => {
+    expect(editTable(ODD, "deleteColumn", 0, 1)).toBe(
+      "| Name |\n|:--  |\n|1  | extra \\| 3 |4|\n| short |\n| x | z |",
+    );
+    expect(editTable(ODD, "deleteColumn", 0, 0)).toBe(
+      "|b|\n| -:|\n| 2 | extra \\| 3 |4|\n|  |\n| y | z |",
+    );
+  });
+
+  it("keeps the text of a row that becomes the header, in as many cells as there are columns", () => {
+    const next = (row: string) => editTable(`|a|b|\n|-|-|\n${row}\n|5|6|`, "deleteRow", 0, 0);
+    expect(next("|1|2| 3 |4|")).toBe("|1|2\\| 3 \\|4|\n|-|-|\n|5|6|");
+    expect(next("|1|2| |")).toBe("|1|2|\n|-|-|\n|5|6|");
+    expect(next("|1|")).toBe("|1|  |\n|-|-|\n|5|6|");
+    expect(next("1 | 2")).toBe("| 1 | 2 |\n|-|-|\n|5|6|");
+  });
+
+  it("is still a table after every edit", () => {
+    for (const edit of ["rowBelow", "columnRight", "deleteRow", "deleteColumn"] as const) {
+      for (const source of [ODD, "a | b\n--|--\n1 | 2 | 3"]) {
+        for (let row = 0; row < source.split("\n").length - 1; row += 1) {
+          for (const column of [0, 1]) {
+            const next = editTable(source, edit, row, column) ?? "";
+            const { firstChild } = markdownLanguage.parser.parse(next).topNode;
+            expect([firstChild?.name, firstChild?.to]).toEqual(["Table", next.length]);
+          }
+        }
+      }
+    }
+  });
+
+  it("keeps those cells when a cell of a row without outer pipes is typed in", () => {
+    expect(put("a | b\n- | -\n1 | 2 | 3", 1, 0, "x")).toBe("a | b\n- | -\n| x | 2 | 3 |");
   });
 });
 
@@ -163,6 +232,31 @@ describe("lists, quotes and headings", () => {
 describe("inline marks", () => {
   it("takes the marks off on every line of the selection", () => {
     expect(edited("^**one**\n**two**^", toggleInline("**"))).toBe("one\ntwo");
+  });
+  it.each([
+    ["`a^b`", "ab"],
+    ["x ``a^`b`` y", "x a`b y"],
+    ["^``a`b``^", "a`b"],
+    ["``^a`b^``", "a`b"],
+    ["`` `a^` ``", "`a`"],
+    ["```` a```b^c ````", "a```bc"],
+    ["` ^a`", " a"],
+  ])("takes the whole fence off the code in %j", (text, plain) => {
+    expect(edited(text, toggleInline("`"))).toBe(plain);
+  });
+  it.each([
+    ["^a`b^", "``a`b``"],
+    ["^`a^", "`` `a ``"],
+    ["^a``^", "``` a`` ```"],
+    ["^one ``a`b``^", "``one a`b``"],
+  ])("puts a fence around %j that its backticks do not end", (text, code) => {
+    expect(edited(text, toggleInline("`"))).toBe(code);
+  });
+  it("leaves code at its end, however long its fence", () => {
+    expect(run("``a`b^`` c", toggleInline("`"))).toEqual({ handled: true, text: "``a`b`` c" });
+  });
+  it("takes code partly in the selection into the new code", () => {
+    expect(edited("^one ``two``^ three", toggleInline("`"))).toBe("`one two` three");
   });
   it("changes nothing for a selection of spaces", () => {
     expect(edited("a^   ^b", toggleInline("*"))).toBe("a   b");

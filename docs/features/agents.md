@@ -466,6 +466,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
+| `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
 | `GET /commands?provider=&worktree=` | | Lists the provider's slash commands for a worktree | `ChatCommand[]` |
 | `POST /chats/{id}/stop` | | Ends the agent's process; keeps the transcript | `204` |
@@ -566,7 +567,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   for the change to be saved (`Draft.editing` in `drafts.ts`).
   Control+Enter (or Command+Enter) puts the message first in the queue and
   interrupts the turn, so it goes as soon as the agent lets go. The queue is
-  the view's own, not the daemon's: it is kept with the text being typed, for
+  the view's own, not the daemon's: it is kept with what is being written, for
   each tab in each workspace (see "Drafts" under "The agent tab"). The view
   takes the chat for working from the moment a new `user` item arrives, not
   only from the `session` event after it, so it never sends into the turn
@@ -661,6 +662,83 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   out: starting the CLI runs the user's session-start hooks. Both parameters
   are required (`400 invalid` without them); an unknown provider or path is
   an empty list. See [Slash commands](#slash-commands).
+
+### Forking and rewinding
+
+`POST /chats/{id}/fork` makes a new chat out of this one, which is never
+changed: `{}` copies all of it (a fork), `{ "before_item": "i7" }` copies
+what came before that message (a rewind; `i7` has to be a `user` item). The
+copy has the same worktree, `home`, `mode`, `requested_model` and other
+settings, the transcript items under the same ids, the title with a mark no
+other chat has ("Fix it (copy)", "Fix it (copy 2)", "Fix it (rewound)"), and
+`forked_from`. Its `spawned` is empty (a worktree is listed with the chat
+that made it) and its cost starts at nothing.
+
+- **No agent is started.** The copy is an ended chat that is `resumable`
+  (`idle`, `running: false`); its first message starts the CLI on a copy of
+  the provider's conversation (Claude Code: `--resume <the source's id>
+  --fork-session --resume-session-at <message id>`). From then on it has a
+  conversation id of its own and is resumed like any other chat. Where the
+  copy ends is fixed when it is made and kept in its file, so what is said
+  in the source afterwards, a restart of the daemon, or another copy of the
+  same chat changes nothing about it.
+- Pictures of the copied messages are shown from the same files as in the
+  source; they stay until the last chat that shows them is deleted.
+- A rewind to a chat's first message is an empty chat: its first message
+  starts a new conversation.
+- **Files are not touched.** The worktree stays as it is, also what the agent
+  did to it after the message gone back to.
+- **While a turn runs** (also one that waits for an answer) a fork has what
+  came before that turn, and a `notice` item that says so; the source goes on. In a chat's first turn
+  there is nothing to copy: `400 invalid`. A rewind works at any time.
+- **Sub-agents and background commands** that still run belong to the
+  source. In the copy they are `stopped`, and its agent is told with the
+  first message not to wait for them.
+- **What the agent still had to be told** (to make a worktree, or that the
+  work was given one) goes with the copy. A rewound chat whose `home` is
+  another worktree than it started in is told of it again.
+- `rewindable_from` on the session names the first `user` item that can be
+  gone back to; every later one can be too. To go back the daemon needs the
+  provider's id of the message before, which it keeps for each `user` item.
+  In a chat saved before it did, what was said until then can only be
+  copied whole (`400 invalid` for a rewind). Where such a chat ends is not
+  known either until its agent has said something more: a fork of it made
+  before that starts its agent at once, to take the copy before the source
+  goes on.
+- `can_fork` is missing for a provider that cannot copy a conversation, and
+  from an older daemon. `404 not_found` for an unknown chat or item; `400
+  invalid`, with the reason, for an item that is not a `user` item, a chat in
+  which nothing was said, one its CLI refused to resume, and one whose
+  worktree or CLI is gone.
+- If the CLI has lost the source's conversation when the copy first starts,
+  the copy ends with the CLI's error, as a resume that fails does.
+
+Checked with Claude Code 2.1.352, by hand and through a daemon (each chat was
+asked which words it had been told):
+
+- `--resume X --fork-session` answers under a new `session_id` and leaves the
+  file of X byte for byte as it was. The conversation is read when the CLI
+  starts, not with the first message.
+- `--resume-session-at <uuid>` is not in `claude --help`. It cuts the copy
+  after the message of that `uuid`, that message included. Every `assistant`
+  and `user` line on stdout has a `uuid` (`--replay-user-messages` is not
+  needed: the copy ends with the message *before* the person's). It worked
+  for an answer, a tool call without its result, a turn that was
+  interrupted, a slash command's answer, a turn that a background command
+  started, and for messages from before a `/compact` and, by the earlier
+  `session_id`, a `/clear`. A copy keeps the uuids, so it can be copied
+  again at any of them. An unknown one ends the CLI with exit code 1 and "No
+  message found with message.uuid of: …".
+- `total_cost_usd` of a copy goes on from the source's when the source's
+  process has ended, and starts at nothing while it is alive. The daemon
+  takes what the first turn did not cost itself (`total_cost_usd` less
+  `model_usage_since_last_result`) for the source's and leaves it out.
+- The CLI can also put files back (a `rewind_files` control request with the
+  uuid of a `user` line, started with
+  `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`). It is not used, because it
+  is not safe here: it put back the files the agent had changed with `Edit`
+  and `Write`, deleted the one it had made, left the one a shell command
+  had made, and threw away a line a person had since added to one of them.
 
 ### Slash commands
 
@@ -779,7 +857,10 @@ chat was last saved:
       activity?,       // ChatActivity: thinking or compacting, right now
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
-      other_mode?      // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      can_fork?,       // true: POST /chats/{id}/fork works for this provider
+      rewindable_from?, // id of the first user item the chat can be rewound to
+      forked_from?     // ChatForkedFrom: the chat this one is a copy of
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms,
                         description?, detail?, suggestions? }  // as on the permission item
@@ -792,6 +873,8 @@ chat was last saved:
     RateLimit         { window, utilization, resets_at_ms, status }
       window: the provider's name, e.g. "five_hour", "seven_day"; utilization: 0 to 1, or null;
       status: the provider's word, e.g. "allowed", "allowed_warning", "rejected"
+    ChatForkedFrom    { id, title, rewound }
+      title: the source's when the copy was made; rewound: it ends before one of its messages
     SubagentSummary   { item_id, name, description, status }
     ChatCommand       { name, description, argument_hint, aliases }
       name, aliases: without the slash; argument_hint: e.g. "<model>", or null
@@ -829,7 +912,7 @@ works it out when the agent ends, when it starts, and each time
 gives the last answer. A daemon older than this field never sends it: read a
 missing `resumable` as false.
 
-The five fields marked `?` on the session are left out of the JSON when they
+The fields marked `?` on the session are left out of the JSON when they
 have nothing to say, and a daemon from before them never sends them:
 
 - `questions`: see the `question` item below. A question is not in
@@ -851,6 +934,8 @@ have nothing to say, and a daemon from before them never sends them:
   of the four it was in, which is no longer true, and `other_mode` names
   the real one in the provider's word. It goes away when the agent is in
   one of the four again (`POST /mode` gets it there).
+- `can_fork`, `rewindable_from` and `forked_from`: see
+  [Forking and rewinding](#forking-and-rewinding).
 
 Every item has `id` (unique within the session, never changes; an item is
 updated in place), `at_ms`, and `type` with these fields. A field marked `?`
@@ -1291,7 +1376,10 @@ What a Claude Code chat does and does not do:
 arguments that start the CLI as a chat and, with `resume_args(session_id)`,
 the ones added to carry an earlier conversation on in a new process (the
 default is `None`: that provider's chats end with the daemon; the id is what
-the codec reported as `Update::ProviderSession`). `ChatCodec` translates for one
+the codec reported as `Update::ProviderSession`). `fork_args(session_id, at)`
+gives the ones that start on a copy of a conversation instead, up to the
+message `at` (an id the codec reported as `Update::At`); the default `None`
+means its chats cannot be forked or rewound. `ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
 `user_message`, `interrupt` and `answer` produce the lines to write back
@@ -1519,11 +1607,31 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   until the new one has started, and stays if it cannot start. After Stop,
   the mode switch, a queued row's button and Allow or Deny, the focus is
   back in the text bar. With no repository open the bar says so.
-- **Files**: a file dropped on the text bar, or pasted into it, is kept by
-  the daemon (`POST /api/fs/drop`) and its path is written where the caret
-  was, with the caret after it. While it is on its way the bar says "Adding
-  file…", and Enter or Send waits for it, so a message never goes without
-  the file. A dropped folder is refused with a line that says so.
+- **Files**: a file dropped on the text bar, pasted into it or picked with
+  its paperclip button is kept by the daemon (`POST /api/fs/drop`). A picture
+  goes with the message as a picture (next item); the path of any other file
+  is written where the caret was, with the caret after it. While it is on its
+  way the bar says "Adding file…", and Enter or Send waits for it, so a
+  message never goes without the file. A dropped folder is refused with a
+  line that says so.
+- **Pictures** (`messageImages.ts`, `Pictures.tsx`): a PNG, JPEG, GIF or
+  WebP shows as a small square over the text, with a button that takes it
+  out, and is sent in the message's `images`; at most 20, and a message can
+  be pictures alone. One longer than 2576 pixels on a side, or over 3.75 MB,
+  is drawn smaller before it is sent to the daemon: the models see no more
+  detail than that, and it keeps within the lower limits some services have
+  (5 MB in base64 on Amazon Bedrock) and the API has for a conversation with
+  more than 20 pictures (3000 pixels). A file that says it is a picture and
+  cannot be read as one goes in as a path. The pictures are part of the
+  draft, of a queued message (also while it is changed), of a message put
+  back because it could not be sent, of Retry, and of a message brought back
+  with Up. In the transcript they are over the words of the person's bubble;
+  a press on one shows it large, until Escape or another press. One whose
+  file is gone shows its name in a dashed box. A long transcript loads only
+  the pictures near the screen. A harness without `Provider.images` (or an
+  older daemon) gets the path in the text as any file, and a line over the
+  text bar says so before the message is sent. A picture a tool returned (the
+  agent reading one, say) is not drawn: the transcript does not carry it.
 - **Mode**: the pill on the status line; a press, Shift+Tab in the text bar
   or `agents.cycleMode` goes to the next mode. A chat shows its own mode
   (`session.mode`), also once it has ended, and a live chat is told
@@ -1675,6 +1783,19 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   latest" button floats over the bottom of the transcript, clear of the
   Environment tray; it reads "Needs your answer", in the accent colour, when
   the card of a pending request or question is further down than what is on screen.
+  - **A long chat** (`useEarlier.ts`): a chat opens with its newest 200
+    blocks in the page (a block is a message, a card, or a run of tool
+    calls). Earlier ones come in above them, 100 at a time, as the reader
+    scrolls up to within 1200px of the first, or presses "Show earlier
+    messages" at the top. What the reader sees stays where it is: the row
+    that was first is measured before and after, and the scroll position
+    corrected before the paint, because the app's web view (WebKit) does no
+    scroll anchoring. For the same reason rows must not change height as they
+    come into view (`content-visibility: auto`). What is drawn stays drawn
+    until the chat is opened again, so an opened row, a selection and the
+    reader's place are never lost to new messages. A request or question that
+    waits for an answer is always in the page, with all that follows it.
+    Copying or selecting everything takes what is drawn.
   - **The end of a turn** (`turnSummary`, `usage.ts`): "Done · 1m 12s · 18.4k
     tokens · $0.0025", from the `result` item's `duration_ms`,
     `output_tokens` and `cost_usd`, each only when it is there (and not 0);

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "../../app/commands";
 import { settleConfirm, useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
@@ -3723,6 +3723,180 @@ describe("files in a message", () => {
     const spaced = new File(["png"], "Screen Shot.png", { type: "image/png" });
     expect(fireEvent.paste(box(), { clipboardData: transfer([spaced]) })).toBe(false);
     await waitFor(() => expect(box()).toHaveValue('"/data/drops/1/Screen Shot.png" '));
+  });
+});
+
+describe("pictures in a message", () => {
+  const transfer = (files: File[]) => ({
+    files,
+    types: ["Files"],
+    items: [],
+    getData: () => "",
+  });
+  const picture = (name: string) => new File(["png"], name, { type: "image/png" });
+  const bar = () => box().closest(".ag-bar") as HTMLElement;
+  const add = async (...files: File[]) => {
+    fireEvent.drop(bar(), { dataTransfer: transfer(files) });
+    await act(async () => {});
+  };
+  const sent = (path: string) =>
+    calls("POST", path).map(([, options]) => (options as { body: unknown }).body);
+  const inBar = () =>
+    within(bar())
+      .queryAllByRole("button", { name: /^Remove picture/ })
+      .map((button) => button.getAttribute("aria-label")?.slice("Remove picture: ".length));
+  const kept = (name: string) => ({ path: `/data/drops/1/${name}`, name });
+  /** The tab's chat, with its last message sent with a picture. */
+  const looked = (overrides: Partial<ChatSession> = {}, ...more: ChatItem[]) => {
+    hold({
+      session: chat({ status: "done", ...overrides }),
+      items: [
+        {
+          id: "u1",
+          at_ms: 1,
+          type: "user",
+          text: "What is this?",
+          images: [{ ...kept("old.png"), media_type: "image/png", width: 4, height: 3 }],
+        },
+        ...more,
+      ],
+    });
+  };
+
+  beforeEach(() => {
+    daemon.providers = [{ ...claude, images: true }, codex, gemini];
+    // What a picture looks like is not looked at here (Pictures.test.tsx).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 404 })),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows a dropped picture over the text and sends it as one", async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "What is this?");
+    await add(picture("a.png"), picture("b.png"), new File(["x"], "notes.txt"));
+    // Only the file that is no picture goes in as a path.
+    expect(box()).toHaveValue("What is this? /data/drops/1/notes.txt ");
+    expect(inBar()).toEqual(["a.png", "b.png"]);
+    await user.click(screen.getByRole("button", { name: "Remove picture: a.png" }));
+    expect(inBar()).toEqual(["b.png"]);
+
+    await user.keyboard("{Enter}");
+    expect(sent("/api/agents/chats")).toMatchObject([
+      { prompt: "What is this? /data/drops/1/notes.txt", images: [kept("b.png")] },
+    ]);
+    expect(inBar()).toEqual([]);
+  });
+
+  it("sends pictures alone, picked with the button", async () => {
+    looked();
+    const user = userEvent.setup();
+    await show();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add files" })).toBeEnabled();
+    await user.upload(screen.getByLabelText("Files to add"), picture("a.png"));
+    await waitFor(() => expect(inBar()).toEqual(["a.png"]));
+    await user.click(send);
+    expect(sent("/api/agents/chats/c1/messages")).toEqual([{ text: "", images: [kept("a.png")] }]);
+  });
+
+  it("keeps them with a queued message, also while it is changed", async () => {
+    looked({ status: "working" });
+    const user = userEvent.setup();
+    await show();
+    await add(picture("a.png"));
+    await user.keyboard("{Enter}");
+    expect(inBar()).toEqual([]);
+    const edit = screen.getByRole("button", { name: "Edit queued message: 1 picture" });
+
+    // Something else is being written when it is changed.
+    await user.type(box(), "Later");
+    await add(picture("later.png"));
+    await user.click(edit);
+    expect(inBar()).toEqual(["a.png"]);
+    await user.type(box(), "And this?");
+    await add(picture("b.png"));
+    await user.keyboard("{Enter}");
+    expect(box()).toHaveValue("Later");
+    expect(inBar()).toEqual(["later.png"]);
+    const key = draftKey(onlyTab().id, WT);
+    expect(useDrafts.getState().drafts[key]?.queue).toMatchObject([
+      { text: "And this?", images: [kept("a.png"), kept("b.png")] },
+    ]);
+    // A reload finds all of it.
+    expect(localStorage.getItem("agents.drafts")).toContain("later.png");
+  });
+
+  it("puts them back with a message that could not be sent", async () => {
+    looked();
+    const user = userEvent.setup();
+    await show();
+    await user.type(box(), "And this?");
+    await add(picture("a.png"));
+    api.mockImplementationOnce(async () => {
+      throw new DaemonError(400, "invalid", "a.png is damaged");
+    });
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("a.png is damaged");
+    expect(box()).toHaveValue("And this?");
+    expect(inBar()).toEqual(["a.png"]);
+  });
+
+  it("sends them again with Retry, and brings them back with Up", async () => {
+    looked(
+      {},
+      {
+        id: "r1",
+        at_ms: 1,
+        type: "result",
+        ok: false,
+        interrupted: false,
+        error: "Overloaded",
+        duration_ms: 1,
+      },
+    );
+    const user = userEvent.setup();
+    await show();
+    await add(picture("mine.png"));
+    await user.click(box());
+    await user.keyboard("{ArrowUp}");
+    expect(box()).toHaveValue("What is this?");
+    expect(inBar()).toEqual(["old.png"]);
+    await user.keyboard("{ArrowDown}");
+    expect(box()).toHaveValue("");
+    expect(inBar()).toEqual(["mine.png"]);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(sent("/api/agents/chats/c1/messages")).toEqual([
+      { text: "What is this?", images: [kept("old.png")] },
+    ]);
+  });
+
+  it("refuses more than a message can have", async () => {
+    await show();
+    await add(...Array.from({ length: 20 }, (_, at) => picture(`${at}.png`)));
+    await waitFor(() => expect(inBar()).toHaveLength(20));
+    await add(picture("more.png"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("at most 20 pictures");
+    expect(inBar()).toHaveLength(20);
+  });
+
+  it("says so when the harness cannot be sent pictures, and gives it the path", async () => {
+    daemon.providers = [claude, codex, gemini];
+    const user = userEvent.setup();
+    await show();
+    await add(picture("a.png"));
+    await waitFor(() => expect(box()).toHaveValue("/data/drops/1/a.png "));
+    expect(inBar()).toEqual([]);
+    expect(screen.getByText(/Claude Code cannot be sent pictures here/)).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(sent("/api/agents/chats")).toMatchObject([{ prompt: "/data/drops/1/a.png" }]);
+    expect(sent("/api/agents/chats")[0]).not.toHaveProperty("images");
+    expect(screen.queryByText(/cannot be sent pictures/)).toBeNull();
   });
 });
 

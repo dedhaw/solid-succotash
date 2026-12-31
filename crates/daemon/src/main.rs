@@ -81,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::select! {
         result = workspace_daemon::serve(core.clone(), listener, Some(token)) => result?,
-        _ = tokio::signal::ctrl_c() => {
+        () = asked_to_stop() => {
             tracing::info!("shutting down");
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
@@ -89,4 +89,21 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Waits for Ctrl+C, or for the SIGTERM that `kill`, service managers and a
+/// machine shutting down send.
+async fn asked_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

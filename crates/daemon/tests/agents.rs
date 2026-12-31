@@ -478,6 +478,8 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "updated_at_ms": session["updated_at_ms"],
             "seq": session["seq"],
             "resumable": false,
+            "can_fork": true,
+            "rewindable_from": "i1",
         })
     );
     let items = waiting["items"].as_array().unwrap();
@@ -844,6 +846,53 @@ async fn a_chat_is_renamed_over_http() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error["code"], "not_found");
+}
+
+#[tokio::test]
+async fn a_chat_is_forked_and_rewound_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = json!({ "provider": "claude", "worktree": h.worktree(), "title": "First",
+        "prompt": "hello" });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    assert_eq!(session["can_fork"], true);
+    assert!(session.get("forked_from").is_none());
+    let id = session["id"].as_str().unwrap();
+    let source = h.wait_for_chat(id, "done").await;
+    let message = &source["items"][0];
+    assert_eq!(message["type"], "user");
+    assert_eq!(source["session"]["rewindable_from"], message["id"]);
+    let path = format!("/api/agents/chats/{id}/fork");
+
+    let (status, copy) = h.send("POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+    assert_eq!(copy["title"], "First (copy)");
+    assert_eq!(copy["running"], false);
+    assert_eq!(copy["resumable"], true);
+    assert_eq!(
+        copy["forked_from"],
+        json!({ "id": id, "title": "First", "rewound": false })
+    );
+    let copy = copy["id"].as_str().unwrap();
+    let (_, whole) = h
+        .send("GET", &format!("/api/agents/chats/{copy}"), None)
+        .await;
+    assert_eq!(whole["items"], source["items"]);
+
+    let body = json!({ "before_item": message["id"] });
+    let (status, back) = h.send("POST", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{back}");
+    assert_eq!(back["forked_from"]["rewound"], true);
+
+    let answer = json!({ "before_item": source["items"][1]["id"] });
+    let (status, error) = h.send("POST", &path, Some(answer)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    let (status, _) = h
+        .send("POST", "/api/agents/chats/nope/fork", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats.as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]

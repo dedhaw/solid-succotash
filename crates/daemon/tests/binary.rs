@@ -137,11 +137,11 @@ impl Daemon {
         Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
     }
 
-    /// Ctrl+C, then waits for the program to end. True if it ended well.
+    /// Sends `signal`, then waits for the program to end. True if it ended well.
     #[cfg(unix)]
-    fn interrupt(mut self) -> bool {
+    fn stop(mut self, signal: &str) -> bool {
         let sent = Command::new("kill")
-            .args(["-INT", &self.child.id().to_string()])
+            .args([signal, &self.child.id().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
@@ -336,10 +336,17 @@ fn it_serves_with_a_token_from_the_environment_and_state_in_the_home_directory()
     assert_eq!(data_dirs(home.path()).len(), 1);
 }
 
-/// Ctrl+C ends the program well, and what was running is remembered.
+/// Ctrl+C and `kill` end the program well, and what was running is remembered.
 #[cfg(unix)]
 #[test]
-fn ctrl_c_stops_it_and_its_terminals_are_there_at_the_next_start() {
+fn ctrl_c_and_kill_stop_it_and_its_terminals_are_there_at_the_next_start() {
+    for signal in ["-INT", "-TERM"] {
+        stops_well_and_remembers(signal);
+    }
+}
+
+#[cfg(unix)]
+fn stops_well_and_remembers(signal: &str) {
     let home = tempfile::tempdir().unwrap();
     let data = home.path().join("data");
     let start = || {
@@ -354,11 +361,11 @@ fn ctrl_c_stops_it_and_its_terminals_are_there_at_the_next_start() {
     });
     let (status, created) = daemon.call("POST", "/api/terminal", TOKEN, &request.to_string());
     assert_eq!(status, 201, "{created}");
-    assert!(daemon.interrupt(), "it ended with an error");
+    assert!(daemon.stop(signal), "{signal}: it ended with an error");
 
     let daemon = start();
     let (_, listed) = daemon.call("GET", "/api/terminal", TOKEN, "");
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
     assert_eq!(listed[0]["id"], created["id"]);
-    assert!(daemon.interrupt(), "it ended with an error");
+    assert!(daemon.stop("-INT"), "it ended with an error");
 }
