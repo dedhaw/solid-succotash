@@ -419,6 +419,35 @@ async fn the_command_of_an_agent_that_crashes_ends_with_it() {
     assert!(!child_runs(&bench, "child"), "it outlived its agent");
 }
 
+/// Told to leave, this agent needs a moment to end its command, as Claude Code
+/// and Codex do. The daemon must not be gone before that.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn the_daemon_ends_after_its_agents_have_ended_their_commands() {
+    let mut bench = Bench::new(resuming(
+        "set -m; read -r line; /bin/sleep 600 >/dev/null 2>&1 & echo $! > child; echo Running; \
+         while read -r line; do :; done; /bin/sleep 0.3; kill $!; wait; exit 0",
+    ));
+    let id = bench.start(Some("go")).await;
+    bench.until(&id, |it| said(it) == ["Running"]).await;
+    bench.told();
+
+    bench.chat.shutdown();
+    assert!(child_runs(&bench, "child"));
+    bench.chat.gone().await;
+    assert!(!child_runs(&bench, "child"), "it outlived the daemon");
+
+    // A client that heard of the turn's end would send what it has waiting.
+    assert_eq!(bench.told(), Vec::<String>::new());
+    let sent = bench.chat.send(&id, "next").await.unwrap_err();
+    assert_eq!(sent.to_string(), "the app is closing");
+    let started = bench.try_start(Some("another"), false).await.unwrap_err();
+    assert_eq!(started.to_string(), "the app is closing");
+    // Cut off, not ended: the next daemon goes on with it.
+    assert_eq!(bench.saved(&id)["session"]["status"], "working");
+    assert_eq!(bench.saved(&id)["session"]["running"], true);
+}
+
 #[tokio::test]
 async fn the_last_line_counts_even_without_its_line_end() {
     let bench = Bench::new(plain("read -r line; printf 'First\\nLast words'; exit 3"));
