@@ -264,6 +264,15 @@ fn rows_say_what_was_read_and_how_many_tasks_there_are() {
         row(&mut codec, "TodoWrite", tasks(3)).1.as_deref(),
         Some("3 tasks")
     );
+    let todos = json!({ "todos": [
+        { "content": "Read", "status": "completed", "activeForm": "Reading" },
+        { "content": "Write the test", "status": "in_progress", "activeForm": "Writing" },
+        { "content": "Run it", "status": "pending", "activeForm": "Running" },
+    ] });
+    assert_eq!(
+        row(&mut codec, "TodoWrite", todos).1.as_deref(),
+        Some("1 of 3 done: Write the test")
+    );
 }
 
 /// The CLI names files the way the file system does, whatever path the chat
