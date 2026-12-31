@@ -3988,6 +3988,29 @@ describe("pictures in a message", () => {
     ]);
   });
 
+  it("puts a queued picture back when its model has become one that takes none", async () => {
+    oneBlind();
+    const user = userEvent.setup();
+    hold({
+      session: chat({ status: "working", model: "sees", requested_model: "sees" }),
+      items: [],
+    });
+    await show();
+    await user.type(box(), "What is this?");
+    await add(picture("a.png"));
+    await user.click(box());
+    await user.keyboard("{Enter}");
+    expect(inBar()).toEqual([]);
+    const turnOver = { status: "done", model: "reads", requested_model: "reads", seq: 2 } as const;
+    act(() => emit("session", chat(turnOver)));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Reads takes no pictures.");
+    expect(sent("/api/agents/chats/c1/messages")).toEqual([]);
+    // It waits there, picture and all, and can be changed.
+    await user.click(screen.getByRole("button", { name: /^Edit queued message: What is this/ }));
+    expect(inBar()).toEqual(["a.png"]);
+    expect(box()).toHaveValue("What is this?");
+  });
+
   it("sends the text once the picture is out", async () => {
     oneBlind();
     const user = userEvent.setup();

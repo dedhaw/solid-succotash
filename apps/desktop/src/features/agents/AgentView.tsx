@@ -731,7 +731,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const canSend =
     worktree !== null &&
     (shell === null
-      ? !busy && (text.trim() !== "" || images.length > 0) && !(blind !== null && images.length > 0)
+      ? !busy &&
+        (text.trim() !== "" || images.length > 0) &&
+        // A change to a queued message is only saved.
+        (editing || blind === null || images.length === 0)
       : ready && shell !== "");
   /**
    * The chat cannot be trusted with the queue: its agent has gone, or its
@@ -1043,9 +1046,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setError(QUOTE_IN_COMMAND);
       return false;
     }
-    // One from the queue, whose model was changed since.
-    if (blind !== null && sentImages.length > 0) {
-      setError(noPictures(blind));
+    // One from the queue, whose model was changed since. The change can come
+    // with the end of the turn, before this tab is drawn with it.
+    const chosen = alive ? modelFor(tab.id, providerId, useAgentData.getState(), false) : modelId;
+    const unseeing = blindModel(models, providerId, chosen, session?.model);
+    if (unseeing !== null && takesPictures(provider) && sentImages.length > 0) {
+      setError(noPictures(unseeing));
       return false;
     }
     // The harness was changed since they were added: it gets their paths.
