@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use workspace_protocol::agents::{AgentModel, AuthStatus};
 
-use super::providers::ModelSource;
+use super::providers::{AlsoOffer, ModelSource};
 use super::runner::Limits;
 use super::{single_line, CommandRunner};
 use crate::{Error, Result};
@@ -54,6 +54,9 @@ pub(super) struct Listing {
     pub default_label: Option<String>,
     /// The effort levels of that model, if it has any.
     pub default_effort_levels: Vec<String>,
+    /// The ids among `models` that the CLI did not list: those that
+    /// [`offer_also`] added.
+    pub added: Vec<String>,
 }
 
 /// A model asked for in a request: trimmed, with an empty one counting as
@@ -158,6 +161,60 @@ fn add(models: &mut Vec<AgentModel>, id: &str, name: Option<&str>, description: 
         text_only: false,
         shown: true,
     });
+}
+
+/// True when `full`, the full id a listed entry stands for, is the model
+/// `id`: the same id, or that with a date or a context size after it
+/// (`claude-opus-5-6-20270101`, `claude-opus-5-6[1m]`).
+fn is_model(full: &str, id: &str) -> bool {
+    match full.strip_prefix(id) {
+        Some("") => true,
+        Some(rest) => {
+            rest.starts_with('[')
+                || rest.strip_prefix('-').is_some_and(|date| {
+                    date.len() == 8 && date.chars().all(|ch| ch.is_ascii_digit())
+                })
+        }
+        None => false,
+    }
+}
+
+/// Adds the models of `also` that the CLI did not list, each right after the
+/// listed model it is `like` (at the end when that one is not listed) and
+/// with that model's effort levels. One is not added when the list has its
+/// id, or when one of `stands_for` (the full ids the listed entries stand
+/// for, where the CLI tells them) is that model: then the CLI lists it under
+/// a name of its own. Nothing is added to an empty list: a CLI that gave no
+/// list is not given one.
+fn offer_also(listing: &mut Listing, stands_for: &[&str], also: &[AlsoOffer]) {
+    if listing.models.is_empty() {
+        return;
+    }
+    for offer in also {
+        if listing.models.iter().any(|model| model.id == offer.id)
+            || stands_for.iter().any(|full| is_model(full, &offer.id))
+        {
+            continue;
+        }
+        let like = listing
+            .models
+            .iter()
+            .position(|model| model.id == offer.like);
+        let mut models = Vec::new();
+        add(&mut models, &offer.id, Some(&offer.name), None);
+        let Some(mut model) = models.pop() else {
+            continue;
+        };
+        // An assumption: the CLI tells no levels for what it does not list.
+        // With none, any level asked for with this model would be refused.
+        model.effort_levels = match like {
+            Some(like) => listing.models[like].effort_levels.clone(),
+            None => listing.default_effort_levels.clone(),
+        };
+        listing.added.push(model.id.clone());
+        let at = like.map_or(listing.models.len(), |like| like + 1);
+        listing.models.insert(at, model);
+    }
 }
 
 /// The effort levels of one entry of Claude Code's list, in its order.
@@ -284,9 +341,10 @@ fn claude_answer(line: &str) -> Option<ControlAnswer> {
 
 /// Claude Code's answer to `initialize`. Its `default` entry is not a model
 /// to pick: it names the one used when none is asked for, which is told as
-/// the name of the other entry that stands for the same model. `None` if the
+/// the name of the other entry that stands for the same model. The models of
+/// `also` that it does not list are added ([`offer_also`]). `None` if the
 /// line is not that answer or lists nothing.
-pub(super) fn parse_claude_initialize(line: &str) -> Option<Listing> {
+pub(super) fn parse_claude_initialize(line: &str, also: &[AlsoOffer]) -> Option<Listing> {
     let entries = claude_answer(line)?.response?.models;
     let default_model = entries
         .iter()
@@ -318,16 +376,22 @@ pub(super) fn parse_claude_initialize(line: &str) -> Option<Listing> {
             model.effort_levels = claude_effort_levels(entry);
         }
     }
+    let stands_for: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["resolvedModel"].as_str())
+        .collect();
+    offer_also(&mut listing, &stands_for, also);
     (!listing.models.is_empty()).then_some(listing)
 }
 
-/// Asks a provider's CLI for its models, in the directory `cwd`. `None` when
-/// it gave no list that could be read; nothing of what it printed is kept or
-/// reported then.
+/// Asks a provider's CLI for its models, in the directory `cwd`, and adds
+/// those of `also` that it does not list. `None` when it gave no list that
+/// could be read; nothing of what it printed is kept or reported then.
 pub(super) async fn list(
     runner: &dyn CommandRunner,
     program: &Path,
     source: &ModelSource,
+    also: &[AlsoOffer],
     cwd: &Path,
 ) -> Option<Listing> {
     let limits = Limits {
@@ -361,13 +425,15 @@ pub(super) async fn list(
             let line = runner
                 .ask(program, args, cwd, &request, &wanted, limits)
                 .await?;
-            return parse_claude_initialize(&line);
+            return parse_claude_initialize(&line, also);
         }
     };
-    Some(Listing {
+    let mut listing = Listing {
         models,
         ..Listing::default()
-    })
+    };
+    offer_also(&mut listing, &[], also);
+    Some(listing)
 }
 
 /// The lists had so far, by provider id.
@@ -470,7 +536,7 @@ mod tests {
 
     #[test]
     fn claude_models_come_from_its_initialize_answer_without_the_default_entry() {
-        let listing = parse_claude_initialize(&claude_line()).unwrap();
+        let listing = parse_claude_initialize(&claude_line(), &[]).unwrap();
         assert_eq!(
             listing.models,
             [
@@ -511,6 +577,92 @@ mod tests {
         }
     }
 
+    fn opus_5_6() -> Vec<AlsoOffer> {
+        vec![AlsoOffer {
+            id: "claude-opus-5-6".into(),
+            name: "Opus 5.6".into(),
+            like: "opus".into(),
+        }]
+    }
+
+    #[test]
+    fn a_model_the_cli_does_not_list_is_added_after_the_one_it_is_like() {
+        let listing = parse_claude_initialize(&claude_line(), &opus_5_6()).unwrap();
+        assert_eq!(
+            ids(&listing.models),
+            [
+                "opus",
+                "claude-opus-5-6",
+                "sonnet",
+                "claude-haiku-4-5-20251001"
+            ]
+        );
+        assert_eq!(
+            listing.models[1],
+            AgentModel {
+                id: "claude-opus-5-6".into(),
+                name: "Opus 5.6".into(),
+                description: None,
+                // Those of "opus": a level asked for is not refused.
+                effort_levels: vec!["low".into(), "medium".into(), "max".into()],
+                text_only: false,
+                shown: true,
+            }
+        );
+        assert!(check_effort("max", &listing.models[1].effort_levels).is_ok());
+        assert_eq!(listing.added, ["claude-opus-5-6"]);
+        // The default is still the model the CLI says.
+        assert_eq!(listing.default_label.as_deref(), Some("Opus 5.5"));
+
+        // Without the one it is like: last, with the default's levels.
+        let unlike = vec![AlsoOffer {
+            like: "fable".into(),
+            ..opus_5_6().remove(0)
+        }];
+        let listing = parse_claude_initialize(&claude_line(), &unlike).unwrap();
+        assert_eq!(ids(&listing.models)[3], "claude-opus-5-6");
+        assert_eq!(listing.models[3].effort_levels, ["low", "medium", "max"]);
+        // The built-in provider's own entries are added to this list too.
+        let builtin = super::super::providers::builtin().remove(0).also_offer;
+        let listing = parse_claude_initialize(&claude_line(), &builtin).unwrap();
+        assert_eq!(listing.models.len(), 3 + builtin.len());
+    }
+
+    #[test]
+    fn a_model_the_cli_lists_is_not_added_again() {
+        // Under its own id.
+        let by_id = claude_line().replace("claude-haiku-4-5-20251001", "claude-opus-5-6");
+        // Under another value that stands for it, also with a date or a
+        // context size after the id.
+        let by_model = claude_line().replace("claude-opus-5-5", "claude-opus-5-6");
+        let dated = claude_line().replace("claude-opus-5-5", "claude-opus-5-6-20270101");
+        let long = claude_line().replace("claude-opus-5-5", "claude-opus-5-6[1m]");
+        for line in [by_id, by_model, dated, long] {
+            let listing = parse_claude_initialize(&line, &opus_5_6()).unwrap();
+            assert_eq!(listing.models.len(), 3, "{line}");
+            assert!(listing.added.is_empty(), "{line}");
+        }
+        // Another model whose id only begins the same is not it.
+        for other in ["claude-opus-5-60", "claude-opus-5-6-fast", "claude-opus-5"] {
+            assert!(!is_model(other, "claude-opus-5-6"), "{other}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_added_when_the_cli_gave_no_list() {
+        let refused = json!({
+            "type": "control_response",
+            "response": { "request_id": "models-1", "subtype": "error", "error": "no" },
+        })
+        .to_string();
+        assert_eq!(parse_claude_initialize(&refused, &opus_5_6()), None);
+        let empty = claude_line().replace("\"models\"", "\"no_models\"");
+        assert_eq!(parse_claude_initialize(&empty, &opus_5_6()), None);
+        let mut listing = Listing::default();
+        offer_also(&mut listing, &[], &opus_5_6());
+        assert_eq!(listing, Listing::default());
+    }
+
     #[test]
     fn claudes_default_has_no_label_when_no_other_entry_is_the_same_model() {
         let line = json!({
@@ -524,7 +676,7 @@ mod tests {
             } },
         })
         .to_string();
-        let listing = parse_claude_initialize(&line).unwrap();
+        let listing = parse_claude_initialize(&line, &[]).unwrap();
         assert_eq!(ids(&listing.models), ["sonnet", "no-resolved"]);
         assert_eq!(listing.default_label, None);
 
@@ -536,7 +688,7 @@ mod tests {
             } },
         })
         .to_string();
-        let listing = parse_claude_initialize(&line).unwrap();
+        let listing = parse_claude_initialize(&line, &[]).unwrap();
         assert_eq!(listing.default_label, None);
     }
 
@@ -559,11 +711,11 @@ mod tests {
             other_request.as_str(),
         ] {
             assert!(claude_answer(line).is_none(), "{line}");
-            assert_eq!(parse_claude_initialize(line), None, "{line}");
+            assert_eq!(parse_claude_initialize(line, &[]), None, "{line}");
         }
         // Ours, but without a list: it is the answer, and it is no list.
         assert!(claude_answer(&refused).is_some());
-        assert_eq!(parse_claude_initialize(&refused), None);
+        assert_eq!(parse_claude_initialize(&refused, &[]), None);
         assert!(claude_answer(&format!("{}\n", claude_line())).is_some());
     }
 

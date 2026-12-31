@@ -37,12 +37,17 @@ fn family(id: &str) -> &str {
 
 /// Which of `models` the menu shows when nobody chose: the first of each of
 /// the first [`DEFAULT_SHOWN`] models, where ids that differ only in the
-/// effort level they end in are one model.
-fn shown_by_default(models: &[AgentModel]) -> Vec<bool> {
+/// effort level they end in are one model. Those of `added`, which the CLI
+/// did not list itself, are shown besides and are not counted: nobody would
+/// find them otherwise, and they must not push a listed model out.
+fn shown_by_default(models: &[AgentModel], added: &[String]) -> Vec<bool> {
     let mut families: Vec<&str> = Vec::new();
     models
         .iter()
         .map(|model| {
+            if added.contains(&model.id) {
+                return true;
+            }
             let family = family(&model.id);
             if families.contains(&family) {
                 return false;
@@ -93,9 +98,10 @@ impl Menu {
         }
     }
 
-    /// Sets `shown` on each of a provider's models.
-    pub fn mark(&self, provider: &str, models: &mut [AgentModel]) {
-        let defaults = shown_by_default(models);
+    /// Sets `shown` on each of a provider's models. `added` are the ids of
+    /// those its CLI did not list itself.
+    pub fn mark(&self, provider: &str, models: &mut [AgentModel], added: &[String]) {
+        let defaults = shown_by_default(models, added);
         let chosen = self.chosen.lock().unwrap();
         let chosen = chosen.get(provider);
         for (model, default) in models.iter_mut().zip(defaults) {
@@ -167,12 +173,38 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let menu = Menu::load(tmp.path());
         let mut few = models(&["a", "b"]);
-        menu.mark("claude", &mut few);
+        menu.mark("claude", &mut few, &[]);
         assert_eq!(shown(&few), ["a", "b"]);
         let mut many = models(&["opus", "sonnet", "haiku", "old", "older"]);
-        menu.mark("claude", &mut many);
+        menu.mark("claude", &mut many, &[]);
         assert_eq!(shown(&many), ["opus", "sonnet", "haiku"]);
-        menu.mark("claude", &mut []);
+        menu.mark("claude", &mut [], &[]);
+    }
+
+    #[test]
+    fn a_model_the_cli_did_not_list_is_shown_beside_the_first_three() {
+        let tmp = tempfile::tempdir().unwrap();
+        let menu = Menu::load(tmp.path());
+        let added = ["claude-opus-5-6".to_string()];
+        let ids = ["opus", "claude-opus-5-6", "fable", "sonnet", "haiku"];
+        let mut listed = models(&ids);
+        menu.mark("claude", &mut listed, &added);
+        // It does not take the place of the third.
+        assert_eq!(
+            shown(&listed),
+            ["opus", "claude-opus-5-6", "fable", "sonnet"]
+        );
+        // A choice for another model changes nothing of that.
+        menu.choose("claude", "opus", true).unwrap();
+        menu.mark("claude", &mut listed, &added);
+        assert_eq!(
+            shown(&listed),
+            ["opus", "claude-opus-5-6", "fable", "sonnet"]
+        );
+        // A person can take it out like any other.
+        menu.choose("claude", "claude-opus-5-6", false).unwrap();
+        menu.mark("claude", &mut listed, &added);
+        assert_eq!(shown(&listed), ["opus", "fable", "sonnet"]);
     }
 
     #[test]
@@ -189,7 +221,7 @@ mod tests {
             "gemini-pro-orchestrator",
             "claude-opus-5-5-low",
         ]);
-        menu.mark("agy", &mut listed);
+        menu.mark("agy", &mut listed, &[]);
         // The first listed level of each of the first three models. A last
         // word that is no level ("neon") is part of the model's own name.
         assert_eq!(
@@ -218,21 +250,21 @@ mod tests {
 
         let ids = ["opus", "sonnet", "haiku", "old", "older"];
         let mut listed = models(&ids);
-        menu.mark("claude", &mut listed);
+        menu.mark("claude", &mut listed, &[]);
         // Taking one out does not bring the fourth in.
         assert_eq!(shown(&listed), ["opus", "haiku", "older"]);
         let mut other = models(&ids);
-        menu.mark("codex", &mut other);
+        menu.mark("codex", &mut other, &[]);
         assert_eq!(shown(&other), ["opus", "sonnet", "haiku"]);
 
         // It is there after a restart, and can be taken back.
         let menu = Menu::load(&dir);
         let mut listed = models(&ids);
-        menu.mark("claude", &mut listed);
+        menu.mark("claude", &mut listed, &[]);
         assert_eq!(shown(&listed), ["opus", "haiku", "older"]);
         menu.choose("claude", "sonnet", true).unwrap();
         menu.choose("claude", "older", false).unwrap();
-        menu.mark("claude", &mut listed);
+        menu.mark("claude", &mut listed, &[]);
         assert_eq!(shown(&listed), ["opus", "sonnet", "haiku"]);
     }
 
@@ -246,7 +278,7 @@ mod tests {
             assert!(matches!(error, Error::Invalid(_)), "{bad:?}");
         }
         let mut listed = models(&["a", "b", "c", "d"]);
-        menu.mark("claude", &mut listed);
+        menu.mark("claude", &mut listed, &[]);
         assert_eq!(shown(&listed), ["a", "b", "c"]);
 
         for n in 0..MAX_CHOICES {
