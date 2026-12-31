@@ -92,8 +92,13 @@
 }
 
 .terminal-tab-state {
-  color: var(--warn);
+  color: var(--text-faint);
   font-size: 11px;
+}
+
+/* A command something started that exited with an error. */
+.terminal-tab-state.failed {
+  color: var(--warn);
 }
 
 .terminal-tab-close {
@@ -139,6 +144,19 @@
   font-size: var(--text-s);
 }
 
+.terminal-info {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-s);
+}
+
+.terminal-empty .terminal-info {
+  padding: 0;
+  border: 0;
+}
+
 .terminal-panes {
   flex: 1;
   min-height: 0;
@@ -162,6 +180,12 @@
   height: 100%;
 }
 
+/* xterm paints its viewport black and draws whole rows on top, so the height
+   left over under the last row showed as a black bar along the bottom. */
+.terminal-xterm .xterm .xterm-viewport {
+  background-color: var(--bg);
+}
+
 .terminal-notice {
   position: absolute;
   right: var(--space-3);
@@ -173,4 +197,50 @@
   background: var(--bg-raised);
   color: var(--warn);
   font-size: var(--text-s);
+}
+
+/* Narrow screens (the same condition as app/mobile.css), where every button is
+   at least 44px tall for touch. The bar grows to hold them, the tabs take the
+   width that is left and scroll sideways, and "New terminal" shrinks to its
+   icon so it always stays in reach at the right edge. */
+@media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  .terminal-bar {
+    height: 48px;
+    gap: var(--space-1);
+    padding: 0 var(--space-1);
+  }
+
+  .terminal-tabs {
+    flex: 1;
+    overscroll-behavior-x: contain;
+  }
+
+  .terminal-tab {
+    height: 44px;
+  }
+
+  .terminal-tab [role="tab"] {
+    align-items: center;
+    max-width: 200px;
+  }
+
+  .terminal-tab-close {
+    margin-right: 0;
+  }
+
+  .terminal-bar .terminal-new {
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+
+  .terminal-bar .terminal-new-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }

@@ -7,6 +7,7 @@
 pub mod context;
 pub mod error;
 pub mod events;
+mod path;
 
 pub mod agents;
 pub mod fs;

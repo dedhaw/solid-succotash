@@ -39,8 +39,16 @@ load balancer), and give daemons the `https://` URL. The daemon pings every
 ## Connect a daemon
 
 In the app: **Settings → Relay**. Enter the relay URL and the registration
-secret, press **Connect**. Once connected the panel shows the URL to give a
-cloud agent, with a copy button.
+secret, press **Connect**. Once connected the panel shows the two things a
+cloud agent needs, each with a copy button: the URL, and the daemon's token.
+The token stays masked until you press **Reveal token**; **Copy command**
+copies a ready-to-run `curl` with both in it.
+
+The daemon built into the desktop app makes a new token every time the app
+starts, and its relay connection does not survive a restart either (see
+below). So after restarting the app you connect again and hand out the new
+token; the panel says so. For a token that stays the same, run the headless
+daemon (`workspaced`) with `WORKSPACE_TOKEN` set and connect that one.
 
 Or over the API (this is all the panel does):
 
@@ -108,11 +116,21 @@ by the relay itself, not the daemon:
 | 404 | `unknown_machine` | No daemon is connected under that machine id |
 | 413 | `too_large` | Request body over the relay's limit |
 | 502 | `daemon_disconnected` | The daemon's connection dropped before it answered |
-| 502 | `bad_gateway` | The daemon could not replay the request, or its response was over the limit |
+| 502 | `bad_gateway` | The daemon could not replay the request, or its response was over the limit. The `message` says which |
 | 504 | `timeout` | The daemon did not answer in time |
 | 501 | `not_implemented` | A WebSocket upgrade was attempted (see Limits) |
 
 Everything else, including `401 unauthorized`, is the daemon's own answer.
+That holds when the daemon answers before it has read the whole request, as
+it does for a missing token or a body over a route's limit (`413`): the
+answer is passed on, not turned into a `502`. For that, requests with a body
+are replayed over a plain socket that reads the answer while the body is
+still being written (`crates/core/src/relay/local.rs`).
+
+The `message` of a `bad_gateway` names the cause: "the daemon could not reach
+its own HTTP port" only when nothing accepted the connection, "the daemon
+closed the connection without answering" when it hung up mid-request, "the
+daemon did not answer in time" after two minutes.
 
 ## Security model, in plain words
 

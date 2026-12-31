@@ -2,7 +2,7 @@
 # The justfile has the same commands, if you prefer `just`.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all protect-main lint fmt fmt-check typecheck check build clean
+.PHONY: help setup run-local dev-web daemon relay test test-rust test-web test-slow test-all test-changed protect-main lint fmt fmt-check typecheck check bdd bdd-report bdd-publish build clean
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36mmake %-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -33,6 +33,9 @@ test-rust: ## Run fast Rust tests
 
 test-web: ## Run fast UI tests
 	npm test
+
+test-changed: ## Run only the fast tests your change needs (compared with origin/main)
+	scripts/affected.sh run
 
 test-slow: ## Run only the slow tests (real timeouts, heavy git work)
 	cargo test -- --ignored
@@ -73,6 +76,18 @@ ci-guard: ## Fail if CI runs a cargo or npm command no make check runs
 	@scripts/ci-guard.sh
 
 check: ci-guard fmt-check lint typecheck test build-web ## Everything CI runs on a pull request
+
+# BDD: user journeys in a real browser against a real daemon, one microVM per
+# scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
+# Narrow a run with BDD_ARGS, e.g. `make bdd BDD_ARGS="features/terminal.feature"`.
+bdd: ## Run the BDD scenarios (needs shuru; see tests/bdd/README.md)
+	./scripts/bdd.sh $(BDD_ARGS)
+
+bdd-report: ## Open the report of the last BDD run (or RUN=<run id>)
+	npx --no-install attest report --app tests/bdd $(RUN)
+
+bdd-publish: ## Publish the last BDD run to SageOx
+	./scripts/bdd-publish.sh
 
 build: ## Build the Mac app into target/release/bundle
 	npm run tauri build

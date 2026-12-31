@@ -6,6 +6,10 @@
 //! connected client turns into a native notification and a toast. Scripts and
 //! cloud agents can raise their own through [`Service::create`].
 //!
+//! Any other change to the history (marking read, clearing, an entry recorded
+//! without being announced) is published as `notify` / `history`, so every
+//! window and device can reload its list and unread count.
+//!
 //! State lives in `data_dir/notify/`: `settings.json` and `history.json`.
 
 mod store;
@@ -20,8 +24,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use workspace_protocol::notify::{
-    History, Level, NewNotification, Notification, NotificationEvent, Settings, SettingsPatch,
-    TerminalRule,
+    History, HistoryEvent, Level, NewNotification, Notification, NotificationEvent, Settings,
+    SettingsPatch, TerminalRule,
 };
 use workspace_protocol::Event;
 
@@ -152,7 +156,7 @@ impl Service {
         }
         Ok(self
             .inner
-            .push(title, body, new.level, SOURCE_EXTERNAL, now_ms()))
+            .push(title, body, new.level, SOURCE_EXTERNAL, now_ms(), true))
     }
 
     /// Sends a sample notification so the user can check delivery.
@@ -163,9 +167,12 @@ impl Service {
             Level::Info,
             SOURCE_TEST,
             now_ms(),
+            true,
         )
     }
 
+    /// Marks one notification read. Like the other changes to the history,
+    /// it publishes `notify` / `history` only if something changed.
     pub fn mark_read(&self, id: &str) -> Result<Notification> {
         let mut state = self.inner.lock();
         let entry = state
@@ -177,7 +184,7 @@ impl Service {
         entry.read = true;
         let entry = entry.clone();
         if changed {
-            self.inner.save_history(&state);
+            self.inner.history_changed(&state);
         }
         Ok(entry)
     }
@@ -191,7 +198,7 @@ impl Service {
             marked += 1;
         }
         if marked > 0 {
-            self.inner.save_history(&state);
+            self.inner.history_changed(&state);
         }
         marked
     }
@@ -201,7 +208,7 @@ impl Service {
         let mut state = self.inner.lock();
         if !state.history.is_empty() {
             state.history.clear();
-            self.inner.save_history(&state);
+            self.inner.history_changed(&state);
         }
     }
 
@@ -244,7 +251,20 @@ impl Inner {
         }
     }
 
-    /// Records a notification, trims the history and publishes it.
+    /// Saves the history after a change that is not a new announcement and
+    /// tells every client, so their lists and unread counts follow.
+    fn history_changed(&self, state: &State) {
+        self.save_history(state);
+        let unread = state.history.iter().filter(|n| !n.read).count();
+        self.ctx
+            .events
+            .publish("notify", "history", HistoryEvent { unread });
+    }
+
+    /// Records a notification and trims the history. With `announce` it is
+    /// published as `notify` / `notification`, which clients show as a toast
+    /// and a system notification; without, only as a `notify` / `history`
+    /// change, so it is listed but interrupts nobody.
     fn push(
         &self,
         title: String,
@@ -252,6 +272,7 @@ impl Inner {
         level: Level,
         source: &str,
         ts_ms: u64,
+        announce: bool,
     ) -> Notification {
         let notification = Notification {
             id: uuid::Uuid::new_v4().to_string(),
@@ -268,13 +289,19 @@ impl Inner {
             while state.history.len() > HISTORY_LIMIT {
                 state.history.pop_front();
             }
-            self.save_history(&state);
+            if announce {
+                self.save_history(&state);
+            } else {
+                self.history_changed(&state);
+            }
         }
-        self.ctx.events.publish(
-            "notify",
-            "notification",
-            NotificationEvent::from(&notification),
-        );
+        if announce {
+            self.ctx.events.publish(
+                "notify",
+                "notification",
+                NotificationEvent::from(&notification),
+            );
+        }
         notification
     }
 
@@ -294,12 +321,12 @@ impl Inner {
                 if !self.lock().settings.agents {
                     return;
                 }
-                let (title, body, level) = agent_finished(
-                    text("provider"),
-                    text("worktree"),
-                    exit_code(&event.payload),
-                );
-                self.push(title, body, level, SOURCE_AGENTS, event.ts_ms);
+                let code = exit_code(&event.payload);
+                let (title, body, level) = agent_finished(text("provider"), text("worktree"), code);
+                // No exit code means the agent was stopped, which the user
+                // did themselves: keep it in the history without announcing.
+                let announce = code.is_some();
+                self.push(title, body, level, SOURCE_AGENTS, event.ts_ms, announce);
             }
             ("terminal", "created") => {
                 if let (Some(id), Some(title)) = (text("id"), text("title")) {
@@ -369,6 +396,7 @@ impl Inner {
             level,
             SOURCE_TERMINAL,
             ts_ms,
+            true,
         );
     }
 }

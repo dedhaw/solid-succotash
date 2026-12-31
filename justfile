@@ -40,6 +40,10 @@ test-rust:
 test-web:
     npm test
 
+# Run only the fast tests your change needs (compared with origin/main, or another base)
+test-changed base="origin/main":
+    scripts/affected.sh run {{base}}
+
 # Run only the slow tests (real timeouts, heavy git work)
 test-slow:
     cargo test -- --ignored
@@ -90,6 +94,21 @@ ci-guard:
 
 # Everything CI runs on a pull request
 check: ci-guard fmt-check lint typecheck test build-web
+
+# BDD: user journeys in a real browser against a real daemon, one microVM per
+# scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
+
+# Run the BDD scenarios, e.g. `just bdd features/terminal.feature` (needs shuru)
+bdd *args:
+    ./scripts/bdd.sh {{args}}
+
+# Open the report of the last BDD run, or of the run id given
+bdd-report *run:
+    npx --no-install attest report --app tests/bdd {{run}}
+
+# Publish the last BDD run to SageOx
+bdd-publish:
+    ./scripts/bdd-publish.sh
 
 # Build the Mac app into target/release/bundle
 build:

@@ -265,3 +265,12 @@
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
+
+.wt-warning {
+  color: var(--warn);
+  font-size: var(--text-s);
+}
+
+.wt-refresh {
+  align-self: center;
+}

@@ -47,11 +47,15 @@ async fn running_daemon() -> (u16, tempfile::TempDir) {
     (port, tmp)
 }
 
-/// Tailscale output in which this machine and one peer are 127.0.0.1.
-fn loopback_tailnet() -> String {
+/// An address for this machine that none of the peers below shares.
+const ELSEWHERE: &str = "100.64.0.1";
+
+/// Tailscale output whose peers are on 127.0.0.1 and ::1, so probing stays on
+/// the loopback interface. `own` is this machine's address.
+fn loopback_tailnet(own: &str) -> String {
     json!({
         "BackendState": "Running",
-        "Self": { "HostName": "here", "TailscaleIPs": ["127.0.0.1"], "Online": true },
+        "Self": { "HostName": "here", "TailscaleIPs": [own], "Online": true },
         "Peer": {
             "k1": { "HostName": "runs-it", "TailscaleIPs": ["127.0.0.1"], "Online": true, "OS": "linux" },
             "k2": { "HostName": "does-not", "TailscaleIPs": ["::1"], "Online": true, "OS": "macOS" },
@@ -111,7 +115,7 @@ async fn network_routes_require_the_token() {
 #[tokio::test]
 async fn providers_reports_missing_and_running_tools() {
     let (app, _core, _tmp) = app(FakeRunner::new()
-        .ok("tailscale status --json", &loopback_tailnet())
+        .ok("tailscale status --json", &loopback_tailnet("127.0.0.1"))
         .fails("netbird status --json", "failed to connect to daemon"));
 
     let (status, providers): (_, Vec<ProviderStatus>) =
@@ -151,7 +155,7 @@ async fn provider_ids_are_lowercase_on_the_wire() {
 #[tokio::test]
 async fn peers_are_listed_without_probing_by_default() {
     let (app, _core, _tmp) =
-        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet()));
+        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet(ELSEWHERE)));
     let (status, response): (_, PeersResponse) = send(&app, get("/api/network/peers")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(response.providers.len(), 3);
@@ -164,7 +168,7 @@ async fn peers_are_listed_without_probing_by_default() {
 async fn peers_with_probe_find_the_ones_running_workspace() {
     let (port, _daemon_tmp) = running_daemon().await;
     let (app, _core, _tmp) =
-        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet()));
+        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet(ELSEWHERE)));
 
     let uri = format!("/api/network/peers?probe=true&port={port}");
     let (status, response): (_, PeersResponse) = send(&app, get(&uri)).await;
@@ -180,6 +184,17 @@ async fn peers_with_probe_find_the_ones_running_workspace() {
     assert!(!peer("does-not").workspace.as_ref().unwrap().workspace);
     // Offline peers are not probed.
     assert!(peer("asleep").workspace.is_none());
+}
+
+#[tokio::test]
+async fn a_peer_with_this_machines_own_address_is_not_listed() {
+    // Here this machine is 127.0.0.1, and so are two of its "peers".
+    let (app, _core, _tmp) =
+        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet("127.0.0.1")));
+    let (status, response): (_, PeersResponse) = send(&app, get("/api/network/peers")).await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<_> = response.peers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["does-not"]);
 }
 
 #[tokio::test]
@@ -219,7 +234,7 @@ async fn probe_rejects_anything_that_is_not_an_address() {
 async fn self_uses_the_port_from_the_host_header() {
     let (port, _daemon_tmp) = running_daemon().await;
     let (app, _core, _tmp) =
-        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet()));
+        app(FakeRunner::new().ok("tailscale status --json", &loopback_tailnet("127.0.0.1")));
 
     let request = Request::get("/api/network/self")
         .header("authorization", format!("Bearer {TOKEN}"))

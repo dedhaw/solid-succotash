@@ -18,7 +18,8 @@ daemon; **no iOS or Android build has been produced yet** (see
 | Drawer state and its top-bar button | `apps/desktop/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
 | First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (the feature's `Background`) |
 | Settings → Connection | `features/mobile/ConnectionPanel.tsx` |
-| Address parsing and the pre-save checks | `features/mobile/connect.ts` |
+| The pre-save checks | `features/mobile/connect.ts` |
+| Address parsing, shared with the Machines panel | `features/network/address.ts` |
 | Desktop-only embedded daemon | `apps/desktop/src-tauri/src/lib.rs`, `src-tauri/Cargo.toml` |
 | `make ios-init`, `ios-dev`, `android-init`, `android-dev` (same in `just`) | `Makefile`, `justfile` |
 
@@ -68,23 +69,36 @@ was saved before, the dialog names it and offers "Keep waiting", which hides
 the dialog until the next time the connection drops; the shell keeps retrying
 every 5 seconds either way and the dialog goes away when the daemon answers.
 
+When the daemon is expected on this very device (a loopback address was
+chosen, or a browser tab is still on the default `127.0.0.1:7433`) the dialog
+says so instead: "Can't reach the daemon on this machine", start `workspaced`,
+and no VPN reminder, since a VPN has no part in reaching loopback. In the
+phone app the unchosen default is only a placeholder, so first run there
+still asks for a machine and the VPN.
+
 **Checks before saving** (`checkDaemon`). Nothing is stored and the current
 connection is not touched until all pass:
 
-1. The address parses. A bare host gets `http://` and port 7433
-   (`100.64.0.2` becomes `http://100.64.0.2:7433`). URLs with a user, password,
-   query or fragment are rejected, so a token cannot end up in the address.
+1. The address parses, by the same rules as the Machines panel (see
+   [Typing an address](network.md#typing-an-address)). A bare host gets
+   `http://` and port 7433 (`100.64.0.2` becomes `http://100.64.0.2:7433`); a
+   typed port is kept, including `:80`; a bare IPv6 address is accepted. URLs
+   with a user, password, query or fragment are rejected, so a token cannot
+   end up in the address.
 2. `GET <url>/health` answers within 6 seconds with `name: "workspaced"`.
-   Otherwise: "couldn't reach" (with the VPN hint), or "something answered but
-   it isn't a Workspace daemon".
+   Otherwise: "couldn't reach" (with the VPN hint, unless the address is this
+   device), or "something answered but it isn't a Workspace daemon".
 3. `GET <url>/api/terminal` with `Authorization: Bearer <token>` is not 401 or
    403. `/health` needs no token, so this is the step that catches a wrong
    one. Any other status counts as accepted: the daemon requires the token for
    every path under `/api`, including ones that do not exist.
 
-**Connection panel** (Settings → Connection). Shows the daemon URL, whether it
-is the one built into the app, another machine, or the unchosen default, the
-status, and whether a token is set (never the token itself). "Change" opens
+**Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
+the status, and whether a token is set (never the token itself). The kind
+comes from the address, not from how it was picked: "Built into this app",
+"This machine (local daemon)" for any loopback address, "Another machine"
+otherwise, with "none chosen" added for the unchosen default. The "turn on
+your VPN" hint shows only for a daemon on another machine. "Change" opens
 the same form. "Disconnect" forgets the saved machine: on desktop the app
 returns to its embedded daemon, on mobile the connect screen comes back.
 
