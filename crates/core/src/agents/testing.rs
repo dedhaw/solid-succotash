@@ -29,6 +29,8 @@ pub struct FakeRunner {
     calls: StdMutex<Vec<String>>,
     /// Where each command whose output is read was run, in order.
     directories: StdMutex<Vec<PathBuf>>,
+    /// Called while a command of the person's is being started.
+    starting: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl FakeRunner {
@@ -81,6 +83,13 @@ impl FakeRunner {
         self.directories.lock().unwrap().clone()
     }
 
+    /// Calls `starting` while a command of the person's is being started. If
+    /// it waits, the start does.
+    pub fn starting(mut self, starting: impl Fn() + Send + Sync + 'static) -> Self {
+        self.starting = Some(Box::new(starting));
+        self
+    }
+
     fn name<'a>(&'a self, program: &'a Path) -> &'a str {
         let placed = self
             .paths
@@ -125,6 +134,9 @@ pub const FAKE_PATH: &str = "/fake/bin:/usr/bin:/bin";
 impl CommandRunner for FakeRunner {
     /// Not the developer's own, which reads their profile.
     fn shell(&self) -> PathBuf {
+        if let Some(starting) = &self.starting {
+            starting();
+        }
         PathBuf::from("/bin/sh")
     }
 

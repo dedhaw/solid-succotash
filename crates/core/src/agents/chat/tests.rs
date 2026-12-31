@@ -41,6 +41,14 @@ impl Harness {
     /// A service on the data directory `tmp`, with what an earlier one saved
     /// there. `installed` says whether the provider's CLI can be found.
     fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
+        Self::with_runner(tmp, installed, |runner| runner)
+    }
+
+    pub(super) fn with_runner(
+        tmp: Arc<tempfile::TempDir>,
+        installed: bool,
+        change: impl FnOnce(FakeRunner) -> FakeRunner,
+    ) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -56,8 +64,12 @@ impl Harness {
             FakeRunner::default()
         };
         let spawner = Arc::new(FakeSpawner::default());
-        let agents =
-            Service::with_chat_adapters(ctx, spawner.clone(), Arc::new(runner), scripted_claude());
+        let agents = Service::with_chat_adapters(
+            ctx,
+            spawner.clone(),
+            Arc::new(change(runner)),
+            scripted_claude(),
+        );
         Self {
             agents,
             spawner,
