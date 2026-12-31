@@ -242,20 +242,39 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     session && turn ? session.status : pendingShown ? "working" : ended ? "done" : "idle";
   const canSend = worktree !== null && !busy && !loading && text.trim() !== "";
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the height follows the text
-  useLayoutEffect(() => {
+  const fitInput = useCallback(() => {
     const node = input.current;
     if (!node) return;
     node.style.height = "auto";
     const height = Math.min(node.scrollHeight, INPUT_MAX_PX);
     node.style.height = height > 0 ? `${height}px` : "";
     node.style.overflowY = node.scrollHeight > INPUT_MAX_PX ? "auto" : "hidden";
-  }, [text, chatMode]);
+  }, []);
 
-  // Brought to the front: typing goes to the text bar.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the height follows the text
+  useLayoutEffect(fitInput, [text, chatMode]);
+
+  // A narrower or wider pane wraps the text differently: the height follows that too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the text bar is there in chat mode only
+  useEffect(() => {
+    const node = input.current;
+    if (!node || typeof ResizeObserver !== "function") return;
+    let width = node.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (node.clientWidth === width) return;
+      width = node.clientWidth;
+      fitInput();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [chatMode, fitInput]);
+
+  // Brought to the front, or moved to another pane (which takes the focus
+  // away): typing goes to the text bar.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `paneId` is the move
   useEffect(() => {
     if (focused && chatMode) input.current?.focus({ preventScroll: true });
-  }, [focused, chatMode]);
+  }, [focused, chatMode, paneId]);
 
   const submit = async () => {
     const value = text.trim();
@@ -377,6 +396,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     updateTab(tab.id, { ref: undefined });
   };
 
+  // The menu's item had the focus and goes away with it: typing goes on in the text bar.
+  const focusInput = () => input.current?.focus({ preventScroll: true });
+
   const foot = useRef<HTMLDivElement>(null);
   const underTray = useUnderTray(foot);
 
@@ -392,6 +414,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         {chatMode ? (
           <Transcript
             key={worktree ?? ""}
+            paneId={paneId}
             items={items}
             loaded={transcript !== null}
             loading={loading}
@@ -437,6 +460,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 current={providerId}
                 canChange={!busy}
                 onPick={pickHarness}
+                onDone={focusInput}
               />
             ) : null}
           </div>
@@ -536,6 +560,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           current={providerId}
           canChange={!busy}
           onPick={pickHarness}
+          onDone={focusInput}
         />
       )}
     </div>

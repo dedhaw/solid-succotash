@@ -91,6 +91,7 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Shift+P`, `Mod+K` | Show all commands | shell |
 | `Mod+,` | Open settings | shell |
 | `Mod+B` | Show or hide the sidebar | shell |
+| `Mod+Alt+B` | Show or hide the environment | shell |
 | `Mod+1`…`9` | Go to the nth workspace | shell |
 | `Mod+\` | Split side by side, or back to one pane | shell |
 | `Mod+N` | New worktree | worktrees |

@@ -19,7 +19,7 @@ All paths are under `apps/desktop/src/`.
 
 ```
 .shell  [data-repo=open|none] [data-welcome=shown|hidden]
-        [data-sidebar=open|pill] [data-tray=shown|hidden] [data-drawer=open|closed]
+        [data-sidebar=open|pill] [data-tray=shown|beside|hidden] [data-drawer=open|closed]
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
@@ -90,6 +90,7 @@ stylesheet with its component, `mobile.css` last.
 | `panes` | `Pane[]` | `{ id, tabs: Tab[], active }`; `Tab` = `{ id, kind, ws?, ref?, title?, sub? }` (`title` and `sub`: the name and second line a feature gave its tab, e.g. "Terminal 1" / "zsh"; saved with the layout). |
 | `focusedPane` | `string` | The pane keyboard commands act on. (Not in the spec's model; the prototype has it.) |
 | `trayTab` | `TrayTab` | `files \| agents \| changes`. |
+| `trayOpen` | `boolean \| null` | The Environment tray as the person left it: open or pushed away. `null` until they choose: it then follows the window's size. Remembered. Read it through `useTray()` (`app/shell/useTray.ts`), which also knows the layout and the window. |
 
 | Action | Does |
 |---|---|
@@ -108,12 +109,15 @@ stylesheet with its component, `mobile.css` last.
 | `focusPane(paneId)` | |
 | `setLayout(preset)` | Rebuilds the tree as a preset. Extra panes merge into the last one kept; missing panes are added with a tool not on screen yet (term, browser, draw), else an agent for a workspace not on screen. |
 | `setTrayTab(tab)` | |
+| `setTrayOpen(open \| null)` | Opens the Environment tray or pushes it away; `null` hands it back to the window's size. The arrow tab and the command go through `useTray().toggle`. |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
 | `syncOpeners(spawned)` | Called by `useWorkspaceSync` with `GET /api/agents/spawned`: which agent created which worktree, as the daemon remembers it. Features do not call it. |
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it. `fresh: false` marks a list that was asked for before the active worktree was selected: it cannot say that worktree is gone. |
 
-Derived (exported from `store.ts`): `selectSolo`, `selectTrayVisible`,
+Derived (exported from `store.ts`): `selectSolo`, `selectTrayPlace` (`over`
+a single agent or editor pane, `beside` split panes, or `null`),
+`selectTrayVisible` (the layout has a tray, open or not),
 `selectSidebarShown`, `selectWorkspace` (selectors for `useWorkspace(…)`);
 hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
 `useAttentionCount()`; functions `attention(state)` (workspaces with status
@@ -669,7 +673,13 @@ before it, the welcome screen when none is left).
   menu is open over it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
-- The Environment tray shows beside a lone agent tab or a lone editor tab.
+- The Environment tray goes over the right side of a single pane whose
+  visible tab is an agent or an editor (`data-tray="shown"`: the view keeps
+  clear of it), and beside the panes of a split layout (`data-tray="beside"`:
+  the stage ends at it). The arrow tab at the window's right edge, or
+  `Mod+Alt+B`, pushes it away and brings it back. Until the person chooses,
+  it is open in a window with room for it (900px wide over a single pane,
+  1200px beside split panes) and pushed away in a smaller one.
 - Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page

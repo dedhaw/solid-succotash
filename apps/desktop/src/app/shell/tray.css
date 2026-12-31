@@ -35,12 +35,46 @@
     visibility 0s linear var(--med);
 }
 
-.shell[data-tray="shown"] .env-tray {
+.shell[data-tray="shown"] .env-tray,
+.shell[data-tray="beside"] .env-tray {
   opacity: 1;
   transform: none;
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0s;
+}
+
+/* The arrow tab: in the gutter between the tray and the window's edge, where
+   it stays when the tray is pushed away. */
+.env-toggle {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  right: -15px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--tray);
+  color: var(--text-muted);
+  box-shadow: var(--tray-shadow);
+  pointer-events: auto;
+  animation: ws-fade var(--med) ease;
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.env-toggle[hidden] {
+  display: none;
+}
+
+.env-toggle:hover {
+  background: var(--bg-active);
+  color: var(--text);
 }
 
 /* ---------- tabs ---------- */

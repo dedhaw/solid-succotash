@@ -12,6 +12,7 @@ import {
   resetWorkspace,
   selectSidebarShown,
   selectSolo,
+  selectTrayPlace,
   selectTrayVisible,
   tabWorkspace,
   useWorkspace,
@@ -413,15 +414,17 @@ describe("workspaces", () => {
 describe("panes, tabs and trays", () => {
   beforeEach(() => workspace().openRepo("r1"));
 
-  it("shows the Environment tray only for a single pane whose visible tab is an agent", () => {
-    expect(selectTrayVisible(workspace())).toBe(true);
+  it("puts the Environment tray over a lone agent pane and beside split panes", () => {
+    expect(selectTrayPlace(workspace())).toBe("over");
     workspace().openTab("term");
     expect(selectSolo(workspace())).toBe(false);
+    expect(selectTrayPlace(workspace())).toBeNull();
     expect(selectTrayVisible(workspace())).toBe(false);
     workspace().openTab("agent");
-    expect(selectTrayVisible(workspace())).toBe(true);
+    expect(selectTrayPlace(workspace())).toBe("over");
     workspace().setLayout("cols2");
-    expect(selectTrayVisible(workspace())).toBe(false);
+    expect(selectTrayPlace(workspace())).toBe("beside");
+    expect(selectTrayVisible(workspace())).toBe(true);
     workspace().setTrayTab("changes");
     expect(workspace().trayTab).toBe("changes");
   });
@@ -457,6 +460,16 @@ describe("panes, tabs and trays", () => {
     expect(tree).toMatchObject({ dir: "col", ratio: 0.5, a: { id: left.id } });
     workspace().setSplitRatio(tree.id, 0.05);
     expect(workspace().tree).toMatchObject({ ratio: 0.2 });
+  });
+
+  it("remembers whether the Environment tray was pushed away", () => {
+    expect(workspace().trayOpen).toBeNull();
+    workspace().setTrayOpen(false);
+    expect(workspace().trayOpen).toBe(false);
+    expect(JSON.parse(localStorage.getItem("workspace.layout") ?? "{}").trayOpen).toBe(false);
+    // Back to following the window's size: nothing is kept.
+    workspace().setTrayOpen(null);
+    expect(JSON.parse(localStorage.getItem("workspace.layout") ?? "{}").trayOpen).toBeUndefined();
   });
 
   it("keeps the Environment tray beside a lone editor too", () => {

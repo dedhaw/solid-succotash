@@ -27,6 +27,7 @@ import {
   loadPrefs,
   moveInOrder,
   type PillPrefs,
+  PREFS_EVENT,
   savePrefs,
   shortLabel,
   shownCount,
@@ -202,6 +203,16 @@ export function StatusPills({ worktree, sessionId, model, extra }: StatusPillsPr
   const suppressClick = useRef(false);
   const settled = useRef<number | null>(null);
   const refocus = useRef<number | null>(null);
+
+  // Another line of pills (another agent tab) changed the order or the count.
+  useEffect(() => {
+    const onPrefs = (event: Event) => {
+      const next = (event as CustomEvent<PillPrefs>).detail;
+      if (next) setPrefs((current) => (current === next ? current : next));
+    };
+    window.addEventListener(PREFS_EVENT, onPrefs);
+    return () => window.removeEventListener(PREFS_EVENT, onPrefs);
+  }, []);
 
   const update = useCallback((change: (prefs: PillPrefs) => PillPrefs) => {
     setPrefs((current) => {

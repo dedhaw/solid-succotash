@@ -5,8 +5,7 @@
  * has grown down onto it, and makes room when it has.
  */
 import { type RefObject, useEffect, useState } from "react";
-import { useTrayVisible } from "../workspace/store";
-import { useTrayFits } from "./useTrayFits";
+import { useTray } from "./useTray";
 
 /** Space kept between the tray's bottom edge and the element. */
 const GAP = 8;
@@ -18,8 +17,9 @@ const GAP = 8;
  * make it shorter.
  */
 export function useUnderTray(target: RefObject<HTMLElement | null>): boolean {
-  const fits = useTrayFits();
-  const trayShown = useTrayVisible() && fits;
+  const tray = useTray();
+  // Beside split panes the tray is over no view.
+  const trayShown = tray.open && tray.place === "over";
   const [under, setUnder] = useState(false);
 
   useEffect(() => {

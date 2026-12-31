@@ -74,10 +74,8 @@
 .ag-chat {
   display: flex;
   flex-direction: column;
-  /* A readable measure (760px of text), in the middle of the room the stage
-     has left: on a wide window it is not a narrow strip against the left edge. */
-  max-width: 808px;
-  margin: 0 auto;
+  /* The whole width the view has: the messages go from edge to edge, as the
+     text bar under them does. */
   padding: 22px 24px 20px;
 }
 
@@ -462,6 +460,11 @@
   right: 276px;
 }
 
+/* Under a tab strip the terminal fills its pane's body: it ends at the tray too. */
+.shell[data-tray="shown"] .ag-root:not([data-solo="true"]) .ag-term {
+  right: 264px;
+}
+
 .ag-term-empty {
   display: flex;
   flex-direction: column;
@@ -492,6 +495,12 @@
 
 .ag-root[data-solo="true"] .ag-foot {
   padding: 0 8px 24px 24px;
+}
+
+/* A terminal agent under a tab strip has nothing in its foot (the harness is
+   on the tab): the terminal takes the room. */
+.ag-root[data-mode="terminal"]:not([data-solo="true"]) .ag-foot {
+  display: none;
 }
 
 /* The Environment tray has grown down onto the text bar: end to its left
@@ -530,7 +539,8 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
+  /* Folded, it takes no room in either direction: no empty line over the text bar. */
+  height: 0;
   max-width: 0;
   padding: 0;
   border: 0;
@@ -545,6 +555,7 @@
   transform: translateY(6px);
   transition:
     max-width var(--med) var(--ease),
+    height var(--med) var(--ease),
     padding var(--med) var(--ease),
     opacity var(--fast) ease,
     transform var(--med) var(--ease),
@@ -554,6 +565,7 @@
 }
 
 .ag-root[data-solo="true"] .ag-sel {
+  height: 30px;
   max-width: 220px;
   padding: 0 12px 0 14px;
   opacity: 1;
@@ -831,6 +843,9 @@
   /* It stays inside a pane narrower than itself, which would cut it off. */
   min-width: min(220px, calc(100% - 16px));
   max-width: calc(100% - 16px);
+  /* Nor does it run out of a short pane: it scrolls inside it. */
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
   transform-origin: top left;
 }
 
@@ -931,6 +946,10 @@
 
   .shell[data-tray="shown"] .ag-root[data-solo="true"] .ag-term {
     right: 12px;
+  }
+
+  .shell[data-tray="shown"] .ag-root:not([data-solo="true"]) .ag-term {
+    right: 0;
   }
 
   /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */

@@ -1,12 +1,15 @@
 /**
- * The Environment tray on the right: a row of tabs and their pages. Shown
- * only beside a single pane whose visible tab is an agent or an editor; it
- * slides out otherwise but stays mounted. The tabs are features/environment's.
+ * The Environment tray on the right: a row of tabs and their pages. It goes
+ * over a single pane whose visible tab is an agent or an editor, and beside
+ * the panes of a split layout; it slides out otherwise but stays mounted. The
+ * arrow tab at the window's edge pushes it away and brings it back. The tabs
+ * are features/environment's.
  *
  * Motion (design/prototype/js/env.js): one indicator travels between the
  * tabs, the panel's height animates to the new page, and the pages slide past
  * each other. Every page stays mounted so it can leave.
  */
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { trayTabs, useEnvFeed } from "../../features/environment";
 import { useWorkspace } from "../workspace/store";
@@ -19,7 +22,15 @@ const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function EnvTray({ shown }: { shown: boolean }) {
+interface EnvTrayProps {
+  /** The tray is open and on screen. */
+  shown: boolean;
+  /** This layout has a tray, open or pushed away: the arrow tab shows. Unset: while it is open. */
+  available?: boolean;
+  onToggle?: () => void;
+}
+
+export function EnvTray({ shown, available = shown, onToggle }: EnvTrayProps) {
   const trayTab = useWorkspace((state) => state.trayTab);
   const setTrayTab = useWorkspace((state) => state.setTrayTab);
   const index = Math.max(
@@ -117,7 +128,29 @@ export function EnvTray({ shown }: { shown: boolean }) {
 
   return (
     <div className="env-region" id="tray">
-      <aside className="env-tray" aria-label="Environment" inert={!shown} aria-hidden={!shown}>
+      <button
+        type="button"
+        className="env-toggle"
+        hidden={!available}
+        aria-label={shown ? "Hide environment" : "Show environment"}
+        aria-expanded={shown}
+        aria-controls="env-tray"
+        title={shown ? "Hide environment" : "Show environment"}
+        onClick={onToggle}
+      >
+        {shown ? (
+          <ChevronRight size={12} aria-hidden="true" />
+        ) : (
+          <ChevronLeft size={12} aria-hidden="true" />
+        )}
+      </button>
+      <aside
+        id="env-tray"
+        className="env-tray"
+        aria-label="Environment"
+        inert={!shown}
+        aria-hidden={!shown}
+      >
         <div
           ref={tabsRow}
           className="env-tabs"

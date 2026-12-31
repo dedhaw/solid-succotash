@@ -7,8 +7,10 @@ import { useShell } from "../store";
 import { focusedPane, LAYOUT_IDS, LAYOUT_LABELS } from "../workspace/model";
 import { useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
+import { useTray } from "./useTray";
 
 export function ShellCommands() {
+  const tray = useTray();
   const settings = featuresIn("settings");
   const repo = useWorkspace((state) => state.repo);
   const repos = useWorkspace((state) => state.repos);
@@ -72,6 +74,15 @@ export function ShellCommands() {
           useWorkspace.getState().toggleSidebar();
         }
       },
+    },
+    {
+      id: "shell.tray",
+      title: "Show or hide the environment",
+      group: "Workspace",
+      shortcut: "Mod+Alt+B",
+      keywords: ["toggle", "tray", "files", "changes", "agents", "right bar", "panel"],
+      enabled: tray.place !== null,
+      run: tray.toggle,
     },
     ...workspaces.map(
       (workspace, index): Command => ({
