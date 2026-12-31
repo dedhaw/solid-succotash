@@ -91,6 +91,16 @@ export function leftToTerminal(shortcut: string, target: EventTarget | null): bo
   return target instanceof Element && target.closest(".xterm") !== null;
 }
 
+/**
+ * True for a shortcut that the focused text keeps for itself: one listed in
+ * the `data-own-keys` (space between) of an element around it. In rendered
+ * markdown Mod+B is bold, not the sidebar.
+ */
+export function leftToText(shortcut: string, target: EventTarget | null): boolean {
+  const owner = target instanceof Element ? target.closest("[data-own-keys]") : null;
+  return owner?.getAttribute("data-own-keys")?.split(" ").includes(shortcut) ?? false;
+}
+
 const MAC_KEYS: Record<string, string> = {
   enter: "↩",
   escape: "⎋",

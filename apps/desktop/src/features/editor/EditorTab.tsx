@@ -14,6 +14,7 @@ import { fileDiff } from "./api";
 import { CodeEditor } from "./CodeEditor";
 import { useTabRoot } from "./home";
 import { languageLabel, languageName } from "./language";
+import { isMarkdown, MarkdownEditor } from "./markdown/MarkdownEditor";
 import { type LineMark, marksFromDiff } from "./marks";
 import { fileRef, parseFileRef, parseReviewRef } from "./open";
 import { ReviewTabLabel, ReviewView } from "./ReviewView";
@@ -355,6 +356,18 @@ function FileView({
     useWorkspace.getState().closeTab(paneId, tab.id, true);
   };
 
+  const text = {
+    docId: id,
+    path,
+    initialValue: doc?.content ?? "",
+    revision: doc?.revision,
+    value: doc?.content,
+    marks,
+    visible,
+    takeFocus: focused,
+    onChange: (value: string) => useEditor.getState().edit(id, value),
+  };
+
   return (
     <div className="ed-root" ref={element} data-narrow={narrow}>
       <div className="ed-head">
@@ -399,18 +412,10 @@ function FileView({
               Try again
             </button>
           </div>
+        ) : isMarkdown(path) ? (
+          <MarkdownEditor root={root} {...text} />
         ) : (
-          <CodeEditor
-            docId={id}
-            path={path}
-            initialValue={doc.content}
-            revision={doc.revision}
-            value={doc.content}
-            marks={marks}
-            visible={visible}
-            takeFocus={focused}
-            onChange={(value) => useEditor.getState().edit(id, value)}
-          />
+          <CodeEditor {...text} />
         )}
       </div>
     </div>

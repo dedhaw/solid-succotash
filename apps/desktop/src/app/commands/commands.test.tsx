@@ -11,6 +11,7 @@ import {
   usePaletteMode,
 } from ".";
 import { modeFor, score } from "./Palette";
+import { leftToText } from "./shortcuts";
 import type { Command, PaletteMode } from "./types";
 
 function platform(value: string) {
@@ -65,6 +66,15 @@ describe("shortcuts", () => {
     expect(matchesShortcut(control, "Ctrl+N")).toBe(true);
     expect(matchesShortcut(control, "Mod+N")).toBe(true);
     expect(formatShortcut("Ctrl+N")).toBe("Ctrl+N");
+  });
+
+  it("leaves a shortcut to the text that keeps it for itself", () => {
+    const text = document.createElement("div");
+    text.dataset.ownKeys = "Mod+B Mod+I";
+    const inner = text.appendChild(document.createElement("span"));
+    expect(leftToText("Mod+B", inner)).toBe(true);
+    expect(leftToText("Mod+S", inner)).toBe(false);
+    expect(leftToText("Mod+B", document.body)).toBe(false);
   });
 
   it("formats for the platform", () => {
