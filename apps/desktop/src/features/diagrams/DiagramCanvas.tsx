@@ -159,22 +159,6 @@ export default function DiagramCanvas({
     return serialize(api.current);
   }, [serialize]);
 
-  // A layout effect: its cleanup runs before Excalidraw tears its scene down.
-  useLayoutEffect(() => {
-    closed.current = false;
-    finalText.current = null;
-    return () => {
-      closed.current = true;
-      onReadyRef.current?.(null);
-      if (!edited.current || !api.current) return;
-      try {
-        finalText.current = serialize(api.current);
-      } catch {
-        finalText.current = null;
-      }
-    };
-  }, [serialize]);
-
   /** Moves the dotted grid with the drawing, and reports the zoom. */
   const lastPercent = useRef(0);
   const follow = useCallback((scrollX: number, scrollY: number, zoom: number) => {
@@ -254,6 +238,24 @@ export default function DiagramCanvas({
     }),
     [background],
   );
+
+  // A layout effect: its cleanup runs before Excalidraw tears its scene down.
+  useLayoutEffect(() => {
+    closed.current = false;
+    finalText.current = null;
+    // Mounted a second time (React's development double mount): hand the canvas over again.
+    if (api.current) onReadyRef.current?.(handle);
+    return () => {
+      closed.current = true;
+      onReadyRef.current?.(null);
+      if (!edited.current || !api.current) return;
+      try {
+        finalText.current = serialize(api.current);
+      } catch {
+        finalText.current = null;
+      }
+    };
+  }, [serialize, handle]);
 
   useEffect(() => {
     const element = host.current;

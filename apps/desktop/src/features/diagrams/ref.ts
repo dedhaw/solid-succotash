@@ -18,27 +18,9 @@ export function fileToRef(file: string): string {
   return `${DIAGRAMS_DIR}/${file}`;
 }
 
-/**
- * Records what a tab shows. The store has no action for this (a ref is
- * otherwise set when a tab opens), so the panes are replaced here, as its own
- * actions do; the store saves them like any other change.
- */
+/** Records what a tab shows; `undefined` when it shows nothing. */
 export function setTabRef(tabId: string, ref: string | undefined): void {
-  useWorkspace.setState((state) => {
-    const pane = state.panes.find((candidate) => candidate.tabs.some((tab) => tab.id === tabId));
-    const tab = pane?.tabs.find((candidate) => candidate.id === tabId);
-    if (!pane || !tab || tab.ref === ref) return state;
-    const next = { ...tab };
-    if (ref === undefined) delete next.ref;
-    else next.ref = ref;
-    return {
-      panes: state.panes.map((candidate) =>
-        candidate === pane
-          ? { ...pane, tabs: pane.tabs.map((other) => (other === tab ? next : other)) }
-          : candidate,
-      ),
-    };
-  });
+  useWorkspace.getState().updateTab(tabId, { ref });
 }
 
 /**
