@@ -267,10 +267,15 @@ mod tests {
     #[tokio::test]
     async fn a_command_that_outlasts_its_limit_fails_instead_of_being_waited_for() {
         let tmp = tempfile::tempdir().unwrap();
-        // No time at all: git cannot have finished when the limit is checked.
-        let error = run_within(tmp.path(), ["version"], Duration::ZERO)
-            .await
-            .unwrap_err();
+        // A git command that takes seconds (an alias that sleeps), given far
+        // less. `git version` with no time at all can finish first on a fast machine.
+        let error = run_within(
+            tmp.path(),
+            ["-c", "alias.wait=!sleep 5", "wait"],
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
         assert!(
             matches!(&error, Error::Other(message) if message == "git did not finish in time"),
             "got {error:?}"

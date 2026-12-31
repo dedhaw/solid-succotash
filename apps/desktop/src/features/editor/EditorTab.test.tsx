@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { settleConfirm, useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import type { Tab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { initialPanes, type Tab } from "../../app/workspace/model";
+import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { resetDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import { EditorBackground } from "./Background";
@@ -14,6 +14,7 @@ import { EditorTabLabel, EditorTabView, saveDoc } from "./EditorTab";
 import { marksFromDiff } from "./marks";
 import { fileRef, openFile, parseFileRef } from "./open";
 import { flushDrafts, isDirty, tabId, useEditor } from "./store";
+import { saveUntitled } from "./UntitledView";
 import { editUntitled, flushUntitled, untitledText, useUntitled } from "./untitled";
 // Registers the editor kind's close guard, as the app does.
 import "./tab";
@@ -545,6 +546,32 @@ describe("an editor tab with no file", () => {
     expect(await screen.findByLabelText("Contents of tools/list.py")).toBeInTheDocument();
   });
 
+  it("still becomes the file's tab when another workspace was selected while it was written", async () => {
+    repo(created);
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    const blank = editorTabs().find((tab) => !tab.ref);
+    if (!blank) throw new Error("no editor tab");
+    act(() => editUntitled(blank.id, PYTHON));
+    const saving = saveUntitled(blank.id, "/repo", "tools/list.py");
+    // The tab's stage is parked before the daemon has answered.
+    act(() => {
+      const { layout, tree: split, panes, focusedPane } = useWorkspace.getState();
+      useWorkspace.setState({
+        parked: { "/repo": { layout, tree: split, panes, focusedPane } },
+        workspaceId: "/repo-other",
+        ...initialPanes(),
+      });
+    });
+    await act(async () => {
+      expect(await saving).toBeNull();
+    });
+    const parked = useWorkspace.getState().parked["/repo"]?.panes.flatMap((pane) => pane.tabs);
+    expect(parked?.find((tab) => tab.id === blank.id)).toMatchObject({
+      ref: fileRef("/repo", "tools/list.py"),
+    });
+    expect(untitledText(blank.id)).toBe("");
+  });
+
   it("saves the same way with plain Save, and Escape calls it off", async () => {
     const daemon = repo(created);
     renderBlank();
@@ -878,5 +905,80 @@ describe("marksFromDiff", () => {
       [5, "a"],
     ]);
     expect(marksFromDiff("").size).toBe(0);
+  });
+});
+
+describe("editor tabs of a workspace that is not the selected one", () => {
+  const listed = (path: string, main: boolean) => ({
+    repo: "r1",
+    path,
+    branch: main ? "main" : "feat/other",
+    head: "abc1234def",
+    detached: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    main,
+    dirty: false,
+  });
+
+  function twoWorkspaces() {
+    useWorkspace.getState().syncDaemon(
+      [
+        {
+          repo: { id: "r1", path: "/repo", name: "repo" },
+          worktrees: [listed("/repo", true), listed("/repo-other", false)],
+          error: null,
+        },
+      ],
+      [],
+    );
+    act(() => useShell.getState().setActiveWorktree("/repo"));
+  }
+
+  it("keeps unsaved text, its name and its own root while another workspace is selected", async () => {
+    const user = userEvent.setup();
+    repo();
+    twoWorkspaces();
+    const { at, editor } = await renderMain();
+    await user.type(editor, "// edit");
+    expect(isDirty(doc() as NonNullable<ReturnType<typeof doc>>)).toBe(true);
+    const mine = () => everyTab(useWorkspace.getState()).find((tab) => tab.id === at.tab.id);
+    expect(mine()).toMatchObject({ title: "main.rs", sub: "src" });
+
+    act(() => useWorkspace.getState().selectWorkspace("/repo-other"));
+
+    // Not on screen, still open: the tab, its document and what was typed.
+    expect(editorTabs()).toHaveLength(0);
+    expect(mine()).toMatchObject({ ref: MAIN, dirty: true });
+    expect(doc()?.content).toContain("// edit");
+    // The file is still of its own worktree: not marked as living elsewhere.
+    render(<EditorTabLabel tab={mine() as Tab} active={false} />);
+    expect(document.querySelector(".ed-tab-root")).toBeNull();
+
+    act(() => useWorkspace.getState().selectWorkspace("/repo"));
+    expect(editorTabs().map((tab) => tab.id)).toEqual([at.tab.id]);
+    expect(doc()?.content).toContain("// edit");
+  });
+
+  it("keeps an untitled buffer's text across a switch and back", () => {
+    twoWorkspaces();
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    const blank = editorTabs().find((tab) => !parseFileRef(tab.ref));
+    if (!blank) throw new Error("no untitled tab");
+    act(() => editUntitled(blank.id, "notes"));
+
+    act(() => useWorkspace.getState().selectWorkspace("/repo-other"));
+    act(() => useWorkspace.getState().selectWorkspace("/repo"));
+
+    expect(editorTabs().some((tab) => tab.id === blank.id)).toBe(true);
+    expect(untitledText(blank.id)).toBe("notes");
+  });
+
+  it("shows the name the user gave the tab in its label", () => {
+    render(
+      <EditorTabLabel tab={{ id: "t9", kind: "editor", ref: MAIN, name: "Entry point" }} active />,
+    );
+    expect(screen.getByText("Entry point")).toBeInTheDocument();
   });
 });

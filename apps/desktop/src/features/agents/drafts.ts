@@ -17,7 +17,7 @@
  */
 import { create } from "zustand";
 import { windowRole } from "../../app/store";
-import { draftBecame, isDraftId, useWorkspace } from "../../app/workspace/store";
+import { draftBecame, everyTab, isDraftId, useWorkspace } from "../../app/workspace/store";
 
 const STORAGE_KEY = "agents.drafts";
 
@@ -182,11 +182,12 @@ useWorkspace.subscribe((state, before) => {
   followResolvedDrafts();
   // A tab that was in a pane and is in none now was closed. Opening another
   // repository swaps the panes too, but closes nothing.
-  if (state.panes === before.panes || state.repo?.id !== before.repo?.id) return;
-  const open = new Set(state.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id)));
-  const gone = before.panes
-    .flatMap((pane) => pane.tabs)
-    .filter((tab) => tab.kind === "agent" && !open.has(tab.id));
+  // Selecting another workspace parks its tabs and closes none: a tab is open
+  // while any stage holds it.
+  if (state.repo?.id !== before.repo?.id) return;
+  if (state.panes === before.panes && state.parked === before.parked) return;
+  const open = new Set(everyTab(state).map((tab) => tab.id));
+  const gone = everyTab(before).filter((tab) => tab.kind === "agent" && !open.has(tab.id));
   for (const tab of gone) dropTabDrafts(tab.id);
 });
 

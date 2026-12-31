@@ -5,11 +5,12 @@ import { listCommands, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { activeTab, focusedTab, sanitizePanes, type Tab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { DaemonEvent } from "../../lib/events";
+import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { TerminalBackground } from "./Background";
 import { TerminalTab, TerminalTabLabel } from "./TerminalTab";
-import { resetTerminals, terminalTabs } from "./terminals";
+import { autoName, resetTerminals, terminalTabs } from "./terminals";
 import type { TerminalInfo } from "./types";
 
 // The real view draws with xterm.js and opens a WebSocket; neither exists in jsdom.
@@ -59,6 +60,8 @@ class FakeDaemon {
   requests: { method: string; path: string; body: unknown }[] = [];
   failNext: { method: string; status: number; body: unknown } | null = null;
   made = 0;
+  /** The daemon says what runs in a terminal (`live_cwd`, `command`), as newer ones do. */
+  live = false;
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? "GET";
@@ -73,7 +76,8 @@ class FakeDaemon {
     if (path === "/api/terminal" && method === "GET") return Response.json(this.terminals);
     if (path === "/api/terminal" && method === "POST") {
       this.made += 1;
-      const created = terminal(`new${this.made}`, { cwd: body.cwd ?? "/home/me" });
+      const cwd = body.cwd ?? "/home/me";
+      const created = terminal(`new${this.made}`, { cwd, ...(this.live ? { live_cwd: cwd } : {}) });
       this.terminals = [...this.terminals, created];
       return Response.json(created, { status: 201 });
     }
@@ -107,8 +111,11 @@ beforeEach(() => {
 
 /** The terminal tabs as the stage would show them: every view mounted, one label each. */
 function Window() {
-  const panes = useWorkspace((state) => state.panes);
+  const shown = useWorkspace((state) => state.panes);
+  const parked = useWorkspace((state) => state.parked);
   const focused = useWorkspace((state) => state.focusedPane);
+  // As the stage does: the views of the other workspaces stay mounted, hidden.
+  const panes = [...shown, ...Object.values(parked).flatMap((stage) => stage.panes)];
   return (
     <>
       <TerminalBackground />
@@ -116,7 +123,7 @@ function Window() {
         pane.tabs
           .filter((tab) => tab.kind === "term")
           .map((tab) => {
-            const visible = activeTab(pane)?.id === tab.id;
+            const visible = shown.includes(pane) && activeTab(pane)?.id === tab.id;
             return (
               <section key={tab.id} data-testid={`tab-${tab.id}`}>
                 <h2>
@@ -515,5 +522,289 @@ describe("terminal commands", () => {
     const before = daemon.sent("GET").length;
     await emit("agents", "finished", { id: "a1" });
     expect(daemon.sent("GET")).toHaveLength(before);
+  });
+});
+
+const worktree = (path: string, branch: string, main = false): Worktree => ({
+  repo: "r1",
+  path,
+  branch,
+  head: "abc1234def",
+  detached: false,
+  bare: false,
+  locked: false,
+  prunable: false,
+  main,
+  dirty: false,
+});
+
+const APP: RepoWorktrees = {
+  repo: { id: "r1", path: "/code/app", name: "app" },
+  worktrees: [worktree("/code/app", "main", true), worktree("/code/app-login", "feat/login")],
+  error: null,
+};
+
+const SITE: RepoWorktrees = {
+  repo: { id: "r2", path: "/code/site", name: "site" },
+  worktrees: [{ ...worktree("/code/site", "main", true), repo: "r2" }],
+  error: null,
+};
+
+/** The repository "app" open in its main worktree, with a second workspace beside it. */
+function openApp(entries: RepoWorktrees[] = [APP, SITE]) {
+  act(() => {
+    useWorkspace.getState().syncDaemon(entries, []);
+    useShell.getState().setActiveWorktree("/code/app");
+  });
+}
+
+const select = (id: string) => act(() => useWorkspace.getState().selectWorkspace(id));
+const everywhere = (): Tab[] =>
+  everyTab(useWorkspace.getState()).filter((tab) => tab.kind === "term");
+
+describe("terminal tabs and workspaces", () => {
+  it("keeps a shell running while another workspace is selected, and finds it again", async () => {
+    openApp();
+    render(<Window />);
+    openBlank();
+    const view = await screen.findByTestId("view-new1");
+    expect(daemon.sent("POST")[0]?.body).toEqual({ cwd: "/code/app" });
+
+    select("/code/app-login");
+    // Off the screen, not closed: the other workspace starts with no terminal.
+    expect(tabs()).toEqual([]);
+    expect(everywhere().map((tab) => tab.ref)).toEqual(["new1"]);
+    await act(async () => {});
+    expect(daemon.sent("DELETE")).toEqual([]);
+    // The same view, still mounted, hidden.
+    expect(screen.getByTestId("view-new1")).toBe(view);
+    expect(view).toHaveAttribute("data-visible", "false");
+
+    select("/code/app");
+    expect(only().ref).toBe("new1");
+    expect(screen.getByTestId("view-new1")).toHaveAttribute("data-visible", "true");
+    expect(daemon.sent("DELETE")).toEqual([]);
+  });
+
+  it("starts a shell in the workspace its tab lives in, whichever is selected by then", async () => {
+    openApp();
+    render(<Window />);
+    // The tab is opened and, before its shell is asked for, another workspace is selected.
+    act(() => {
+      useWorkspace.getState().openTab("term", { fresh: true });
+      useWorkspace.getState().selectWorkspace("/code/app-login");
+    });
+    await waitFor(() => expect(daemon.sent("POST")).toHaveLength(1));
+    expect(daemon.sent("POST")[0]?.body).toEqual({ cwd: "/code/app" });
+    await waitFor(() => expect(everywhere().map((tab) => tab.ref)).toEqual(["new1"]));
+    expect(tabs()).toEqual([]);
+  });
+
+  it("ends the shell of a tab closed in a workspace that is not selected", async () => {
+    openApp();
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    const tab = only();
+    const pane = useWorkspace.getState().panes[0]?.id ?? "";
+    select("/code/app-login");
+    act(() => useWorkspace.getState().closeTab(pane, tab.id));
+    await waitFor(() =>
+      expect(daemon.sent("DELETE").map((sent) => sent.path)).toEqual(["/api/terminal/new1"]),
+    );
+  });
+
+  it("ends the shells of a workspace that goes away", async () => {
+    openApp();
+    render(<Window />);
+    select("/code/app-login");
+    openBlank();
+    await screen.findByTestId("view-new1");
+    select("/code/app");
+    expect(daemon.sent("DELETE")).toEqual([]);
+    // The worktree was removed: the daemon no longer lists it.
+    act(() =>
+      useWorkspace
+        .getState()
+        .syncDaemon([{ ...APP, worktrees: APP.worktrees.slice(0, 1) }, SITE], null),
+    );
+    await waitFor(() =>
+      expect(daemon.sent("DELETE").map((sent) => sent.path)).toEqual(["/api/terminal/new1"]),
+    );
+  });
+
+  it("keeps the shells of a draft that is discarded: they move to the main workspace", async () => {
+    openApp();
+    render(<Window />);
+    let draft: string | null = null;
+    act(() => {
+      draft = useWorkspace.getState().newDraft();
+    });
+    expect(draft).not.toBeNull();
+    openBlank();
+    await screen.findByTestId("view-new1");
+    select("/code/app");
+    await act(async () => {});
+    act(() => useWorkspace.getState().discardDraft(draft ?? ""));
+    await act(async () => {});
+    expect(daemon.sent("DELETE")).toEqual([]);
+    expect(
+      useWorkspace.getState().panes.flatMap((pane) => pane.tabs.map((tab) => tab.ref)),
+    ).toContain("new1");
+  });
+
+  it("takes what an activity event says without asking for the list again", async () => {
+    daemon.live = true;
+    openApp();
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    await act(async () => {});
+    const asked = daemon.sent("GET").length;
+    await emit("terminal", "activity", {
+      id: "new1",
+      command: "cargo test",
+      live_cwd: "/code/app",
+    });
+    await waitFor(() => expect(everywhere()[0]).toMatchObject({ title: "cargo test" }));
+    await emit("terminal", "activity", { id: "new1", command: null, live_cwd: "/code/app/web" });
+    await waitFor(() => expect(everywhere()[0]).toMatchObject({ title: "web" }));
+    expect(daemon.sent("GET")).toHaveLength(asked);
+  });
+
+  it("ends nothing when the repository is switched, in either workspace, and brings them back", async () => {
+    openApp();
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    select("/code/app-login");
+    openBlank();
+    await screen.findByTestId("view-new2");
+
+    act(() => useShell.getState().setActiveWorktree("/code/site"));
+    expect(useWorkspace.getState().repo?.id).toBe("r2");
+    expect(everywhere()).toEqual([]);
+    await act(async () => {});
+    expect(daemon.sent("DELETE")).toEqual([]);
+
+    act(() => useShell.getState().setActiveWorktree("/code/app-login"));
+    expect(
+      everywhere()
+        .map((tab) => tab.ref)
+        .sort(),
+    ).toEqual(["new1", "new2"]);
+    await act(async () => {});
+    expect(daemon.sent("DELETE")).toEqual([]);
+    expect(daemon.sent("POST")).toHaveLength(2);
+  });
+
+  it("shows a terminal's tab in the workspace it is in, without a second tab", async () => {
+    daemon.terminals = [terminal("login", { title: "claude login", shell: false })];
+    openApp();
+    render(<Window />);
+    await waitFor(() => expect(command("terminal.show.login")).toBeDefined());
+    openOn("login");
+    await screen.findByTestId("view-login");
+    select("/code/app-login");
+    expect(tabs()).toEqual([]);
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("workspace:focus-terminal", { detail: { id: "login" } }),
+      );
+    });
+    expect(useWorkspace.getState().workspaceId).toBe("/code/app");
+    expect(everywhere()).toHaveLength(1);
+    expect(focusedTab(useWorkspace.getState())?.ref).toBe("login");
+
+    select("/code/app-login");
+    await run("terminal.show.login");
+    expect(useWorkspace.getState().workspaceId).toBe("/code/app");
+    expect(everywhere()).toHaveLength(1);
+  });
+});
+
+describe("a terminal tab's name", () => {
+  it("is the folder of an idle shell and the command while one runs", () => {
+    expect(autoName(terminal("a", { live_cwd: "/code/app" }))).toEqual({
+      title: "app",
+      sub: "zsh",
+    });
+    expect(autoName(terminal("a", { live_cwd: "/code/app", command: "npm run dev" }))).toEqual({
+      title: "npm run dev",
+      sub: "app",
+    });
+    // A command something else started keeps the daemon's name for it.
+    expect(
+      autoName(terminal("a", { title: "claude login", shell: false, live_cwd: "/code/app" })),
+    ).toEqual({ title: "claude login", sub: "app" });
+    // A daemon that does not say what runs.
+    expect(autoName(terminal("a"))).toBeNull();
+  });
+
+  it("follows what runs in the shell, and where", async () => {
+    daemon.live = true;
+    useShell.setState({ activeWorktree: "/repos/app" });
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    expect(only()).toMatchObject({ ref: "new1", title: "app", sub: "zsh" });
+    expect(screen.getByRole("heading")).toHaveTextContent("app");
+
+    daemon.terminals = [terminal("new1", { live_cwd: "/repos/app/web", command: "npm run dev" })];
+    await emit("terminal", "activity", { id: "new1" });
+    await waitFor(() => expect(only()).toMatchObject({ title: "npm run dev", sub: "web" }));
+    expect(screen.getByRole("heading")).toHaveTextContent("npm run dev");
+
+    daemon.terminals = [terminal("new1", { live_cwd: "/repos/app/web" })];
+    await emit("terminal", "activity", { id: "new1" });
+    await waitFor(() => expect(only()).toMatchObject({ title: "web", sub: "zsh" }));
+  });
+
+  it("stays current while its workspace is not selected", async () => {
+    daemon.live = true;
+    openApp();
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    select("/code/app-login");
+    daemon.terminals = [terminal("new1", { live_cwd: "/code/app", command: "cargo test" })];
+    await emit("terminal", "activity", { id: "new1" });
+    await waitFor(() => expect(everywhere()[0]).toMatchObject({ title: "cargo test", sub: "app" }));
+  });
+
+  it("never replaces the name the user typed", async () => {
+    daemon.live = true;
+    useShell.setState({ activeWorktree: "/repos/app" });
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    act(() => useWorkspace.getState().renameTab(only().id, "server"));
+    expect(screen.getByRole("heading")).toHaveTextContent("server");
+
+    daemon.terminals = [terminal("new1", { live_cwd: "/repos/app", command: "npm run dev" })];
+    await emit("terminal", "activity", { id: "new1" });
+    await waitFor(() => expect(only().title).toBe("npm run dev"));
+    expect(only().name).toBe("server");
+    expect(screen.getByRole("heading")).toHaveTextContent("server");
+    expect(command("terminal.show.new1")?.title).toBe("Open terminal: server (app)");
+
+    // Cleared: back to the automatic name.
+    act(() => useWorkspace.getState().renameTab(only().id, null));
+    expect(screen.getByRole("heading")).toHaveTextContent("npm run dev");
+  });
+
+  it("is given again by the new shell of a tab that was closed and reopened", async () => {
+    daemon.live = true;
+    useShell.setState({ activeWorktree: "/repos/app" });
+    render(<Window />);
+    openBlank();
+    await screen.findByTestId("view-new1");
+    act(() => useWorkspace.getState().renameTab(only().id, "server"));
+    close(only());
+    await waitFor(() => expect(daemon.sent("DELETE")).toHaveLength(1));
+    act(() => useWorkspace.getState().reopenClosedTab());
+    await screen.findByTestId("view-new2");
+    expect(only()).toMatchObject({ ref: "new2", title: "app", sub: "zsh", name: "server" });
   });
 });

@@ -13,7 +13,7 @@ import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, STAY_MS, staysIn, useAgentData } from "./agentData";
 import type { ChatCommand, ChatItem, ChatMode, ChatSession, ChatTranscript } from "./chat";
 import { draftKey, resetDrafts, useDrafts } from "./drafts";
-import { newAgentTab, takeTypedAlong } from "./show";
+import { newAgentTab, takeAgentTabsAlong } from "./show";
 import { useSubagentView } from "./subagent";
 import tabKind from "./tab";
 import type { AgentModel, Provider, ProviderModels, Session } from "./types";
@@ -277,12 +277,6 @@ function Views() {
       </section>
     )),
   );
-}
-
-/** The stage's views with the sync the shell mounts beside them. */
-function Window() {
-  useWorkspaceSync();
-  return <Views />;
 }
 
 async function show() {
@@ -1423,15 +1417,20 @@ describe("what a tab shows as the selection and the other tabs change", () => {
     await show();
     act(() => newAgentTab());
     await settle();
-    const pinned = tabs().find((tab) => tab.ws === WT);
-    const label = () =>
-      screen.getByTestId(`view-${pinned?.id}`).querySelector(".ag-tab-ws")?.textContent ?? null;
+    const own = tabs().find((tab) => tab.ws === WT);
+    const label = (id: string | undefined) =>
+      screen.getByTestId(`view-${id}`).querySelector(".ag-tab-ws")?.textContent ?? null;
     // In its own workspace it reads like any agent tab.
-    expect(label()).toBeNull();
+    expect(label(own?.id)).toBeNull();
 
+    // Each workspace has its own stage: a tab pinned to main that is open in
+    // another workspace's stage says so there.
     act(() => workspace().selectWorkspace(WT2));
+    act(() => workspace().openTab("agent", { ws: WT, fresh: true }));
     await settle();
-    expect(label()).toBe("main");
+    const pinned = tabs().find((tab) => tab.ws === WT);
+    expect(label(pinned?.id)).toBe("main");
+    act(() => workspace().activateTab(workspace().panes[0]?.id ?? "", tabs()[0]?.id ?? ""));
     // The tab that follows the selection never says one.
     expect(screen.getByTestId(`view-${onlyTab().id}`).querySelector(".ag-tab-ws")).toBeNull();
   });
@@ -1508,9 +1507,8 @@ describe("one home per agent, and tabs that outlive their workspace", () => {
 
   it("unpins a tab whose worktree was removed: it has a workspace to show again", async () => {
     await show();
-    act(() => workspace().selectWorkspace(WT2));
-    act(() => newAgentTab());
-    act(() => workspace().selectWorkspace(WT));
+    // A tab of main's stage, pinned to the other workspace.
+    act(() => workspace().openTab("agent", { ws: WT2, fresh: true }));
     await settle();
     const pinned = tabs().find((tab) => tab.ws === WT2);
     expect(pinned).toBeDefined();
@@ -1699,6 +1697,35 @@ describe("a terminal agent's tab", () => {
   });
 });
 
+/**
+ * Draws the views of every stage, as the stage does: the selected one's on
+ * screen, the others' mounted but hidden. A tab that moves between stages
+ * keeps its view.
+ */
+function StageViews() {
+  const panes = useWorkspace((state) => state.panes);
+  const parked = useWorkspace((state) => state.parked);
+  const draw = (list: typeof panes, live: boolean) =>
+    list.flatMap((pane) =>
+      pane.tabs.map((tab) => (
+        <section key={tab.id} data-testid={`view-${tab.id}`} hidden={!live}>
+          <View
+            tab={tab}
+            paneId={pane.id}
+            visible={live && pane.active === tab.id}
+            focused={false}
+          />
+        </section>
+      )),
+    );
+  return [...draw(panes, true), ...Object.values(parked).flatMap((stage) => draw(stage.panes, false))];
+}
+
+function StageWindow() {
+  useWorkspaceSync();
+  return <StageViews />;
+}
+
 describe("an agent that moved into a worktree it made for itself", () => {
   const CART = "/code/app-cart";
   const withCart: RepoWorktrees = {
@@ -1716,13 +1743,29 @@ describe("an agent that moved into a worktree it made for itself", () => {
   };
   /** The new workspace is listed. */
   const list = () => act(() => workspace().syncDaemon([withCart], null));
-  /** The window follows the agent there, as `worktreeSpawned` does (app/workspace/sync.ts). */
-  const follow = (id = "c1") => {
+  /** The agent's tabs go to the new workspace, as `worktreeSpawned` has them (app/workspace/sync.ts). */
+  const carry = (id = "c1") => {
     list();
     act(() => {
-      takeTypedAlong(id, WT, CART);
-      workspace().selectWorkspace(CART);
+      takeAgentTabsAlong(id, WT, CART);
+      useAgentData.getState().release(id);
     });
+  };
+  /** And the window follows. */
+  const follow = (id = "c1") => {
+    carry(id);
+    act(() => workspace().selectWorkspace(CART));
+  };
+  const cartTabs = () =>
+    (workspace().workspaceId === CART
+      ? workspace().panes
+      : (workspace().parked[CART]?.panes ?? [])
+    ).flatMap((pane) => pane.tabs);
+  const visible = () => screen.getByRole("textbox", { name: "Message" });
+  const render$ = async () => {
+    render(<StageViews />);
+    await waitFor(() => expect(calls("GET", "/api/agents/chats").length).toBeGreaterThan(0));
+    await act(async () => {});
   };
   /** The only tab is one opened for the main workspace, bound to `ref`. */
   const pinTo = (ref: string) =>
@@ -1746,41 +1789,41 @@ describe("an agent that moved into a worktree it made for itself", () => {
     expect(agentForTab({ id: "t" }, WT, { ...choice, held: true })).toBeUndefined();
   });
 
-  it("keeps its tab while the window follows it, with what was being typed", async () => {
+  it("keeps its tab, chat and typed text when the tab goes with it and the window follows", async () => {
     const user = userEvent.setup();
     hold(inMain());
-    await show();
+    await render$();
     await screen.findByText("In main");
-    await user.type(box(), "and the totals");
+    const id = onlyTab().id;
+    await user.type(visible(), "and the totals");
 
     move();
     await settle();
-    // Not gone from the tab in the workspace it left: the window has not decided yet.
+    // Not gone from the tab in the workspace it left: its tabs have not moved yet.
     expect(staying()).toEqual({ c1: WT });
     expect(onlyTab().ref).toBe("c1");
     expect(screen.getByText("In main")).toBeInTheDocument();
-    expect(box()).toHaveValue("and the totals");
 
     follow();
     await settle();
-    expect(onlyTab()).toMatchObject({ ref: "c1" });
-    expect(onlyTab().ws ?? null).toBeNull();
+    expect(workspace().workspaceId).toBe(CART);
+    expect(onlyTab()).toMatchObject({ id, ref: "c1" });
     expect(screen.getByText("In main")).toBeInTheDocument();
-    expect(box()).toHaveValue("and the totals");
-    expect(pills).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: CART }));
-    // Followed: nothing is held back where it was.
+    expect(visible()).toHaveValue("and the totals");
+    expect(pills).toHaveBeenCalledWith(expect.objectContaining({ worktree: CART }));
     expect(staying()).toEqual({});
 
-    // Back in main it is not there: the tab is main's own, empty chat.
+    // Back in main it is not there: main's stage has an empty chat in its place.
     act(() => workspace().selectWorkspace(WT));
-    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
-    expect(screen.queryByText("In main")).toBeNull();
-    expect(box()).toHaveValue("");
+    await settle();
+    expect(onlyTab().id).not.toBe(id);
+    expect(onlyTab().ref).toBeUndefined();
+    expect(visible()).toHaveValue("");
   });
 
   it("keeps its tab when the event comes before the list of chats says so", async () => {
     hold(inMain());
-    await show();
+    await render$();
     await screen.findByText("In main");
 
     // `worktree_spawned` first: the list still has the chat in main.
@@ -1800,33 +1843,35 @@ describe("an agent that moved into a worktree it made for itself", () => {
     expect(screen.getByText("In main")).toBeInTheDocument();
   });
 
-  it("leaves the tab of the workspace it left when the window does not follow", async () => {
+  it("goes to the new workspace's stage while the window stays, typed text and all", async () => {
     const user = userEvent.setup();
     hold(inMain());
-    await show();
+    await render$();
     await screen.findByText("In main");
-    await user.type(box(), "for main");
+    const id = onlyTab().id;
+    await user.type(visible(), "for the cart");
     move();
+    carry();
     await settle();
-    expect(onlyTab().ref).toBe("c1");
+    // Main is still selected, with an empty chat: the agent is not there any more.
+    expect(workspace().workspaceId).toBe(WT);
+    expect(onlyTab().id).not.toBe(id);
+    expect(onlyTab().ref).toBeUndefined();
+    expect(visible()).toHaveValue("");
+    // The tab waits in fix/cart's stage with its chat, and keeps it after the hold.
+    expect(cartTabs().map((tab) => [tab.id, tab.ref])).toEqual([[id, "c1"]]);
 
-    list();
-    act(() => useAgentData.getState().release("c1"));
-    await waitFor(() => expect(onlyTab().ref).toBeUndefined());
-    expect(screen.queryByText("In main")).toBeNull();
-    // What was typed in main is still main's.
-    expect(box()).toHaveValue("for main");
-
-    // Shown later (the toast's Show): the workspace's tab takes its chat up.
+    // Shown later (the toast's Show): the same tab, chat and text.
     act(() => workspace().selectWorkspace(CART));
-    await waitFor(() => expect(onlyTab().ref).toBe("c1"));
-    expect(await screen.findByText("In main")).toBeInTheDocument();
-    expect(box()).toHaveValue("");
+    await settle();
+    expect(onlyTab()).toMatchObject({ id, ref: "c1" });
+    expect(screen.getByText("In main")).toBeInTheDocument();
+    expect(visible()).toHaveValue("for the cart");
   });
 
-  it("is let go where it was after a while if nobody decides", async () => {
+  it("is let go where it was after a while if its tabs never move", async () => {
     hold(inMain());
-    await show();
+    await render$();
     await screen.findByText("In main");
     vi.useFakeTimers();
     try {
@@ -1840,50 +1885,25 @@ describe("an agent that moved into a worktree it made for itself", () => {
     await waitFor(() => expect(onlyTab().ref).toBeUndefined());
   });
 
-  it("takes a tab opened for the workspace it left along, chat, typed text and all", async () => {
+  it("takes a tab opened for the workspace it left along, pinned to the new one", async () => {
     const user = userEvent.setup();
     hold(inMain());
     pinTo("c1");
-    await show();
+    await render$();
     await screen.findByText("In main");
     expect(onlyTab()).toMatchObject({ ws: WT, ref: "c1" });
-    await user.type(box(), "and the totals");
+    const id = onlyTab().id;
+    await user.type(visible(), "and the totals");
 
     move();
     await settle();
-    // The new workspace is not listed yet: the tab waits with its chat.
     expect(onlyTab()).toMatchObject({ ws: WT, ref: "c1" });
-    list();
+    follow();
     await settle();
-    // Main is still selected: the tab shows the workspace the agent went to.
-    expect(workspace().workspaceId).toBe(WT);
-    expect(onlyTab()).toMatchObject({ ws: CART, ref: "c1" });
+    expect(onlyTab()).toMatchObject({ id, ws: CART, ref: "c1" });
     expect(screen.getByText("In main")).toBeInTheDocument();
-    expect(box()).toHaveValue("and the totals");
-    expect(pills).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: CART }));
-
-    act(() => useAgentData.getState().release("c1"));
-    await settle();
-    expect(onlyTab()).toMatchObject({ ws: CART, ref: "c1" });
-    expect(screen.getByText("In main")).toBeInTheDocument();
-  });
-
-  it("returns to where it was, tab and all, when that worktree is removed", async () => {
-    hold({ session: moved, items: [said("i1", "In cart")] });
-    list();
-    act(() => workspace().selectWorkspace(CART));
-    await show();
-    await screen.findByText("In cart");
-    expect(onlyTab().ref).toBe("c1");
-
-    const back = chat({ status: "working", spawned: [], home: WT, seq: 9 });
-    hold({ session: back, items: [said("i1", "In cart")] });
-    emit("session", back);
-    act(() => workspace().syncDaemon([APP], null));
-    await waitFor(() => expect(workspace().workspaceId).toBe(WT));
-    await waitFor(() => expect(onlyTab().ref).toBe("c1"));
-    expect(await screen.findByText("In cart")).toBeInTheDocument();
-    expect(staying()).toEqual({});
+    expect(visible()).toHaveValue("and the totals");
+    expect(pills).toHaveBeenCalledWith(expect.objectContaining({ worktree: CART }));
   });
 
   describe("with the window's own sync, from the daemon's events alone", () => {
@@ -1895,7 +1915,7 @@ describe("an agent that moved into a worktree it made for itself", () => {
         return answer?.(path, options);
       });
       useShell.setState({ daemonStatus: "online" });
-      render(<Window />);
+      render(<StageWindow />);
       await waitFor(() => expect(calls("GET", "/api/agents/chats").length).toBeGreaterThan(0));
       await waitFor(() => expect(workspace().workspaces).toHaveLength(3));
       await settle();
@@ -1918,7 +1938,8 @@ describe("an agent that moved into a worktree it made for itself", () => {
       hold(inMain());
       await open();
       await screen.findByText("In main");
-      await user.type(box(), "and the totals");
+      const id = onlyTab().id;
+      await user.type(visible(), "and the totals");
 
       vi.useFakeTimers();
       try {
@@ -1936,26 +1957,35 @@ describe("an agent that moved into a worktree it made for itself", () => {
       await waitFor(() => expect(workspace().workspaceId).toBe(CART));
       await settle();
       expect(workspace().panes.flatMap((pane) => pane.tabs)).toHaveLength(1);
-      expect(onlyTab().ref).toBe("c1");
+      expect(onlyTab()).toMatchObject({ id, ref: "c1" });
       expect(screen.getByText("In main")).toBeInTheDocument();
-      expect(box()).toHaveValue("and the totals");
+      expect(visible()).toHaveValue("and the totals");
       expect(staying()).toEqual({});
+      // Main's stage no longer has a tab of it.
+      const main = workspace().parked[WT]?.panes.flatMap((pane) => pane.tabs) ?? [];
+      expect(main.some((tab) => tab.ref === "c1")).toBe(false);
     });
 
-    it("a chat behind another tab leaves the window alone and its old tab", async () => {
+    it("a chat behind another tab moves its tab and leaves the window alone", async () => {
       hold(inMain());
       await open();
       await screen.findByText("In main");
+      const id = onlyTab().id;
       act(() => workspace().openTab("term"));
 
       move();
       emit("worktree_spawned", spawnedBy("chat", "c1", "claude"), "agents");
-      await waitFor(() => expect(onlyTab().ref).toBeUndefined());
+      await waitFor(() => expect(cartTabs().map((tab) => tab.id)).toEqual([id]), {
+        timeout: 3000,
+      });
       expect(workspace().workspaceId).toBe(WT);
-      expect(screen.queryByText("In main")).toBeNull();
+      expect(workspace().panes.flatMap((pane) => pane.tabs.map((tab) => tab.kind))).toEqual([
+        "term",
+      ]);
+      expect(cartTabs()[0]?.ref).toBe("c1");
     });
 
-    it("a chat that only created the worktree stays, and so does the window", async () => {
+    it("a chat that only created the worktree stays, and so do its tab and the window", async () => {
       hold(inMain());
       await open();
       await screen.findByText("In main");
@@ -1970,6 +2000,7 @@ describe("an agent that moved into a worktree it made for itself", () => {
       await settle();
       expect(workspace().workspaceId).toBe(WT);
       expect(onlyTab().ref).toBe("c1");
+      expect(cartTabs().some((tab) => tab.ref === "c1")).toBe(false);
       expect(screen.getByText("In main")).toBeInTheDocument();
     });
 
@@ -1993,6 +2024,7 @@ describe("an agent that moved into a worktree it made for itself", () => {
       await open();
       expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
       await waitFor(() => expect(onlyTab().ref).toBe("s1"));
+      const id = onlyTab().id;
 
       vi.useFakeTimers();
       try {
@@ -2009,7 +2041,8 @@ describe("an agent that moved into a worktree it made for itself", () => {
       }
       await waitFor(() => expect(workspace().workspaceId).toBe(CART));
       await settle();
-      expect(onlyTab().ref).toBe("s1");
+      expect(onlyTab()).toMatchObject({ id, ref: "s1" });
+      expect(screen.getAllByTestId("terminal")).toHaveLength(1);
       expect(screen.getByTestId("terminal")).toHaveTextContent("t1");
       expect(workspace().workspaces.map((each) => [each.id, each.status])).toEqual([
         [WT, "idle"],
@@ -2045,11 +2078,12 @@ describe("an agent that moved into a worktree it made for itself", () => {
       act(() => useAgentData.getState().agentMoved("terminal", "s1", CART));
     };
 
-    it("keeps its terminal in the tab while the window follows it", async () => {
+    it("keeps its terminal in the tab that goes with it", async () => {
       signedIn();
-      await show();
+      await render$();
       expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
       expect(onlyTab().ref).toBe("s1");
+      const id = onlyTab().id;
 
       moveTerminal();
       await settle();
@@ -2060,49 +2094,24 @@ describe("an agent that moved into a worktree it made for itself", () => {
       follow("s1");
       await settle();
       expect(staying()).toEqual({});
-      expect(onlyTab().ref).toBe("s1");
+      expect(onlyTab()).toMatchObject({ id, ref: "s1" });
       expect(screen.getByTestId("terminal")).toHaveTextContent("t1");
 
       // Back in main it is not there: an empty chat.
       act(() => workspace().selectWorkspace(WT));
-      await waitFor(() => expect(onlyTab().ref).toBeUndefined());
-      expect(screen.queryByTestId("terminal")).toBeNull();
+      await settle();
+      expect(onlyTab().ref).toBeUndefined();
     });
 
     it("says so from the list too, when that is what comes first", async () => {
       signedIn();
-      await show();
+      await render$();
       expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
 
       daemon.sessions = [session(CART)];
       emit("moved", { id: "s1", provider: "codex", home: CART }, "agents");
       await waitFor(() => expect(staying()).toEqual({ s1: WT }));
       expect(onlyTab().ref).toBe("s1");
-      expect(screen.getByTestId("terminal")).toHaveTextContent("t1");
-
-      list();
-      act(() => useAgentData.getState().release("s1"));
-      await waitFor(() => expect(onlyTab().ref).toBeUndefined());
-      expect(screen.queryByTestId("terminal")).toBeNull();
-    });
-
-    it("takes a tab opened for the workspace it left along", async () => {
-      signedIn();
-      pinTo("s1");
-      await show();
-      expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
-      expect(onlyTab()).toMatchObject({ ws: WT, ref: "s1" });
-
-      moveTerminal();
-      list();
-      await settle();
-      expect(workspace().workspaceId).toBe(WT);
-      expect(onlyTab()).toMatchObject({ ws: CART, ref: "s1" });
-      expect(screen.getByTestId("terminal")).toHaveTextContent("t1");
-
-      act(() => useAgentData.getState().release("s1"));
-      await settle();
-      expect(onlyTab()).toMatchObject({ ws: CART, ref: "s1" });
       expect(screen.getByTestId("terminal")).toHaveTextContent("t1");
     });
   });
@@ -2478,11 +2487,16 @@ describe("the text bar and its queue", () => {
     expect(queued()).toEqual(["And the tests"]);
     expect(messages()).toHaveLength(0);
 
+    // Each workspace has its own stage, and so its own agent tab.
     const tab = onlyTab();
+    const parked = workspace().parked[WT2]?.panes[0];
+    const other = parked?.tabs[0];
     expect(Object.keys(useDrafts.getState().drafts).sort()).toEqual(
-      [draftKey(tab.id, WT), draftKey(tab.id, WT2)].sort(),
+      [draftKey(tab.id, WT), draftKey(other?.id ?? "", WT2)].sort(),
     );
     act(() => workspace().closeTab(workspace().panes[0]?.id ?? "", tab.id));
+    expect(Object.keys(useDrafts.getState().drafts)).toEqual([draftKey(other?.id ?? "", WT2)]);
+    act(() => workspace().closeTab(parked?.id ?? "", other?.id ?? ""));
     expect(useDrafts.getState().drafts).toEqual({});
     expect(localStorage.getItem("agents.drafts")).toBeNull();
   });

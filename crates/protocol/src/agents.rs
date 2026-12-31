@@ -4,6 +4,8 @@
 //! Nothing here ever carries a credential. Sign-in state is a three-way flag
 //! derived from the provider's own status command.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Whether the user is signed in to a provider, as far as its own CLI says.
@@ -235,8 +237,9 @@ pub enum ChatStatus {
     Idle,
     /// The agent is working on a turn.
     Working,
-    /// The agent is waiting for a person: at least one permission request is
-    /// unanswered (listed in [`ChatSession::pending`]).
+    /// The agent is waiting for a person: at least one permission request
+    /// (listed in [`ChatSession::pending`]) or question
+    /// ([`ChatSession::questions`]) is unanswered.
     Needs,
     /// The last turn finished and its answer is in the transcript.
     Done,
@@ -367,6 +370,11 @@ pub enum ChatItemBody {
         /// True when `diff` is not the whole change (see [`DiffHunk`]).
         #[serde(default, skip_serializing_if = "is_false")]
         diff_truncated: bool,
+        /// True for a command left running in the background: the agent got
+        /// its answer at once and went on, and the call stays `running`
+        /// until the command ends, which can be turns later.
+        #[serde(default, skip_serializing_if = "is_false")]
+        background: bool,
     },
     /// A sub-agent the agent started.
     Subagent {
@@ -379,6 +387,31 @@ pub enum ChatItemBody {
         #[serde(default)]
         prompt: Option<String>,
         status: ToolStatus,
+        /// True when it runs in the background: the agent goes on, and ends
+        /// its turn, without waiting for it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        background: bool,
+        /// What it is doing now, in the provider's words ("Running List
+        /// directory contents"). The latest only. At most 200 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
+        /// Tool calls it has made so far, tokens it has used and how long it
+        /// has run, as the provider counts them. Updated as it works; final
+        /// once it has ended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_uses: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        /// Its final report to the agent, once it is `done`. At most 20,000
+        /// characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        /// Id of the `subagent` item that started this one. Absent: the
+        /// agent itself did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
     },
     /// The agent asks to be allowed to do something. Answer with
     /// `POST /api/agents/chats/{id}/permissions/{request_id}` while `pending`.
@@ -409,6 +442,17 @@ pub enum ChatItemBody {
         error: Option<String>,
         /// How long the turn took, as the provider reports it.
         duration_ms: Option<u64>,
+        /// What this turn cost in US dollars, where the provider says or it
+        /// can be worked out. The session's `cost_usd` is the total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+        /// Tokens the agent wrote in this turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+        /// Steps the agent took in this turn, as the provider counts them:
+        /// roughly one per answer or round of tool calls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        num_turns: Option<u32>,
     },
     /// The agent's process failed (could not continue, or died).
     Error { message: String },
@@ -416,6 +460,121 @@ pub enum ChatItemBody {
     /// hook's message, a blocked prompt, a compacted conversation. Plain
     /// text, never the context a hook adds for the agent.
     Notice { text: String, level: NoticeLevel },
+    /// The agent asks the person to choose. Answer with
+    /// `POST /api/agents/chats/{id}/questions/{request_id}` while `pending`.
+    Question {
+        request_id: String,
+        /// One to a few questions, asked together and answered together.
+        questions: Vec<ChatQuestion>,
+        /// What was answered, by question text: the labels chosen, or the
+        /// person's own words. Empty until `answered`.
+        #[serde(default)]
+        answers: BTreeMap<String, Vec<String>>,
+        status: QuestionStatus,
+    },
+}
+
+/// One question of a [`ChatItemBody::Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatQuestion {
+    /// The question, in full. Also the key its answer is sent under.
+    pub question: String,
+    /// A word or two for a tab or a chip ("Colour"). Null when not given.
+    pub header: Option<String>,
+    /// The choices offered. A person may also answer in their own words.
+    pub options: Vec<QuestionOption>,
+    /// True when more than one option may be chosen.
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    /// What choosing it means. Null when not given.
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionStatus {
+    Pending,
+    Answered,
+    /// Nobody answered: it was dismissed, the turn was interrupted, or the
+    /// agent ended.
+    Cancelled,
+}
+
+/// An unanswered question, as listed in [`ChatSession::questions`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingQuestion {
+    pub request_id: String,
+    /// The `question` item of the transcript this is shown as.
+    pub item_id: String,
+    pub questions: Vec<ChatQuestion>,
+    pub at_ms: u64,
+}
+
+/// One answer in [`AnswerQuestion::answers`]: one label (or the person's own
+/// words), or several for a question that takes more than one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum QuestionAnswer {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// Body of `POST /api/agents/chats/{id}/questions/{request_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AnswerQuestion {
+    /// By question text: every question of the request needs one.
+    #[serde(default)]
+    pub answers: BTreeMap<String, QuestionAnswer>,
+    /// True to not answer: the agent is told the person dismissed the
+    /// question, and goes on without it. `answers` is then ignored.
+    #[serde(default)]
+    pub dismiss: bool,
+}
+
+/// What a chat's agent is doing right now, beyond "working". Comes and goes
+/// within a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatActivity {
+    pub kind: ActivityKind,
+    /// For `thinking`: about how many tokens of thought so far. Null until
+    /// the provider says, and for `compacting`.
+    pub tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    /// The agent is thinking before it answers or acts.
+    Thinking,
+    /// The conversation is being summarized to make room.
+    Compacting,
+}
+
+/// How full the agent's context window is, as the provider itself counts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    pub max_tokens: u64,
+    /// `used_tokens` of `max_tokens`, 0 to 100, as the provider rounds it.
+    pub percent: u32,
+}
+
+/// One of the account's usage limits, as the provider last reported it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateLimit {
+    /// The provider's name for the window, e.g. `five_hour`, `seven_day`.
+    pub window: String,
+    /// How much of it is used, 0 to 1. Null when not said.
+    pub utilization: Option<f64>,
+    /// When it starts over. Milliseconds since the Unix epoch.
+    pub resets_at_ms: Option<u64>,
+    /// The provider's word for where things stand, e.g. `allowed`,
+    /// `allowed_warning`, `rejected`.
+    pub status: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -499,6 +658,7 @@ pub enum NoticeLevel {
 }
 
 /// An unanswered permission request, as listed in [`ChatSession::pending`].
+/// A question to the person is not one: see [`ChatSession::questions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingPermission {
     pub request_id: String,
@@ -605,6 +765,30 @@ pub struct ChatSession {
     /// never said which conversation it was in, or it refused to resume).
     #[serde(default)]
     pub resumable: bool,
+    /// Questions the agent asked the person that are not answered yet,
+    /// oldest first. Like `pending`, one makes the status `needs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<PendingQuestion>,
+    /// What the agent is doing right now, when the provider says more than
+    /// "working": thinking, or compacting the conversation. Absent
+    /// otherwise, and always when no turn is running. Changes of the token
+    /// count alone are published about once a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ChatActivity>,
+    /// How full the context window is, as of the end of the last turn.
+    /// Absent until a turn has ended, or if the provider does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+    /// The account's usage limits as the provider last reported them, one
+    /// entry a window. Empty until it has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<RateLimit>,
+    /// The mode the agent says it is in, in the provider's own word, when
+    /// it is one this app does not offer (`bypassPermissions`). `mode` then
+    /// still holds the last mode the app knows, which is no longer true:
+    /// show this instead. Absent while the agent is in a mode the app knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_mode: Option<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
@@ -798,6 +982,11 @@ mod tests {
         assert!(chat.spawned.is_empty());
         assert_eq!(chat.requested_model, None);
         assert_eq!((chat.home.as_str(), chat.awaiting_worktree), ("", false));
+        assert!(chat.questions.is_empty() && chat.limits.is_empty());
+        assert_eq!(
+            (chat.activity, chat.context, chat.other_mode),
+            (None, None, None)
+        );
     }
 
     #[test]
@@ -942,6 +1131,7 @@ mod tests {
                 output: None,
                 diff: None,
                 diff_truncated: false,
+                background: false,
             },
         };
         let json = serde_json::json!({
@@ -1047,6 +1237,7 @@ mod tests {
                 output: Some("it broke".into()),
                 diff: Some(vec![hunk.clone()]),
                 diff_truncated: true,
+                background: false,
             },
         };
         let json = serde_json::to_value(&tool).unwrap();
@@ -1146,5 +1337,142 @@ mod tests {
         )
         .unwrap();
         assert!(!provider.chat);
+    }
+
+    #[test]
+    fn questions_activity_and_usage_travel_in_the_documented_shape() {
+        let question = ChatItem {
+            id: "i4".into(),
+            at_ms: 9,
+            body: ChatItemBody::Question {
+                request_id: "r1".into(),
+                questions: vec![ChatQuestion {
+                    question: "Which colour?".into(),
+                    header: Some("Colour".into()),
+                    options: vec![QuestionOption {
+                        label: "red".into(),
+                        description: None,
+                    }],
+                    multi_select: false,
+                }],
+                answers: [("Which colour?".to_string(), vec!["red".to_string()])].into(),
+                status: QuestionStatus::Answered,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&question).unwrap(),
+            serde_json::json!({ "id": "i4", "at_ms": 9, "type": "question", "request_id": "r1",
+                "questions": [{ "question": "Which colour?", "header": "Colour",
+                    "options": [{ "label": "red", "description": null }],
+                    "multi_select": false }],
+                "answers": { "Which colour?": ["red"] }, "status": "answered" })
+        );
+        for (status, word) in [
+            (QuestionStatus::Pending, "pending"),
+            (QuestionStatus::Cancelled, "cancelled"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                serde_json::json!(word)
+            );
+        }
+
+        // An answer is one label or several; dismissing needs no answers.
+        let answer: AnswerQuestion = serde_json::from_value(
+            serde_json::json!({ "answers": { "Which colour?": "red", "Which toppings?": ["ham", "cheese"] } }),
+        )
+        .unwrap();
+        assert_eq!(
+            answer.answers["Which colour?"],
+            QuestionAnswer::One("red".into())
+        );
+        assert_eq!(
+            answer.answers["Which toppings?"],
+            QuestionAnswer::Many(vec!["ham".into(), "cheese".into()])
+        );
+        assert!(!answer.dismiss);
+        let dismiss: AnswerQuestion =
+            serde_json::from_value(serde_json::json!({ "dismiss": true })).unwrap();
+        assert!(dismiss.dismiss && dismiss.answers.is_empty());
+
+        assert_eq!(
+            serde_json::to_value(ChatActivity {
+                kind: ActivityKind::Thinking,
+                tokens: Some(269),
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "thinking", "tokens": 269 })
+        );
+        assert_eq!(
+            serde_json::to_value(ChatActivity {
+                kind: ActivityKind::Compacting,
+                tokens: None,
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "compacting", "tokens": null })
+        );
+        assert_eq!(
+            serde_json::to_value(RateLimit {
+                window: "seven_day".into(),
+                utilization: Some(0.39),
+                resets_at_ms: Some(1_798_740_000_000),
+                status: "allowed".into(),
+            })
+            .unwrap(),
+            serde_json::json!({ "window": "seven_day", "utilization": 0.39,
+                    "resets_at_ms": 1_798_740_000_000u64, "status": "allowed" })
+        );
+    }
+
+    #[test]
+    fn items_and_sessions_saved_before_these_fields_still_load() {
+        let subagent: ChatItem =
+            serde_json::from_value(serde_json::json!({ "id": "i2", "at_ms": 1,
+            "type": "subagent", "name": "Explore", "description": null, "status": "done" }))
+            .unwrap();
+        assert_eq!(
+            subagent.body,
+            ChatItemBody::Subagent {
+                name: "Explore".into(),
+                description: None,
+                prompt: None,
+                status: ToolStatus::Done,
+                background: false,
+                activity: None,
+                tool_uses: None,
+                tokens: None,
+                duration_ms: None,
+                result: None,
+                subagent: None,
+            }
+        );
+        // And what is not there is not written: an older client sees what
+        // it always saw.
+        assert_eq!(
+            serde_json::to_value(&subagent).unwrap(),
+            serde_json::json!({ "id": "i2", "at_ms": 1, "type": "subagent", "name": "Explore",
+                    "description": null, "prompt": null, "status": "done" })
+        );
+        let result: ChatItem = serde_json::from_value(serde_json::json!({ "id": "i3", "at_ms": 1,
+            "type": "result", "ok": true, "interrupted": false, "error": null,
+            "duration_ms": 12 }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({ "id": "i3", "at_ms": 1, "type": "result", "ok": true,
+                    "interrupted": false, "error": null, "duration_ms": 12 })
+        );
+        let tool: ChatItem = serde_json::from_value(serde_json::json!({ "id": "i4", "at_ms": 1,
+            "type": "tool", "tool": "Bash", "kind": "command", "target": "ls",
+            "status": "done", "added": null, "removed": null, "description": null,
+            "subagent": null }))
+        .unwrap();
+        assert!(matches!(
+            tool.body,
+            ChatItemBody::Tool {
+                background: false,
+                ..
+            }
+        ));
     }
 }

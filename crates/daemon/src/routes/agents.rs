@@ -11,9 +11,9 @@ use axum::{
     Json, Router,
 };
 use workspace_protocol::agents::{
-    AdoptWorktree, AnswerPermission, ChatCommand, ChatCommandsQuery, ChatItem, ChatSession,
-    ChatTranscript, LoginStarted, Provider, ProviderModels, RenameChat, SendChatMessage, Session,
-    SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
+    AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCommand, ChatCommandsQuery, ChatItem,
+    ChatSession, ChatTranscript, LoginStarted, Provider, ProviderModels, RenameChat,
+    SendChatMessage, Session, SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -41,6 +41,7 @@ pub fn router() -> Router<AppState> {
             "/chats/{id}/permissions/{request_id}",
             post(answer_permission),
         )
+        .route("/chats/{id}/questions/{request_id}", post(answer_question))
 }
 
 /// A JSON body, with a malformed one answered in the usual error shape.
@@ -205,5 +206,17 @@ async fn answer_permission(
     body: Result<Json<AnswerPermission>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     core.agents.chat.answer(&id, &request_id, json(body)?)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Answers, or dismisses, a question the agent asked the person.
+async fn answer_question(
+    State(core): State<AppState>,
+    Path((id, request_id)): Path<(String, String)>,
+    body: Result<Json<AnswerQuestion>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    core.agents
+        .chat
+        .answer_question(&id, &request_id, json(body)?)?;
     Ok(StatusCode::NO_CONTENT)
 }

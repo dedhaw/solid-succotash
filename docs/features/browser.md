@@ -23,12 +23,20 @@ There is no daemon or core part. The feature is UI
 
 A browser tab is a pane tab of kind `browser` in the workspace store
 (docs/ui-shell.md). The view keeps three of the tab's fields in step with its
-page (`updateTab`): `ref` is the page's address, `title` its host
-(`localhost:3000`) and `sub` its document title. So:
+page (`updateTab`): `ref` is the page's address, `title` its document title
+and `sub` its host (`localhost:3000`); until the page has said its title the
+host is the `title` and there is no `sub`. So:
 
-- the saved layout brings every browser tab back on its page;
-- the tab strip and the sidebar's Browsers list name the tab after the host
-  ("New tab" while empty), and the sidebar shows the document title beside it;
+- the saved layout brings every browser tab back on its page, under the
+  title it last had (a tab saved when the host led, `title` host and `sub`
+  title, is read the new way round);
+- the tab strip and the sidebar's Browsers list name the tab after the page
+  ("New tab" while empty), and the sidebar shows the host beside it; a name
+  the user typed (`tab.name`) wins in both;
+- a tab belongs to its workspace's stage: while another workspace is selected
+  its view stays mounted with `visible` false, so the native webview is
+  hidden and the page stays loaded. A page that closes itself then still
+  closes its tab;
 - a `ref` that is not a full http(s) URL the browser may load (see Addresses)
   is treated as no page (`browserTabUrl(tab)` in `pages.ts`).
 
@@ -73,10 +81,20 @@ The pop-out window has the last four only (no tabs there).
 | `http://…`, `https://…` | as typed |
 
 Refused, with a plain message: any other scheme (`file:`, `javascript:`,
-`data:`, `tauri:`, `about:`, `blob:`, `ws:` …), text with spaces, addresses
+`data:`, `tauri:`, `about:`, `blob:`, `ws:` …), text with spaces (from
+anywhere but the address row, which searches for it), addresses
 with a user name or password, and the app's own origin (`tauri.localhost`,
 `ipc.localhost`, `asset.localhost`, and in a dev build the dev server
-`localhost:1420` under any loopback name). There is no search fallback.
+`localhost:1420` under any loopback name).
+
+**Search.** What is typed in the address row and is not an address is searched
+for on Google (`https://www.google.com/search?q=…`): text with spaces in it,
+or one word that names no page (`cats`, `c++`). One word is an address when
+it has a scheme, a dot, a port or a slash, or is `localhost`, so `my-mac/`
+and `my-mac:8080` still open that machine. Only the address row searches
+(`resolveTyped` in `url.ts`); `workspace:open-url` and saved tabs take
+addresses only, and the search page's address goes through the same checks as
+any other. To change the search engine, change `searchUrl`.
 
 The rules live in `normalize_url` (Rust, authoritative in the app) and
 `normalizeUrl` in `url.ts` (instant feedback, and the only check in the iframe
@@ -112,6 +130,14 @@ floats above it, a plain rectangle. So each view (`BrowserView.tsx`):
 - keeps its frame clear of the account pill while the sidebar is closed (the
   pill floats over the stage's bottom-left corner, and the webview would
   cover it), and has square corners.
+
+Pages follow the app's dark or light mode, because both follow the system's:
+a page's `prefers-color-scheme` is the window's. On macOS the webviews also
+say they are this Mac's Safari (`user_agent` in `browser.rs`). WKWebView
+leaves the `Version/… Safari/…` end off, and Google answers that with an old
+page that is always light; with it, a search is dark when the app is. The
+very first Google page in a new profile can still be light: Google learns the
+scheme from the page and remembers it in a cookie.
 
 **Anywhere else** (`make dev-web`, mobile, or if the native side answers "not
 available on this platform") the page is an

@@ -939,6 +939,84 @@
   margin-left: 30px;
 }
 
+/* A change to a file as unified-diff lines (Diff.tsx). A long line scrolls
+   sideways, a long diff scrolls in its box. */
+.ag-diff {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--text-soft);
+  font: 12px / 1.5 var(--font-mono);
+}
+
+.ag-diff-path {
+  padding: 5px 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-diff-scroll {
+  max-height: 320px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* As wide as its longest line, so a line's colour reaches the end of it. */
+.ag-diff-lines {
+  width: max-content;
+  min-width: 100%;
+  padding: 6px 0;
+}
+
+.ag-diff-hunk + .ag-diff-hunk {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.ag-diff-at {
+  padding: 0 12px;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.ag-diff-line {
+  min-height: 1.5em;
+  padding: 0 12px 0 0;
+  white-space: pre;
+}
+
+.ag-diff-sign {
+  display: inline-block;
+  width: 24px;
+  text-align: center;
+  opacity: 0.7;
+  user-select: none;
+}
+
+.ag-diff-add {
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+  color: var(--ok);
+}
+
+.ag-diff-del {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+  color: var(--danger);
+}
+
+.ag-diff-more {
+  padding: 4px 12px 6px;
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
 .ag-result[data-state="done"] .ag-dot {
   background: var(--dim);
 }

@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvTray } from "../../app/shell/EnvTray";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
@@ -368,10 +368,13 @@ describe("Changes", () => {
     // Another workspace has a review of its own.
     act(() => useWorkspace.getState().selectWorkspace("/code/app-feature"));
     await userEvent.click(await changes.findByRole("button", { name: "Review changes" }));
-    expect(reviews().map(({ tab }) => tab.ref)).toEqual([
-      "review:/code/app",
-      "review:/code/app-feature",
-    ]);
+    // In its own stage; the first workspace's review waits in its.
+    expect(reviews().map(({ tab }) => tab.ref)).toEqual(["review:/code/app-feature"]);
+    expect(
+      everyTab(useWorkspace.getState())
+        .filter((tab) => tab.kind === "editor")
+        .map((tab) => tab.ref),
+    ).toEqual(["review:/code/app-feature", "review:/code/app"]);
   });
 
   it("asks again when an agent's turn ends, and lets a row that is gone fold away", async () => {
@@ -434,9 +437,20 @@ describe("Agents", () => {
         worktree: "/code/app",
         terminal_id: "t1",
         title: "",
+        status: "running",
+        exit_code: null,
+        started_at_ms: 1,
+      },
+      {
+        // Ended, and no tab shows it: history, not listed.
+        id: "s0",
+        provider: "gemini",
+        worktree: "/code/app",
+        terminal_id: "t0",
+        title: "",
         status: "finished",
         exit_code: 0,
-        started_at_ms: 1,
+        started_at_ms: 0,
       },
     ];
     render(<EnvTray shown />);
@@ -449,9 +463,10 @@ describe("Agents", () => {
       "working",
     );
     // The terminal agent is a plain row; the other workspace's chat is not here.
-    expect(agents.getByRole("button", { name: "codex, done" })).toBeInTheDocument();
+    expect(agents.getByRole("button", { name: "codex, working" })).toBeInTheDocument();
+    expect(agents.queryByRole("button", { name: /gemini/ })).toBeNull();
     expect(agents.getAllByRole("button", { name: /Claude Code/ })).toHaveLength(2);
-    expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
+    expect(tray().getByRole("tab", { name: "Agents2" })).toBeInTheDocument();
 
     // A sub-agent is a button: it shows the sub-agent in the agent's tab.
     await userEvent.click(subs.getByRole("button", { name: "test-runner, working" }));
@@ -619,6 +634,35 @@ describe("helpers", () => {
       ["term:s1", "codex", "working"],
     ]);
     expect(busyCount(rows)).toBe(2);
+  });
+
+  it("lists only the agents of now: an ended one only while a tab shows it", () => {
+    const state = {
+      chats: [
+        chat({ id: "live", status: "idle" }),
+        chat({ id: "old", status: "done", running: false }),
+        chat({ id: "shown", status: "failed", running: false }),
+      ],
+      sessions: [
+        {
+          id: "s-old",
+          provider: "codex",
+          worktree: "/code/app",
+          terminal_id: "t",
+          title: "",
+          status: "finished" as const,
+          exit_code: 0,
+          started_at_ms: 1,
+        },
+      ],
+      providers: {},
+    };
+    const keys = (open?: Set<string>) =>
+      agentRows(state, { path: "/code/app" }, open)
+        .map((row) => row.key)
+        .sort();
+    expect(keys()).toEqual(["chat:live"]);
+    expect(keys(new Set(["shown", "s-old"]))).toEqual(["chat:live", "chat:shown", "term:s-old"]);
   });
 
   it("names a chat by its title, and lists the chat started last first", () => {

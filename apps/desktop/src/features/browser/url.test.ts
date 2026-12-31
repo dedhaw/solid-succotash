@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { isAppOrigin, normalizeUrl, shortLabel, storedUrl, urlParts } from "./url";
+import {
+  isAppOrigin,
+  isSearch,
+  normalizeUrl,
+  resolveTyped,
+  searchUrl,
+  shortLabel,
+  storedUrl,
+  urlParts,
+} from "./url";
 
 const APP = "http://localhost:1420/";
 
@@ -124,5 +133,48 @@ describe("storedUrl", () => {
     expect(storedUrl("localhost:3000", APP)).toBe("");
     expect(storedUrl("javascript:alert(1)", APP)).toBe("");
     expect(storedUrl("http://tauri.localhost/", APP)).toBe("");
+  });
+});
+
+describe("searching from the address row", () => {
+  function typed(input: string): string {
+    const result = resolveTyped(input, APP);
+    if (!result.ok) throw new Error(`${input}: ${result.error}`);
+    return result.url;
+  }
+
+  it("searches Google for text that is not an address", () => {
+    expect(typed("how do I centre a div")).toBe(
+      "https://www.google.com/search?q=how%20do%20I%20centre%20a%20div",
+    );
+    expect(typed("  cats ")).toBe("https://www.google.com/search?q=cats");
+    expect(typed("c++")).toBe("https://www.google.com/search?q=c%2B%2B");
+    expect(typed("what?")).toBe("https://www.google.com/search?q=what%3F");
+    expect(typed("site:example.com tauri & wry")).toBe(
+      "https://www.google.com/search?q=site%3Aexample.com%20tauri%20%26%20wry",
+    );
+    expect(searchUrl("a=b#c")).toBe("https://www.google.com/search?q=a%3Db%23c");
+  });
+
+  it("still opens addresses as addresses", () => {
+    expect(typed("localhost")).toBe("http://localhost/");
+    expect(typed("localhost:3000")).toBe("http://localhost:3000/");
+    expect(typed("my-mac:8080")).toBe("http://my-mac:8080/");
+    expect(typed("my-mac/")).toBe("http://my-mac/");
+    expect(typed("[::1]")).toBe("http://[::1]/");
+    expect(typed("example.com")).toBe("https://example.com/");
+    expect(typed("docs.rs/tauri?x=1")).toBe("https://docs.rs/tauri?x=1");
+    expect(typed("https://example.com/a")).toBe("https://example.com/a");
+    for (const input of ["", "   ", "javascript:alert(1)", "file:///etc/passwd", "http://"]) {
+      expect(isSearch(input), input).toBe(false);
+      expect(resolveTyped(input, APP).ok, input).toBe(false);
+    }
+  });
+
+  it("refuses a search too long to be an address", () => {
+    expect(resolveTyped(`a ${"b".repeat(9000)}`, APP)).toEqual({
+      ok: false,
+      error: "That address is too long.",
+    });
   });
 });

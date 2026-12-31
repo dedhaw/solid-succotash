@@ -5,6 +5,7 @@ import { useShell } from "../store";
 import { focusedTab, type Tab } from "../workspace/model";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
 import { ShellCommands } from "./commands";
+import { stopRename, useRenaming } from "./rename";
 
 const workspace = () => useWorkspace.getState();
 const command = (id: string) => listCommands().find((candidate) => candidate.id === id);
@@ -236,6 +237,28 @@ describe("tabs", () => {
     expect(command("shell.closeOtherTabs")).toBeUndefined();
     expect(command("shell.closeAllTabs")).toBeUndefined();
     expect(await press({ ...TAB, ctrl: true })).toBe(false);
+  });
+
+  it("renames the tab in front: in the strip, or in the sidebar when the pane is alone", async () => {
+    render(<Window />);
+    await show(AGENT, TERM);
+    await command("shell.renameTab")?.run();
+    expect(useRenaming.getState()).toMatchObject({ tabId: "t1", place: "strip" });
+    stopRename();
+
+    workspace().setSidebarOpen(false);
+    await show(TERM);
+    await command("shell.renameTab")?.run();
+    expect(useRenaming.getState()).toMatchObject({ tabId: "t1", place: "sidebar" });
+    expect(workspace().sidebarOpen).toBe(true);
+    stopRename();
+
+    // A typed name can be taken back.
+    expect(command("shell.resetTabName")).toBeUndefined();
+    workspace().renameTab("t1", "mine");
+    await settle();
+    await command("shell.resetTabName")?.run();
+    expect(front()?.name).toBeUndefined();
   });
 
   it("closes the other tabs, or all of them, from the palette only", async () => {

@@ -7,7 +7,7 @@
 import { ChevronDown } from "lucide-react";
 import { SparkIcon } from "../../app/icons/ws";
 import { findTab } from "../../app/workspace/model";
-import { tabWorkspace, useWorkspace } from "../../app/workspace/store";
+import { tabHome, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
 import { AgentView } from "./AgentView";
 import { harnessFor, providerName, useAgentData } from "./agentData";
@@ -41,7 +41,10 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   const elsewhere = useWorkspace((state) => {
     if (!tab.ws) return undefined;
     const own = tabWorkspace(state, tab);
-    return own && own.id !== state.workspaceId ? own.branch : undefined;
+    // Measured against the workspace whose stage the tab is in: the selected
+    // one for a tab on screen.
+    const home = tabHome(state, tab.id) ?? state.workspaceId;
+    return own && own.id !== home ? own.branch : undefined;
   });
   const providers = useAgentData((state) => state.providers);
   const models = useAgentData((state) => state.models);
@@ -60,16 +63,18 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
           : "idle";
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);
+  const shown = tab.name ?? name;
   return (
     <>
       <span className="st-tab-icon">
         <span className="st-dot" data-status={status} />
       </span>
-      <span className="st-tab-title" title={title ? `${name}: ${title}` : undefined}>
-        {name}
+      {/* A name the user typed wins over the harness's. */}
+      <span className="st-tab-title" title={title ? `${shown}: ${title}` : undefined}>
+        {shown}
       </span>
       {title ? (
-        <span className="ag-tab-chat" title={`${name}: ${title}`}>
+        <span className="ag-tab-chat" title={`${shown}: ${title}`}>
           {title}
         </span>
       ) : null}

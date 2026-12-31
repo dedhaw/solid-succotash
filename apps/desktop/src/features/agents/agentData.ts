@@ -6,7 +6,7 @@
  */
 import { useEffect } from "react";
 import { create } from "zustand";
-import { type AgentPlace, homeOf, samePath, useWorkspace } from "../../app/workspace/store";
+import { type AgentPlace, homeOf, samePath } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { fetchModels, fetchProviders, fetchSessions } from "./api";
@@ -70,8 +70,8 @@ interface AgentData {
   /**
    * Agents whose home just became another worktree, and the worktree they
    * left, by agent id. The tab that shows one keeps showing it there
-   * (`staysIn`) until the window has followed it or decided not to: at most
-   * `STAY_MS`, and never past a change of the selected workspace.
+   * (`staysIn`) until its tabs have moved to the new workspace's stage, or
+   * the window decided they do not (`release`): at most `STAY_MS`.
    */
   staying: Record<string, string>;
 
@@ -118,7 +118,7 @@ function withNoted(chats: ChatSession[]): ChatSession[] {
 let sessionsAsked = 0;
 
 /** How long an agent that moved stays on show where it was, if nobody says sooner. */
-export const STAY_MS = 4000;
+export const STAY_MS = 6000;
 
 /** Where each agent was last known to belong, by agent id. */
 const homes = new Map<string, string>();
@@ -365,15 +365,6 @@ export const useAgentData = create<AgentData>((set, get) => ({
     if (get().menu !== null) set({ menu: null });
   },
 }));
-
-// The selected workspace changed: the window has followed the agent, or the
-// person went elsewhere. Either way nothing is held back any longer.
-useWorkspace.subscribe((state, previous) => {
-  if (state.workspaceId === previous.workspaceId) return;
-  for (const id of Object.keys(useAgentData.getState().staying)) {
-    useAgentData.getState().release(id);
-  }
-});
 
 /** For tests. */
 export function resetAgentData(): void {

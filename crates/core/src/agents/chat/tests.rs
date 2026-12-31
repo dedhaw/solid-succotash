@@ -1,14 +1,16 @@
 //! The chat service against `testing::ScriptedClaude`: a shell script that
 //! prints what Claude Code prints. No real CLI, no network, no sign-in.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::broadcast::Receiver;
 use workspace_protocol::agents::{
-    AnswerPermission, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatSession,
-    ChatStatus, ChatTranscript, DiffHunk, NoticeLevel, PermissionDecision, PermissionStatus,
-    PermissionSuggestion, StartChat, ToolKind, ToolStatus,
+    ActivityKind, AnswerPermission, AnswerQuestion, ChatActivity, ChatDeltaEvent, ChatItem,
+    ChatItemBody, ChatItemEvent, ChatMode, ChatSession, ChatStatus, ChatTranscript, ContextUsage,
+    DiffHunk, NoticeLevel, PermissionDecision, PermissionStatus, PermissionSuggestion,
+    QuestionAnswer, QuestionStatus, RateLimit, StartChat, ToolKind, ToolStatus,
 };
 use workspace_protocol::Event;
 
@@ -217,7 +219,10 @@ async fn a_turn_streams_into_the_transcript_and_ends_done() {
                 ok: true,
                 interrupted: false,
                 error: None,
-                duration_ms: Some(12)
+                duration_ms: Some(12),
+                cost_usd: None,
+                num_turns: None,
+                output_tokens: None,
             },
         ]
     );
@@ -331,6 +336,7 @@ async fn tool_rows_carry_a_kind_a_relative_path_and_line_counts() {
                 output: None,
                 diff: None,
                 diff_truncated: false,
+                background: false,
             },
             &ChatItemBody::Tool {
                 tool: "Edit".into(),
@@ -354,6 +360,7 @@ async fn tool_rows_carry_a_kind_a_relative_path_and_line_counts() {
                     ],
                 }]),
                 diff_truncated: false,
+                background: false,
             },
         ]
     );
@@ -501,6 +508,7 @@ fn old_items_lose_their_detail_when_a_chat_holds_too_much() {
                 lines: vec!["+12345678".into()],
             }]),
             diff_truncated: true,
+            background: false,
         },
     };
     let said = ChatItem {
@@ -705,7 +713,10 @@ async fn interrupting_a_working_agent_ends_the_turn_and_keeps_the_session() {
                 ok: false,
                 interrupted: true,
                 error: None,
-                duration_ms: Some(7)
+                duration_ms: Some(7),
+                cost_usd: None,
+                num_turns: None,
+                output_tokens: None,
             },
         ]
     );
@@ -743,6 +754,7 @@ async fn a_crash_mid_stream_fails_the_session_and_closes_what_was_open() {
                 output: None,
                 diff: None,
                 diff_truncated: false,
+                background: false,
             },
         ]
     );
@@ -777,6 +789,13 @@ async fn malformed_lines_are_skipped_and_the_turn_goes_on() {
             &ChatItemBody::User {
                 text: "garbage in".into()
             },
+            // Among the garbage is a request the app does not know.
+            &ChatItemBody::Notice {
+                text: "The agent asked the app for something it cannot do here \
+                       (`something_new`). The request was refused."
+                    .into(),
+                level: NoticeLevel::Warning,
+            },
             &ChatItemBody::Assistant {
                 text: "Still here".into(),
                 streaming: false,
@@ -786,7 +805,10 @@ async fn malformed_lines_are_skipped_and_the_turn_goes_on() {
                 ok: true,
                 interrupted: false,
                 error: None,
-                duration_ms: Some(12)
+                duration_ms: Some(12),
+                cost_usd: None,
+                num_turns: None,
+                output_tokens: None,
             },
         ]
     );
@@ -817,6 +839,14 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
             description: Some("List the files".into()),
             prompt: Some("List what is here".into()),
             status: ToolStatus::Done,
+            background: false,
+            activity: None,
+            tool_uses: None,
+            tokens: None,
+            duration_ms: None,
+            // Its report to the agent.
+            result: Some("a.txt".into()),
+            subagent: None,
         }
     );
     // What it said is kept with it, and is no part of the agent's own words.
@@ -838,6 +868,7 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
         output: Some("a.txt".into()),
         diff: None,
         diff_truncated: false,
+        background: false,
     }));
 }
 
@@ -853,6 +884,9 @@ async fn a_failed_turn_reports_why_and_leaves_the_agent_running() {
             interrupted: false,
             error: Some("Not signed in. Run the sign-in first.".into()),
             duration_ms: Some(3),
+            cost_usd: None,
+            num_turns: None,
+            output_tokens: None,
         })
     );
     assert!(transcript.session.running);
@@ -1430,6 +1464,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 output: None,
                 diff: None,
                 diff_truncated: false,
+                background: false,
             },
             &ChatItemBody::Permission {
                 request_id: "req-1".into(),
@@ -1456,7 +1491,10 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 ok: false,
                 interrupted: true,
                 error: None,
-                duration_ms: None
+                duration_ms: None,
+                cost_usd: None,
+                num_turns: None,
+                output_tokens: None,
             },
             &ChatItemBody::User {
                 text: CONTINUE_MESSAGE.into()
@@ -1470,7 +1508,10 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 ok: true,
                 interrupted: false,
                 error: None,
-                duration_ms: Some(12)
+                duration_ms: Some(12),
+                cost_usd: None,
+                num_turns: None,
+                output_tokens: None,
             },
         ]
     );
@@ -2677,7 +2718,10 @@ async fn a_turn_the_agent_started_by_itself_can_be_interrupted() {
             ok: false,
             interrupted: true,
             error: None,
-            duration_ms: Some(7)
+            duration_ms: Some(7),
+            cost_usd: None,
+            num_turns: None,
+            output_tokens: None,
         })
     );
     assert!(transcript.session.running);
@@ -3478,4 +3522,548 @@ async fn a_chat_saved_before_there_were_homes_is_at_home_where_it_started() {
     assert_eq!(session.worktree, h.worktree());
     assert_eq!(session.home, h.worktree());
     assert!(!session.awaiting_worktree);
+}
+
+/// The one question item of a transcript.
+fn question(transcript: &ChatTranscript) -> (&BTreeMap<String, Vec<String>>, QuestionStatus) {
+    transcript
+        .items
+        .iter()
+        .find_map(|item| match &item.body {
+            ChatItemBody::Question {
+                answers, status, ..
+            } => Some((answers, *status)),
+            _ => None,
+        })
+        .expect("a question")
+}
+
+fn answers(colour: &[&str], toppings: &[&str]) -> AnswerQuestion {
+    let given = |labels: &[&str]| match labels {
+        [one] => QuestionAnswer::One(one.to_string()),
+        many => QuestionAnswer::Many(many.iter().map(|label| label.to_string()).collect()),
+    };
+    let mut answers = BTreeMap::new();
+    if !colour.is_empty() {
+        answers.insert("Which colour?".to_string(), given(colour));
+    }
+    if !toppings.is_empty() {
+        answers.insert("Which toppings?".to_string(), given(toppings));
+    }
+    AnswerQuestion {
+        answers,
+        dismiss: false,
+    }
+}
+
+#[tokio::test]
+async fn a_question_of_the_agent_waits_for_the_person_and_takes_their_choice() {
+    let mut h = Harness::new();
+    let session = h.start(Some("choose please")).await;
+    let waiting = h.until_status(&session.id, ChatStatus::Needs).await;
+
+    // It needs a person, and it is no permission request.
+    assert!(waiting.session.pending.is_empty());
+    let [asked] = waiting.session.questions.as_slice() else {
+        panic!("expected one question: {:?}", waiting.session.questions);
+    };
+    assert_eq!(asked.request_id, "ask-1");
+    let [colour, toppings] = asked.questions.as_slice() else {
+        panic!("expected two questions: {:?}", asked.questions);
+    };
+    assert_eq!(colour.question, "Which colour?");
+    assert_eq!(colour.header.as_deref(), Some("Colour"));
+    assert!(!colour.multi_select);
+    assert_eq!(colour.options[1].label, "blue");
+    assert_eq!(
+        colour.options[1].description.as_deref(),
+        Some("Like the sea")
+    );
+    assert!(toppings.multi_select);
+    assert_eq!(toppings.options.len(), 3);
+    assert_eq!(toppings.options[2].description, None);
+    let item = waiting
+        .items
+        .iter()
+        .find(|item| item.id == asked.item_id)
+        .unwrap();
+    assert_eq!(
+        item.body,
+        ChatItemBody::Question {
+            request_id: "ask-1".into(),
+            questions: asked.questions.clone(),
+            answers: BTreeMap::new(),
+            status: QuestionStatus::Pending,
+        }
+    );
+    assert!(h.drain().iter().any(|event| event.kind == "session"
+        && event.payload["status"] == "needs"
+        && event.payload["questions"][0]["request_id"] == "ask-1"
+        && event.payload["pending"] == serde_json::json!([])));
+
+    // An answer that does not fit is said so, and the question waits on.
+    for bad in [
+        answers(&["blue"], &[]),
+        answers(&["red", "blue"], &["ham"]),
+        answers(&["  "], &["ham"]),
+        AnswerQuestion {
+            answers: [("Which size?".to_string(), QuestionAnswer::One("big".into()))].into(),
+            dismiss: false,
+        },
+    ] {
+        let refused = h.agents.chat.answer_question(&session.id, "ask-1", bad);
+        assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    }
+    let unknown = h
+        .agents
+        .chat
+        .answer_question(&session.id, "ask-9", answers(&["blue"], &["ham"]));
+    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+    // Nor is it a permission request.
+    let not_that = h.agents.chat.answer(&session.id, "ask-1", allow());
+    assert!(matches!(not_that, Err(Error::NotFound(_))), "{not_that:?}");
+    let still = h.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(still.session.status, ChatStatus::Needs);
+
+    // The fake checks the answer's shape: one label as a string, several
+    // as a list, each by the question's text.
+    h.agents
+        .chat
+        .answer_question(&session.id, "ask-1", answers(&["blue"], &["ham", "cheese"]))
+        .unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Blue with ham and cheese"]);
+    assert!(transcript.session.questions.is_empty());
+    let (given, status) = question(&transcript);
+    assert_eq!(status, QuestionStatus::Answered);
+    assert_eq!(given["Which colour?"], vec!["blue"]);
+    assert_eq!(given["Which toppings?"], vec!["ham", "cheese"]);
+    // Answered once.
+    let again = h
+        .agents
+        .chat
+        .answer_question(&session.id, "ask-1", answers(&["red"], &["ham"]));
+    assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
+}
+
+#[tokio::test]
+async fn a_question_can_be_answered_in_the_persons_own_words() {
+    let h = Harness::new();
+    let session = h.start(Some("choose please")).await;
+    h.until_status(&session.id, ChatStatus::Needs).await;
+    h.agents
+        .chat
+        .answer_question(
+            &session.id,
+            "ask-1",
+            answers(&["  teal, please "], &["olives"]),
+        )
+        .unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Teal with olives"]);
+    let (given, _) = question(&transcript);
+    assert_eq!(given["Which colour?"], vec!["teal, please"]);
+}
+
+#[tokio::test]
+async fn a_dismissed_question_lets_the_agent_go_on_without_an_answer() {
+    let h = Harness::new();
+    let session = h.start(Some("choose please")).await;
+    h.until_status(&session.id, ChatStatus::Needs).await;
+    h.agents
+        .chat
+        .answer_question(
+            &session.id,
+            "ask-1",
+            AnswerQuestion {
+                answers: BTreeMap::new(),
+                dismiss: true,
+            },
+        )
+        .unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["No answer then"]);
+    let (given, status) = question(&transcript);
+    assert_eq!(status, QuestionStatus::Cancelled);
+    assert!(given.is_empty());
+    assert!(transcript.session.questions.is_empty());
+}
+
+#[tokio::test]
+async fn a_question_nobody_answered_is_cancelled_when_the_turn_is_interrupted() {
+    let h = Harness::new();
+    let session = h.start(Some("choose please")).await;
+    h.until_status(&session.id, ChatStatus::Needs).await;
+    h.agents.chat.interrupt(&session.id).unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| results(transcript) == 1)
+        .await;
+    assert_eq!(question(&transcript).1, QuestionStatus::Cancelled);
+    assert!(transcript.session.questions.is_empty());
+    assert_ne!(transcript.session.status, ChatStatus::Needs);
+    let late = h
+        .agents
+        .chat
+        .answer_question(&session.id, "ask-1", answers(&["blue"], &["ham"]));
+    assert!(matches!(late, Err(Error::NotFound(_))), "{late:?}");
+}
+
+/// The `session` events that say what the agent is doing, as (kind, tokens).
+fn told_activity(events: &[Event]) -> Vec<(String, Option<u64>)> {
+    events
+        .iter()
+        .filter(|event| event.kind == "session" && !event.payload["activity"].is_null())
+        .map(|event| {
+            let activity = &event.payload["activity"];
+            (
+                activity["kind"].as_str().unwrap().to_string(),
+                activity["tokens"].as_u64(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn thinking_is_shown_while_it_lasts_without_an_event_for_every_count() {
+    let mut h = Harness::new();
+    let session = h.start(Some("ponder")).await;
+    // The fake counts 41 times, up to 450 tokens, as fast as it can print.
+    let thinking = Some(ChatActivity {
+        kind: ActivityKind::Thinking,
+        tokens: Some(450),
+    });
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.activity == thinking
+        })
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Working);
+    let told = told_activity(&h.drain());
+    assert!(
+        !told.is_empty() && told.iter().all(|(kind, _)| kind == "thinking"),
+        "{told:?}"
+    );
+    // About one a second, and the fake takes far less than ten.
+    assert!(told.len() <= 10, "an event for every count: {told:?}");
+
+    // The thought is over: so is the activity, and every client is told.
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(transcript.session.activity, None);
+    assert_eq!(texts(&transcript), vec!["Thought it through"]);
+    let events = h.drain();
+    let last = events.iter().rev().find(|event| event.kind == "session");
+    assert!(last.unwrap().payload.get("activity").is_none());
+}
+
+#[tokio::test]
+async fn compacting_is_shown_while_it_lasts_and_the_notice_says_how_much_it_freed() {
+    let mut h = Harness::new();
+    let session = h.start(Some("squeeze")).await;
+    let compacting = Some(ChatActivity {
+        kind: ActivityKind::Compacting,
+        tokens: None,
+    });
+    h.until(&session.id, |transcript| {
+        transcript.session.activity == compacting
+    })
+    .await;
+    assert_eq!(
+        told_activity(&h.drain()),
+        vec![("compacting".to_string(), None)]
+    );
+
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(transcript.session.activity, None);
+    assert!(bodies(&transcript).contains(&&ChatItemBody::Notice {
+        text: "The conversation was compacted, as asked: from 22,229 tokens to 4,139.".into(),
+        level: NoticeLevel::Info,
+    }));
+    assert!(bodies(&transcript).iter().any(|body| matches!(
+        body,
+        ChatItemBody::Result {
+            ok: true,
+            num_turns: Some(0),
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn what_the_agent_was_doing_is_not_kept_over_a_restart() {
+    let h = Harness::new();
+    let session = h.start(Some("squeeze")).await;
+    h.until(&session.id, |transcript| {
+        transcript.session.activity.is_some()
+    })
+    .await;
+    h.agents.chat.shutdown();
+
+    let again = h.restarted();
+    assert_eq!(again.only_session().activity, None);
+}
+
+/// The one command of a transcript: is it in the background, how it stands
+/// and what it printed.
+fn command(transcript: &ChatTranscript) -> (bool, ToolStatus, Option<&str>) {
+    transcript
+        .items
+        .iter()
+        .find_map(|item| match &item.body {
+            ChatItemBody::Tool {
+                background,
+                status,
+                output,
+                ..
+            } => Some((*background, *status, output.as_deref())),
+            _ => None,
+        })
+        .expect("a command")
+}
+
+#[tokio::test]
+async fn a_command_left_in_the_background_runs_on_after_the_turn_and_ends_by_itself() {
+    let h = Harness::new();
+    let session = h.start(Some("detach")).await;
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Left it running"]);
+    // The turn is over; the command is not.
+    assert_eq!(command(&transcript), (true, ToolStatus::Running, None));
+
+    // It ends, which wakes the agent.
+    h.nudge(&session.id);
+    let transcript = h
+        .until(&session.id, |transcript| results(transcript) == 2)
+        .await;
+    assert_eq!(
+        command(&transcript),
+        (
+            true,
+            ToolStatus::Done,
+            Some("Background command \"Echo later\" completed (exit code 0)")
+        )
+    );
+    assert_eq!(
+        texts(&transcript),
+        vec!["Left it running", "It printed later"]
+    );
+    // The second turn cost what the total grew by.
+    let costs: Vec<Option<f64>> = bodies(&transcript)
+        .iter()
+        .filter_map(|body| match body {
+            ChatItemBody::Result { cost_usd, .. } => Some(*cost_usd),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(costs, vec![None, Some(0.25)]);
+}
+
+#[tokio::test]
+async fn a_command_in_the_background_is_stopped_with_the_chat() {
+    let h = Harness::new();
+    let session = h.start(Some("detach")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    h.agents.chat.stop(&session.id).await.unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| !transcript.session.running)
+        .await;
+    assert_eq!(command(&transcript).1, ToolStatus::Stopped);
+}
+
+#[tokio::test]
+async fn a_turn_says_what_it_cost_and_the_session_how_full_it_is() {
+    let h = Harness::new();
+    let session = h.start(Some("spend")).await;
+    // The agent is asked how full its context is once the turn has ended.
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.context.is_some()
+        })
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Done);
+    assert_eq!(
+        transcript.session.context,
+        Some(ContextUsage {
+            used_tokens: 22_930,
+            max_tokens: 400_000,
+            percent: 6,
+        })
+    );
+    assert_eq!(
+        transcript.session.limits,
+        vec![
+            RateLimit {
+                window: "five_hour".into(),
+                utilization: Some(0.92),
+                resets_at_ms: Some(1_798_710_000_000),
+                status: "allowed_warning".into(),
+            },
+            RateLimit {
+                window: "seven_day".into(),
+                utilization: Some(0.39),
+                resets_at_ms: Some(1_798_740_000_000),
+                status: "allowed".into(),
+            },
+        ]
+    );
+    assert_eq!(transcript.session.cost_usd, Some(0.0073));
+    let Some(ChatItemBody::Result {
+        cost_usd: Some(cost),
+        output_tokens,
+        num_turns,
+        duration_ms,
+        ..
+    }) = bodies(&transcript).last().copied()
+    else {
+        panic!("expected a result with its cost: {:?}", transcript.items);
+    };
+    // This turn's own, of both models, not the session's total.
+    assert!((cost - 0.0025).abs() < 1e-9, "{cost}");
+    assert_eq!(
+        (*output_tokens, *num_turns, *duration_ms),
+        (Some(364), Some(2), Some(4383))
+    );
+    // Nothing else of those lines is kept.
+    let saved = serde_json::to_string(&transcript).unwrap();
+    assert!(!saved.contains("never"), "{saved}");
+}
+
+/// The sub-agent items of a transcript, oldest first.
+fn subagents(transcript: &ChatTranscript) -> Vec<(&str, &ChatItemBody)> {
+    transcript
+        .items
+        .iter()
+        .filter(|item| matches!(item.body, ChatItemBody::Subagent { .. }))
+        .map(|item| (item.id.as_str(), &item.body))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sub_agent_says_what_it_is_doing_what_it_took_and_what_it_found() {
+    let h = Harness::new();
+    let session = h.start(Some("nested")).await;
+    let transcript = h
+        .until(&session.id, |transcript| {
+            subagents(transcript).iter().any(|(_, body)| {
+                matches!(
+                    body,
+                    ChatItemBody::Subagent {
+                        activity: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+    let [(outer_id, outer), (inner_id, inner)] = subagents(&transcript)[..] else {
+        panic!("expected two sub-agents: {:?}", transcript.items);
+    };
+    // The one a sub-agent started is listed under it, and so is its call.
+    assert_eq!(
+        *inner,
+        ChatItemBody::Subagent {
+            name: "Explore".into(),
+            description: Some("List the files".into()),
+            prompt: Some("List what is here".into()),
+            status: ToolStatus::Running,
+            background: false,
+            activity: Some("Running List directory contents".into()),
+            tool_uses: Some(1),
+            tokens: Some(10_250),
+            duration_ms: Some(982),
+            result: None,
+            subagent: Some(outer_id.to_string()),
+        }
+    );
+    assert!(matches!(
+        outer,
+        ChatItemBody::Subagent {
+            subagent: None,
+            activity: None,
+            status: ToolStatus::Running,
+            ..
+        }
+    ));
+    assert!(bodies(&transcript).iter().any(|body| matches!(
+        body,
+        ChatItemBody::Tool { subagent: Some(of), .. } if of == inner_id
+    )));
+
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    let [(_, outer), (_, inner)] = subagents(&transcript)[..] else {
+        panic!("expected two sub-agents: {:?}", transcript.items);
+    };
+    // Each one's report, not the note to the agent it is wrapped in, and
+    // what it took in the end.
+    assert!(
+        matches!(
+            inner,
+            ChatItemBody::Subagent {
+                status: ToolStatus::Done,
+                activity: None,
+                result: Some(report),
+                tool_uses: Some(1),
+                tokens: Some(10_593),
+                duration_ms: Some(2169),
+                ..
+            } if report == "One file: a.txt"
+        ),
+        "{inner:?}"
+    );
+    assert!(
+        matches!(
+            outer,
+            ChatItemBody::Subagent {
+                status: ToolStatus::Done,
+                result: Some(report),
+                tool_uses: Some(2),
+                tokens: Some(20_100),
+                duration_ms: Some(5100),
+                ..
+            } if report == "There is one file."
+        ),
+        "{outer:?}"
+    );
+    assert!(!serde_json::to_string(&transcript)
+        .unwrap()
+        .contains("never"));
+}
+
+#[tokio::test]
+async fn a_sub_agent_in_the_background_is_marked_as_such() {
+    let h = Harness::new();
+    let session = h.with_background_agent().await;
+    let transcript = h.agents.chat.transcript(&session.id).unwrap();
+    assert!(matches!(
+        subagents(&transcript)[..],
+        [(
+            _,
+            ChatItemBody::Subagent {
+                background: true,
+                status: ToolStatus::Running,
+                ..
+            }
+        )]
+    ));
+}
+
+#[tokio::test]
+async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
+    let h = Harness::new();
+    let session = h.start(Some("bypass")).await;
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(
+        transcript.session.other_mode.as_deref(),
+        Some("bypassPermissions")
+    );
+
+    h.agents.chat.set_mode(&session.id, ChatMode::Plan).unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.other_mode.is_none()
+        })
+        .await;
+    assert_eq!(transcript.session.mode, Some(ChatMode::Plan));
 }

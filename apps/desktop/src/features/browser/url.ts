@@ -131,6 +131,36 @@ export function normalizeUrl(raw: string, appHref: string = window.location.href
   return { ok: true, url: url.href };
 }
 
+/** Where a search goes: Google, the browser's search engine. */
+export function searchUrl(query: string): string {
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
+/**
+ * True if what was typed in the address row is something to search for and not
+ * an address: text with spaces in it, or one word that names no page (`cats`,
+ * `c++`). A word is an address when it has a scheme, a dot, a port or a slash,
+ * or is `localhost`: `example.com`, `my-mac:8080`, `my-mac/`, `[::1]`.
+ */
+export function isSearch(raw: string): boolean {
+  const input = raw.trim();
+  if (!input) return false;
+  if (/\s/.test(input)) return true;
+  if (input.includes("://") || looksLikeHostPort(input) || explicitScheme(input)) return false;
+  if (input.startsWith("[") || input.includes("/")) return false;
+  const host = bareHost(input.split(/[?#]/)[0] ?? "");
+  return host !== "localhost" && !host.includes(".");
+}
+
+/**
+ * The page to load for what was typed in the address row: the address if it
+ * is one, else a search for it. Only the address row searches; an address
+ * from anywhere else goes through `normalizeUrl` alone.
+ */
+export function resolveTyped(raw: string, appHref?: string): Normalized {
+  return normalizeUrl(isSearch(raw) ? searchUrl(raw.trim()) : raw, appHref);
+}
+
 /** A short label for a tab: `localhost:5173/docs` for `http://localhost:5173/docs`. */
 export function shortLabel(url: string): string {
   try {

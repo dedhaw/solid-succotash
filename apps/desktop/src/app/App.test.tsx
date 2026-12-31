@@ -213,25 +213,28 @@ describe("App shell", () => {
     expect(useWorkspace.getState().trayTab).toBe("changes");
   });
 
-  it("pushes the Environment tray away with the top bar's button, and brings it back", async () => {
+  it("has no Environment button over a single pane while the tray shows, and one to bring it back", async () => {
     windowWidth(true);
     const { container } = render(<App />);
     await screen.findByRole("button", { name: "Switch repository" });
     const shell = container.querySelector(".shell");
-    const button = screen.getByRole("button", { name: "Environment" });
-    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(shell).toHaveAttribute("data-tray", "shown");
+    expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
     // The arrow tab at the window's edge is gone.
     expect(screen.queryByRole("button", { name: /(Show|Hide) environment/ })).toBeNull();
-    await userEvent.click(button);
-    expect(button).toHaveAttribute("aria-expanded", "false");
+
+    // Pushed away (the command does this): the button is how it comes back.
+    act(() => useWorkspace.getState().setTrayOpen(false));
     expect(shell).toHaveAttribute("data-tray", "hidden");
-    expect(useWorkspace.getState().trayOpen).toBe(false);
     expect(screen.queryByRole("complementary", { name: "Environment" })).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Environment" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
 
     await userEvent.click(button);
     expect(shell).toHaveAttribute("data-tray", "shown");
     // Open is what a window this wide does anyway: the choice is dropped.
     expect(useWorkspace.getState().trayOpen).toBeNull();
+    expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
   });
 
   it("shows no dot for a daemon that is connected, and says so when it is not", async () => {
@@ -250,11 +253,8 @@ describe("App shell", () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: /^feat\/login/ });
     const shell = container.querySelector(".shell");
-    // A single pane has the tray over it, open: the button says so.
-    expect(screen.getByRole("button", { name: "Environment" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    // A single pane has the tray over it, open: no button beside it.
+    expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
     await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(2));
 

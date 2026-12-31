@@ -357,6 +357,13 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `has no worktree yet` | answers "Asked to make a worktree" (the note of a chat started with `make_worktree`) |
 /// | `now has its own worktree` | answers "Told where to work" (the note after `adopt`) |
 /// | `hello` | streams "Hello", ends the turn |
+/// | `choose` | asks the person two questions (`AskUserQuestion`: a colour, one of two; toppings, any of three) and waits. Answered blue with ham and cheese it says "Blue with ham and cheese", answered "teal, please" with olives "Teal with olives", dismissed "No answer then" |
+/// | `ponder` | thinks (a thinking block and 41 counts of its tokens) and waits for a line, then answers "Thought it through" |
+/// | `squeeze` | says it is compacting and waits for a line, then ends the turn as the CLI ends `/compact` |
+/// | `detach` | starts a command in the background, answers "Left it running", ends the turn and waits for a line. Then the command ends and wakes the agent: a turn nobody asked for that answers "It printed later" |
+/// | `spend` | reports two usage limits, answers "Spent some" and ends a turn that says what it cost, wrote and took |
+/// | `nested` | starts a sub-agent that starts a sub-agent that runs `ls` and says what it is doing; waits for a line, then both report and the turn ends |
+/// | `bypass` | says it is in the mode `bypassPermissions`, answers "Anything goes" |
 /// | `hooks` | a start hook and a prompt hook each say something to the person, then as `hello` |
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
 /// | `prints` | runs `echo hi`, a command that fails and a skill, ends the turn |
@@ -389,6 +396,9 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// more line the message is answered "Hello" in a turn of its own.
 ///
 /// Asked to `initialize`, it lists two slash commands, `compact` and `usage`.
+/// Asked how full its context is (`get_context_usage`), at any time, it says
+/// 22,930 of 400,000 tokens, 6 percent. Where it "waits for a line", such a
+/// request is answered and does not count.
 ///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
 /// Started with `--resume` in a directory that has a file `.refuse-resume`,
@@ -426,9 +436,23 @@ text_end() {
   say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}}'
 }
 ok() { say '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":12,"total_cost_usd":0.5,"credential_expires_at":"must never be kept"}'; }
+context() {
+  request="${1##*\"request_id\":\"}"; request="${request%%\"*}"
+  say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"totalTokens":22930,"maxTokens":400000,"rawMaxTokens":400000,"percentage":6,"categories":[{"name":"must never be kept","tokens":1}]}}}'
+}
+gate() {
+  while IFS= read -r gate; do
+    case "$gate" in
+      *'"subtype":"get_context_usage"'*) context "$gate" ;;
+      *) return 0 ;;
+    esac
+  done
+  exit 0
+}
 while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*) ;;
+    *'"subtype":"get_context_usage"'*) context "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
       say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"account":{"email":"must never be kept"},"commands":[{"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},{"name":"usage","description":"Show usage","argumentHint":"","aliases":["cost"]}]}}}'
@@ -460,6 +484,78 @@ while IFS= read -r line; do
       text_start; text_end 'Told where to work'; ok ;;
     *hello*)
       text_start; delta 'Hel'; delta 'lo'; text_end 'Hello'; ok ;;
+    *choose*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"red","description":"Like a tomato"},{"label":"blue","description":"Like the sea"}],"multiSelect":false},{"question":"Which toppings?","header":"Toppings","options":[{"label":"ham","description":"Cured"},{"label":"cheese","description":"Melted"},{"label":"olives"}],"multiSelect":true}]}}]}}'
+      say '{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","display_name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"red","description":"Like a tomato"},{"label":"blue","description":"Like the sea"}],"multiSelect":false},{"question":"Which toppings?","header":"Toppings","options":[{"label":"ham","description":"Cured"},{"label":"cheese","description":"Melted"},{"label":"olives"}],"multiSelect":true}]},"tool_use_id":"q1","requires_user_interaction":true}}'
+      gate; answer="$gate"
+      case "$answer" in
+        *'"behavior":"allow"'*'"answers":{"Which colour?":"blue","Which toppings?":["ham","cheese"]}'*)
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"User has answered your questions: blue; ham,cheese."}]}}'
+          text_start; text_end 'Blue with ham and cheese'; ok ;;
+        *'"behavior":"allow"'*'"answers":{"Which colour?":"teal, please","Which toppings?":["olives"]}'*)
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"User has answered your questions."}]}}'
+          text_start; text_end 'Teal with olives'; ok ;;
+        *'"behavior":"deny"'*)
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"The user dismissed the question without answering it.","is_error":true}]},"tool_result_meta":[{"id":"q1","permission_decision":{"decision":"reject","source":"user"}}]}'
+          text_start; text_end 'No answer then'; ok ;;
+        *)
+          text_start; text_end 'An answer I cannot read'; ok ;;
+      esac ;;
+    *ponder*)
+      say '{"type":"system","subtype":"status","status":"requesting"}'
+      say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}'
+      say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}'
+      say '{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50}'
+      n=0
+      while [ "$n" -lt 40 ]; do
+        n=$((n + 1))
+        say '{"type":"system","subtype":"thinking_tokens","estimated_tokens":'"$((50 + n * 10))"',"estimated_tokens_delta":10}'
+      done
+      gate
+      say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}}'
+      text_start; text_end 'Thought it through'; ok ;;
+    *squeeze*)
+      say '{"type":"system","subtype":"status","status":"compacting"}'
+      gate
+      say '{"type":"system","subtype":"status","status":null,"compact_result":"success"}'
+      say '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":22229,"post_tokens":4139,"duration_ms":3668,"preserved_segment":{"head_uuid":"must never be kept"}}}'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"","duration_ms":3700,"total_cost_usd":0.5,"num_turns":0}' ;;
+    *detach*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"sleep 3; echo later","description":"Echo later","run_in_background":true}}]}}'
+      say '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bt1","task_type":"local_bash","description":"Echo later"}]}'
+      say '{"type":"system","subtype":"task_started","task_id":"bt1","tool_use_id":"b1","description":"Echo later","is_backgrounded":true,"task_type":"local_bash"}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"Command running in background with ID: bt1.","is_error":false}]},"tool_use_result":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bt1","backgroundOutputPath":"/must/never/be/kept"}}'
+      text_start; text_end 'Left it running'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"Left it running","duration_ms":12,"total_cost_usd":0.5,"origin":null}'
+      gate
+      say '{"type":"system","subtype":"task_updated","task_id":"bt1","patch":{"status":"completed","end_time":1798700980975}}'
+      say '{"type":"system","subtype":"task_notification","task_id":"bt1","tool_use_id":"b1","status":"completed","output_file":"/must/never/be/kept","summary":"Background command \"Echo later\" completed (exit code 0)","duration_ms":3021}'
+      say '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+      init
+      say '{"type":"system","subtype":"status","status":"requesting"}'
+      text_start; text_end 'It printed later'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"It printed later","duration_ms":9,"total_cost_usd":0.75,"origin":{"kind":"task-notification","producer":"session-task","runId":"r1"}}' ;;
+    *spend*)
+      say '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798740000,"rateLimitType":"seven_day","overageStatus":"rejected","isUsingOverage":false,"unifiedWindows":{"seven_day":{"utilization":0.39,"resetsAt":1798740000,"status":"allowed"},"five_hour":{"utilization":0.92,"resetsAt":1798710000,"status":"allowed_warning"}},"usageScopes":{"others":{"must-never-be-kept":{"utilization":0.77}}}}}'
+      text_start; text_end 'Spent some'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"Spent some","duration_ms":4383,"num_turns":2,"total_cost_usd":0.0073,"usage":{"input_tokens":8,"output_tokens":364,"service_tier":"must never be kept"},"modelUsage":{"claude-test-1":{"costUSD":0.0073,"contextWindow":1000000}},"model_usage_since_last_result":{"claude-test-1":{"outputTokens":364,"costUSD":0.0024,"contextWindow":1000000},"claude-test-2":{"costUSD":0.0001}}}' ;;
+    *nested*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"general-purpose","description":"Look into it","prompt":"Find out"}}]}}'
+      say '{"type":"system","subtype":"task_started","task_id":"k1","tool_use_id":"a1","description":"Look into it","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":1,"task_type":"local_agent","prompt":"Find out"}'
+      say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_use","id":"a2","name":"Agent","input":{"subagent_type":"Explore","description":"List the files","prompt":"List what is here"}}]}}'
+      say '{"type":"system","subtype":"task_started","task_id":"k2","tool_use_id":"a2","description":"List the files","subagent_type":"Explore","is_backgrounded":false,"spawn_depth":2,"task_type":"local_agent","parent_task_id":"k1","prompt":"List what is here"}'
+      say '{"type":"assistant","parent_tool_use_id":"a2","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"ls"}}]}}'
+      say '{"type":"system","subtype":"task_progress","task_id":"k2","tool_use_id":"a2","description":"Running List directory contents","subagent_type":"Explore","usage":{"total_tokens":10250,"tool_uses":1,"duration_ms":982},"last_tool_name":"Bash"}'
+      gate
+      say '{"type":"user","parent_tool_use_id":"a2","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
+      say '{"type":"system","subtype":"task_notification","task_id":"k2","tool_use_id":"a2","status":"completed","output_file":"/must/never/be/kept","summary":"One file: a.txt","usage":{"total_tokens":10593,"tool_uses":1,"duration_ms":2169}}'
+      say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"a2","content":[{"type":"text","text":"[Subagent hand-back] a note to the agent that is not the report. One file: a.txt"}]}]}}'
+      say '{"type":"system","subtype":"task_notification","task_id":"k1","tool_use_id":"a1","status":"completed","summary":"There is one file.","usage":{"total_tokens":20000,"tool_uses":1,"duration_ms":5000}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"[Subagent hand-back] a note. There is one file."}]}]},"tool_use_result":{"status":"completed","agentType":"general-purpose","content":[{"type":"text","text":"There is one file."}],"totalDurationMs":5100,"totalTokens":20100,"totalToolUseCount":2,"usage":{"service_tier":"must never be kept"}}}'
+      text_start; text_end 'One file'; ok ;;
+    *bypass*)
+      say '{"type":"system","subtype":"status","status":null,"permissionMode":"bypassPermissions"}'
+      text_start; text_end 'Anything goes'; ok ;;
     *hooks*)
       say '{"type":"system","subtype":"hook_started","hook_event":"SessionStart","hook_name":"SessionStart:startup"}'
       say '{"type":"system","subtype":"hook_response","hook_event":"SessionStart","outcome":"success","exit_code":0,"stderr":"","output":"{\"systemMessage\":\"This session is recorded.\"}\ncontext that must never be kept","stdout":"stdout that must never be kept"}'
@@ -586,7 +682,7 @@ while IFS= read -r line; do
       say '{"type":"system","subtype":"status","status":"requesting"}'
       text_start; text_end 'Started'
       say '{"type":"result","subtype":"success","is_error":false,"result":"Started","duration_ms":12,"total_cost_usd":0.5,"origin":null}'
-      IFS= read -r gate || exit 0
+      gate
       say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"finished","is_error":false}]}}'
       say '{"type":"system","subtype":"task_notification","tool_use_id":"a1","status":"completed","summary":"finished"}'
       init
@@ -594,7 +690,7 @@ while IFS= read -r line; do
       text_start; delta 'The agent'
       case "$gate" in
         *'"type":"user"'*) ;;
-        *) IFS= read -r gate || exit 0 ;;
+        *) gate ;;
       esac
       woke='{"type":"result","subtype":"success","is_error":false,"result":"The agent finished","duration_ms":9,"total_cost_usd":0.75,"origin":{"kind":"task-notification","producer":"session-task","runId":"r1"}}'
       case "$gate" in
@@ -603,7 +699,7 @@ while IFS= read -r line; do
           say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":7,"origin":{"kind":"task-notification","producer":"session-task","runId":"r1"}}' ;;
         *'"type":"user"'*)
           text_end 'The agent finished'; say "$woke"
-          IFS= read -r gate || exit 0
+          gate
           init
           say '{"type":"system","subtype":"status","status":"requesting"}'
           text_start; text_end 'Hello'; ok ;;

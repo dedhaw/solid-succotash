@@ -1289,3 +1289,159 @@ async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_
         assert!(error["code"].is_string(), "{uri} {body}");
     }
 }
+
+#[tokio::test]
+async fn a_chats_question_is_answered_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = || json!({ "provider": "claude", "worktree": h.worktree(), "prompt": "choose" });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start())).await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let waiting = h.wait_for_chat(&id, "needs").await;
+
+    // The question as it travels: in the transcript and in the session.
+    let questions = json!([
+        { "question": "Which colour?", "header": "Colour", "multi_select": false,
+          "options": [{ "label": "red", "description": "Like a tomato" },
+                      { "label": "blue", "description": "Like the sea" }] },
+        { "question": "Which toppings?", "header": "Toppings", "multi_select": true,
+          "options": [{ "label": "ham", "description": "Cured" },
+                      { "label": "cheese", "description": "Melted" },
+                      { "label": "olives", "description": null }] },
+    ]);
+    assert_eq!(
+        waiting["items"][1],
+        json!({ "id": "i2", "at_ms": waiting["items"][1]["at_ms"], "type": "question",
+                "request_id": "ask-1", "questions": questions, "answers": {},
+                "status": "pending" })
+    );
+    assert_eq!(waiting["session"]["pending"], json!([]));
+    assert_eq!(
+        waiting["session"]["questions"],
+        json!([{ "request_id": "ask-1", "item_id": "i2", "questions": questions,
+                 "at_ms": waiting["session"]["questions"][0]["at_ms"] }])
+    );
+
+    let answer = format!("/api/agents/chats/{id}/questions/ask-1");
+    for body in [
+        json!({ "answers": { "Which colour?": 7, "Which toppings?": "ham" } }),
+        json!({ "answers": { "Which colour?": "blue" } }),
+        json!({}),
+    ] {
+        let (status, error) = h.send("POST", &answer, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["code"], "invalid");
+    }
+    let unknown = format!("/api/agents/chats/{id}/questions/ask-9");
+    let (status, error) = h
+        .send("POST", &unknown, Some(json!({ "dismiss": true })))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "not_found");
+
+    // One label as a string, several as a list.
+    let body = json!({ "answers": { "Which colour?": "blue",
+                                    "Which toppings?": ["ham", "cheese"] } });
+    let (status, _) = h.send("POST", &answer, Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let done = h.wait_for_chat(&id, "done").await;
+    assert_eq!(done["items"][1]["status"], "answered");
+    assert_eq!(
+        done["items"][1]["answers"],
+        json!({ "Which colour?": ["blue"], "Which toppings?": ["ham", "cheese"] })
+    );
+    assert_eq!(done["items"][2]["text"], "Blue with ham and cheese");
+    // No question waits: the session does not list any.
+    assert!(done["session"].get("questions").is_none());
+
+    // Dismissed: the agent goes on without an answer.
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start())).await;
+    let id = session["id"].as_str().unwrap().to_string();
+    h.wait_for_chat(&id, "needs").await;
+    let answer = format!("/api/agents/chats/{id}/questions/ask-1");
+    let (status, _) = h
+        .send("POST", &answer, Some(json!({ "dismiss": true })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let done = h.wait_for_chat(&id, "done").await;
+    assert_eq!(done["items"][1]["status"], "cancelled");
+    assert_eq!(done["items"][2]["text"], "No answer then");
+}
+
+#[tokio::test]
+async fn a_chat_says_what_a_turn_cost_how_full_it_is_and_what_its_sub_agents_did() {
+    let h = Harness::with_scripted_chat();
+    let start =
+        |prompt: &str| json!({ "provider": "claude", "worktree": h.worktree(), "prompt": prompt });
+    let (_, session) = h
+        .send("POST", "/api/agents/chats", Some(start("spend")))
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let done = h.wait_for_chat(&id, "done").await;
+    let result = done["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["type"], "result");
+    assert_eq!(result["duration_ms"], 4383);
+    assert_eq!(result["output_tokens"], 364);
+    assert_eq!(result["num_turns"], 2);
+    assert!((result["cost_usd"].as_f64().unwrap() - 0.0025).abs() < 1e-9);
+    assert_eq!(
+        done["session"]["limits"],
+        json!([
+            { "window": "five_hour", "utilization": 0.92,
+              "resets_at_ms": 1_798_710_000_000u64, "status": "allowed_warning" },
+            { "window": "seven_day", "utilization": 0.39,
+              "resets_at_ms": 1_798_740_000_000u64, "status": "allowed" },
+        ])
+    );
+    // The agent is asked for it after the turn: it comes a moment later.
+    let mut context = Value::Null;
+    for _ in 0..2000 {
+        let (_, chat) = h
+            .send("GET", &format!("/api/agents/chats/{id}"), None)
+            .await;
+        context = chat["session"]["context"].clone();
+        if !context.is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        context,
+        json!({ "used_tokens": 22930, "max_tokens": 400000, "percent": 6 })
+    );
+
+    // A sub-agent and the one it started, while they work.
+    let (_, session) = h
+        .send("POST", "/api/agents/chats", Some(start("nested")))
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let mut inner = Value::Null;
+    for _ in 0..2000 {
+        let (_, chat) = h
+            .send("GET", &format!("/api/agents/chats/{id}"), None)
+            .await;
+        inner = chat["items"][2].clone();
+        if inner["activity"].is_string() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        inner,
+        json!({ "id": "i3", "at_ms": inner["at_ms"], "type": "subagent", "name": "Explore",
+                "description": "List the files", "prompt": "List what is here",
+                "status": "running", "activity": "Running List directory contents",
+                "tool_uses": 1, "tokens": 10250, "duration_ms": 982, "subagent": "i2" })
+    );
+
+    // A command left in the background says so, and no activity is named
+    // on a session that has none.
+    let (_, session) = h
+        .send("POST", "/api/agents/chats", Some(start("detach")))
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let done = h.wait_for_chat(&id, "done").await;
+    assert_eq!(done["items"][1]["status"], "running");
+    assert_eq!(done["items"][1]["background"], true);
+    assert!(done["session"].get("activity").is_none());
+    assert!(done["session"].get("other_mode").is_none());
+}

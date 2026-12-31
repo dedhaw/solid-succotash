@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useShell } from "../../app/store";
 import { focusedTab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
 import { draftKey, draftOf, editDraft, resetDrafts } from "./drafts";
-import { agentInFront, agentTabs, newAgentTab, showAgentTab, takeTypedAlong } from "./show";
+import {
+  agentInFront,
+  agentTabs,
+  newAgentTab,
+  showAgentTab,
+  takeAgentTabsAlong,
+} from "./show";
 import type { Session } from "./types";
 
 const worktree = (path: string, branch: string, main = false): Worktree => ({
@@ -154,7 +160,8 @@ describe("showing an agent's tab in a workspace", () => {
     showAgentTab("/code/app-cart", { kind: "chat", id: "c9" });
 
     expect(tabs().filter((tab) => tab.ref === "c9")).toHaveLength(1);
-    expect(store().workspaceId).toBe("/code/app");
+    // The tab is in fix/cart's stage: that is where it is on screen.
+    expect(store().workspaceId).toBe("/code/app-cart");
     expect(focusedTab(store())).toMatchObject({ ref: "c9", ws: "/code/app" });
   });
 
@@ -246,21 +253,109 @@ describe("the tabs that show an agent", () => {
     expect(agentInFront("c1")).toBe(true);
   });
 
-  it("take what was typed for the agent along when the window follows it", () => {
+  it("in another workspace's stage are looked for there", () => {
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+    store().selectWorkspace("/code/app");
+    expect(agentTabs("c1")).toEqual([]);
+    expect(agentTabs("c1", "/code/app-cart").map(({ tab }) => tab.id)).toEqual([first?.id]);
+  });
+});
+
+describe("an agent's tabs going with it to another workspace", () => {
+  it("move to the new stage with their id, ref and typed text; the old stage gets an empty agent tab", () => {
+    store().selectWorkspace("/code/app");
     const [first] = tabs();
     const id = first?.id ?? "";
     store().updateTab(id, { ref: "c1" });
+    editDraft(draftKey(id, "/code/app"), (draft) => ({
+      ...draft,
+      text: "and the totals",
+      queue: [{ id: 1, text: "then the tax" }],
+    }));
+
+    expect(takeAgentTabsAlong("c1", "/code/app", "/code/app-cart")).toEqual([id]);
+
+    // Main is left with one empty agent tab, pinned to it: not the chat that left.
+    const left = tabs();
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({ kind: "agent", ws: "/code/app" });
+    expect(left[0]?.ref).toBeUndefined();
+    expect(left[0]?.id).not.toBe(id);
+    // fix/cart had nothing open: its stage is this tab alone, in front.
+    const cart = store().parked["/code/app-cart"];
+    expect(cart?.panes.flatMap((pane) => pane.tabs).map((tab) => tab.id)).toEqual([id]);
+    expect(cart?.panes[0]?.active).toBe(id);
+    expect(cart?.panes[0]?.tabs[0]?.ref).toBe("c1");
+    expect(draftOf(draftKey(id, "/code/app-cart")).text).toBe("and the totals");
+    expect(draftOf(draftKey(id, "/code/app-cart")).queue.map((entry) => entry.text)).toEqual([
+      "then the tax",
+    ]);
+    expect(draftOf(draftKey(id, "/code/app")).text).toBe("");
+    // The selection did not change.
+    expect(store().workspaceId).toBe("/code/app");
+  });
+
+  it("join a stage that has tabs, and a tab pinned to the old workspace is pinned to the new one", () => {
+    // fix/cart is selected with a terminal open beside its agent tab.
+    store().openTab("term");
+    store().selectWorkspace("/code/app");
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
     newAgentTab();
     const pinned = tabs()[1]?.id ?? "";
-    store().updateTab(pinned, { ref: "c2" });
-    editDraft(draftKey(id, "/code/app-cart"), (draft) => ({ ...draft, text: "and the totals" }));
-    editDraft(draftKey(pinned, "/code/app-cart"), (draft) => ({ ...draft, text: "pinned" }));
+    store().updateTab(pinned, { ref: "c1" });
 
-    takeTypedAlong("c1", "/code/app-cart", "/code/app");
-    expect(draftOf(draftKey(id, "/code/app")).text).toBe("and the totals");
-    expect(draftOf(draftKey(id, "/code/app-cart")).text).toBe("");
-    // A tab opened for one workspace takes its own along when it is pinned to the new one.
-    takeTypedAlong("c2", "/code/app-cart", "/code/app");
-    expect(draftOf(draftKey(pinned, "/code/app-cart")).text).toBe("pinned");
+    const moved = takeAgentTabsAlong("c1", "/code/app", "/code/app-cart");
+    expect(moved).toEqual([first?.id, pinned]);
+    const cart = store().parked["/code/app-cart"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(cart.map((tab) => tab.kind)).toEqual(["agent", "term", "agent", "agent"]);
+    expect(cart.find((tab) => tab.id === pinned)?.ws).toBe("/code/app-cart");
+    // Only tabs of this agent move.
+    expect(takeAgentTabsAlong("c2", "/code/app", "/code/app-cart")).toEqual([]);
+  });
+
+  it("replace the untouched agent tab of a stage that has nothing else", () => {
+    // fix/cart was shown once: its stage is one empty agent tab.
+    store().updateTab(tabs()[0]?.id ?? "", { ref: undefined });
+    store().selectWorkspace("/code/app");
+    store().updateTab(tabs()[0]?.id ?? "", { ref: "c1" });
+    const id = tabs()[0]?.id ?? "";
+    takeAgentTabsAlong("c1", "/code/app", "/code/app-cart");
+    const cart = store().parked["/code/app-cart"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(cart.map((tab) => tab.id)).toEqual([id]);
+  });
+
+  it("keep a terminal agent's tab bound to its session", () => {
+    store().selectWorkspace("/code/app");
+    const id = tabs()[0]?.id ?? "";
+    store().updateTab(id, { ref: "s1" });
+    takeAgentTabsAlong("s1", "/code/app", "/code/app-cart");
+    store().selectWorkspace("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ id, kind: "agent", ref: "s1" });
+  });
+});
+
+describe("an agent's tab when each workspace has its own stage", () => {
+  it("shows the tab in the workspace asked for, not in the one on screen", () => {
+    // Main is on screen; the chat is to be shown in fix/cart.
+    store().selectWorkspace("/code/app");
+    const here = tabs().map((tab) => tab.id);
+
+    showAgentTab("/code/app-cart", { kind: "chat", id: "c1" });
+
+    expect(store().workspaceId).toBe("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    // Main's own tabs were left as they were, in its parked stage.
+    const parked = store().parked["/code/app"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(parked.map((tab) => tab.id)).toEqual(here);
+    expect(parked.some((tab) => tab.ref === "c1")).toBe(false);
+  });
+
+  it("resolves a hidden tab's workspace as its own, not the selected one", () => {
+    const [cart] = tabs();
+    if (!cart) throw new Error("no agent tab");
+    store().selectWorkspace("/code/app");
+    expect(tabWorkspace(store(), cart)?.id).toBe("/code/app-cart");
   });
 });

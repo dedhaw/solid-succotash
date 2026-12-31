@@ -21,20 +21,21 @@
 pub mod claude;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
-    AnswerPermission, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode,
-    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, DiffHunk, NoticeLevel, PendingPermission,
-    PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion, StartChat,
-    SubagentSummary, ToolKind, ToolStatus,
+    AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatItem,
+    ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession, ChatStatus,
+    ChatTranscript, ContextUsage, DiffHunk, NoticeLevel, PendingPermission, PendingQuestion,
+    PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion, QuestionAnswer,
+    QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
 use super::models::validate_model;
@@ -133,6 +134,10 @@ pub enum Update {
         description: Option<String>,
         /// The task as the agent wrote it for the sub-agent.
         prompt: Option<String>,
+        /// Key of the sub-agent that started this one.
+        parent: Option<String>,
+        /// It was started to run in the background.
+        background: bool,
     },
     /// Something a sub-agent said. `parent` is the key of its
     /// [`Update::Subagent`].
@@ -190,6 +195,10 @@ pub enum Update {
         /// provider's word for it (`task-notification`: a background task
         /// ended and woke the agent). `None`: a user message did.
         origin: Option<String>,
+        /// What this turn alone cost, tokens written and steps taken.
+        turn_cost_usd: Option<f64>,
+        output_tokens: Option<u64>,
+        num_turns: Option<u32>,
     },
     /// Something the harness or a hook says to the person. `once`: not said
     /// again if the transcript already has it (a start hook runs again each
@@ -210,6 +219,46 @@ pub enum Update {
     /// agent starts by itself (a background task ended and woke it), and more
     /// than once in a turn.
     TurnStart,
+    /// The agent asks the person to choose. The codec keeps what it needs
+    /// to word the answer, and takes it in [`ChatCodec::answer_question`].
+    Question {
+        request_id: String,
+        questions: Vec<ChatQuestion>,
+    },
+    /// News of a running sub-agent. Only what is `Some` changes.
+    SubagentProgress {
+        key: String,
+        progress: SubagentProgress,
+    },
+    /// A command was left running in the background: its call is not over,
+    /// whatever the turn does. A later [`Update::ToolEnd`] ends it.
+    ToolBackground {
+        key: String,
+    },
+    /// What the agent is doing right now, beyond working. `None`: nothing
+    /// in particular (any more).
+    Activity(Option<ChatActivity>),
+    /// How full the context window is now.
+    Context(ContextUsage),
+    /// The account's usage limits. Each replaces what was known of its
+    /// window.
+    Limits(Vec<RateLimit>),
+    /// The agent says it is in a mode the app does not offer, named in the
+    /// provider's word. [`Update::Mode`] says it is in a known one again.
+    OtherMode(String),
+}
+
+/// What is new about a running sub-agent, in [`Update::SubagentProgress`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SubagentProgress {
+    pub background: Option<bool>,
+    /// What it is doing now, one line.
+    pub activity: Option<String>,
+    pub tool_uses: Option<u32>,
+    pub tokens: Option<u64>,
+    pub duration_ms: Option<u64>,
+    /// Its final report, already cut to fit.
+    pub result: Option<String>,
 }
 
 /// One provider's chat dialect.
@@ -269,6 +318,17 @@ pub trait ChatCodec: Send {
         message: Option<&str>,
         suggestion: Option<&str>,
     ) -> Option<String>;
+    /// The line that answers a question to the person. `answers`: for each
+    /// question, in the order of [`Update::Question`], what was chosen or
+    /// said; `None`: the person dismissed it. `None` back if the request is
+    /// not known (any more).
+    fn answer_question(
+        &mut self,
+        _request_id: &str,
+        _answers: Option<&[Vec<String>]>,
+    ) -> Option<String> {
+        None
+    }
 }
 
 /// The providers that can chat, by provider id. Only built-in providers are
@@ -626,6 +686,8 @@ struct State {
     /// The provider's CLI would not pick this conversation up again. The chat
     /// is not started again after that.
     resume_refused: bool,
+    /// When a `session` event last told what the agent is doing.
+    activity_told: Option<Instant>,
 }
 
 impl Service {
@@ -823,6 +885,11 @@ impl Service {
                     updated_at_ms: now,
                     seq: 0,
                     resumable: false,
+                    questions: Vec::new(),
+                    activity: None,
+                    context: None,
+                    limits: Vec::new(),
+                    other_mode: None,
                 },
                 published: None,
                 items: Vec::new(),
@@ -849,6 +916,7 @@ impl Service {
                 stop: Arc::new(Notify::new()),
                 unproven: false,
                 resume_refused: false,
+                activity_told: None,
             }),
         });
 
@@ -1095,6 +1163,91 @@ impl Service {
                 PermissionDecision::Deny => PermissionStatus::Denied,
             },
         );
+        state.publish_session();
+        Ok(())
+    }
+
+    /// Answers, or dismisses, a pending question of the agent to the person.
+    pub fn answer_question(
+        &self,
+        id: &str,
+        request_id: &str,
+        answer: AnswerQuestion,
+    ) -> Result<()> {
+        let entry = self.entry(id)?;
+        let mut state = entry.state.lock().unwrap();
+        let unknown = || {
+            Error::NotFound(format!(
+                "question \"{request_id}\" (it may already be answered)"
+            ))
+        };
+        let Some(pending) = state
+            .session
+            .questions
+            .iter()
+            .find(|pending| pending.request_id == request_id)
+        else {
+            return Err(unknown());
+        };
+        if answer.dismiss {
+            let line = state
+                .codec
+                .answer_question(request_id, None)
+                .ok_or_else(unknown)?;
+            state.write(line);
+            state.resolve_question(request_id, None);
+            state.publish_session();
+            return Ok(());
+        }
+        if let Some(stray) = answer.answers.keys().find(|key| {
+            !pending
+                .questions
+                .iter()
+                .any(|asked| asked.question == **key)
+        }) {
+            let stray: String = stray.chars().take(80).collect();
+            return Err(Error::Invalid(format!(
+                "\"{stray}\" is not a question of this request"
+            )));
+        }
+        // In the order they were asked, every one answered.
+        let mut given: Vec<Vec<String>> = Vec::new();
+        for asked in &pending.questions {
+            let said: Vec<String> = match answer.answers.get(&asked.question) {
+                Some(QuestionAnswer::One(one)) => vec![one.clone()],
+                Some(QuestionAnswer::Many(many)) => many.clone(),
+                None => Vec::new(),
+            }
+            .iter()
+            .map(|one| {
+                one.trim()
+                    .chars()
+                    .take(MAX_ANSWER_CHARS)
+                    .collect::<String>()
+            })
+            .filter(|one| !one.is_empty())
+            .collect();
+            let name: String = asked.question.chars().take(80).collect();
+            if said.is_empty() {
+                return Err(Error::Invalid(format!("\"{name}\" has no answer")));
+            }
+            if said.len() > MAX_ANSWERS || (said.len() > 1 && !asked.multi_select) {
+                return Err(Error::Invalid(format!("\"{name}\" has too many answers")));
+            }
+            given.push(said);
+        }
+        let record: BTreeMap<String, Vec<String>> = pending
+            .questions
+            .iter()
+            .map(|asked| asked.question.clone())
+            .zip(given.iter().cloned())
+            .collect();
+        let line = state
+            .codec
+            .answer_question(request_id, Some(&given))
+            .ok_or_else(unknown)?;
+        state.write(line);
+        state.resolve_question(request_id, Some(record));
         state.publish_session();
         Ok(())
     }
@@ -1451,7 +1604,7 @@ impl Entry {
 
 impl State {
     fn status(&self) -> ChatStatus {
-        if !self.session.pending.is_empty() {
+        if !self.session.pending.is_empty() || !self.session.questions.is_empty() {
             ChatStatus::Needs
         } else if self.turn_active {
             ChatStatus::Working
@@ -1473,6 +1626,34 @@ impl State {
         if unchanged {
             return;
         }
+        // What the agent is doing right now changes often and means nothing
+        // after a restart: a change of only that is not written at once, and
+        // a change of only its count is told about once a second.
+        let (only_activity, only_count) = match &self.published {
+            Some(published) => {
+                let mut current = self.session.clone();
+                current.seq = published.seq;
+                current.updated_at_ms = published.updated_at_ms;
+                current.activity = published.activity.clone();
+                let only_activity = current == *published;
+                let kind = |activity: &Option<ChatActivity>| activity.as_ref().map(|it| it.kind);
+                (
+                    only_activity,
+                    only_activity && kind(&self.session.activity) == kind(&published.activity),
+                )
+            }
+            None => (false, false),
+        };
+        if only_count
+            && self
+                .activity_told
+                .is_some_and(|told| told.elapsed() < ACTIVITY_INTERVAL)
+        {
+            return;
+        }
+        if only_activity {
+            self.activity_told = Some(Instant::now());
+        }
         self.session.updated_at_ms = now_ms();
         self.session.seq += 1;
         self.published = Some(self.session.clone());
@@ -1480,7 +1661,7 @@ impl State {
         // it does not wait. Except that the agent has gone: when the daemon is
         // going too (a Ctrl+C reaches both), that is not the chat ending, and
         // the daemon should be gone before it is written down as such.
-        if self.session.running {
+        if self.session.running && !only_activity {
             self.store.mark_now(&self.session.id);
         } else {
             self.store.mark(&self.session.id);
@@ -1644,7 +1825,112 @@ impl State {
                 self.commands
                     .set(&self.session.provider, &self.session.worktree, commands);
             }
-            Update::Mode(mode) => self.session.mode = Some(mode),
+            Update::Mode(mode) => {
+                self.session.mode = Some(mode);
+                self.session.other_mode = None;
+            }
+            Update::OtherMode(name) => self.session.other_mode = Some(name),
+            Update::Activity(activity) => self.session.activity = activity,
+            Update::Context(usage) => self.session.context = Some(usage),
+            Update::Limits(limits) => {
+                for limit in limits {
+                    let known = &mut self.session.limits;
+                    match known.iter().position(|one| one.window == limit.window) {
+                        Some(position) => known[position] = limit,
+                        None if known.len() < MAX_LIMITS => known.push(limit),
+                        None => {}
+                    }
+                }
+            }
+            Update::Question {
+                request_id,
+                questions,
+            } => {
+                if self
+                    .session
+                    .questions
+                    .iter()
+                    .any(|pending| pending.request_id == request_id)
+                {
+                    return;
+                }
+                let number = self.push(ChatItemBody::Question {
+                    request_id: request_id.clone(),
+                    questions: questions.clone(),
+                    answers: BTreeMap::new(),
+                    status: QuestionStatus::Pending,
+                });
+                self.session.questions.push(PendingQuestion {
+                    request_id,
+                    item_id: format!("i{number}"),
+                    questions,
+                    at_ms: now_ms(),
+                });
+            }
+            Update::ToolBackground { key } => {
+                if let Some(index) = self.index_of_key(&key) {
+                    if let ChatItemBody::Tool {
+                        background,
+                        status: ToolStatus::Running,
+                        ..
+                    } = &mut self.items[index].body
+                    {
+                        *background = true;
+                        self.publish_item(index);
+                    }
+                }
+            }
+            Update::SubagentProgress { key, progress } => {
+                let Some(index) = self.index_of_key(&key) else {
+                    return;
+                };
+                let had = detail_size(&self.items[index].body);
+                let ChatItemBody::Subagent {
+                    background,
+                    activity,
+                    tool_uses,
+                    tokens,
+                    duration_ms,
+                    result,
+                    ..
+                } = &mut self.items[index].body
+                else {
+                    return;
+                };
+                let before = (
+                    *background,
+                    activity.clone(),
+                    *tool_uses,
+                    *tokens,
+                    *duration_ms,
+                    result.clone(),
+                );
+                if let Some(now) = progress.background {
+                    *background = now;
+                }
+                if progress.activity.is_some() {
+                    *activity = progress.activity;
+                }
+                *tool_uses = progress.tool_uses.or(*tool_uses);
+                *tokens = progress.tokens.or(*tokens);
+                *duration_ms = progress.duration_ms.or(*duration_ms);
+                if progress.result.is_some() {
+                    *result = progress.result;
+                }
+                let after = (
+                    *background,
+                    activity.clone(),
+                    *tool_uses,
+                    *tokens,
+                    *duration_ms,
+                    result.clone(),
+                );
+                if before != after {
+                    self.detail_bytes = self.detail_bytes.saturating_sub(had);
+                    self.detail_added(index);
+                    self.publish_item(index);
+                }
+            }
             Update::ProviderSession(id) => {
                 // It ends up on a command line: only what an id looks like.
                 let plain = !id.is_empty()
@@ -1731,6 +2017,7 @@ impl State {
                     output: None,
                     diff: None,
                     diff_truncated: false,
+                    background: false,
                 });
                 self.keys.insert(key, number);
             }
@@ -1739,15 +2026,27 @@ impl State {
                 name,
                 description,
                 prompt,
+                parent,
+                background,
             } => {
                 if self.keys.contains_key(&key) {
                     return;
                 }
+                let subagent = parent
+                    .and_then(|parent| self.index_of_key(&parent))
+                    .map(|index| self.items[index].id.clone());
                 let number = self.push(ChatItemBody::Subagent {
                     name: name.clone(),
                     description: description.clone(),
                     prompt,
                     status: ToolStatus::Running,
+                    background,
+                    activity: None,
+                    tool_uses: None,
+                    tokens: None,
+                    duration_ms: None,
+                    result: None,
+                    subagent,
                 });
                 self.keys.insert(key, number);
                 self.session.subagents.push(SubagentSummary {
@@ -1825,6 +2124,10 @@ impl State {
                         (*printed, *changed, *cut) = (output, diff, diff_truncated);
                         self.detail_added(index);
                     }
+                    if let ChatItemBody::Subagent { activity, .. } = &mut self.items[index].body {
+                        // What it was doing last is not what it does now.
+                        *activity = None;
+                    }
                     self.end_tool(index, status, added, removed);
                 } else if let Some(number) = self.keys.get(&key) {
                     // Its item is no longer kept; the summary still is.
@@ -1873,6 +2176,7 @@ impl State {
                 });
             }
             Update::PermissionCancelled { request_id } => {
+                self.resolve_question(&request_id, None);
                 self.resolve_permission(&request_id, PermissionStatus::Cancelled);
             }
             Update::TurnEnd {
@@ -1881,6 +2185,9 @@ impl State {
                 duration_ms,
                 cost_usd,
                 origin,
+                turn_cost_usd,
+                output_tokens,
+                num_turns,
             } => {
                 let interrupted = self.interrupting;
                 let ok = ok && !interrupted;
@@ -1920,6 +2227,9 @@ impl State {
                     interrupted,
                     error: if interrupted { None } else { error },
                     duration_ms,
+                    cost_usd: turn_cost_usd,
+                    output_tokens,
+                    num_turns,
                 });
             }
             Update::Notice { text, level, once } => {
@@ -2013,6 +2323,43 @@ impl State {
         }
     }
 
+    /// A question is no longer waiting: it was answered with `answers`, or
+    /// (`None`) nobody answered it.
+    fn resolve_question(
+        &mut self,
+        request_id: &str,
+        answers: Option<BTreeMap<String, Vec<String>>>,
+    ) {
+        let Some(position) = self
+            .session
+            .questions
+            .iter()
+            .position(|pending| pending.request_id == request_id)
+        else {
+            return;
+        };
+        let pending = self.session.questions.remove(position);
+        let index = pending
+            .item_id
+            .strip_prefix('i')
+            .and_then(|number| number.parse().ok())
+            .and_then(|number| self.index_of(number));
+        if let Some(index) = index {
+            if let ChatItemBody::Question {
+                status,
+                answers: given,
+                ..
+            } = &mut self.items[index].body
+            {
+                match answers {
+                    Some(answers) => (*status, *given) = (QuestionStatus::Answered, answers),
+                    None => *status = QuestionStatus::Cancelled,
+                }
+                self.publish_item(index);
+            }
+        }
+    }
+
     /// Closes whatever is still open: streamed text ends, unanswered requests
     /// are cancelled, running tools get `outcome`, and running sub-agents too
     /// when `subagents_too`. Without it a sub-agent that still runs (in the
@@ -2028,6 +2375,17 @@ impl State {
         {
             self.resolve_permission(&request_id, PermissionStatus::Cancelled);
         }
+        for request_id in self
+            .session
+            .questions
+            .iter()
+            .map(|pending| pending.request_id.clone())
+            .collect::<Vec<_>>()
+        {
+            self.resolve_question(&request_id, None);
+        }
+        // Thinking and compacting last no longer than the turn.
+        self.session.activity = None;
         let still_running: Vec<String> = if subagents_too {
             Vec::new()
         } else {
@@ -2060,11 +2418,16 @@ impl State {
                     *streaming = false;
                     self.publish_item(index);
                 }
+                // A command left in the background outlives the turn like a
+                // sub-agent does: its own end says how it went.
                 ChatItemBody::Tool {
                     status: ToolStatus::Running,
                     subagent,
+                    background,
                     ..
-                } if !goes_on(subagent) => self.end_tool(index, outcome, None, None),
+                } if !goes_on(subagent) && (subagents_too || !*background) => {
+                    self.end_tool(index, outcome, None, None)
+                }
                 ChatItemBody::Subagent {
                     status: ToolStatus::Running,
                     ..
@@ -2223,7 +2586,10 @@ fn restore(
         stop: Arc::new(Notify::new()),
         unproven: false,
         resume_refused: saved.resume_refused,
+        activity_told: None,
     };
+    // What the agent was doing when the daemon went is not what it does now.
+    state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, true);
@@ -2233,6 +2599,9 @@ fn restore(
             interrupted: true,
             error: None,
             duration_ms: None,
+            cost_usd: None,
+            output_tokens: None,
+            num_turns: None,
         });
         state.resting = ChatStatus::Idle;
         // Working again from the start: the turn goes on once the agent is up,
@@ -2434,6 +2803,15 @@ impl ChatCodec for NoCodec {
     }
 }
 
+/// How often a change of nothing but the thinking count is published.
+const ACTIVITY_INTERVAL: Duration = Duration::from_secs(1);
+/// Longest answer in a person's own words to a question, in characters, and
+/// the most answers to one question.
+const MAX_ANSWER_CHARS: usize = 2000;
+const MAX_ANSWERS: usize = 20;
+/// Usage windows kept for a chat.
+const MAX_LIMITS: usize = 8;
+
 /// Bytes of detail an item holds: what [`drop_detail`] would free.
 fn detail_size(body: &ChatItemBody) -> usize {
     let hunks_size = |hunks: &[DiffHunk]| -> usize {
@@ -2457,6 +2835,7 @@ fn detail_size(body: &ChatItemBody) -> usize {
             | PermissionDetail::Command { text, .. }
             | PermissionDetail::Json { text, .. } => text.len(),
         },
+        ChatItemBody::Subagent { result, .. } => result.as_ref().map_or(0, String::len),
         _ => 0,
     }
 }
@@ -2491,6 +2870,7 @@ fn drop_detail(body: &mut ChatItemBody) {
             ..
         } => (*output, *diff, *diff_truncated) = (None, None, false),
         ChatItemBody::Permission { detail, .. } => *detail = None,
+        ChatItemBody::Subagent { result, .. } => *result = None,
         _ => {}
     }
 }

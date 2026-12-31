@@ -108,7 +108,9 @@ describe("pressing a request in the bell's list", () => {
 
     await userEvent.click(screen.getByText("Login fix"));
     expect(focusedTab(workspace())?.ref).toBe("c1");
-    expect(workspace().workspaceId).toBe("/code/app-login");
+    // The tab is pinned to login but open in main's stage: it is on screen there.
+    expect(workspace().workspaceId).toBe("/code/app");
+    expect(agentTabs().filter((tab) => tab.ref === "c1")).toHaveLength(1);
   });
 
   it("shows a chat no tab has in its home workspace, in a tab bound to it", async () => {

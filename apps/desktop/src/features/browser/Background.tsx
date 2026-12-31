@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { toast } from "../../app/overlays";
 import { useIsFront, useShell } from "../../app/store";
-import { focusedTab, type Pane, type Tab } from "../../app/workspace/model";
+import { focusedTab, type Pane, type Tab, tabTitle } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
 import { browserTabLabel, browserTabUrl, navigateTab } from "./pages";
 import { normalizeUrl } from "./url";
@@ -107,7 +107,7 @@ export function BrowserBackground() {
       .map(
         ({ pane, tab }): Command => ({
           id: `browser.show.${tab.id}`,
-          title: `Switch to browser tab: ${tab.sub || browserTabLabel(tab)}`,
+          title: `Switch to browser tab: ${tabTitle(tab) ?? browserTabLabel(tab)}`,
           group: "Browser",
           keywords: [browserTabUrl(tab)],
           run: () => {

@@ -3,7 +3,7 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { type Command, useCommands } from "../../app/commands";
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { leaveRepo, leaveWorktree, samePath } from "../../app/workspace/store";
+import { leaveRepo, leaveWorktree, samePath, selectWorktree } from "../../app/workspace/store";
 import { offerWorktrees } from "../../app/workspace/sync";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
@@ -292,7 +292,8 @@ function WorktreeRow({
           }
           aria-current={active ? "true" : undefined}
           disabled={!selectable}
-          onClick={() => useShell.getState().setActiveWorktree(worktree.path)}
+          // Through the workspace store: it also leaves a draft that stands on this path.
+          onClick={() => selectWorktree(worktree.path)}
         >
           {label}
         </button>
@@ -803,7 +804,7 @@ export function WorktreesPanel() {
             group: "Worktrees",
             keywords: ["open", "go to", worktree.path],
             enabled: !isActive(worktree.path),
-            run: () => useShell.getState().setActiveWorktree(worktree.path),
+            run: () => selectWorktree(worktree.path),
           }),
         ),
     ),

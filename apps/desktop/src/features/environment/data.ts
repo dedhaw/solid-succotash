@@ -148,10 +148,22 @@ export interface AgentRow {
 export function agentRows(
   state: Pick<EnvState, "chats" | "sessions" | "providers">,
   workspace: Pick<Workspace, "path" | "draft">,
+  /** Ids of the chats and terminal agents an open agent tab shows: those are listed even when ended. */
+  open?: ReadonlySet<string>,
 ): AgentRow[] {
   const own = agentsOf(workspace, state);
   const name = (provider: string) => state.providers[provider] ?? provider;
-  const newest = [...own.chats].sort(
+  // Only the agents of now: an ended chat is history (the agent tab's /resume
+  // list has it), unless a tab still shows it.
+  const current = own.chats.filter(
+    (chat) =>
+      chat.running ||
+      chat.status === "working" ||
+      chat.status === "needs" ||
+      (chat.pending?.length ?? 0) > 0 ||
+      open?.has(chat.id) === true,
+  );
+  const newest = [...current].sort(
     (a, b) => b.started_at_ms - a.started_at_ms || a.id.localeCompare(b.id),
   );
   const chats = newest.map<AgentRow>((chat) => ({
@@ -170,7 +182,10 @@ export function agentRows(
     })),
     pending: chat.pending?.[0] ?? null,
   }));
-  const terminals = own.sessions.map<AgentRow>((session) => ({
+  const running = own.sessions.filter(
+    (session) => session.status === "running" || open?.has(session.id) === true,
+  );
+  const terminals = running.map<AgentRow>((session) => ({
     key: `term:${session.id}`,
     id: session.id,
     kind: "terminal",
