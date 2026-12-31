@@ -273,6 +273,66 @@ async fn it_gives_up_after_a_few_limits_until_a_person_writes() {
 }
 
 #[tokio::test]
+async fn that_a_limit_stopped_it_is_known_until_a_person_writes() {
+    let (bench, id) = limited(true).await;
+    let stops = |bench: &Bench| bench.session(&id).limit_stops;
+    assert_eq!(stops(&bench), 1);
+    let at = continues_at(&bench, &id).unwrap();
+    assert_eq!(bench.chat.continue_after_limits(at), 1);
+    until_refused(&bench, &id).await;
+    assert_eq!(stops(&bench), 2);
+    // It went well by itself: nobody has written, and no try is given back.
+    lift(&bench);
+    let at = continues_at(&bench, &id).unwrap();
+    assert_eq!(bench.chat.continue_after_limits(at), 1);
+    let session = bench.until_done(&id).await.session;
+    assert_eq!((session.limit_stop, session.limit_stops), (None, 2));
+    bench.chat.shutdown();
+    let next = bench.restarted(Some(like_claude(LIMITED)));
+    assert_eq!(stops(&next), 2);
+    assert_eq!(next.saved(&id)["limit_tries"], 2);
+    next.chat.send(&id, "Go on").await.unwrap();
+    assert_eq!(stops(&next), 0);
+    next.until_done(&id).await;
+    next.chat.flush();
+    assert_eq!(next.saved(&id)["limit_tries"], 0);
+}
+
+#[tokio::test]
+async fn a_time_told_after_stop_does_not_start_a_wait() {
+    let bench = Bench::new(like_claude(LIMITED));
+    std::fs::write(bench.dir("wt").join("untold"), "").unwrap();
+    let id = bench.start(None).await;
+    switch(&bench, &id, true);
+    bench.chat.send(&id, "Build it").await.unwrap();
+    until_refused(&bench, &id).await;
+    let resets = now_ms() + HOUR_MS;
+    let told_late = || Update::LimitReached {
+        resets_at_ms: Some(resets),
+    };
+    bench.chat.interrupt(&id).unwrap();
+    bench.tell(&id, [told_late()]);
+    let session = bench.session(&id);
+    let stop = session.limit_stop.unwrap();
+    assert_eq!(
+        (stop.resets_at_ms, stop.continues_at_ms),
+        (Some(resets), None)
+    );
+    assert_eq!(session.limit_stops, 1, "one limit, told in two steps");
+    assert_eq!(bench.chat.continue_after_limits(resets + HOUR_MS), 0);
+    // A person can still ask for it.
+    switch(&bench, &id, true);
+    assert_eq!(continues_at(&bench, &id), Some(resets + AFTER_RESET_MS));
+
+    // Without a Stop such a time does start one, and so does the next limit.
+    bench.chat.interrupt(&id).unwrap();
+    bench.chat.send(&id, "Again").await.unwrap();
+    bench.until(&id, |it| it.session.limit_stops == 1).await;
+    bench.tell(&id, [told_late()]);
+    assert_eq!(continues_at(&bench, &id), Some(resets + AFTER_RESET_MS));
+}
+
+#[tokio::test]
 async fn long_after_the_reset_it_says_so_and_sends_nothing() {
     let (bench, id) = limited(true).await;
     let at = continues_at(&bench, &id).unwrap();

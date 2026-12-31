@@ -46,11 +46,16 @@ impl State {
         if self.turn_active || !failed || self.stopping || !self.session.running {
             return;
         }
+        if self.session.limit_stop.is_none() {
+            // Not the time of the one that is known, said only now.
+            self.session.limit_stops = self.session.limit_stops.saturating_add(1);
+            self.limit_declined = false;
+        }
         self.session.limit_stop = Some(LimitStop {
             resets_at_ms: resets_at_ms.filter(|at| *at > now),
             continues_at_ms: None,
         });
-        if self.session.continue_at_reset {
+        if self.session.continue_at_reset && !self.limit_declined {
             self.wait_for_reset();
         }
     }
@@ -89,9 +94,11 @@ impl State {
         stop.is_some_and(|stop| stop.continues_at_ms.is_some())
     }
 
-    /// A person stopped the agent: this wait is over. That the limit was
+    /// A person stopped the agent: this wait is over, also one that would
+    /// begin once the provider says when the limit resets. That the limit was
     /// reached still holds.
     pub(super) fn stop_waiting(&mut self) {
+        self.limit_declined = true;
         if let Some(stop) = &mut self.session.limit_stop {
             if stop.continues_at_ms.take().is_some() {
                 self.publish_session();
@@ -100,9 +107,11 @@ impl State {
         }
     }
 
-    /// A person writes to the agent.
+    /// A person writes to the agent. What the daemon sends by itself does not
+    /// come through here: it never gives the chat its tries back.
     pub(super) fn person_writes(&mut self) {
         self.session.limit_stop = None;
+        self.session.limit_stops = 0;
         self.limit_tries = 0;
     }
 
@@ -210,6 +219,7 @@ impl Service {
         }
         if on {
             state.limit_tries = 0;
+            state.limit_declined = false;
             state.wait_for_reset();
         }
         state.publish_session();

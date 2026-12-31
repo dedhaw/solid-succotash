@@ -27,6 +27,9 @@ switched that on for that chat. It is off in every new chat and in every copy.
 - The wait is a part of the saved chat, held as a point in time. The daemon
   compares it with the clock on the wall about every 30 seconds.
 - That the wait is over is on disk before the message is sent.
+- What a person queued in a window before or while a limit stopped the chat is
+  held until they press Send, also when the chat went on by itself and that
+  went well. The chat says that messages are waiting.
 
 ## Consequences
 
@@ -50,14 +53,23 @@ switched that on for that chat. It is off in every new chat and in every copy.
   answer a request or a question. While one waits, nothing is sent.
 - Writing to the chat, interrupting it, stopping it and going back in it (a
   rewind) MUST end the wait.
-- After three times it MUST stop until a person writes.
+- After three times it MUST stop until a person writes, or switches it on
+  again.
+- An automatic turn MUST NOT reset the count of tries, and nor may anything that
+  is sent because of one. So a client MUST NOT send queued messages by itself
+  while the session's `limit_stops` is not 0: a message that it sends counts as
+  a person's.
+- A reset time that is said only after a person pressed Stop MUST NOT start a
+  wait.
 - The wait MUST be visible in the session (`limit_stop.continues_at_ms`), and
   clients that show chats MUST offer to cancel it.
 
 ## Enforced by
 
 - `crates/core/src/agents/chat/limit_tests.rs`.
-- Review only for what clients show.
+- `apps/desktop/src/features/agents/AgentView.test.tsx`, "after a usage limit",
+  for the queue.
+- Review only for what else clients show.
 
 ## Alternatives considered
 
@@ -68,6 +80,10 @@ switched that on for that chat. It is off in every new chat and in every copy.
 - **A timer in the window:** it ends with the window (ADR-001).
 - **On for every chat, as in Claude Code's terminal:** it would spend usage
   that nobody asked to spend.
+
+- **Send the queue once the automatic turn went well:** each message would count
+  as a person's and give the chat its three tries back, so one night could
+  spend as much as the queue is long. Held until the owner decides otherwise.
 
 ## References
 

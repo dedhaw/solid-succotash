@@ -814,6 +814,9 @@ struct State {
     /// How often the chat has gone on by itself after a usage limit since a
     /// person last wrote.
     limit_tries: u32,
+    /// A person stopped the agent since a limit did: it does not wait for
+    /// that one. Not saved: after a restart no more is said about it.
+    limit_declined: bool,
 }
 
 impl Service {
@@ -1069,6 +1072,7 @@ impl Service {
                     context: None,
                     limits: Vec::new(),
                     limit_stop: None,
+                    limit_stops: 0,
                     continue_at_reset: false,
                     other_mode: None,
                     effort: effort.clone(),
@@ -1116,6 +1120,7 @@ impl Service {
                 removed: false,
                 opened_ms: now,
                 limit_tries: 0,
+                limit_declined: false,
             }),
         });
 
@@ -3176,6 +3181,7 @@ fn restore(
         removed: false,
         opened_ms: saved.opened_at_ms,
         limit_tries: saved.limit_tries,
+        limit_declined: false,
     };
     state.shell.untold = saved.untold;
     state.note_rewindable();
