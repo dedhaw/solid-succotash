@@ -1757,6 +1757,14 @@ label.ag-choice:hover {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* In a narrow pane the effort stands under the button. */
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.ag-term-actions > button {
+  flex: none;
 }
 
 /* Over Start, to the left, and no larger than the pane has room for: it is cut at the pane's edge. */
@@ -1996,6 +2004,8 @@ label.ag-choice:hover {
   /* Folded, it takes no room in either direction: no empty line over the text bar. */
   height: 0;
   max-width: 0;
+  /* Nor does what is in it: a narrow pane would scroll sideways for it. */
+  overflow: hidden;
   padding: 0;
   border: 0;
   border-radius: 14px 12px 0 0;
@@ -2021,6 +2031,7 @@ label.ag-choice:hover {
 .ag-root[data-solo="true"] .ag-sel {
   height: 30px;
   max-width: 300px;
+  overflow: visible;
   padding: 0 12px 0 14px;
   opacity: 1;
   visibility: visible;
@@ -2128,6 +2139,8 @@ label.ag-choice:hover {
 /* ---------- slash commands ---------- */
 /* The list opens over the text bar, as wide as it is, while a command's name is typed. */
 .ag-slash {
+  /* As wide as the text box, also in a pane narrower than a menu elsewhere. */
+  min-width: 0;
   right: 0;
   bottom: calc(100% + 8px);
   left: 0;
@@ -2212,6 +2225,7 @@ label.ag-choice:hover {
 /* The workspace's chats, over the text bar like the slash menu: a filter
    field that stays, and the rows that scroll under it. */
 .ag-history {
+  container: history / inline-size;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2383,6 +2397,45 @@ label.ag-choice:hover {
   color: var(--danger);
 }
 
+/* In a narrow split pane the title has a line of its own, over what is said about the chat. */
+@container history (max-width: 300px) {
+  .ag-history-main {
+    position: relative;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+
+  .ag-history-title {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .ag-history-when {
+    min-width: 0;
+  }
+
+  /* Its logo shows which agent it is; the name stays for a screen reader. The
+     list of MCP servers has no logo, and keeps what stands here. */
+  .ag-history-main .ag-history-what {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+
+/* Narrower still, Rename and Delete go under it. */
+@container history (max-width: 140px) {
+  .ag-history-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .ag-history-main {
+    flex: 1 0 100%;
+  }
+}
+
 .ag-history-row[data-active] .ag-history-act,
 .ag-history-row:hover .ag-history-act {
   opacity: 1;
@@ -2552,7 +2605,8 @@ label.ag-choice:hover {
      for both beside the selector, the pills take the line above. */
   flex: 1 1 auto;
   max-width: 100%;
-  flex-wrap: nowrap;
+  /* In a split pane narrower than both, one stands above the other. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -2614,14 +2668,19 @@ label.ag-choice:hover {
 /* The effort switch beside it: the same pill, with a menu over it. */
 .ag-effort {
   position: relative;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .ag-effort .ag-mode {
+  display: block;
+  overflow: hidden;
+  max-width: 100%;
   padding: 0 11px;
+  text-overflow: ellipsis;
 }
 
-.ag-effort-menu {
+.ag-menu.ag-effort-menu {
   min-width: 160px;
   padding-top: 4px;
 }
