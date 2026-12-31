@@ -41,7 +41,8 @@ export function Dictation({
   shown,
 }: {
   onText: (text: string) => void;
-  onError: (message: string) => void;
+  /** What went wrong; null at each press, when an earlier problem no longer counts. */
+  onError: (message: string | null) => void;
   disabled?: boolean;
   /** The text bar is on screen. */
   shown?: boolean;
@@ -50,6 +51,7 @@ export function Dictation({
 
   // Read at each press: the backend can have been changed anywhere.
   const before = useCallback(async () => {
+    onError(null);
     const route = audioRoute(await getConfig(), getDaemon());
     if (route === null) {
       onError("No speech-to-text model is set up. Add one in Settings, Local models.");

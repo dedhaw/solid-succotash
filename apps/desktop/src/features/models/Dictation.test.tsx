@@ -103,7 +103,7 @@ describe("dictating in a text bar", () => {
     config = command;
     render(<Dictation onText={onText} onError={onError} />);
     await press("Dictate");
-    await press("Stop");
+    await press("Stop dictating");
     await waitFor(() => expect(onText).toHaveBeenCalledWith("fix the login"));
     expect(asked()).toBeNull();
     expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute(
@@ -124,11 +124,11 @@ describe("dictating in a text bar", () => {
     await press("Dictate");
     await waitFor(() => expect(asked()).not.toBeNull());
     act(() => settleConfirm(true));
-    await press("Stop");
+    await press("Stop dictating");
     await waitFor(() => expect(onText).toHaveBeenCalledTimes(1));
 
     await press("Dictate");
-    await press("Stop");
+    await press("Stop dictating");
     await waitFor(() => expect(onText).toHaveBeenCalledTimes(2));
     expect(asked()).toBeNull();
 
@@ -146,6 +146,10 @@ describe("dictating in a text bar", () => {
       expect(onError).toHaveBeenCalledWith(expect.stringContaining("Settings, Local models")),
     );
     expect(getUserMedia).not.toHaveBeenCalled();
+    // An earlier problem is over with the next press.
+    config = command;
+    await press("Dictate");
+    expect(onError).toHaveBeenLastCalledWith(null);
   });
 
   it("says so when no words were heard", async () => {
@@ -153,7 +157,7 @@ describe("dictating in a text bar", () => {
     heard = " ";
     render(<Dictation onText={onText} onError={onError} />);
     await press("Dictate");
-    await press("Stop");
+    await press("Stop dictating");
     await waitFor(() =>
       expect(onError).toHaveBeenCalledWith("No words were heard in the recording."),
     );

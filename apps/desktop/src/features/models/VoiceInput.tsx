@@ -204,12 +204,14 @@ export function VoiceInput({
   }[phase];
 
   return (
-    <span className={`models-voice${className ? ` ${className}` : ""}`}>
+    <span
+      className={`models-voice${compact ? " models-voice-compact" : ""}${className ? ` ${className}` : ""}`}
+    >
       <button
         type="button"
         className={`${compact ? "models-voice-icon" : "models-button"}${recording ? " models-voice-recording" : ""}`}
         aria-pressed={recording}
-        aria-label={compact ? text : undefined}
+        aria-label={compact ? (recording ? "Stop dictating" : text) : undefined}
         title={recording ? "Stop and turn it into text" : title}
         disabled={disabled || busy}
         onClick={recording ? stop : start}
@@ -219,7 +221,7 @@ export function VoiceInput({
         ) : busy ? (
           <LoaderMark />
         ) : (
-          <Mic size={13} aria-hidden="true" />
+          <Mic size={compact ? 15 : 13} aria-hidden="true" />
         )}
         {compact ? null : text}
       </button>

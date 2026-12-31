@@ -226,12 +226,18 @@
   gap: var(--space-2);
 }
 
-/* In a text bar, beside its other icon buttons. */
+/* In a text bar, in line with its other icon buttons (`.ag-attach`). */
+.models-voice-compact {
+  flex: none;
+  margin: 0 -4px 8px 0;
+}
+
 .models-voice-icon {
   display: grid;
   place-items: center;
   width: 28px;
   height: 28px;
+  min-height: 0;
   flex: none;
   padding: 0;
   border: 0;
@@ -241,7 +247,6 @@
 }
 
 .models-voice-icon:hover:not(:disabled) {
-  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -249,7 +254,9 @@
   color: var(--text-faint);
 }
 
-.models-voice-icon.models-voice-recording {
+.models-voice-icon.models-voice-recording,
+.models-voice-icon.models-voice-recording:hover:not(:disabled) {
+  color: var(--danger);
   background: color-mix(in srgb, var(--danger) 16%, transparent);
   animation: ws-pulse 1.6s ease-in-out infinite;
 }
